@@ -2753,6 +2753,61 @@ class SeedSanitizeTests(Base):
         self.assertEqual(self._seed(built, "9"), 777)
 
 
+class SubmitOutputTargetTests(unittest.TestCase):
+    """提交时必须钉住「哪个节点负责落盘」。
+
+    2026-11-28 全量实跑 13 个工作流时发现：08 号放大模板里 `easy
+    imageSizeByLongerSide`（2 号）也声明了 OUTPUT_NODE，ComfyUI 就把它当唯一输出，
+    只执行到尺寸计算就收工 —— 3 秒「成功」、零产物，VOSR2 与 SaveImage 全没跑。
+    带 `partial_execution_targets` 显式指定 SaveImage 之后才正常出 4096 图。
+    """
+
+    SAVE_GRAPH = {
+        "2": {"class_type": "easy imageSizeByLongerSide", "inputs": {}},
+        "17": {"class_type": "SaveImage", "inputs": {"images": ["16", 0]}},
+        "148": {"class_type": "VHS_VideoCombine",
+                "inputs": {"images": ["920", 0], "format": "video/h264-mp4"}},
+    }
+
+    def _payload(self, graph):
+        from app import comfy
+
+        box = {}
+
+        class FakeResp:
+            status_code = 200
+
+            def json(self):
+                return {"prompt_id": "pid-1"}
+
+        class FakeClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def post(self, path, json=None):  # noqa: A002 - 对齐 requests 的签名
+                box["path"] = path
+                box["payload"] = json
+                return FakeResp()
+
+        with mock.patch.object(comfy, "_client", lambda *a, **k: FakeClient()):
+            comfy.submit(graph, "unit-client")
+        return box
+
+    def test_only_save_nodes_are_pinned_as_targets(self):
+        box = self._payload(json.loads(json.dumps(self.SAVE_GRAPH)))
+        self.assertEqual(box["path"], "/prompt")
+        self.assertEqual(sorted(box["payload"]["partial_execution_targets"]), ["148", "17"])
+
+    def test_no_save_node_means_no_interference(self):
+        graph = {"2": {"class_type": "easy imageSizeByLongerSide", "inputs": {}}}
+        box = self._payload(graph)
+        self.assertNotIn("partial_execution_targets", box["payload"],
+                         "认不出落盘节点就别干预，交回 ComfyUI 自己的判定")
+
+
 class ExchangeBindTests(Base):
     """互通页「绑定到画布节点」的回归：清单口径、乐观锁、停用/回收站守卫。"""
 

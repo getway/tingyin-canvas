@@ -1248,14 +1248,21 @@ function h3RefUsage(text) {
  * 其实文件好好的，只是 ComfyUI 那边没有。
  * 后端 /api/upload/ensure 按「同名 + 同大小」复用，否则覆盖上传（overwrite=true），
  * 返回真正可用的 ComfyUI 文件名；本地文件读流式上传，不整读进内存。 */
-async function uploadToComfy(url) {
+async function uploadToComfy(url, n) {
   const data = await jsonFetch('/api/upload/ensure', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url })
+    /* 带上渠道：上传发生在建任务之前，后端不能靠任务反推该传到哪台机器。
+       不给（老调用点）就是跟随全局默认渠道，与后端 `channel_keys('')` 同口径。 */
+    body: JSON.stringify({ url: url, channel_id: channelOf(n) })
   });
   const got = data && data.comfy_name;
   if (!got) throw new Error('素材上传失败');
   return got;
+}
+
+/* 节点上选的执行渠道；空 = 跟随全局默认渠道（与 app_exec.channel_keys 同口径）。 */
+function channelOf(n) {
+  return String((n && n.channelId) || '').trim();
 }
 
 /* ---------------------------------- 渲染 ---------------------------------- */
@@ -3863,8 +3870,10 @@ function upscaleLongSide(w, h, scale) {
 }
 
 /* 量原图 → 组装放大请求体（submitVosr2 与文生图后的「极清放大」共用一份） */
-async function composeUpscaleBody(url, scale) {
-  const comfyName = await uploadToComfy(url);
+/* 量原图 → 组装放大请求体（submitVosr2 与文生图后的「极清放大」共用一份）
+   `n` 只是用来取节点上选的渠道：放大是新任务，得跟原节点打同一台机器。 */
+async function composeUpscaleBody(url, scale, n) {
+  const comfyName = await uploadToComfy(url, n);
   let size = null;
   try { size = await fetchImageSize(url); } catch (e) { /* 量不到吃默认长边 */ }
   const longSide = upscaleLongSide(size && size.w, size && size.h, scale);
@@ -3876,6 +3885,7 @@ async function composeUpscaleBody(url, scale) {
     })
   });
   if (!plan || !plan.body) throw new Error('放大工具没有组装出请求');
+  if (plan.body) plan.body.channel_id = channelOf(n);
   return plan;
 }
 
@@ -3887,7 +3897,7 @@ async function submitVosr2(nodeId, scale, url) {
   if (kind === 'audio') throw new Error('音频不支持分辨率放大');
   // 放大只认 ×2 / ×3：菜单与 agent 同口径，越界落 2
   const factor = Number(scale) === 3 ? 3 : 2;
-  const plan = await composeUpscaleBody(url, factor);
+  const plan = await composeUpscaleBody(url, factor, n);
   plan.body.client_id = CLIENT_ID;
   const task = await jsonFetch('/api/canvas-comfy-tasks', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -5653,7 +5663,7 @@ async function runVoice(n) {
   setRunning(n.id, true);
   const startedAt = Date.now();
   try {
-    const comfyName = await uploadToComfy(ref.url);
+    const comfyName = await uploadToComfy(ref.url, n);
     const dur = await audioDurationOf(ref.url);
     const end = dur > 0.5 ? fmtClock(Math.min(6, Math.max(1, Math.round(dur)))) : '0:06';
     // seed 上限跟着工具走（音色克隆是 int32，超了 ComfyUI 直接 400）
@@ -5681,6 +5691,7 @@ async function runVoice(n) {
     body.filled = res.filled || {};
     /* 与视频/图片同口径：带节点号，补丁层才能把这条请求换成接入的音频模型 */
     body.snapshot = { canvas_id: CANVAS_ID, node_id: n.id, label: nodeTitle(n), seed };
+    body.channel_id = channelOf(n);
     const task = await jsonFetch('/api/canvas-comfy-tasks', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -5736,9 +5747,9 @@ async function runVideo(n) {
      * 哪张图进 136 的哪个槽、第一条音频是不是当 drive_audio、拆帧节点用几号，
      * 全在 gen_catalog 的 request 里。这里不再出现 136 / 9000 / 9040 这些节点号。 */
     const refs = { images: [], videos: [], audios: [] };
-    for (const item of up.images) refs.images.push(await uploadToComfy(item.url));
-    for (const item of up.videos) refs.videos.push(await uploadToComfy(item.url));
-    for (const item of up.audios) refs.audios.push(await uploadToComfy(item.url));
+    for (const item of up.images) refs.images.push(await uploadToComfy(item.url, n));
+    for (const item of up.videos) refs.videos.push(await uploadToComfy(item.url, n));
+    for (const item of up.audios) refs.audios.push(await uploadToComfy(item.url, n));
     const plan = await jsonFetch('/api/canvas/resources/compose', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -5778,6 +5789,9 @@ async function runVideo(n) {
     /* 静音出片（显式开关）：节点开了 muteAudio 就补顶层字段，由后端在组图收尾
      * 摘掉输出节点的 audio 可选输入，出纯画面（画面与不静音完全一致）。 */
     if (n.muteAudio) body.mute_audio = true;
+    /* 执行渠道：节点上选了就钉这台（后端展开成 exec_targets），没选跟随全局。
+     * 画布旧契约没有 model_id，不带这个字段后端就只能按「执行池随便挑」跑。 */
+    body.channel_id = channelOf(n);
     const task = await jsonFetch('/api/canvas-comfy-tasks', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -5998,7 +6012,7 @@ async function buildImageBody(n, model, ctx) {
                      batch_size: clamp(Number(count || 1), 1, 4) };
     if (needsSourceOf(model)) {
       if (!editSource) throw new Error(`${model.label} 需要一张底图（先连线或上传）`);
-      values.source = await uploadToComfy(editSource);
+      values.source = await uploadToComfy(editSource, n);
     }
     const out = await jsonFetch('/api/canvas/resources/compose', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -6016,6 +6030,8 @@ async function buildImageBody(n, model, ctx) {
      * 不在它的名单里，结果「一个时尚美女」跑成了模板默认的老汉、16:9 2K 跑成
      * 1024×1024（2026-11-22 实测）。有 filled 就不再猜节点号。 */
     res.body.filled = res.filled || {};
+    /* 执行渠道：与视频/语音同口径（节点没选 = 跟随全局默认渠道） */
+    res.body.channel_id = channelOf(n);
     return res.body;
   }
   throw new Error('生成目录不可用：拉不到图片工具清单，先在服务端 /api/canvas/resources/tools 看错误');
@@ -6098,7 +6114,7 @@ async function runImage(n) {
           try {
             // 极清放大与右键放大共用一条组装通道（builtin/upscale-vosr2-seedvr2，
             // 目标长边按原图 × upscaleScale 现算），不再引用旧的前缀 id
-            const upPlan = await composeUpscaleBody(u, upScale);
+            const upPlan = await composeUpscaleBody(u, upScale, n);
             upPlan.body.client_id = CLIENT_ID;
             const upTask = await jsonFetch('/api/canvas-comfy-tasks', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },

@@ -13,6 +13,7 @@ ComfyUI 的 input 目录，那一步用了插件默认地址，打到了空端�
 from __future__ import annotations
 
 import base64
+import json
 import os
 import sys
 import tempfile
@@ -26,7 +27,8 @@ sys.path.insert(0, str(ROOT))
 if not os.environ.get("SIMPLE_HOME"):
     os.environ["SIMPLE_HOME"] = tempfile.mkdtemp(prefix="libtvs-upload-")
 
-from app import app_exec, comfy, config, exec_pool, gen_api, routes_gen  # noqa: E402
+from app import (app_exec, channels, comfy, config, diag, exec_pool, gen_api,  # noqa: E402
+                 routes_gen, routes_media)
 from tests import fixtures_catalog  # noqa: E402
 
 PID = "builtin.comfyui"
@@ -194,6 +196,165 @@ class MultiUploadTests(unittest.TestCase):
                 comfy.upload_multi_scope([{"base": "http://a"}, {"base": "http://b"}]):
             with self.assertRaises(comfy.ComfyError):
                 comfy.upload("ref.png", b"x", "image/png")
+
+
+class ChannelUploadTargetTests(unittest.TestCase):
+    """画布这条链路也要认渠道（2026-11-28 桌面版实测）。
+
+    现场：默认渠道已经是「仙云宫-1」，点生成仍然报
+    `上传到 ComfyUI（http://127.0.0.1:8188）失败：WinError 10061`。两个缺口：
+      1. 上传发生在建任务之前，走的是「ComfyUI 设置」的单机地址兜底，
+         没配过那份配置就退 `SIMPLE_COMFY_URL` —— 渠道形同不存在；
+      2. 画布走旧契约（没有 model_id），`gen_api.submit` 提前 return，
+         从来没写过 `exec_targets`，调度也不认渠道。
+    """
+
+    CLOUD = "https://cloud.example"
+
+    def setUp(self) -> None:
+        fixtures_catalog.bootstrap()
+        config.INPUT_DIR.mkdir(parents=True, exist_ok=True)
+        self.probe = config.INPUT_DIR / "probe-channel.png"
+        self.probe.write_bytes(PNG_1PX)
+        self.addCleanup(self.probe.unlink, missing_ok=True)
+        exec_pool.save(PID, {
+            "enabled": True, "mode": "thread", "endpoints": [
+                {"id": "ep-local", "url": LIVE, "label": "本机", "enabled": True,
+                 "weight": 1, "concurrency": 1},
+                {"id": "ep-cloud", "url": self.CLOUD, "label": "仙云宫", "enabled": True,
+                 "weight": 1, "concurrency": 1},
+            ]})
+        self.addCleanup(exec_pool.save, PID, {
+            "enabled": True, "endpoints": [
+                {"id": "ep-local", "url": LIVE, "enabled": True,
+                 "weight": 1, "concurrency": 1}]})
+
+    # ------------------------------------------------------------------ 夹具
+    @staticmethod
+    def _row(cid: str, name: str, key: str) -> dict:
+        return {"id": cid, "name": name, "protocol": "comfyui", "source": "comfyui",
+                "nodes": [key], "builtin": cid == channels.LOCAL_ID, "enabled": True,
+                "note": ""}
+
+    def _seed_channels(self, default: str, rows: list[dict]) -> None:
+        path = channels.path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"version": 2, "default": default, "updated_at": 0.0,
+                                    "channels": rows}, ensure_ascii=False),
+                        encoding="utf-8")
+        self.addCleanup(path.unlink, missing_ok=True)
+
+    def _two_channels(self, default: str) -> None:
+        self._seed_channels(default, [
+            self._row(channels.LOCAL_ID, "本机 ComfyUI", f"{PID}:ep-local"),
+            self._row("ch-cloud", "仙云宫-1", f"{PID}:ep-cloud"),
+        ])
+
+    # ------------------------------------------------------------------ 用例
+    def test_default_channel_drives_upload(self) -> None:
+        """默认渠道是云端时，上传就只打云端 —— 不许再撞本机 10061。"""
+        self._two_channels("ch-cloud")
+        targets = app_exec.upload_targets_for_channel("")
+        self.assertEqual([t["base"] for t in targets], [self.CLOUD])
+
+    def test_node_channel_wins_over_default(self) -> None:
+        """节点上点名了渠道就用它，不受全局默认影响。"""
+        self._two_channels(channels.LOCAL_ID)
+        self.assertEqual(app_exec.channel_keys("ch-cloud"), [f"{PID}:ep-cloud"])
+        targets = app_exec.upload_targets_for_channel("ch-cloud")
+        self.assertEqual([t["base"] for t in targets], [self.CLOUD])
+
+    def test_multi_endpoint_pool_stays_unpinned(self) -> None:
+        """全局默认还是内置「本机」、池里有两台时不许钉死：多机负载均衡要保住。
+
+        钉到 `local_key()` 的第一台 = 另外几台永远收不到任务；这种老配置
+        （从没建过渠道）应当继续交给执行池调度，素材则要传遍每一台。
+        """
+        self._two_channels(channels.LOCAL_ID)
+        self.assertEqual(app_exec.channel_keys(""), [])
+        bases = [t["base"] for t in app_exec.upload_targets_for_channel("")]
+        self.assertEqual(sorted(bases), sorted([LIVE, self.CLOUD]))
+
+    def test_upload_ensure_honours_channel(self) -> None:
+        """/api/upload/ensure 按渠道绑端点，返回体与原来一致。"""
+        self._two_channels("ch-cloud")
+        seen: list[list[str]] = []
+
+        def fake_upload(name: str, path, content_type: str = "") -> str:
+            seen.append([t.get("base") for t in comfy.current_targets()])
+            return name
+
+        with mock.patch.object(comfy, "has_input", return_value=False), \
+                mock.patch.object(comfy, "upload_path", side_effect=fake_upload):
+            out = routes_media.upload_ensure(
+                {"url": "/assets/input/probe-channel.png", "channel_id": "ch-cloud"})
+        self.assertEqual(seen, [[self.CLOUD]], "上传没绑到渠道端点")
+        self.assertEqual(out["comfy_name"], "probe-channel.png")
+        self.assertFalse(out["reused"])
+        self.assertEqual(comfy.current_targets(), [], "多端绑定泄漏到调用线程")
+
+    def test_local_key_follows_address_not_order(self) -> None:
+        """「本机」按地址认：云 URL 排在数组前面也不许被当成 local_key。
+
+        以前 `local_key()` 取的是「第一个 enabled」。云端排在前面时它返回云端，
+        却被当成「本机」用在渠道回落上 —— 节点全停用的渠道会静默跑到云上，
+        用户选了 A 渠道、任务落在 B 渠道的机器，界面上没有任何迹象。
+        """
+        exec_pool.save(PID, {"enabled": True, "mode": "thread", "endpoints": [
+            {"id": "ep-cloud", "url": self.CLOUD, "enabled": True,
+             "weight": 1, "concurrency": 1},
+            {"id": "ep-local", "url": LIVE, "enabled": True,
+             "weight": 1, "concurrency": 1},
+        ]})
+        self.assertEqual(channels.local_key(), f"{PID}:ep-local")
+
+    def test_dead_channel_falls_back_to_real_local(self) -> None:
+        """渠道节点全被停用 → 回落**本机**，并在 diag 留一条 channel.fallback。"""
+        exec_pool.save(PID, {"enabled": True, "mode": "thread", "endpoints": [
+            {"id": "ep-cloud", "url": self.CLOUD, "enabled": True,
+             "weight": 1, "concurrency": 1},
+            {"id": "ep-local", "url": LIVE, "enabled": True,
+             "weight": 1, "concurrency": 1},
+        ]})
+        self._seed_channels(channels.LOCAL_ID, [
+            self._row(channels.LOCAL_ID, "本机 ComfyUI", f"{PID}:ep-local"),
+            self._row("ch-dead", "死渠道", f"{PID}:ep-gone"),
+        ])
+        diag.clear()
+        self.addCleanup(diag.clear)
+        self.assertEqual(app_exec.channel_keys("ch-dead"), [f"{PID}:ep-local"])
+        notes = [it for it in diag.recent(20) if it.get("where") == "channel.fallback"]
+        self.assertEqual(len(notes), 1, "显式渠道被回落却没留痕")
+
+    def test_canvas_legacy_submit_carries_exec_targets(self) -> None:
+        """画布旧契约（没有 model_id）也要带 exec_targets，否则渠道对画布不生效。"""
+        self._two_channels(channels.LOCAL_ID)
+        captured: list[dict] = []
+
+        def fake_submit(request: dict) -> dict:
+            captured.append(request)
+            return {"task_id": "task_z", "status": "queued"}
+
+        with mock.patch.object(gen_api.tasks, "submit", side_effect=fake_submit):
+            gen_api.submit({"type": "WF-13-h3-lossless-canvas",
+                            "workflow_json": "{}", "channel_id": "ch-cloud"})
+
+        self.assertTrue(captured, "旧契约没走到 tasks.submit")
+        self.assertEqual(captured[0]["exec_targets"], [f"{PID}:ep-cloud"])
+        self.assertEqual(captured[0]["channel_id"], "ch-cloud")
+        self.assertEqual(captured[0]["model_id"], "template/WF-13-h3-lossless-canvas")
+
+    def test_canvas_legacy_submit_follows_default_channel(self) -> None:
+        """没带 channel_id = 跟随全局默认渠道。"""
+        self._two_channels("ch-cloud")
+        captured: list[dict] = []
+
+        with mock.patch.object(gen_api.tasks, "submit",
+                               side_effect=lambda req: captured.append(req) or {"task_id": "t"}):
+            gen_api.submit({"type": "WF-13-h3-lossless-canvas", "workflow_json": "{}"})
+
+        self.assertEqual(captured[0]["exec_targets"], [f"{PID}:ep-cloud"])
+        self.assertEqual(captured[0]["channel_id"], "")
 
 
 class ClientRedirectTests(unittest.TestCase):

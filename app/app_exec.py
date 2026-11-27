@@ -261,22 +261,15 @@ def resolve_run(model: dict, channel_id: str = "") -> list[str]:
     return picked or resolve(model)
 
 
-def upload_targets(model: dict, channel_id: str = "") -> list[dict]:
-    """本次提交的**素材上传**要打到的全部候选执行端。
+def target_of_keys(keys: Any) -> list[dict]:
+    """执行端 key 列表 → 上传用的目标（只认启用端点，同 base 只留一份）。
 
-    素材上传发生在提交之前（``gen_api`` 组请求时就要把参考图传到 ComfyUI
-    input），那时执行池还没选机。以前这一步走的是插件默认地址——
-    一旦默认地址和执行端不是同一台（换过端口、加了渠道、多 URL 池），
-    生图不带参考图照样成功，一编辑参考图就报「Invalid image file」，
-    看起来像工作流坏了，实际是图传到了另一台机器。
-
-    再往前只传第一台，多端点时执行池仍可能挑中另一台。现在把候选端全给出去，
-    由 ``comfy.upload_multi_scope`` 逐台传一遍：上传幂等（同名覆盖、名字带
-    时间戳+uuid 全局唯一），多传一次远比「任务派到没图的那台」便宜。
+    上传要打到「有可能被派到」的每一台，所以这里是**多台**语义；
+    停用端点 / 没有 URL / 同一个 base 写了两遍都要在这里滤掉。
     """
     out: list[dict] = []
     seen: set[str] = set()
-    for key in resolve_run(model, channel_id):
+    for key in keys or []:
         pid, _, eid = str(key).partition(":")
         if not pid or not eid:
             continue
@@ -298,6 +291,93 @@ def upload_targets(model: dict, channel_id: str = "") -> list[dict]:
             seen.add(base)
             out.append(target)
     return out
+
+
+def enabled_keys() -> list[str]:
+    """执行池里所有启用的 ComfyUI 端点（跨插件），顺序与插件注册表一致。"""
+    out: list[str] = []
+    for row in _plugins():
+        pid = str(row.get("id") or "")
+        if not pid:
+            continue
+        cfg, eps = _endpoints(pid)
+        out.extend(key_of(pid, str(ep["id"])) for ep in eps)
+    return out
+
+
+def _note_fallback(cid: str, keys: list[str]) -> None:
+    """显式渠道的节点全被停用时 ``channels.expand`` 会回落本机——留一条痕迹。
+
+    回落本身是既有契约（宁可跑本机也不要整条链路断），但它**静默**：用户在 A
+    渠道上点生成，任务跑到 B 渠道/本机的机器上，界面上没有任何迹象。这里把
+    回落记进 diag，排查「明明选了云却打本机」时至少有一条线头。
+    任何异常都不许影响选机。
+    """
+    try:
+        ch = channels.find(channels.load(), cid) or {}
+        if set(ch.get("nodes") or []) & channels.available_keys():
+            return
+        from . import diag
+        diag.note("channel.fallback",
+                  RuntimeError(f"渠道 {cid} 没有可用节点，已回落 {keys}"), detail=cid)
+    except Exception:  # noqa: BLE001 - 记日志失败不能拖累任务
+        pass
+
+
+def channel_keys(channel_id: str = "") -> list[str]:
+    """本次任务允许的执行端 key；**空列表 = 不限端点**（交给执行池调度）。
+
+    画布节点/旧契约没有 model 可查，只能按渠道算。三条规则：
+
+    * 显式渠道 → 该渠道展开出的端点（钉死，用户点名了就别乱跑）；
+    * 跟随全局 → 全局默认渠道的端点；
+    * 例外：全局默认还是内置「本机 ComfyUI」、而执行池里有多台机器时，返回空
+      —— 老配置（从没建过渠道的多机池）本来就是池内负载均衡，钉到 `local_key()`
+      的第一台等于把另外几台废掉。只有真的建了渠道才收窄。
+    """
+    cid = str(channel_id or "").strip()
+    if cid:
+        keys = [k for k in channels.expand(cid)]
+        _note_fallback(cid, keys)
+        return keys
+    try:
+        default = str(channels.load().get("default") or "")
+    except Exception:  # noqa: BLE001 - 渠道文件坏了按「没渠道」处理
+        default = ""
+    if default in ("", channels.LOCAL_ID) and len(enabled_keys()) > 1:
+        return []
+    return [k for k in channels.expand(default)]
+
+
+def upload_targets_for_channel(channel_id: str = "") -> list[dict]:
+    """按渠道取**素材上传**目标：画布那条链路没有 model，只能按渠道算。
+
+    以前画布上传走的是「ComfyUI 设置」里的单机地址（没有这份配置时退回
+    ``SIMPLE_COMFY_URL``），于是渠道里配着云端、上传照样打 127.0.0.1 ——
+    本机没开 ComfyUI 就报 WinError 10061，看着像渠道没生效，其实是上传
+    这一步根本不认渠道。
+
+    「不限端点」（``channel_keys`` 返回空）时要把池里**每一台**都传一遍：
+    提交时池子可能派给任意一台，少传一台就是「Invalid image file」。
+    """
+    keys = channel_keys(channel_id)
+    return target_of_keys(keys or enabled_keys())
+
+
+def upload_targets(model: dict, channel_id: str = "") -> list[dict]:
+    """本次提交的**素材上传**要打到的全部候选执行端。
+
+    素材上传发生在提交之前（``gen_api`` 组请求时就要把参考图传到 ComfyUI
+    input），那时执行池还没选机。以前这一步走的是插件默认地址——
+    一旦默认地址和执行端不是同一台（换过端口、加了渠道、多 URL 池），
+    生图不带参考图照样成功，一编辑参考图就报「Invalid image file」，
+    看起来像工作流坏了，实际是图传到了另一台机器。
+
+    再往前只传第一台，多端点时执行池仍可能挑中另一台。现在把候选端全给出去，
+    由 ``comfy.upload_multi_scope`` 逐台传一遍：上传幂等（同名覆盖、名字带
+    时间戳+uuid 全局唯一），多传一次远比「任务派到没图的那台」便宜。
+    """
+    return target_of_keys(resolve_run(model, channel_id))
 
 
 def upload_target(model: dict, channel_id: str = "") -> Optional[dict]:

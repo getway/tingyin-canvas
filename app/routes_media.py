@@ -21,7 +21,7 @@ from typing import Optional
 from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from . import audio_segment, comfy, config, diag, media, media_tools
+from . import app_exec, audio_segment, comfy, config, diag, media, media_tools
 
 router = APIRouter()
 
@@ -464,6 +464,11 @@ def upload_ensure(payload: dict = Body(default={})):
     input 里：在就复用，不在就覆盖上传（ComfyUI 侧 overwrite=true，不会产生
     (1)(2) 副本）。**不能**扫本地候选目录判「同名 + 同大小」——ComfyUI Desktop
     把 input 重定向到 Comfy-Shared/input，别处残留同名文件会误判 reused 跳过上传。
+
+    渠道（2026-11-28）：这一步发生在建任务之前，以前只能落到「ComfyUI 设置」里
+    那条单机地址（没配过就退 `SIMPLE_COMFY_URL`）——渠道里明明配着云端，上传
+    照样打 127.0.0.1，本机没开 ComfyUI 就报 WinError 10061，看着像「渠道没生效」。
+    现在按 ``channel_id``（空 = 跟随全局）取候选执行端，逐台传一遍。
     """
     url = str((payload or {}).get("url") or "").strip()
     if not url:
@@ -481,12 +486,14 @@ def upload_ensure(payload: dict = Body(default={})):
     # 目录命中残留就 reused、跳过上传，结果 ComfyUI 当前 input 里根本没有 →
     # LoadImage 校验失败 `Invalid image file: xxx.png`。
     # has_input 离线返回 False → 走真上传，让连接错误自然暴露，不会静默跳过。
-    if comfy.has_input(name):
-        return {"comfy_name": name, "name": name, "size": size, "reused": True}
-    try:
-        comfy_name = comfy.upload_path(name, path, media.content_type_for(path))
-    except comfy.ComfyError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    targets = app_exec.upload_targets_for_channel(str((payload or {}).get("channel_id") or ""))
+    with comfy.upload_multi_scope(targets):
+        if comfy.has_input(name):
+            return {"comfy_name": name, "name": name, "size": size, "reused": True}
+        try:
+            comfy_name = comfy.upload_path(name, path, media.content_type_for(path))
+        except comfy.ComfyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     return {"comfy_name": comfy_name, "name": name, "size": size, "reused": False}
 
 
@@ -498,12 +505,22 @@ async def upload(files: list[UploadFile] = File(default=[]),
 
     转投失败不算上传失败：文件已经落盘，comfy_ready=false 让前端知道「能存画布，
     但这张参考图暂时喂不进生成任务」。
+
+    转投**按渠道走**（跟随全局默认渠道），不再用「ComfyUI 设置」里的单机地址：
+    渠道里配着云端、本机又没开 ComfyUI 时，旧写法每次上传都白报一次 10061，
+    comfy_ready 永远 false，看起来像上传失败。多端点时逐台传（幂等，同名覆盖）。
     """
     incoming = [item for item in (files or []) if item is not None]
     if file is not None:
         incoming.append(file)
     if not incoming:
         raise HTTPException(status_code=400, detail="没有收到文件")
+    # 每个请求只解析一次渠道（同一批文件打同一组机器）；没有渠道/解析失败走
+    # upload_targets_for_channel 自己的兜底，不在这里判空。
+    try:
+        targets = app_exec.upload_targets_for_channel("")
+    except Exception:  # noqa: BLE001 - 配置读不到就当没渠道，回落单机地址
+        targets = []
     results = []
     for item in incoming:
         original = item.filename or "upload.bin"
@@ -522,8 +539,9 @@ async def upload(files: list[UploadFile] = File(default=[]),
         # 在聊天框里产生无意义的失败日志（ComfyUI 不认 .pdf/.docx）。
         if config.GENERATION_ENABLED and config.kind_of(local_name) in ("image", "video", "audio"):
             try:
-                comfy_name = comfy.upload_path(
-                    local_name, target, media.content_type_for(target))
+                with comfy.upload_multi_scope(targets or None):
+                    comfy_name = comfy.upload_path(
+                        local_name, target, media.content_type_for(target))
                 comfy_ready = True
             except comfy.ComfyError as exc:
                 diag.note("upload.comfy", exc, detail=local_name)

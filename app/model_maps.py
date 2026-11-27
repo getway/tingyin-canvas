@@ -31,6 +31,12 @@ from . import config, diag
 VERSION = 1
 NAME = "model_maps.json"
 
+# 通配端点：写「这一类机器的命名」。精确端点表叠加在它上面，精确优先。
+# 为什么需要：端点 id 是每次开机重新生成的，从同一个镜像 clone 出来的机器模型
+# 命名一模一样，但 id 每次都不一样。只按 id 配，等于每开一台新机都要手工补一次
+# （2026-11-28 两次踩到：ep-8aee315264 配完，换台机器变成 ep-660bf7c826 又不认）。
+WILDCARD = "*"
+
 _LOCK = threading.RLock()
 _CACHE: dict[str, Any] = {"path": "", "mtime": -1.0, "data": None}
 
@@ -87,11 +93,17 @@ def load() -> dict:
 
 
 def table(endpoint_id: str) -> dict[str, str]:
-    """某个端点的改名表；没配过就是空表。"""
+    """某个端点的改名表；没配过就是空表。
+
+    查表两层：先拿通配项 `"*"`，再用这个端点自己的表覆盖上去 —— 精确优先。
+    通配写「同类机器的通用命名」，精确写「这一台的特例」。
+    """
     if not endpoint_id:
         return {}
-    rows = load()["endpoints"].get(str(endpoint_id)) or {}
-    return dict(rows)
+    endpoints = load()["endpoints"]
+    rows = dict(endpoints.get(WILDCARD) or {})
+    rows.update(endpoints.get(str(endpoint_id)) or {})
+    return rows
 
 
 def save(endpoint_id: str, rows: dict[str, str]) -> dict:

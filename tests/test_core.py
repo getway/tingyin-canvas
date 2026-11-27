@@ -5379,6 +5379,44 @@ class ModelMapGuardTests(Base):
             model_maps._CACHE.update({"path": "", "mtime": -1.0, "data": None})
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_endpoint_map_wildcard_covers_new_endpoint(self):
+        """通配表兜住「从同一镜像开出来的新机器」：端点 id 每次都换，命名不变。
+
+        2026-11-28 实测：给 ep-8aee315264 配好 6 条反斜杠别名后换台机器，
+        端点变成 ep-660bf7c826，18 个模型又全被判「ComfyUI 不认」。
+        """
+        from app import config, model_maps
+
+        old = config.DATA_DIR
+        tmp = tempfile.mkdtemp(prefix="mm-")
+        config.DATA_DIR = Path(tmp)
+        model_maps._CACHE.update({"path": "", "mtime": -1.0, "data": None})
+        try:
+            model_maps.save(model_maps.WILDCARD, {
+                "Qwen\\qwen3vl_8b_int8_convrot.safetensors":
+                    "Qwen/qwen3vl_8b_int8_convrot.safetensors",
+            })
+            # 从没配过的端点也拿到通配表
+            self.assertEqual(model_maps.table("ep-never-seen"),
+                             {"Qwen\\qwen3vl_8b_int8_convrot.safetensors":
+                              "Qwen/qwen3vl_8b_int8_convrot.safetensors"})
+            # 精确表叠加在通配之上，同键以精确为准
+            model_maps.save("ep-special", {
+                "Qwen\\qwen3vl_8b_int8_convrot.safetensors": "qwen3vl_8b_bf16.safetensors",
+                "model-unet-6.safetensors": "qwen_image_2.1_bf16.safetensors",
+            })
+            rows = model_maps.table("ep-special")
+            self.assertEqual(rows["Qwen\\qwen3vl_8b_int8_convrot.safetensors"],
+                             "qwen3vl_8b_bf16.safetensors", "同键精确优先")
+            self.assertEqual(rows["model-unet-6.safetensors"],
+                             "qwen_image_2.1_bf16.safetensors", "精确表独有的键也在")
+            # 没选中端点时不套通配：走全局闸门，不该被改
+            self.assertEqual(model_maps.table(""), {})
+        finally:
+            config.DATA_DIR = old
+            model_maps._CACHE.update({"path": "", "mtime": -1.0, "data": None})
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_unknown_models_hint_stays_in_family(self):
         """同族没有可对应的文件时不许给假线索（云端只有 H3 时别把 Krea2 指到 H3 上）。"""
         pool = {"minimax_h3_ref2va_int8_convrot.safetensors",

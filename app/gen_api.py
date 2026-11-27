@@ -794,11 +794,18 @@ def submit(payload: Optional[dict] = None) -> dict:
         # 拿 generation_status{model_id} 一条都查不到，只能翻全量任务猜哪条是自己的。
         # `template/` 前缀表明它不是目录里的模型（不能被 generation_submit 直接调），
         # 但足以让任务中心与筛选说清「这是哪条模板跑的」。
-        from . import plugin_roots
+        from . import app_exec as _app_exec, plugin_roots
         template = str(payload.get("type") or "").strip()
+        channel_id = str(payload.get("channel_id") or "").strip()
         legacy = {**payload, "ui_options": raw_options,
                   "root_plugin": plugin_roots.DEFAULT_ROOT,
                   "model_id": f"template/{template}" if template else ""}
+        # 画布这条旧契约**没有 model_id**，所以以前从来没写过 exec_targets：
+        # 应用页选的渠道、全局默认渠道对画布一律不生效，任务只在执行池里被
+        # least_queue 随便派一台。这里按渠道补上，口径与窄接口一致：
+        # 节点上选了渠道就钉住，没选就跟随全局（多机老配置仍交给池调度）。
+        legacy["exec_targets"] = _app_exec.channel_keys(channel_id)
+        legacy["channel_id"] = channel_id
         # 旧契约通道也要补锚点窗：**画布提交走的正是这条路**（body 里没有 model_id，
         # 模板名塞在 type 里）。早先只有窄接口那条分支补，于是画布上点生成等于没补：
         # 接口通、日志干净、出来还是整体晚 0.9167s。workflow 以 workflow_json 为准。

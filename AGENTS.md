@@ -1075,7 +1075,36 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
   并发 / 四档超时覆盖掉（`test_edit_channel_keeps_advanced`）。
 - 回落：`expand()` 过滤失效节点并回落本机；渠道删除后引用它的应用自动回落全局默认
   （不删应用数据，R2）。
-- 用例：`ChannelTests` 4 例、`c151_channels_global_default_and_app_override`。
+- **「本机」按地址认，不按顺序认**：`local_key()` 取 URL 是回环地址的那个端点
+  （127.* / localhost / ::1），一台都没有才退回第一个 enabled。以前是「第一个
+  enabled 就是本机」——端点数组里云 URL 排前面时，`ch-lightcc` 这种节点全停用的
+  渠道会**回落云端**，用户选了 A 渠道、任务静默跑在 B 渠道的机器上。回落本身保留
+  （宁可跑本机也不要链路断），但 `app_exec._note_fallback` 会往 diag 写一条
+  `channel.fallback`，前端把「节点全部停用」的渠道置灰不可选、已钉住的渠道在 pill
+  上标「（已停用）」。
+- 用例：`ChannelTests` 7 例、`c151_channels_global_default_and_app_override`。
+
+#### 13.1.1 画布节点也能选渠道，上传也认渠道（2026-11-28）
+
+桌面版现场：默认渠道已经改成「仙云宫-1」，点生成仍报
+`上传到 ComfyUI（http://127.0.0.1:8188）失败：WinError 10061`。两个缺口，都已补：
+
+- **上传不认渠道**：画布点生成先走 `/api/upload/ensure` 把参考素材转投进 ComfyUI
+  input，这一步在建任务之前，以前只能落到「ComfyUI 设置」里那条单机地址（没配过
+  就退 `SIMPLE_COMFY_URL`）。现在请求可带 `channel_id`，`app_exec.upload_targets_for_channel()`
+  把候选执行端交给 `comfy.upload_multi_scope` 逐台传；`comfy.has_input()` 在多端时
+  要求**每台都有**才算「已存在」。
+- **画布旧契约不认渠道**：画布 body 没有 `model_id`（模板名塞在 `type` 里），
+  `gen_api.submit` 的旧契约分支在建任务前就 return，从来没写过 `exec_targets`，
+  渠道对画布完全失效。现在按 `channel_keys(channel_id)` 补上。
+- 解析口径（`app_exec.channel_keys`）：显式渠道 → 钉住该渠道端点；空 → 跟随全局默认；
+  **例外**是「全局默认还是内置 `ch-local` 且池里有多台」→ 返回空（不钉），否则从没建过
+  渠道的多机池会退化成只用第一台。此时素材仍要传遍每一台。
+- 节点字段 `node.channelId`（空 = 跟随全局，靠「没有这个键」表达，不写空串），
+  提交时以顶层 `channel_id` 走；`canvas-model-menu` 改写窄接口时也要透传，
+  否则选了模型的节点会把画布上刚选的机器丢掉。
+- UI：生成节点参数条的「⇄ 渠道」pill（清单来自 `/api/exec-channels`）。
+- 用例：`ChannelUploadTargetTests` 6 例（`tests/test_gen_upload_target.py`）。
 
 ### 13.2 外部 API 服务商并入渠道
 

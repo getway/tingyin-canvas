@@ -102,12 +102,34 @@ def available_keys() -> set[str]:
     return {n["key"] for n in available_nodes()}
 
 
+def _is_local_url(url: str) -> bool:
+    """URL 是否指向本机（回环地址）。"""
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    try:
+        host = (urlsplit(raw if "//" in raw else f"//{raw}").hostname or "")
+    except ValueError:
+        return False
+    host = host.strip("[]").lower()
+    return host in ("localhost", "::1", "0.0.0.0") or host.startswith("127.")
+
+
 def local_key() -> str:
-    """当前「本机 ComfyUI」节点；配置变了自动跟着变。"""
+    """当前「本机 ComfyUI」节点：**真的按地址找本机**，不是「第一个启用的端点」。
+
+    以前只取第一个 enabled。端点数组里云端 URL 排在前面时，这个函数会返回云端
+    却被当成「本机」使用：渠道节点被停用后的回落、内置 ``ch-local`` 的初始 nodes
+    都指向云，用户在 A 渠道上点生成、任务静默跑在 B 渠道的机器上，界面上没有任何
+    迹象可查。现在先找回环地址；一台本机端点都没有时才退回第一个 enabled。
+    """
     cfg = exec_pool.load(DEFAULT_PID)
-    for ep in cfg["endpoints"]:
-        if ep["enabled"]:
+    endpoints = [ep for ep in cfg["endpoints"] if ep.get("enabled")]
+    for ep in endpoints:
+        if _is_local_url(str(ep.get("url") or "")):
             return f"{DEFAULT_PID}:{ep['id']}"
+    if endpoints:
+        return f"{DEFAULT_PID}:{endpoints[0]['id']}"
     return ""
 
 

@@ -2088,7 +2088,10 @@
       prompt: promptOfBody(kind, body),
       params: params,
       snapshot: body.snapshot || {},
-      client_id: body.client_id || ''
+      client_id: body.client_id || '',
+      /* 节点上选的执行渠道跟着请求走：窄接口本来就认 channel_id（只作用于本次，
+         不落盘）。不带就等于把画布上刚选的那台机器丢了，又落回应用默认。 */
+      channel_id: body.channel_id || ''
     };
     if (Object.keys(vars).length) payload.vars = vars;
     /* 提交前按「模型契约声明的素材上限」拦截，别让用户挂满素材、跑一次才在后端

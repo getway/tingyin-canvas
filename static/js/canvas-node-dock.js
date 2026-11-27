@@ -2252,6 +2252,104 @@ non_diegetic_music:
     return tool;
   }
 
+  /* --------------------------- 执行渠道（节点级） ---------------------------
+     以前渠道只在「应用页 / 渠道页」上选，画布节点只能跟随全局。云端和本机
+     混着用时（同一张图想打仙云宫、下一镜想用 5070Ti），节点上没有入口，只能
+     去改全局默认再把别的节点带歪。这里补一颗 pill：写 node.channelId，
+     空 = 跟随全局默认渠道（与后端 app_exec.channel_keys 同一口径）。
+     渠道清单走 /api/exec-channels（渠道页那份），异步拉一次就缓存。 */
+  const chState = { rows: null, defaultName: '', loading: false };
+
+  function channelRows() {
+    if (!chState.rows && !chState.loading) {
+      chState.loading = true;
+      fetch('/api/exec-channels', { headers: { 'Accept': 'application/json' } })
+        .then(r => r.json())
+        .then(d => {
+          chState.rows = ((d && d.channels) || []).filter(
+            c => c && c.enabled !== false && c.protocol === 'comfyui');
+          chState.defaultName = String((d && d.default_name) || '');
+        })
+        .catch(() => { chState.rows = []; })
+        .then(() => {
+          chState.loading = false;
+          /* 名单回来了重画一次：首帧可能只写着裸 id（或「跟随」） */
+          const s = st();
+          const n = s && (s.nodes || []).find(x => x.id === ndState.host);
+          if (n) paintParams(n);
+        });
+    }
+    return chState.rows || [];
+  }
+
+  function channelLabel(n) {
+    const cid = String((n && n.channelId) || '');
+    if (!cid) return '跟随';
+    const hit = channelRows().find(c => c.id === cid);
+    if (!hit) return cid;
+    /* 节点全被停用的渠道，后端 expand() 会回落本机——任务照样能跑，但跑的不是
+       这个渠道。名字后面必须挂出来，否则「选了仙云宫、实际在本机」看不出来。 */
+    const live = Array.isArray(hit.live_nodes) ? hit.live_nodes.length : -1;
+    return hit.name + (live === 0 ? '（已停用）' : '');
+  }
+
+  function channelPill(n) {
+    const cid = String((n && n.channelId) || '');
+    const name = channelLabel(n);
+    const dead = /（已停用）$/.test(name);
+    const title = cid
+      ? (dead
+        ? '执行渠道：' + name.replace('（已停用）', '')
+          + ' 的节点已全部停用，任务会回落到本机——去渠道页启用节点，或改回跟随全局'
+        : '执行渠道：钉在「' + name + '」（点开可改回跟随全局）')
+      : '执行渠道：跟随全局默认渠道'
+        + (chState.defaultName ? '（' + chState.defaultName + '）' : '') + '，点开可指定';
+    return '<span class="nd-nd nd-channel' + (cid ? ' on' : '') + (dead ? ' warn' : '')
+      + '" data-act="channel" title="' + esc(title) + '">⇄ ' + esc(name) + '</span>';
+  }
+
+  function openChannelPop(anchorEl, n) {
+    const rows = channelRows();
+    const cur = String(n.channelId || '');
+    const item = (id, name, extra, on) => '<button class="ndpp-item' + (on ? ' on' : '')
+      + '" data-ch="' + esc(id) + '"><b>' + esc(name) + '</b>'
+      + (extra ? '<span>' + esc(extra) + '</span>' : '') + '</button>';
+    let html = '<div class="ndpp-sec"><label>执行渠道</label>'
+      + item('', '跟随全局', chState.defaultName
+        ? '全局默认：' + chState.defaultName : '用渠道页设的全局默认渠道', !cur);
+    html += rows.map(c => {
+      const live = Array.isArray(c.live_nodes) ? c.live_nodes.length : -1;
+      const dead = live === 0;
+      const extra = (Number(c.node_count) || 0) + ' 台'
+        + (dead ? ' · 节点全部停用' : (c.stale ? ' · 有节点已停用' : ''))
+        + (c.is_default ? ' · 全局默认' : '');
+      /* 全失效的渠道不给选：后端 expand() 会回落本机，选中后任务静默跑在另一台
+         机器上，界面上没有任何迹象。宁可置灰，让人先去渠道页启用节点。 */
+      if (dead) {
+        return '<button class="ndpp-item" disabled><b>' + esc(c.name) + '</b>'
+          + '<span>' + esc(extra) + '</span></button>';
+      }
+      return item(c.id, c.name, extra, c.id === cur);
+    }).join('');
+    html += '</div>';
+    paramPop.innerHTML = html;
+    popFrame(anchorEl);
+    paramPop.querySelectorAll('[data-ch]').forEach(b => {
+      b.onclick = e => {
+        e.stopPropagation();
+        const id = b.dataset.ch || '';
+        /* 空 = 删除字段：跟随全局靠「没有这个键」表达，写空串会让老画布
+           多一个无意义字段（读的时候两者等价，但存盘要保持干净）。 */
+        if (id) n.channelId = id; else delete n.channelId;
+        scheduleSaveSafe();
+        paintParams(nodeById(n.id) || n);
+        closeParamPop();
+        const hit = rows.find(c => c.id === id);
+        toast(id ? '执行渠道：' + ((hit && hit.name) || id) : '执行渠道：跟随全局默认');
+      };
+    });
+  }
+
   function paintParams(n) {
     const holder = dock.querySelector('.nd-params');
     if (!holder) return;
@@ -2355,6 +2453,11 @@ non_diegetic_music:
       const sp = window.__styleKit.pillHtml(n);
       if (sp) { html += sp; sig += '|st:' + window.__styleKit.pillSig(n); }
     }
+    /* 执行渠道 pill：三个分支共用一处，不各写一份（图片 / 视频 / 接入模型）。
+       sig 用显示名而不是 id —— 渠道名是异步拉的，用 id 的话首帧写完就再也不刷，
+       pill 会一直停在裸 id 上。 */
+    html += channelPill(n);
+    sig += '|ch:' + channelLabel(n);
     if (holder.dataset.sig === sig && holder.innerHTML) return;
     holder.dataset.sig = sig;
     holder.innerHTML = html;
@@ -2362,8 +2465,7 @@ non_diegetic_music:
 
   /* 参数弹层：固定一个浮层元素，点 pill 填内容，点外面 / Esc 关 */
   const paramPop = document.createElement('div');
-  paramPop.className = 'nd-param-pop';
-  paramPop.hidden = true;
+  paramPop.className = 'nd-param-pop';  paramPop.hidden = true;
   function closeParamPop() {
     setHidden(paramPop, true);
     paramPop.innerHTML = '';
@@ -2380,6 +2482,8 @@ non_diegetic_music:
     return false;
   }
   function openParamPop(anchorEl, n, act) {
+    /* 渠道是节点级的独立选择，与模型/参数无关，先按它分流 */
+    if (act === 'channel') return openChannelPop(anchorEl, n);
     if (n.type === 'minimax') openVideoParamPop(anchorEl, n, act);
     else openImageParamPop(anchorEl, n);
   }

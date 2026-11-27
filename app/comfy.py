@@ -436,13 +436,26 @@ def has_input(filename: str, subfolder: str = "", timeout: Optional[float] = Non
 
     直接问 ComfyUI 自己最准：HEAD /view 在文件存在时 200、不存在时 404，
     不下载文件内容。ComfyUI 离线时返回 False（调用方会走真上传，让错误自然暴露）。
+
+    多端分发时（``upload_multi_scope``）要**每一台都有**才算「已经有了」：
+    只问其中一台会让另一台缺图，正是这条接口要防的那类错。
     """
     clean = comfy_result.clean_file({"filename": filename, "type": "input",
                                      "subfolder": subfolder})
     if not clean:
         return False
+    targets = current_targets() or [current_target()]
+    for target in targets:
+        if not _has_input_at(clean, target, timeout):
+            return False
+    return True
+
+
+def _has_input_at(clean: dict, target: Optional[dict],
+                  timeout: Optional[float] = None) -> bool:
+    """单台：这个文件在它的 input 里吗（HEAD /view，零下载）。"""
     try:
-        with _client(_bound_timeout("download", timeout or 8)) as client:
+        with _client(_bound_timeout("download", timeout or 8), target=target) as client:
             response = client.head("/view", params={
                 "filename": clean["filename"], "type": clean["type"],
                 "subfolder": clean["subfolder"],

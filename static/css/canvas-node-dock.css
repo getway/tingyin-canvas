@@ -502,6 +502,19 @@
   color: var(--h3-accent, #3d6ce0);
   border-color: var(--h3-accent, #3d6ce0);
 }
+/* 执行渠道：钉住某渠道时用主色描边，与「跟随（灰）」区分开 */
+.nd-nd.nd-channel.on {
+  border-color: color-mix(in srgb, var(--h3-accent, #3d6ce0) 45%, transparent);
+  color: var(--h3-accent, #3d6ce0);
+  background: color-mix(in srgb, var(--h3-accent, #3d6ce0) 10%, transparent);
+}
+/* 钉住的渠道节点全被停用：后端会回落本机，这里必须显眼告警 */
+.nd-nd.nd-channel.warn,
+.nd-nd.nd-channel.warn:hover {
+  border-color: rgba(214, 138, 42, .55);
+  color: #b7791f;
+  background: rgba(214, 138, 42, .12);
+}
 /* 衔接帧开启态：绿点常亮，一眼看到「这段接上了」 */
 .nd-nd.nd-anchor.on {
   border-color: rgba(79, 195, 155, .55);

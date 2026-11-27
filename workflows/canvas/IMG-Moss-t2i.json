@@ -89,7 +89,7 @@
         "8",
         0
       ],
-      "seed": -1,
+      "seed": 3527054895,
       "steps": 25,
       "cfg": 2.5,
       "sampler_name": "er_sde",

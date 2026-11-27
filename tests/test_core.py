@@ -2699,6 +2699,60 @@ class DualOutputTests(unittest.TestCase):
         self.assertEqual(len(built), 8)
 
 
+class SeedSanitizeTests(Base):
+    """非法种子（-1 / 0）必须在提交前换成随机正数。
+
+    2026-11-28 线上实测：06 号 MOSS 模板 KSampler `seed=-1`，画布把「随机」也写成
+    `seed=-1` 传进 vars；旧实现按「参数里有 seed 就当显式指定」跳过随机化，-1 原样
+    提交，ComfyUI 校验 min=0 直接拒单（`Value -1 smaller than min of 0: seed`），
+    整单不出图。所以这里钉三件事：模板原值、vars 写法、params 写法，负数都要换掉；
+    用户真正写死的正数不能被碰。
+    """
+
+    GRAPH = {
+        "9": {"class_type": "KSampler", "inputs": {"seed": -1, "steps": 25, "cfg": 2.5}},
+        "12": {"class_type": "KSampler", "inputs": {"seed": -1, "steps": 8, "cfg": 1.0}},
+        "11": {"class_type": "SaveImage", "inputs": {"filename_prefix": "x"}},
+    }
+    SEED_MAX = 9007199254740991
+
+    def _build(self, **extra):
+        from app import workflows
+
+        body = {"workflow_json": json.loads(json.dumps(self.GRAPH)), "params": {}, "vars": {}}
+        body.update(extra)
+        built, _meta = workflows.build_workflow(body)
+        return built
+
+    def _seed(self, built, node="9"):
+        return built[node]["inputs"]["seed"]
+
+    def _assert_legal(self, value, node):
+        self.assertGreaterEqual(value, 1, f"{node} 的种子必须是非负正数，实际 {value}")
+        self.assertLessEqual(value, self.SEED_MAX, f"{node} 的种子超过 JS 安全整数：{value}")
+
+    def test_template_negative_seed_is_replaced(self):
+        built = self._build()
+        for node in ("9", "12"):
+            self._assert_legal(self._seed(built, node), node)
+
+    def test_explicit_negative_seed_from_vars_is_still_randomised(self):
+        # 画布「每次随机」的写法就是 vars.seed = -1
+        self._assert_legal(self._seed(self._build(vars={"seed": -1})), "9")
+
+    def test_explicit_zero_seed_from_params_is_still_randomised(self):
+        self._assert_legal(self._seed(self._build(params={"9": {"seed": 0}})), "9")
+
+    def test_fixed_seed_survives_while_other_nodes_are_sanitised(self):
+        built = self._build(params={"9": {"seed": 123456}})
+        self.assertEqual(self._seed(built, "9"), 123456, "用户挑的固定种子不能被随机掉")
+        self._assert_legal(self._seed(built, "12"), "12")
+
+    def test_dotted_fixed_seed_counts_as_explicit(self):
+        built = self._build(params={"9.seed": 777})
+        self.assertEqual(self._seed(built, "9"), 777)
+
+
 class ExchangeBindTests(Base):
     """互通页「绑定到画布节点」的回归：清单口径、乐观锁、停用/回收站守卫。"""
 

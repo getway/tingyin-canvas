@@ -1971,6 +1971,11 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
   `widgets_values_named` 时导入会明确报错，别改成"猜"。
 - **素材节点兜底语义**：`semantic_of` 只认素材类变量，别让它命中 `width` 这类尺寸变量——
   `LoadImage → GetImageSize+ → 节点.width` 那条链会把动态连线改成固定标量。
+- **`seed = -1` 不是「随机」，是「非法」**：ComfyUI 的 KSampler seed 声明 `min=0`，
+  提交 -1 直接 `Value -1 smaller than min of 0` 整单拒单。三处都要守住：
+  模板里别留 -1（6 个生图/编辑模板踩过）；请求里 `-1/0/空` 只算随机语义不算
+  「显式给定」（`workflows._fixed_seed` 只认正数）；`_randomize_seeds` 的 frozen
+  只冻结正数，负数一律换随机——契约 `locked` 里锁着 -1 的模板（`krea2*`）同样要换。
 - **导入目录别搬**：`workflows/imported/` 与 `data/gen_catalog.json` 都是运行数据，
   要备份就整目录复制；把导入结果手工挪进 `canvas/` 会让目录登记指向不存在的文件。
 - **占位符没配就提交**：会报「占位符没有映射」而不是 ComfyUI 的 `Value not in list`，这是刻意的。

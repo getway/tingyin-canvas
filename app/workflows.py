@@ -177,7 +177,10 @@ def build_workflow(request: dict) -> tuple[dict, dict]:
     raw_params = request.get("params") if isinstance(request.get("params"), dict) else {}
     # output_route 是虚拟参数（画布旧格式会把它塞在 params 里）：不是节点补丁，别写进图
     params = {key: value for key, value in raw_params.items() if key != "output_route"}
-    explicit_seed = "seed" in (request.get("vars") or {}) or _touches_seed(params)
+    # 「显式给了种子」= 给了一个**正数**。画布把「随机」写成 -1 传过来，那是语义标记
+    # 不是种子值：按存在性判定会让后面整图跳过随机化，-1 原样落进 KSampler，
+    # ComfyUI 校验 min=0 直接拒单（2026-11-28 06 号 MOSS 实测：Value -1 smaller than min of 0）。
+    explicit_seed = _fixed_seed((request.get("vars") or {}).get("seed")) or _touches_seed(params)
     if spec:
         # 契约落点体检（必须在摘链之前：摘链会删掉没传的槽，之后就看不出「契约说
         # 有、模板里没有」）。节点号对不上时 apply_params 会静默丢弃素材与参数，
@@ -332,12 +335,37 @@ def _params_from_set(set_map: dict) -> dict:
     return out
 
 
+def _fixed_seed(value) -> bool:
+    """正数才算「用户挑定的固定种子」；-1 / 0 / 空 都是随机语义。
+
+    与 h3_engine.seed.fixed 同一条约定，但这里不 import 那个模块：workflows 是
+    工作流组装的底层，不该为了一个 int>0 判断反向依赖引擎层。
+    """
+    if isinstance(value, bool) or value is None:
+        return False
+    try:
+        return int(value) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def _touches_seed(params: dict) -> bool:
-    for body in params.values():
+    """节点补丁里是否写死了种子（同样只认正数）。
+
+    两种写法都要看：`{"9": {"seed": 1}}` 与 `{"9.seed": 1}`。旧实现只看前者，
+    用点号写法传固定种子的请求会走到「全图随机」，用户的固定种子静默失效。
+    """
+    for key, body in params.items():
+        name = str(key)
+        if name.endswith(".seed") or name.endswith(".noise_seed"):
+            if _fixed_seed(body):
+                return True
+            continue
         if not isinstance(body, dict):
             continue
-        if "seed" in body or "noise_seed" in body:
-            return True
+        for field in ("seed", "noise_seed"):
+            if field in body and _fixed_seed(body.get(field)):
+                return True
     return False
 
 
@@ -350,40 +378,52 @@ def _locked_seed_nodes(spec: Optional[dict]) -> set:
 def _randomize_seeds(workflow: dict, skip=False) -> None:
     """请求没有显式给 seed 时，给采样器换一个随机种子，避免重复出同一张图。
 
+    skip：
+      - True：用户显式给了固定种子 → 全图正数保留；但负数（-1/0 这类「随机」标记）
+        必须换掉，KSampler 的 seed 声明 min=0，-1 提交上去整单被拒。
+      - 集合：契约里 locked 的 seed 节点号，这些节点整条不动（值由 enforce_locked 写回）。
+
     随机上限按节点字段在 object_info 里的真实声明走：全量节点里 100/366 个
     seed 是 INT32（如 LongCatVoiceCloneTTS），固定按 32 位上限随机会把这些
     节点必拒单（验收实测 4070942552 > max 2147483647）；反过来 KSampler /
     RandomNoise 是 UINT64，32 位随机虽然合法但白白压扁种子空间。查不到
     （离线 / 未知节点）保持 32 位保守值。
     """
-    if skip is True:
-        return
-    skip_nodes = skip or set()
+    frozen = skip is True
+    skip_nodes = set() if frozen else set(skip or ())
     for node_id, node in workflow.items():
-        if node_id in skip_nodes or not isinstance(node, dict):
+        if not isinstance(node, dict):
             continue
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
             continue
         class_type = str(node.get("class_type") or "")
         for field in ("seed", "noise_seed"):
-            if field in inputs and isinstance(inputs[field], int):
-                maximum = 4294967295
-                if class_type:
-                    try:
-                        decl = comfy.input_decl(class_type, field)
-                        declared = (decl or {}).get("max")
-                        if isinstance(declared, (int, float)) and declared >= 1:
-                            maximum = int(declared)
-                    except Exception:  # noqa: BLE001 - 离线时保持 32 位
-                        pass
-                # ComfyUI 的 KSampler seed 声明是 UINT64（max=2^64-1），但项目自己的
-                # seed 校验上限是 2^53-1（gen_api.COMFY_SEED_MAX，JS 安全整数）。
-                # 直接按节点声明随机会生成 8.1e18 这类大整数，提交时被 own validator
-                # 以 out_of_range 拒单（moss-t2i / qwen21-t2i 默认 seed=-1 必现）。
-                # 取两者较小值：INT32 节点仍按节点上限，UINT64 节点收敛到安全上限。
-                maximum = min(maximum, 9007199254740991)
-                inputs[field] = random.randint(1, maximum)
+            value = inputs.get(field)
+            if not isinstance(value, int) or isinstance(value, bool):
+                continue
+            if frozen and value > 0:
+                continue
+            # locked 节点也只在值合法时跳过：契约里锁着 -1（krea2 那两个模板就是）
+            # 时照旧会被写成负数，跳过它就等于放一张必拒单的图出去。
+            if node_id in skip_nodes and value > 0:
+                continue
+            maximum = 4294967295
+            if class_type:
+                try:
+                    decl = comfy.input_decl(class_type, field)
+                    declared = (decl or {}).get("max")
+                    if isinstance(declared, (int, float)) and declared >= 1:
+                        maximum = int(declared)
+                except Exception:  # noqa: BLE001 - 离线时保持 32 位
+                    pass
+            # ComfyUI 的 KSampler seed 声明是 UINT64（max=2^64-1），但项目自己的
+            # seed 校验上限是 2^53-1（gen_api.COMFY_SEED_MAX，JS 安全整数）。
+            # 直接按节点声明随机会生成 8.1e18 这类大整数，提交时被 own validator
+            # 以 out_of_range 拒单（moss-t2i / qwen21-t2i 默认 seed=-1 必现）。
+            # 取两者较小值：INT32 节点仍按节点上限，UINT64 节点收敛到安全上限。
+            maximum = min(maximum, 9007199254740991)
+            inputs[field] = random.randint(1, maximum)
 
 
 def _clamp_seeds(workflow: dict) -> None:

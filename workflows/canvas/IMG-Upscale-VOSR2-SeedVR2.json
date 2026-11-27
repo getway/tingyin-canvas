@@ -113,7 +113,7 @@
       "steps": 1,
       "cfg": 1,
       "sampler_name": "sa_solver",
-      "scheduler": "beta57",
+      "scheduler": "beta",
       "start_at_step": 0,
       "end_at_step": 1000,
       "return_with_leftover_noise": "disable"

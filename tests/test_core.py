@@ -5437,6 +5437,68 @@ class ModelMapGuardTests(Base):
 
 
 
+class ModelPathNormalizeTests(Base):
+    """提交前按执行端候选清单对齐模型路径写法（2026-11-28 云端 8188 实证）。
+
+    现象：工作流里是 `Qwen\\qwen3vl_8b_int8_convrot.safetensors`（Windows 子目录写法），
+    云端 Linux 的 ComfyUI 只认 `Qwen/qwen3vl_8b_int8_convrot.safetensors` —— 反斜杠在
+    Linux 里不是分隔符，只是文件名里的一个字符。于是 18 个模型逐个报「ComfyUI 不认」，
+    而文件其实一个不缺。改名表（data/model_maps.json）能按端点硬配，但换一台机器就
+    得再配一遍；按对方自己的清单反查，连「多写了一层子目录」也一并修掉。
+    """
+
+    def setUp(self):
+        super().setUp()
+        from app import workflow_models
+
+        self.wm = workflow_models
+
+    def test_backslash_switches_to_pool_separator(self):
+        pool = {"Moss/KOOK-MOSS-SFT-观澜.safetensors",
+                "Qwen/qwen3vl_8b_int8_convrot.safetensors"}
+        wf = {"1": {"inputs": {"lora_name": "Moss\\KOOK-MOSS-SFT-观澜.safetensors",
+                               "clip_name": "Qwen\\qwen3vl_8b_int8_convrot.safetensors"}}}
+        out, changes = self.wm.normalize_to_pool(wf, pool, {})
+        self.assertEqual(out["1"]["inputs"]["lora_name"], "Moss/KOOK-MOSS-SFT-观澜.safetensors")
+        self.assertEqual(out["1"]["inputs"]["clip_name"], "Qwen/qwen3vl_8b_int8_convrot.safetensors")
+        self.assertEqual(len(changes), 2, changes)
+
+    def test_extra_subdir_is_dropped(self):
+        """pool 里文件就在根目录时，工作流多写的 `Qwen\\` 前缀也该去掉。"""
+        pool = {"qwen3vl_32b_minimax_h3_int8_convrot.safetensors"}
+        wf = {"1": {"inputs": {
+            "clip_name": "Qwen\\qwen3vl_32b_minimax_h3_int8_convrot.safetensors"}}}
+        out, _changes = self.wm.normalize_to_pool(wf, pool, {})
+        self.assertEqual(out["1"]["inputs"]["clip_name"],
+                         "qwen3vl_32b_minimax_h3_int8_convrot.safetensors")
+
+    def test_ambiguous_leaf_is_left_alone(self):
+        """两个子目录下同名文件时不猜：保持原样，让 ensure_known 照常报错。
+
+        猜错目录比保持原样更糟——原样至少会报错，猜错会静默跑另一个模型。
+        """
+        pool = {"a/x.safetensors", "b/x.safetensors"}
+        wf = {"1": {"inputs": {"unet_name": "c\\x.safetensors"}}}
+        out, changes = self.wm.normalize_to_pool(wf, pool, {})
+        self.assertEqual(out["1"]["inputs"]["unet_name"], "c\\x.safetensors")
+        self.assertEqual(changes, [])
+
+    def test_already_known_and_non_model_strings_untouched(self):
+        pool = {"ok.safetensors"}
+        wf = {"1": {"inputs": {"unet_name": "ok.safetensors", "image": "example.png"}}}
+        out, changes = self.wm.normalize_to_pool(wf, pool, {})
+        self.assertEqual(out["1"]["inputs"]["image"], "example.png")
+        self.assertEqual(out["1"]["inputs"]["unet_name"], "ok.safetensors")
+        self.assertEqual(changes, [])
+
+    def test_missing_pool_is_not_an_error(self):
+        """读不到候选清单就原样交下去：查不了不等于配错，更不能让任务在提交前挂掉。"""
+        wf = {"1": {"inputs": {"unet_name": "Moss\\x.safetensors"}}}
+        out, changes = self.wm.normalize_to_pool(wf, set(), {})
+        self.assertEqual(out, wf)
+        self.assertEqual(changes, [])
+
+
 class PluginRootsTests(Base):
     """插件根 + 执行池：多 URL 调度、根归属、同机链路（2026-11-15）。"""
 

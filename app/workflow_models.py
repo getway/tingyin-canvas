@@ -186,6 +186,79 @@ def relocalize(value: Any, endpoint_id: str = "",
     return walk(value)
 
 
+def _leaf(text: str) -> str:
+    """模型名的末段（不分大小写）：`Moss\\x.safetensors` 与 `Moss/x` 都取 `x`。"""
+    return str(text or "").replace("\\", "/").split("/")[-1].lower()
+
+
+def normalize_to_pool(value: Any, pool: set[str] | None = None,
+                      table: dict[str, str] | None = None) -> tuple[Any, list[dict]]:
+    """把模型路径改写成**当前执行端**认的那一种写法，返回 (新结构, 改写记录)。
+
+    为什么需要：工作流的模型名带子目录时是本机写法 `Moss\\KOOK-...safetensors`，
+    而跑在 Linux 上的 ComfyUI（云端镜像）只认 `Moss/KOOK-...` —— 反斜杠在 Linux
+    里不是分隔符，是一个普通字符，于是整串比对失败，用户看到的是「文件名 ComfyUI
+    不认」。反过来也成立：本机 pool 给的是 `\\` 时，提交 `/` 写法一样过不去。
+
+    为什么用「按 pool 反查」而不是「判断远端就换分隔符」：池子里混着两种偏差 ——
+    分隔符不同，子目录层数也不同（`Qwen\\qwen3vl_32b...` 在云端是裸的
+    `qwen3vl_32b...`，因为文件就放在 text_encoders 根）。按末段名去池子里找唯一
+    命中，一次把两种偏差都修掉，而且不需要知道对面是什么系统。
+
+    只在**末段名唯一命中**时改写：池子里有两个同名文件时宁可不动 —— 猜错目录比
+    保持原样更糟（原来至少报错，猜错会静默跑另一个模型）。拿不到 pool 就原样返回，
+    和 ensure_known 的「查不了不等于配错」保持一致。
+    """
+    from . import comfy  # 延迟导入，理由同 unknown_models
+    if pool is None:
+        # 这一步只是「锦上添花」的对齐：读不到清单就原样交下去，交给 ensure_known
+        # 按它自己的口径判。不捕 Exception 的话，一次 object_info 异常就会让整个
+        # 生成任务在提交前挂掉——本可以照常跑的工作流也不跑了。
+        try:
+            pool = comfy.file_options()
+        except Exception as exc:  # noqa: BLE001
+            from . import diag
+            diag.note("normalize_to_pool", exc)
+            return value, []
+    if table is None:
+        table = mapping()
+    if not pool:
+        return value, []
+    exts = comfy.MODEL_EXTS
+
+    by_leaf: dict[str, list[str]] = {}
+    for item in pool:
+        by_leaf.setdefault(_leaf(item), []).append(item)
+    back = reverse(table)
+    cache: dict[str, str] = {}
+    changes: list[dict] = []
+
+    def one(text: str) -> str:
+        hit = cache.get(text)
+        if hit is not None:
+            return hit
+        out = text
+        if text not in pool:
+            cands = by_leaf.get(_leaf(text)) or []
+            if len(cands) == 1:
+                out = cands[0]
+                changes.append({"from": text, "to": out,
+                                "placeholder": back.get(text, "")})
+        cache[text] = out
+        return out
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, str):
+            return one(node) if node.lower().endswith(exts) else node
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if isinstance(node, dict):
+            return {key: walk(item) for key, item in node.items()}
+        return node
+
+    return walk(value), changes
+
+
 def unresolved(value: Any, table: dict[str, str] | None = None) -> list[str]:
     """返回仍未被映射的占位符（用于提交前给出明确错误，而不是等 ComfyUI 报 Value not in list）。"""
     table = mapping() if table is None else table

@@ -1024,6 +1024,13 @@ def _execute(task_id: str, request: dict, attempt: int = 1) -> None:
         # 组完图先按端点表改名，后面的占位符检查、模型体检、快照都看改名后的这一份。
         endpoint_id = workflow_models.current_endpoint_id()
         workflow = workflow_models.relocalize(workflow, endpoint_id)
+        # 端点表只管「这台机器叫另一个名字」，管不了写法差异：工作流里是 Windows 的
+        # `Moss\\x.safetensors`，跑在 Linux 上的 ComfyUI 只认 `Moss/x`——反斜杠那边
+        # 不是分隔符。按执行端自己的候选清单反查一遍，把两种偏差（分隔符、子目录层数）
+        # 一次对齐，剩下的才交给 ensure_known 判真假。
+        workflow, rewrites = workflow_models.normalize_to_pool(workflow)
+        if rewrites:
+            _update(task_id, model_rewrites=rewrites[:20])
         # 占位符没配映射时提前报错，否则 ComfyUI 只回一句 "Value not in list"
         workflow_models.ensure_resolved(workflow)
         # 配了映射、但映射过去的文件名 ComfyUI 不认（改名/漏子目录/编码坏）同样提前报

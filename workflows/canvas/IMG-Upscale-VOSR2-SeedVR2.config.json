@@ -63,13 +63,13 @@
       "node": "14",
       "input": "sampler_name",
       "value": "sa_solver",
-      "reason": "一步采样基线：sa_solver + beta57（工作流作者实测档），换采样器会改变锐度倾向"
+      "reason": "一步采样基线：sa_solver + beta（工作流作者实测档），换采样器会改变锐度倾向"
     },
     {
       "node": "14",
       "input": "scheduler",
-      "value": "beta57",
-      "reason": "一步采样基线：sa_solver + beta57"
+      "value": "beta",
+      "reason": "一步采样基线：sa_solver + beta。作者原写 beta57，那是 MiniMaxH3 系列节点的私有枚举，标准 KSamplerAdvanced 只认内置 beta/beta57 之外的 9 个值，写 beta57 会被 ComfyUI 以 value_not_in_list 整单拒掉"
     }
   ],
   "standard": [

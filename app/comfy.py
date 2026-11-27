@@ -732,8 +732,38 @@ def _error_text(response: httpx.Response) -> str:
     return f"ComfyUI 返回 {response.status_code}：{str(body)[:600]}"
 
 
+# 真正会把文件写进 output/ 的节点。提交时用它钉住「这张图要交付什么」。
+# 为什么必须显式钉：ComfyUI 的 validate_prompt 把 object_info 里所有
+# `output_node: true` 的节点都当成输出，而 ComfyUI-Easy-Use 这类包把
+# `easy imageSizeByLongerSide` / `easy globalSeed` 也标成了 OUTPUT_NODE。
+# 08 号放大模板（VOSR2+SeedVR2）就踩了这个：图里 2 号是尺寸计算节点、17 号才是
+# SaveImage，服务端却只把 2 号当输出 —— 3 秒「成功」、零产物，采样器压根没跑。
+# 实测 2026-11-28：带 partial_execution_targets=["17"] 后 356 秒正常出 4096 图。
+SAVE_NODE_TYPES = frozenset({
+    "SaveImage", "SaveImageAdvanced", "SaveImageWithAlpha", "SaveImageKJ",
+    "SaveImageJPG_GH", "SaveAnimatedPNG", "SaveAnimatedWEBP",
+    "SaveAudio", "SaveAudioMP3", "SaveAudioOpus", "SaveAudioAdvanced",
+    "SaveVideo", "SaveWEBM", "VHS_VideoCombine", "DecodeAndSaveVideo",
+    "easy imageSave",
+})
+
+
+def save_nodes(workflow: dict) -> list[str]:
+    """图里的落盘节点号；一个都没有就返回空（调用方据此不干预，退回原样提交）。"""
+    found = []
+    for node_id, node in (workflow or {}).items():
+        if isinstance(node, dict) and node.get("class_type") in SAVE_NODE_TYPES:
+            found.append(str(node_id))
+    return found
+
+
 def submit(workflow: dict, client_id: str = "libtvs") -> str:
     payload = {"prompt": workflow, "client_id": client_id}
+    # 只在认得出落盘节点时才指定：认不出（用户导入的模板用了没登记的保存节点）
+    # 就退回 ComfyUI 自己的判定，行为与以前一致，不会比现在更糟。
+    targets = save_nodes(workflow)
+    if targets:
+        payload["partial_execution_targets"] = targets
     try:
         with _client(_bound_timeout("request", 30)) as client:
             response = client.post("/prompt", json=payload)

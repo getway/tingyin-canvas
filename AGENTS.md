@@ -1976,6 +1976,11 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
   模板里别留 -1（6 个生图/编辑模板踩过）；请求里 `-1/0/空` 只算随机语义不算
   「显式给定」（`workflows._fixed_seed` 只认正数）；`_randomize_seeds` 的 frozen
   只冻结正数，负数一律换随机——契约 `locked` 里锁着 -1 的模板（`krea2*`）同样要换。
+- **不落盘的节点也可能自称输出节点**：ComfyUI 把 object_info 里 `output_node: true`
+  的节点全当交付物，而 Easy-Use 把 `easy imageSizeByLongerSide` 这类计算节点也标了。
+  08 号放大模板因此只执行到尺寸计算就「成功」收工，3 秒零产物，SaveImage 没跑。
+  `comfy.submit()` 现在按 `SAVE_NODE_TYPES` 白名单显式传 `partial_execution_targets`；
+  认不出落盘节点时（用户导入的自定义保存节点）不传，退回 ComfyUI 自己的判定。
 - **导入目录别搬**：`workflows/imported/` 与 `data/gen_catalog.json` 都是运行数据，
   要备份就整目录复制；把导入结果手工挪进 `canvas/` 会让目录登记指向不存在的文件。
 - **占位符没配就提交**：会报「占位符没有映射」而不是 ComfyUI 的 `Value not in list`，这是刻意的。

@@ -2266,7 +2266,7 @@ non_diegetic_music:
   function channelRefresh() {
     if (chState.loading) return;
     chState.loading = true;
-    fetch('/api/exec-channels', { headers: { 'Accept': 'application/json' } })
+    fetch('/api/exec-channels?probe=1', { headers: { 'Accept': 'application/json' } })
       .then(r => r.json())
       .then(d => {
         chState.rows = ((d && d.channels) || []).filter(
@@ -2292,13 +2292,6 @@ non_diegetic_music:
     return chState.rows || [];
   }
 
-  /* 名单没到、或上次拉失败：拉一次，回来再重画。失败过的 [] 在这里会重试
-     （`[]` 在 JS 里是真值，靠 `!chState.rows` 判会把失败缓存成「已加载」）。 */
-  function channelWhenReady(fn) {
-    if (!chState.loading && chState.rows && chState.rows.length) return fn();
-    chState.waiters.push(fn);
-    channelRefresh();
-  }
 
   function channelLabel(n) {
     const cid = String((n && n.channelId) || '');
@@ -2332,18 +2325,49 @@ non_diegetic_music:
 
   function openChannelPop(anchorEl, n) {
     const cur = String(n.channelId || '');
-    const item = (id, name, extra, on) => '<button class="ndpp-item' + (on ? ' on' : '')
-      + '" data-ch="' + esc(id) + '"><b>' + esc(name) + '</b>'
+    /* health 是后端探活结果：online 是否连得上、idle 是否队列空。
+       形状见 channels._health_of；没带 probe 时为 undefined，按「不知道」处理。 */
+    const stateOf = (c) => {
+      const h = c && c.health;
+      if (!h) return { rank: 2, txt: '', cls: '' };
+      if (!h.online) {
+        return { rank: 3, txt: h.nodes ? '离线' : '无可用节点', cls: 'st-off' };
+      }
+      const busy = (Number(h.queue) || 0) + (Number(h.local) || 0);
+      if (!busy) return { rank: 0, txt: '闲置', cls: 'st-idle' };
+      return { rank: 1, txt: '排队 ' + busy, cls: 'st-busy' };
+    };
+    const item = (id, name, extra, on, st) => '<button class="ndpp-item' + (on ? ' on' : '')
+      + '" data-ch="' + esc(id) + '"><b>'
+      + (st && st.cls ? '<i class="ndpp-dot ' + st.cls + '"></i>' : '')
+      + esc(name) + '</b>'
       + (extra ? '<span>' + esc(extra) + '</span>' : '') + '</button>';
     const draw = () => {
       const rows = channelRows();
-      let html = '<div class="ndpp-sec"><label>执行渠道</label>'
-        + item('', '跟随全局', chState.defaultName
-          ? '全局默认：' + chState.defaultName : '用渠道页设的全局默认渠道', !cur);
-      html += rows.map(c => {
+      const defRow = rows.find(c => c.is_default);
+      const defSt = defRow ? stateOf(defRow) : null;
+      let html = '<div class="ndpp-sec"><label>执行渠道<span class="ndpp-hint">'
+        + '在线状态与队列为实时探测</span></label>'
+        + item('', '跟随全局', (chState.defaultName
+          ? '全局默认：' + chState.defaultName : '用渠道页设的全局默认渠道')
+          + (defSt && defSt.txt ? ' · ' + defSt.txt : ''), !cur, defSt);
+      /* 闲置的排前面：用户点开就是为了「挑一台不排队的」，让他在第一行点到。
+         同档按队列短的在前，离线沉底（仍可选——云实例可能刚在启动）。 */
+      const sorted = rows.slice().sort((a, b) => {
+        const ra = stateOf(a), rb = stateOf(b);
+        if (ra.rank !== rb.rank) return ra.rank - rb.rank;
+        return ((a.health && a.health.queue) || 0) - ((b.health && b.health.queue) || 0);
+      });
+      html += sorted.map(c => {
         const live = Array.isArray(c.live_nodes) ? c.live_nodes.length : -1;
         const dead = live === 0;
+        const st = stateOf(c);
+        const h = c.health || null;
+        /* 多机渠道部分掉线时把「在线 1/3」摆出来：只看「排队 2」会以为三台都在跑 */
+        const partial = (h && h.nodes > 1 && h.online && h.online_nodes < h.nodes)
+          ? ' · 在线 ' + h.online_nodes + '/' + h.nodes : '';
         const extra = (Number(c.node_count) || 0) + ' 台'
+          + (st.txt ? ' · ' + st.txt : '') + partial
           + (dead ? ' · 节点全部停用' : (c.stale ? ' · 有节点已停用' : ''))
           + (c.is_default ? ' · 全局默认' : '');
         /* 全失效的渠道不给选：后端 expand() 会回落本机，选中后任务静默跑在另一台
@@ -2352,7 +2376,7 @@ non_diegetic_music:
           return '<button class="ndpp-item" disabled><b>' + esc(c.name) + '</b>'
             + '<span>' + esc(extra) + '</span></button>';
         }
-        return item(c.id, c.name, extra, c.id === cur);
+        return item(c.id, c.name, extra, c.id === cur, st);
       }).join('');
       /* 一项都没有时要说清是「还在读」还是「读失败/真没有」——
          只留一个「跟随全局」会让人以为渠道列表坏了。 */
@@ -2383,19 +2407,18 @@ non_diegetic_music:
         };
       });
       const retry = paramPop.querySelector('[data-retry]');
-      if (retry) retry.onclick = e => {
-        e.stopPropagation();
-        channelRefresh();     /* 强制重拉（失败过的 [] 靠 channelRows 不会自己重试） */
-        draw();               /* 先把「正在读取渠道…」摆上 */
-        awaitList();
-      };
+      if (retry) retry.onclick = e => { e.stopPropagation(); kick(); };
     };
-    /* 名单回来、弹层还在（且没被别的 pill 顶掉）就重画一份 */
-    const awaitList = () => channelWhenReady(() => {
-      if (!paramPop.hidden && paramPop.dataset.act === 'channel') draw();
-    });
-    draw();
-    awaitList();
+    /* 每开一次都重探一轮（服务端 5 秒缓存兜底）：队列是实时量，缓存久了没意义。
+       回调登记在 waiters 上——回来时弹层还开着（没被别的 pill 顶掉）就重画。 */
+    const kick = () => {
+      chState.waiters.push(() => {
+        if (!paramPop.hidden && paramPop.dataset.act === 'channel') draw();
+      });
+      channelRefresh();
+    };
+    draw();      /* 先拿缓存画一版，不闪空 */
+    kick();
   }
 
   function paintParams(n) {

@@ -261,7 +261,31 @@ def find(reg: dict, cid: str) -> Optional[dict]:
                  if c["id"] == cid and c["enabled"]), None)
 
 
-def _decorate(reg: dict) -> list[dict]:
+def _health_of(live: list[dict], status: dict[str, dict]) -> dict:
+    """把一个渠道下所有节点的实时状态合成一行给前端看。
+
+    渠道可能有多台机器：只要有一台在线就算在线（其它台掉线由调度跳过），
+    队列取在线那些的合计；``idle`` 是「在线且队列空」——弹层拿它排前面，
+    用户点一下就落在最闲的机器上。
+    """
+    rows = [status[n["key"]] for n in live if n["key"] in status]
+    if not rows:
+        return {"online": False, "idle": False, "nodes": 0, "online_nodes": 0,
+                "running": 0, "pending": 0, "queue": 0, "local": 0,
+                "ms": 0, "detail": "没有可用节点"}
+    online = [r for r in rows if r.get("online")]
+    queue = sum(int(r.get("queue") or 0) for r in online)
+    local = sum(int(r.get("local") or 0) for r in online)
+    return {"online": bool(online), "online_nodes": len(online), "nodes": len(rows),
+            "running": sum(int(r.get("running") or 0) for r in online),
+            "pending": sum(int(r.get("pending") or 0) for r in online),
+            "queue": queue, "local": local,
+            "idle": bool(online) and queue == 0 and local == 0,
+            "ms": max((int(r.get("ms") or 0) for r in rows), default=0),
+            "detail": (online[0] if online else rows[0]).get("detail") or ""}
+
+
+def _decorate(reg: dict, probe: bool = False) -> list[dict]:
     nodes = {n["key"]: n for n in available_nodes()}
     out = []
     for c in reg["channels"]:
@@ -270,12 +294,22 @@ def _decorate(reg: dict) -> list[dict]:
                     "live_nodes": live,
                     "stale": len(live) != len(c["nodes"]),
                     "is_default": c["id"] == reg["default"]})
+    if probe:
+        # 一次并发问完所有节点（串行问 3 台就是 3 个超时叠一起）
+        status = exec_pool.status_many([n["key"] for r in out for n in r["live_nodes"]])
+        for r in out:
+            r["health"] = _health_of(r["live_nodes"], status)
     return out
 
 
-def listing() -> dict:
+def listing(probe: bool = False) -> dict:
+    """渠道列表。
+
+    ``probe=True`` 附带每个渠道的实时状态（``health``：在线/闲置/队列条数），
+    只给渠道弹层用——它要 CPU/网络探活，5 秒缓存，渠道页不需要就别开。
+    """
     reg = load()
-    rows = _decorate(reg)
+    rows = _decorate(reg, probe=probe)
     return {"channels": rows, "default": reg["default"],
             "default_name": (find(reg, reg["default"]) or {}).get("name", ""),
             "nodes": available_nodes(), "total": len(rows),

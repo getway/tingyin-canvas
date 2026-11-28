@@ -1106,6 +1106,28 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
 - UI：生成节点参数条的「⇄ 渠道」pill（清单来自 `/api/exec-channels`）。
 - 用例：`ChannelUploadTargetTests` 6 例（`tests/test_gen_upload_target.py`）。
 
+#### 13.1.2 渠道实时状态与队列（2026-11-28）
+
+用户要「看得出哪台机器闲着，好挑一台不排队的」，所以渠道列表要能带**实时状态**：
+
+- `GET /api/exec-channels?probe=1` 才探活，默认不探（渠道页只要配置，不必为每次
+  翻页付一轮网络超时）。探活结果挂在每个渠道的 `health` 上：
+  `{online, idle, nodes, online_nodes, running, pending, queue, local, ms, detail}`。
+- 数据源是 `exec_pool.status_of()` → ComfyUI `GET /queue`：一次拿全
+  `queue_running` / `queue_pending`，**只探这一个接口**（多打一次 `/system_stats`
+  就多一倍超时风险，队列接口本身已证明在线）。
+- 三条硬约定：
+  1. **并发探、带缓存**：多台串行问 = 每台一个超时叠起来（3 台 3.6 秒，点开弹层像卡死）。
+     `status_many()` 用线程池并发；`STATUS_TTL=5s`，失败也缓存（负缓存）。
+  2. **`local` 单独算**：本进程已占执行位、但云端 `/queue` 还没列出来的那一小段空档，
+     只看远端会显示「闲置」。`health.idle = online and queue+local == 0`。
+  3. **离线 ≠ 空闲**：`idle` 必须 `online` 为真——连不上的机器队列永远是 0。
+     这与调度侧 `DEAD_PENALTY` 是同一个判断，别在任一侧写成「0 条就是闲」。
+- `exec_pool.save()/reset()` 会清状态缓存（改地址后不能还显示旧机器的状态）。
+- UI：弹层按 `rank` 排序——闲置（绿点）→ 有排队（橙点）→ 离线（红点，仍可选，
+  云实例可能正在启动）→ 节点全停用（置灰不可选）；多机渠道部分掉线时显示「在线 k/n」。
+- 用例：`ChannelTests.test_listing_probe_attaches_health`。
+
 ### 13.2 外部 API 服务商并入渠道
 
 渠道是**唯一的执行来源抽象**，只有 `protocol` 不同：

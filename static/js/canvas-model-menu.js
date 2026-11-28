@@ -39,6 +39,12 @@
     /* 全局默认渠道：节点不单独指定模型时，就是它在跑（渠道页统一改）。
        菜单第一行要把这个名字写出来，否则「恢复内置模板」到底跑在哪台机器上没人知道。 */
     channelDefault: '', channelProtocol: '', channelLoading: null,
+    /* 渠道 id → 名字：菜单头部要写「这个节点现在跑在哪」，只存默认那一条不够
+       （节点钉的是仙云宫-1，头里却写全局默认，用户会以为钉的没生效）。 */
+    channelNames: {},
+    /* 外部 API 厂商 id → 显示名：目录里 provider_label 是 `a2afans` 这种裸 id，
+       给人看的是「A2A Fans」。这一层的唯一用途就是别再让裸 id 出现在界面上。 */
+    vendorOf: {}, vendorLoading: null,
     /* 任务号 → 提交它的节点/模型：失败时要能说「是哪条渠道、哪个节点」，
        也只对远程渠道提供降级。超过 40 条自动丢最老的。 */
     taskOf: {}
@@ -103,13 +109,19 @@
   }
 
   /* 渠道三件事一句话说完：跑在哪、要不要钱、现在能不能跑。
-     以前只有「需配置」一处提示，用户点了外部 API 才知道余额/密钥有问题。 */
+     以前只有「需配置」一处提示，用户点了外部 API 才知道余额/密钥有问题。
+     外部模型标的是**厂商名**，不是笼统的「外部 API」：画布上执行渠道那颗
+     pill 写的就是这个名字，两处对不上时用户会以为换了模型渠道没跟着走。 */
   function channelOf(model) {
     if (model.owner_appid) return { key: 'plugin', label: '插件', tag: 'cmm-src-plugin' };
     /* 转内置的导入模型和原生模板一样，产出的东西没有区别，标「内置」而不是「已接入」 */
     if (model.promoted) return { key: 'local', label: '内置', tag: 'cmm-src-local' };
     var sk = String(model.source_kind || '');
-    if (sk === 'external') return { key: 'external', label: '外部 API', tag: 'cmm-src-external' };
+    if (sk === 'external') {
+      var vm = String(model.provider || '');
+      var vn = (vm && state.vendorOf[vm]) || '';
+      return { key: 'external', label: vn || '外部 API', tag: 'cmm-src-external' };
+    }
     if (sk === 'cloud') return { key: 'cloud', label: '云端', tag: 'cmm-src-cloud' };
     if (sk === 'builtin') return { key: 'local', label: '内置', tag: 'cmm-src-local' };
     if (sk === 'local' || sk === 'imported') return { key: 'local', label: '本地', tag: 'cmm-src-local' };
@@ -297,6 +309,19 @@
      只有这一个例外，其余同名；写在映射表里比散落各处的字符串判断好查。 */
   var VAR_TO_VALUE = { duration_seconds: 'duration' };
 
+  /* 虚拟尺寸：外部 API 的 `resolution` 是**一个值装两件事**（比例 + 清晰度档），
+     options 里每项带 aspect_value / tier / pixels，例如 a2afans 的 "1024x1024"。
+     这类模型没有 aspect_ratio / megapixels 两个独立变量，按名字判 pill 会得出
+     「这颗也没有那颗也没有」——于是 24 个 WxH 全塞进「参数 (N)」，必须点开才调得到
+     （2026-11-28 用户：「第三方API这个参数怎么这么乱，还要单独打开一个参数？」）。
+     识别出这种声明，参数条才摆得出「比例 / 清晰度」两颗，和平板模板一致。 */
+  function virtualSizeOf(model) {
+    var decl = ((model && model.params) || {}).resolution;
+    if (!decl || typeof decl !== 'object') return null;
+    var groups = sizeGroupsOfDecl(decl);
+    return groups.length ? { decl: decl, groups: groups } : null;
+  }
+
   /* 参数条那几颗档位到底能不能生效。旧版按节点类型写死「视频三颗 / 图片三颗」，
      结果模板把画幅焊死时那颗 pill 改了不生效（用户以为调过了）。现在的口径：
        · 有 writes（request.params 的真实落点）就只认它；
@@ -318,6 +343,10 @@
       return false;
     }
     if (kind === 'image') {
+      /* 虚拟 resolution：比例与清晰度都在这个值里，两颗 pill 都该摆 */
+      if (virtualSizeOf(model)) {
+        return { aspect: true, size: true, count: true, duration: false, vsize: true };
+      }
       return { aspect: landed(['aspect_ratio', 'width']),
                size: landed(['megapixels', 'height']),
                count: true, duration: false };
@@ -337,6 +366,10 @@
     if (kind === 'image') {
       if (v.aspect) owned.push('aspect_ratio', 'width');
       if (v.size) owned.push('megapixels', 'height');
+      /* 虚拟尺寸三件套全在参数条那张卡里：比例/清晰度写 resolution，画质写
+         quality，张数写 n。不在这里收走的话，参数区会再摆一套同名控件，
+         一份值两个入口，改错那个静默不生效（跟当初 megapixels 重复一个道理）。 */
+      if (v.vsize) owned.push('resolution', 'quality', 'n');
     } else if (kind !== 'audio') {
       if (v.aspect) owned.push('aspect_ratio');
       if (v.size) owned.push('megapixels');
@@ -375,6 +408,22 @@
     });
   }
 
+  /* 目录里写「可调 N 项」的那个 N。口径必须和参数区/参数条一致：
+     声明总数里含 prompt（永远归画布提示词框）和素材槽，一律不算 —— 以前菜单数
+     `Object.keys(params).length`、底部数「参数 (N)」，同一条模型两个数（4 vs 3），
+     用户看到的就是「怎么说开放 4 个，点开只有 3 个」。 */
+  function adjustableOf(model, kind) {
+    var slots = slotNames(model);
+    return writableDecls(model).filter(function (row) {
+      if (row.name === 'prompt') return false;
+      if (slots.indexOf(row.name) >= 0) return false;
+      var type = String((row.decl || {}).type || '').toLowerCase();
+      if (MEDIA_TYPES.indexOf(type) >= 0) return false;
+      if (MEDIA_NAMES.indexOf(row.name) >= 0) return false;
+      return true;
+    }).length;
+  }
+
   /* ------------------------- 模型目录 ------------------------- */
 
   function loadModels(force) {
@@ -392,7 +441,8 @@
   }
 
   /* 全局默认渠道只为了「把名字写出来」：用户选「默认执行端」时，得知道那是一台
-     本机 ComfyUI 还是一条外部 API。读失败不吵，按「本机」兜底。 */
+     本机 ComfyUI 还是一条外部 API。读失败不吵，按「本机」兜底。
+     顺带把 id → 名字存下来：节点钉的是哪条渠道，菜单头里也要写它的名字。 */
   function loadChannels() {
     if (state.channelLoading) return state.channelLoading;
     state.channelLoading = fetch('/api/exec-channels', { headers: { 'Accept': 'application/json' } })
@@ -401,6 +451,11 @@
         state.channelLoading = null;
         var rows = (data && data.channels) || [];
         var defId = String((data && data.default) || '');
+        var names = {};
+        rows.forEach(function (row) {
+          if (row && row.id) names[String(row.id)] = String(row.name || row.id);
+        });
+        state.channelNames = names;
         var hit = rows.filter(function (row) { return row && row.id === defId; })[0] || {};
         state.channelDefault = String((data && data.default_name) || '');
         state.channelProtocol = String(hit.protocol || '');
@@ -410,10 +465,67 @@
     return state.channelLoading;
   }
 
+  /* 外部 API 厂商的显示名：`/api/gen/models` 里只有裸 provider id（a2afans），
+     真正给人看的是模型接入页登记的 label（A2A Fans）。 */
+  function loadVendors() {
+    if (state.vendorLoading) return state.vendorLoading;
+    state.vendorLoading = fetch('/api/model-providers', { headers: { 'Accept': 'application/json' } })
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        state.vendorLoading = null;
+        var map = {};
+        ((data && data.providers) || []).forEach(function (p) {
+          if (p && p.id) map[String(p.id)] = String(p.label || p.id);
+        });
+        state.vendorOf = map;
+        return map;
+      })
+      .catch(function () { state.vendorLoading = null; return null; });
+    return state.vendorLoading;
+  }
+
   function defaultExecLabel() {
     var name = state.channelDefault || '本机 ComfyUI';
     if (state.channelProtocol === 'external') return name + '（外部 API）';
-    return name + '（本机）';
+    /* 写「ComfyUI」而不是「本机」：全局默认可能是云端那台（仙云宫-1），
+       一律标「本机」等于报错地址；厂商二分只有 ComfyUI / 外部 API。 */
+    return name + '（ComfyUI）';
+  }
+
+  /* 执行厂商是第一层（2026-11-28 用户：「执行厂商：comfyui 或 外部API」）：
+     节点上显式写了 vendor 就按它，老画布没有这个字段时用模型反推。 */
+  function vendorOfNode(node) {
+    var v = String((node && node.vendor) || '');
+    if (v === 'comfyui' || v === 'external') return v;
+    var cm = customModelOf(node);
+    if (cm) {
+      var model = modelOf(cm.id);
+      if (model && String(model.source_kind || '') === 'external') return 'external';
+    }
+    return 'comfyui';
+  }
+
+  function vendorNameOf(model) {
+    var pid = String((model && model.provider) || '');
+    return (pid && state.vendorOf[pid]) || (model && model.provider_label) || pid || '外部 API';
+  }
+
+  /* 「这个节点现在到底跑在哪」——菜单头与外部模型行的提示共用这一句。
+     模型是外部 API 时执行厂商由模型决定，画布上钉的 channelId 对这条链路无效；
+     这里就不能再把渠道名报出来，否则 Menu 说「仙云宫-1」、pill 说「A2A Fans」。 */
+  function execOf(node) {
+    var vd = vendorOfNode(node);
+    if (vd === 'external') {
+      var cm = customModelOf(node);
+      var model = cm ? modelOf(cm.id) : null;
+      if (model) return { kind: 'external', label: vendorNameOf(model) };
+      /* 厂商切了但还没挑模型：别报渠道名（这条链上它不生效），如实说等模型。 */
+      return { kind: 'external', label: '外部 API · 还没选模型' };
+    }
+    var cid = String((node && node.channelId) || '');
+    if (!cid) return { kind: 'follow', label: '跟随全局 · ' + (state.channelDefault || '本机 ComfyUI') };
+    if (cid === 'any') return { kind: 'any', label: '随机可用' };
+    return { kind: 'ch', id: cid, label: state.channelNames[cid] || cid };
   }
 
   /* ------------------------- 胶囊按钮 ------------------------- */
@@ -595,6 +707,8 @@
       });
     /* 渠道名只是为了那句「默认执行端 · xxx」：到了再重绘，菜单不会因此空着 */
     loadChannels().then(function (data) { if (data && state.open) paintMenuBody(); });
+    /* 外部模型行要写厂商名（A2A Fans），裸 id「a2afans」没人认得出 */
+    loadVendors().then(function (map) { if (map && state.open) paintMenuBody(); });
   }
 
   /* 目录里所有产物类型（按固定顺序），只列真的有模型的页签 */
@@ -646,7 +760,7 @@
     var accepts = acceptsOf(model);
     var score = fitScore(model, up);
     var tags = compact ? '' : (model.tags || []).slice(0, 3).map(function (t) { return '#' + t; }).join(' ');
-    var open = Object.keys(model.params || {}).length;
+    var open = adjustableOf(model, nodeKind);
     // 能吃什么素材写清楚：连了图的节点一眼知道这个模型吃不吃图
     var eats = accepts.map(function (row) {
       return row.kind === 'image' ? '图' : row.kind === 'video' ? '视频' : '音频';
@@ -663,12 +777,20 @@
        「可带 图/视频/音频开放 19 个参数」这种读不断句的一串。 */
     meta.push(eats ? '<span class="cmm-meta-t">可带 ' + esc(eats) + '</span>'
                    : '<span class="cmm-meta-t">纯文本</span>');
-    if (open) meta.push('<span class="cmm-meta-t">开放 ' + open + ' 个参数</span>');
+    if (open) meta.push('<span class="cmm-meta-t">可调 ' + open + ' 项</span>');
     var cls = 'cmm-item' + (model.id === current ? ' on' : '')
       + (av.ok ? '' : ' cmm-off') + (score > 0 ? ' cmm-fit' : '');
     var noUp = !up.image && !up.video && !up.audio;
     var fitTitle = noUp ? '不用连素材也能直接生成' : '和当前节点已连的素材匹配';
-    var title = av.ok ? '' : ' title="' + esc(av.why) + '，选了也跑不了"';
+    /* 节点钉着 ComfyUI 渠道、却选了个外部 API 模型：这条渠道对那次提交无效
+       （外部链路按模型找厂商）。不挡住选择，但要在悬停里说清会改去哪家。 */
+    var pinned = String(((currentNode() && currentNode().channelId) || ''));
+    var chHint = (String(model.source_kind || '') === 'external' && pinned && pinned !== 'any')
+      ? '这是外部 API 模型：选它会把这个节点的执行厂商换成「' + ch.label + '」，'
+        + '画布上钉的渠道对这条链路不生效'
+      : '';
+    var title = !av.ok ? ' title="' + esc(av.why) + '，选了也跑不了"'
+      : (chHint ? ' title="' + esc(chHint) + '"' : '');
     return '<div class="cmm-row">' +
       '<button class="' + cls + '" data-id="' + (av.ok ? esc(model.id) : '') + '"' + title + '>' +
         (model.cover && !compact ? '<img class="cmm-thumb" src="' + esc(model.cover) + '" alt="">' : '') +
@@ -755,6 +877,7 @@
     var current = currentIdOf(node);
     var note = menu.querySelector('#cmmHeadNote');
     var up = upstreamOf(node);
+    var exec = execOf(node);
     var upText = [];
     if (up.image) upText.push('已连 ' + up.image + ' 张图');
     if (up.video) upText.push(up.video + ' 段视频');
@@ -762,7 +885,10 @@
     if (note) {
       note.textContent = (kind ? '当前节点吃' + KIND_LABEL[kind] + '产物 · 只列兼容模型'
                                : '未选中生成节点') +
-        (upText.length ? ' · ' + upText.join('、') : ' · 还没连素材');
+        (upText.length ? ' · ' + upText.join('、') : ' · 还没连素材') +
+        /* 执行归属写在头里：渠道与模型是同一件事的两面，菜单里不写清就得靠
+           底下那颗 pill 去猜「这个模型到底跑在哪台机器 / 哪家厂商」。 */
+        (exec && exec.label ? ' · 执行：' + exec.label : '');
     }
 
     // 目录全集按节点产物过滤：节点工具（重绘/移除/扩图/超分）不进这里。
@@ -777,6 +903,17 @@
        在 renderTabs 之前收窄：页签计数、搜索、星标、折叠都继承这份兼容子集，
        异类模型连页签都进不去，自然也选不到。没选中节点时不收窄。 */
     rows = rows.filter(function (model) { return fitsKind(model, kind); });
+    /* 执行厂商是更上一层：ComfyUI 的渠道/策略跑的是画布模板，外部 API 模型根本
+       不经过那些机器；反过来，选了外部 API 就不该再混着本地模板。
+       （2026-11-28 用户：「执行厂商：comfyui 或 外部API … 然后根据这个策略再
+       进一步筛选可用模型」）同样放在页签之前，计数与搜索一起收窄。 */
+    var vd = vendorOfNode(node);
+    var hiddenByVendor = 0;
+    rows = rows.filter(function (model) {
+      var isExt = String(model.source_kind || '') === 'external';
+      if ((vd === 'external') !== isExt) { hiddenByVendor += 1; return false; }
+      return true;
+    });
     renderTabs(rows);
 
     // 页签过滤（多模态对任何页签都可见：它本来就是同时吃多种输入）
@@ -793,9 +930,15 @@
     /* 第一行不是「另一个模型」，而是「不单独指定」：节点一旦手选了外部模型就
        覆盖全局默认，选回这一行才重新跟随。名字写出来，才知道跟着谁跑。 */
     html.push('<button class="cmm-item cmm-reset' + (current ? '' : ' on') + '" data-id="">' +
-      '<div class="cmm-text"><b>默认执行端 · ' + esc(defaultExecLabel()) + '</b>' +
+      '<div class="cmm-text"><b>' +
+        (exec.kind === 'external' ? '换回本地模板 · ' : '默认执行端 · ') +
+        esc(defaultExecLabel()) + '</b>' +
       '<em><i class="cmm-src cmm-src-default">跟随全局默认</i>按画布模板生成，不单独指定模型</em>' +
-      '<span>全局默认在「渠道」页统一改；这里选过外部模型，就只覆盖这一台节点</span></div></button>');
+      '<span>' + (exec.kind === 'external'
+        ? '现在跑的是「' + esc(exec.label) + '」的模型；选这一行会换回画布默认模板，'
+          + '执行也回到渠道设置'
+        : '全局默认在「渠道」页统一改；这里选过外部模型，就只覆盖这一台节点') +
+      '</span></div></button>');
 
     if (!rows.length) {
       var emptyTip = state.q
@@ -865,6 +1008,15 @@
     }
     html.push('<div class="cmm-foot">不同模型开放的参数不一样，选中后底部参数栏会跟着动态变化；' +
       '本地与外部 API 的差异也在每行的标签里写清了。</div>');
+    /* 被厂商策略挡掉的模型要说清「为什么没列、去哪切」：不写的话用户会以为
+       模型丢了（尤其刚在参数条里把厂商切成外部 API 之后）。 */
+    if (hiddenByVendor) {
+      html.push('<div class="cmm-foot cmm-foot-dim">执行厂商是「'
+        + (vd === 'external' ? '外部 API' : 'ComfyUI') + '」，另有 ' + hiddenByVendor
+        + ' 个「' + (vd === 'external' ? '本地/内置' : '外部 API')
+        + '」模型按这个策略已隐藏 —— 要换一类，点参数条上的「⇄」。'
+        + '</div>');
+    }
     body.innerHTML = html.join('');
     placeMenu(menu);
   }
@@ -999,8 +1151,10 @@
     return '';
   }
 
-  function pickModel(id) {
-    var node = currentNode();
+  /* forNode：渠道弹层里点「这一家的某个模型」时，弹层的宿主不一定是当前选中的
+     节点（面板可以停在上一个节点上）。传进来就按它写，不传仍按选中节点。 */
+  function pickModel(id, forNode) {
+    var node = forNode || currentNode();
     if (!node) return;
     var model = id ? modelOf(id) : null;
     /* 兜底守卫：列表已经不列异类模型，但「默认执行端」之外仍可能有别的入口
@@ -1011,6 +1165,8 @@
       delete node.customModel;
       delete node.customParams;
       delete node.workflow;
+      /* 回到模板 = 回到 ComfyUI 这一侧（渠道策略随之重新生效）。 */
+      node.vendor = 'comfyui';
     } else if (isLocalTool(model) && kindOf(node) === 'video') {
       /* 视频换内置模板 = 换工作流。走原生 n.workflow：参数条仍是
          「⚒ 短名 | ▭ 比例 · ▣ 清晰度 · ⏱ 时长」，执行也走原来的 compose 通道，
@@ -1021,6 +1177,7 @@
       delete node.customModel;
       node.customParams = kept;
       applyTemplateBaseline(node, model);
+      node.vendor = 'comfyui';
       var at = anchorToolWorkflow();
       if (node.anchor && !node.anchorBuiltin && at && model.workflow !== at) delete node.anchor;
     } else if (isLocalTool(model) && kindOf(node) === 'image' && imageModelKeyOf(id)) {
@@ -1033,6 +1190,7 @@
       if (model.workflow) node.workflow = model.workflow;
       delete node.customModel;
       node.customParams = pruneParams(node, model);
+      node.vendor = 'comfyui';
     } else {
       var kept = carryParams(node, model);
       node.customModel = {
@@ -1041,6 +1199,9 @@
         kind: (model && (model.output_kind || model.mode)) || kindOf(node)
       };
       node.customParams = kept;
+      /* 选外部模型 = 把执行厂商一起切过去；选接进来的本地工作流仍走 ComfyUI。 */
+      node.vendor = (model && String(model.source_kind || '') === 'external')
+        ? 'external' : 'comfyui';
     }
     state.renderedFor = '';
     renderParamsBlock();
@@ -2377,6 +2538,121 @@
     }
   }
 
+  /* 参数条渲染虚拟尺寸要的全套：当前落在「哪个比例 / 哪档清晰度」+ 可选项。
+     值一律从 customParams 读（提交链路只认它），没显式设过就回落到契约默认值，
+     所以「没动过」和「动过但等于默认」在参数条上看不出差别 —— 这里只做显示，
+     不替用户把默认值写进节点，否则「恢复默认」就没法区分了。 */
+  function virtualSizeInfo(node, model) {
+    var vs = virtualSizeOf(model);
+    if (!vs) return null;
+    var params = model.params || {};
+    var custom = (node && node.customParams) || {};
+    var decl = vs.decl;
+    var cur = String(custom.resolution || decl.default || '');
+    var group = cur ? sizeGroupOfTier(vs.groups, cur) : null;
+    var tier = null;
+    if (group) {
+      (group.tiers || []).forEach(function (row) {
+        if (String(row.value) === cur) tier = row;
+      });
+    }
+    if (!tier) {
+      /* 没显式值：契约默认值多半是第一组的推荐档，摆出来让用户知道「现在会出什么」 */
+      group = group || vs.groups[0];
+      tier = (group && (sizeRecommendedTier(group) || (group.tiers || [])[0])) || null;
+    }
+    function optionsOf(name) {
+      var d = params[name];
+      if (!d) return [];
+      return (d.options || []).map(function (opt) {
+        return (opt && typeof opt === 'object') ? opt.value : opt;
+      });
+    }
+    var qOpts = optionsOf('quality');
+    var nOpts = optionsOf('n');
+    var qCur = custom.quality !== undefined ? String(custom.quality)
+      : (params.quality && params.quality.default !== undefined ? String(params.quality.default) : '');
+    var nCur = custom.n !== undefined ? Number(custom.n)
+      : Number((params.n && params.n.default) || 1);
+    return {
+      virtual: true,
+      value: tier ? String(tier.value) : cur,
+      aspect: group ? String(group.value) : '',
+      aspectLabel: group ? String(group.label || group.value) : '',
+      tier: tier ? String(tier.tier || tier.mp_label || '') : '',
+      pixels: tier ? String(tier.pixels || tier.value) : '',
+      groups: vs.groups.map(function (g) {
+        return { value: String(g.value), label: String(g.label || g.value),
+                 tiers: (g.tiers || []).map(function (t) {
+                   return { value: String(t.value), tier: String(t.tier || ''),
+                            pixels: String(t.pixels || t.value),
+                            mp_label: String(t.mp_label || ''), standard: !!t.standard };
+                 }) };
+      }),
+      quality: qCur,
+      qualityOptions: qOpts,
+      qualityLabel: String((params.quality || {}).label || '画质'),
+      count: isFinite(nCur) ? nCur : 1,
+      countOptions: nOpts.length ? nOpts : [1, 2, 3, 4]
+    };
+  }
+
+  /* 参数条那张卡改虚拟尺寸的唯一入口。比例与清晰度是同一个值的两个切面：
+     换比例要尽量保住当前档（1K → 1K），保不住才退推荐档；换档则留在当前比例里。
+     以前参数区换比例走 pickAspect，一律重挑推荐档，在 4K 上调比例会静默掉回 1K。 */
+  function setVirtualSize(node, patch) {
+    var model = modelForNode(node);
+    var vs = virtualSizeOf(model);
+    if (!vs) return null;
+    var custom = node.customParams || {};
+    if (patch && patch.reset) {
+      /* 「恢复默认」= 删掉显式值，不是把默认值写进去：写进去之后所有档位都变成
+         「用户选过」，面板再也分不出哪些是原始状态，换模型也带不过去。 */
+      node.customParams = custom;
+      delete custom.resolution;
+      delete custom.quality;
+      delete custom.n;
+      try {
+        if (window.__h3 && window.__h3.scheduleSave) window.__h3.scheduleSave();
+      } catch (err) { /* 落盘失败不打断调参 */ }
+      return virtualSizeInfo(node, model);
+    }
+    var cur = String(custom.resolution || vs.decl.default || '');
+    var curGroup = sizeGroupOfTier(vs.groups, cur) || vs.groups[0];
+    var curTier = '';
+    if (curGroup) {
+      (curGroup.tiers || []).forEach(function (t) {
+        if (String(t.value) === cur) curTier = String(t.tier || '');
+      });
+    }
+    var next = '';
+    if (patch && patch.value) {
+      next = String(patch.value);
+    } else if (patch && (patch.aspect || patch.tier)) {
+      var group = curGroup;
+      if (patch.aspect) {
+        vs.groups.forEach(function (g) {
+          if (String(g.value) === String(patch.aspect)) group = g;
+        });
+      }
+      var want = patch.tier ? String(patch.tier) : curTier;
+      var pick = null;
+      (group.tiers || []).forEach(function (t) {
+        if (!pick && want && String(t.tier) === want) pick = t;
+      });
+      if (!pick) pick = sizeRecommendedTier(group) || (group.tiers || [])[0];
+      next = pick ? String(pick.value) : '';
+    }
+    /* 三格都走 applyParam 这一条通道（类型归一、清空即删、分辨率联动、落盘都在里面）。
+       参数条那张卡只是把「比例/清晰度合成的值 + 画质 + 张数」一次提交，不开新路。 */
+    var writes = [];
+    if (next) writes.push(['resolution', next, false]);
+    if (patch && patch.quality !== undefined) writes.push(['quality', String(patch.quality), false]);
+    if (patch && patch.n !== undefined) writes.push(['n', Number(patch.n), true]);
+    writes.forEach(function (row) { applyParam(node, row[0], row[1], row[2]); });
+    return virtualSizeInfo(node, model);
+  }
+
   /* 给 dock 用的统一入口：模型菜单只有一个（内置模板 + 已接入模型同一列表），
      dock 的模型 pill 直接开它，不再自己维护一份只列内置几项的下拉。 */
   function modelInfo(node) {
@@ -2396,6 +2672,9 @@
       /* 参数条摆哪几颗：图片「比例 / 清晰度 / 数量」、视频「比例 / 清晰度 / 时长」，
          但不是每颗都摆 —— 模板把画幅/时长焊死时就该空着（dock 只读这个，不再自己判） */
       pills: pillVisible(model, kind),
+      /* 虚拟尺寸（外部 API 的 resolution + quality + n）：非空时参数条自己摆
+         比例/清晰度/画质/张数，参数区不再重复这三项 */
+      size: virtualSizeInfo(node, model),
       extraNames: rows.map(function (row) { return row.name; }),
       loaded: true
     };
@@ -2415,6 +2694,9 @@
 
   window.__cmm = {
     open: function (anchor) { openMenu(anchor); },
+    /* 换模型只有这一个写入口。渠道弹层选了某家厂商的某个模型时也从这儿走，
+       免得两处各写一套 customModel / workflow / params 的连带规则。 */
+    pick: pickModel,
     /* 系列卡的判定（同名前缀收口）：应用页/测试要能验证「五条 Qwen 玩法是一张卡」 */
     seriesOf: seriesOf,
     /* 输入适配判定：测试直接喂目录条目，验证「没连素材时只推能空手跑的模型」 */
@@ -2426,6 +2708,13 @@
     /* 单测用：喂假的 node/目录，直接看没连素材时菜单真渲染出什么分组 */
     paint: paintMenuBody,
     info: modelInfo,
+    /* 参数条上「比例 / 清晰度 / 画质 / 张数」那张卡：读当前值、按一次写一格。
+       写入口只有这一个 —— dock 不直接碰 customParams，免得两处拼值拼出两种格式。 */
+    size: function (node) {
+      var model = modelForNode(node);
+      return model ? virtualSizeInfo(node, model) : null;
+    },
+    setSize: setVirtualSize,
     spec: specOf,
     /* 模板真正能写的画布值名（没有落点的不出现） */
     writes: function (key) {

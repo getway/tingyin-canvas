@@ -50,7 +50,8 @@
   ],
   "duration_options": [
     {"value": 5, "label": "5s"},
-    {"value": 10, "label": "10s"}
+    {"value": 10, "label": "10s"},
+    {"value": 15, "label": "15s"}
   ],
   "count_options": [
     {"value": 1, "label": "1条"},
@@ -78,8 +79,10 @@
         "type": "integer",
         "source": "duration",
         "unit": "秒",
-        "options": [5, 10],
-        "note": "标准档 5 / 10 秒；工作流按帧表达时由后端换算成 total_frames / fps。"
+        "options": [5, 10, 15],
+        "min": 1,
+        "max": 30,
+        "note": "标准档 5 / 10 / 15 秒，可自定义 1–30 秒；工作流按帧表达时由后端换算成 total_frames / fps。"
       },
       "batch_size": {
         "type": "integer",

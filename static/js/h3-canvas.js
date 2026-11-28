@@ -44,7 +44,10 @@ let MP_OPTIONS = [];           // [{ v: 0.7, t: '640P', d: true }]
 let MP_DEFAULT = 0.7;
 let IMG_OPTIONS = [];          // [{ v: '1024', t: '1K' }]
 let IMG_COUNTS = [1, 2, 4];
-let DURATION_UI = { min: 4, max: 15, step: 1, default: 5, clamp: [1, 60] };
+/* 时长口径：标准档 5 / 10 / 15 秒，滑块与数字框覆盖 1–30s 的自定义值。
+   canvas_ui.json 的 video.duration 会整份覆盖这里（applyUiSpec），这份只是
+   接口没回来时的兜底，两处口径必须一致。 */
+let DURATION_UI = { min: 1, max: 30, step: 1, default: 5, options: [5, 10, 15], clamp: [1, 30] };
 
 /* 默认工具（视频模板 / 音色模板 / 图片工具）也由接口给：这三处以前各有一份
  * 工作流文件名的副本，换默认模板要改好几个文件。 */
@@ -4175,8 +4178,8 @@ function genParamsOf(n, media) {
       count: clamp(Number(n.imgCount || 1), 1, 4),
       seed
     });
-    // SeedVR2 放大是出图链路的一部分：存下来的地址是放大后的，参数要跟着说明
-    const upOn = n.upscale === undefined ? !isEditModel(model) : Boolean(n.upscale);
+    // 放大是节点上显式开的后处理：默认没有，开了才在快照里标注倍数
+    const upOn = n.upscale === true;
     if (upOn) gen.upscale = Number(n.upscaleScale || 2) === 4 ? 4 : 2;
   }
   Object.keys(gen).forEach(k => {
@@ -5005,6 +5008,16 @@ function togglePopover() {
   pop.style.top = top + 'px';
 }
 
+/* 标准时长档（5 / 10 / 15 秒，来自 canvas_ui.json 的 video.duration.options）。
+   面板上只摆真能选到的档：声明值越界就过滤掉，滑块负责 1–30s 的自定义值。 */
+function durPresets() {
+  const rows = Array.isArray(DURATION_UI.options) && DURATION_UI.options.length
+    ? DURATION_UI.options : [5, 10, 15];
+  const lo = Number(DURATION_UI.min) || 1;
+  const hi = Number(DURATION_UI.max) || 30;
+  return rows.map(Number).filter(v => Number.isFinite(v) && v >= lo && v <= hi);
+}
+
 function renderPopover(n) {
   const kind = cardKind(n);
   const pop = $('#popover');
@@ -5026,6 +5039,9 @@ function renderPopover(n) {
         </div>
       </div>
       <div class="h3-pop-sec"><label>视频时长</label>
+        <div class="h3-pop-grid" style="grid-template-columns:repeat(3,1fr)">
+          ${durPresets().map(v => `<button class="h3-opt${Math.abs(v - dur) < 0.001 ? ' on' : ''}" data-dur-preset="${v}">${v}s</button>`).join('')}
+        </div>
         <input class="h3-slider" type="range" min="${DURATION_UI.min}" max="${DURATION_UI.max}" step="${DURATION_UI.step || 1}" value="${dur}" data-dur>
         <div class="h3-slider-row"><span>${DURATION_UI.min}s</span><b>${dur}s</b><span>${DURATION_UI.max}s</span></div>
         <div class="h3-frame-note" data-frame-note>H3 实际 ${h3FramePlan(dur).frames} 帧 · ${h3FramePlan(dur).seconds}s（17k+5 网格）</div>
@@ -5101,6 +5117,14 @@ function renderPopover(n) {
   pop.onclick = e => {
     const btn = e.target.closest('.h3-opt');
     if (!btn) return;
+    if (btn.dataset.durPreset) {
+      /* 标准档只写秒数，帧数换算交给引擎（与滑块同一条落点） */
+      const v = Number(btn.dataset.durPreset);
+      if (Number.isFinite(v)) {
+        const s = segOf(n, true);
+        s.duration = v; s.trimOut = v; n.duration = v;
+      }
+    }
     if (btn.dataset.ar) {
       const ar = btn.dataset.ar;
       if (isVideoGen(n)) { const s = segOf(n, true); s.aspectRatio = ar; }
@@ -6185,8 +6209,12 @@ async function runImage(n) {
       if (!imgs.length) throw new Error('没有返回图片');
       // 一次批量只收用户要的张数：工作流多挂了并行保存路也不该把版本池撑爆
       if (batchInWorkflow) imgs = imgs.slice(0, count);
-      // SeedVR2 int8 极清放大：文生图默认开启，图片编辑默认关闭（n.upscale 可覆盖）
-      const upOn = n.upscale === undefined ? !isEditModel(model) : Boolean(n.upscale);
+      /* 极清放大（本地 SeedVR2/VOSR2）默认不做，只有节点上显式开了才跑。
+         以前是「文生图默认开、编辑默认关」——选了外部 API 模型也会把远端出的图
+         拉回本地 ComfyUI 再跑一遍，任务中心凭空多一条本地任务（2026-11-28 用户
+         实测：「选了外部模型被本地执行了」），没装本地 ComfyUI 的还要白等一轮失败。
+         开关在参数条那颗「⇗ 极清」上，写节点字段 n.upscale / n.upscaleScale。 */
+      const upOn = n.upscale === true;
       const upScale = Number(n.upscaleScale || 2) === 4 ? 4 : 2;
       if (upOn) {
         const upscaled = [];

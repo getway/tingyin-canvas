@@ -21,7 +21,10 @@ from pathlib import Path
 from typing import Any
 
 COUNT_OPTIONS = [1, 2, 4]
-DURATION_OPTIONS = [5, 10]
+# 老模板至少有 5 / 10 两档就算合规（不逼着历史模板补档）；
+# adapt 写出去的完整档位是 5 / 10 / 15，面板另外允许 1–30 自定义。
+BASE_DURATION_OPTIONS = [5, 10]
+DURATION_OPTIONS = [5, 10, 15]
 SAMPLING = ("steps", "cfg", "sampler_name", "scheduler", "denoise", "guidance_scale")
 DERIVED_SIZE = ("width", "height", "aspect_ratio", "megapixels")
 DERIVED_TIME = ("total_frames", "fps")
@@ -111,7 +114,7 @@ def inspect(cfg: dict[str, Any]) -> dict[str, Any]:
     decl = duration_decl(cfg) or {}
     opts = [int(o) for o in (decl.get("options") or [])
             if str(o).isdigit() or isinstance(o, int)]
-    checks["时长档位为 5/10"] = set(DURATION_OPTIONS).issubset(set(opts))
+    checks["时长档位含 5/10"] = set(BASE_DURATION_OPTIONS).issubset(set(opts))
     field_binds = {str(e.get("input")) for e in (cfg.get("fields") or [])
                    if isinstance(e, dict) and e.get("input") is not None}
     checks["派生尺寸已收口"] = not (set(DERIVED_SIZE) & field_binds)
@@ -167,7 +170,7 @@ def adapt(cfg: dict[str, Any]) -> dict[str, Any]:
     fields = drop_field_binds(out, ["duration_seconds"])
     fields.append({"id": "f_duration", "node": dnode, "input": "duration_seconds",
                    "name": "视频时长", "type": "select", "default": 5,
-                   "min": None, "max": None, "step": None,
+                   "min": 1, "max": 30, "step": 1,
                    "options": DURATION_OPTIONS, "random_enabled": None,
                    "bind_prompt": None})
     out["fields"] = fields

@@ -6563,6 +6563,12 @@ class ChannelTests(Base):
         self.assertEqual(anyh["available"][0]["name"], name)
         self.assertEqual(anyh["available"][0]["key"], keys[0])
         self.assertEqual(anyh["available"][0]["load"], 0)
+        # 端点配置跟着清单走：弹层要写出「连的哪个地址 / 并发几条 / 要不要 Token」，
+        # 不能只有一个渠道名（2026-11-28 用户：「明确 comfyui 配置」）。
+        node = [x for x in self.ch.available_nodes() if x["key"] == keys[0]][0]
+        self.assertEqual(anyh["available"][0]["url"], node["url"])
+        self.assertEqual(anyh["available"][0]["concurrency"], node["concurrency"])
+        self.assertEqual(anyh["available"][0]["has_token"], node["has_token"])
         with mock.patch.object(self.poolmod, "status_many",
                                return_value=status(keys[0], online=False)):
             anyh = self.ch.listing(probe=True)["any"]
@@ -7436,6 +7442,48 @@ class ClientDisconnectNoiseTests(unittest.TestCase):
         self.assertNotIn("uvicorn.run(app,", src)
 
 
+class VideoDurationRangeTests(unittest.TestCase):
+    """视频时长：标准档 5 / 10 / 15，自定义 1–30s（用户 2026-11-28 截图）。
+
+    三份数据源必须同口径：`canvas_ui.json` 给画布弹层，`param_standard.json` 给标准面，
+    `video_gen_standard.json` 给对外契约。漏改一处就是「面板能选 15s，提交按 10s 走」。
+    前端的兜底常量（h3-canvas.js 的 DURATION_UI、dock 的档位与边界）也一并锁住——
+    接口没回来时它们才是实际口径。
+    """
+
+    SPEC = ROOT / "workflows/_spec"
+
+    def _json(self, name):
+        return json.loads((self.SPEC / name).read_text(encoding="utf-8"))
+
+    def test_canvas_ui_matches(self):
+        d = self._json("canvas_ui.json")["video"]["duration"]
+        self.assertEqual([int(v) for v in d["options"]], [5, 10, 15])
+        self.assertEqual((int(d["min"]), int(d["max"])), (1, 30))
+        self.assertEqual([int(v) for v in d["clamp"]], [1, 30])
+
+    def test_param_standard_matches(self):
+        facets = self._json("param_standard.json")["kinds"]["video"]["facets"]
+        dur = next(f for f in facets if f.get("id") == "duration")
+        self.assertEqual([int(v) for v in dur["options"]], [5, 10, 15])
+        self.assertEqual((int(dur["min"]), int(dur["max"])), (1, 30))
+
+    def test_contract_matches(self):
+        d = self._json("video_gen_standard.json")
+        self.assertEqual([int(o["value"]) for o in d["duration_options"]], [5, 10, 15])
+        p = d["contract"]["params"]["duration_seconds"]
+        self.assertEqual([int(v) for v in p["options"]], [5, 10, 15])
+        self.assertEqual((int(p["min"]), int(p["max"])), (1, 30))
+
+    def test_frontend_defaults_match(self):
+        dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+        self.assertIn("duration || {}).options || [5, 10, 15]", dock,
+                      "dock 的时长档兜底还是旧的 5/10")
+        h3 = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        self.assertIn("options: [5, 10, 15], clamp: [1, 30]", h3,
+                      "h3 面板的时长兜底常量没跟上 1–30s")
+
+
 class ParamCardTests(unittest.TestCase):
     """参数交互（用户 2026-11-15：「参数优先用这种的交互」+ 截图）。
 
@@ -7477,9 +7525,10 @@ class ParamCardTests(unittest.TestCase):
         for sec in ("比例", "清晰度", "视频时长", "生成数量"):
             self.assertIn(sec, vid, f"合并卡少了「{sec}」区块")
         self.assertIn("data-dur", vid, "合并卡里没有时长滑块")
+        self.assertIn("data-dur-num", vid, "合并卡里没有 1–30s 的自定义输入框")
+        self.assertIn("ndDurNote(p.dur, n)", vid, "时长下面没写 H3 实际帧数与可自定义范围")
         self.assertIn("data-long", vid, "合并卡里没有图片清晰度档")
         self.assertIn("data-count", vid, "合并卡里没有生成数量")
-        self.assertIn("ndFramePlan(p.dur)", vid, "时长下面没写 H3 实际帧数")
 
     def test_card_stays_open_while_adjusting(self):
         blk = self._block("function bindAllPop(", "/* 参数 pill 行：值变了才重建")
@@ -7586,7 +7635,9 @@ class CustomParamControlsTests(unittest.TestCase):
         # 网格 / 滑块 / 数字框 / 随机 / 选比例 / 自定义宽高：六个入口，一条写入通道。
         # 比例是 2026-11-16 从 resolution 里拆出来的第二维，自定义宽高是 11-23 加的
         # 档位之外口子，两者多一个调用点但都没开新路。
-        self.assertEqual(js.count("applyParam(node,"), 8,
+        # 2026-11-28 第七个入口：外部 API 的参数条卡（比例/清晰度合值 + 画质 + 张数），
+        # 三格在 setVirtualSize 里合成一次调用，仍然只走 applyParam。
+        self.assertEqual(js.count("applyParam(node,"), 9,
                          "网格 / 滑块 / 数字框 / 随机 / 比例 / 自定义宽高 应共用同一条写入通道")
 
     def test_grid_click_repaints_without_rebuild(self):
@@ -7608,6 +7659,77 @@ class CustomParamControlsTests(unittest.TestCase):
         css = self._css()
         self.assertIn("max-height: min(52vh, 520px)", css, "参数区没有上限，长参数会把面板顶爆")
         self.assertIn("overflow-y: auto", css)
+
+
+class VirtualSizePillTests(unittest.TestCase):
+    """外部 API 的尺寸参数要摆上参数条，不能藏在「参数 (N)」里点开才调。
+
+    用户 2026-11-28 截图：选了 a2afans 的 Image 2，菜单写「开放 4 个参数」，
+    参数条只有一颗 ×1，要调清晰度得点开「参数 (3)」；而且那颗 ×1 写的是画布的
+    imgCount，提交链路只认 customParams，改它根本不发出去（假旋钮）。
+
+    三条约死：① 虚拟 resolution（options 带 aspect_value/tier）识别成「比例 +
+    清晰度」两颗 pill；② resolution/quality/n 由参数条那张卡独占，参数区不再
+    重复；③ 菜单的项数口径与底部一致（不再数 prompt）。
+    """
+
+    def _js(self):
+        return (ROOT / "static/js/canvas-model-menu.js").read_text(encoding="utf-8")
+
+    def _dock(self):
+        return (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+
+    def _block(self, head, tail, src=None):
+        text = src if src is not None else self._js()
+        start = text.index(head)
+        return text[start:text.index(tail, start)]
+
+    def test_virtual_resolution_is_detected_from_options(self):
+        blk = self._block("function virtualSizeOf(", "/* 参数条那几颗档位")
+        self.assertIn("sizeGroupsOfDecl", blk,
+                      "没有复用比例/清晰度分组，等于另抄一份规则")
+        self.assertIn("resolution", blk, "没从 resolution 参数里取分组")
+        # 识别依据：分组来自 options 的 aspect_value（不是按参数名硬编码厂商）
+        groups = self._block("function sizeGroupsOfDecl(", "function sizeGroupOfTier(")
+        self.assertIn("aspect_value", groups, "分组没看 aspect_value，虚拟尺寸识别不出来")
+
+    def test_pills_and_owned_names_cover_resolution_quality_n(self):
+        vis = self._block("function pillVisible(", "function pillOwnedNames(")
+        self.assertIn("vsize: true", vis, "虚拟尺寸没有标记，比例/清晰度两颗摆不出来")
+        owned = self._block("function pillOwnedNames(", "function writableDecls(")
+        for name in ("'resolution'", "'quality'", "'n'"):
+            self.assertIn(name, owned, "参数条独占的 %s 没被收走，参数区会再摆一套" % name)
+        self.assertIn("v.vsize", owned, "收走这三项的条件没用 vsize 判定，普通模型会被误伤")
+
+    def test_menu_count_matches_dock(self):
+        js = self._js()
+        self.assertIn("function adjustableOf(", js, "没有和参数区同口径的项数计算")
+        blk = self._block("function adjustableOf(", "/* ------------------------- 模型目录")
+        self.assertIn("row.name === 'prompt'", blk, "prompt 又被算进可调项了（菜单 4、底部 3）")
+        self.assertNotIn("Object.keys(model.params || {}).length", js,
+                         "菜单还在数声明总数，和底部「参数 (N)」两个口径")
+
+    def test_dock_renders_four_sections_from_declaration(self):
+        dock = self._dock()
+        blk = self._block("function virtualAllPopHtml(", "function allPopHtml(", src=dock)
+        for attr in ("data-vaspect", "data-vtier", "data-vquality", "data-vcount"):
+            self.assertIn(attr, blk, "参数卡缺 %s 这一块" % attr)
+        self.assertIn("vs.groups", blk, "比例档没取自模型声明（会摆出模型不支持的画幅）")
+        self.assertIn("vs.qualityOptions", blk, "画质档没取自模型声明（Image 2 只有 high/max）")
+        # 参数条上的值必须来自 customParams（info.size），不能再读画布的 imgLong/imgCount
+        pa = self._block("function paintParams(", "} else if (n.type === 'minimax')", src=dock)
+        self.assertIn("info.size", pa, "参数条没读虚拟尺寸，接外部模型时显示的是画布旧值")
+        self.assertIn("vs.count", pa, "张数没读 customParams.n，那颗 ×N 又成了假旋钮")
+
+    def test_write_path_and_reset(self):
+        blk = self._block("function setVirtualSize(", "/* 给 dock 用的统一入口")
+        self.assertIn("applyParam(node, row[0]", blk, "虚拟尺寸没走统一写入通道")
+        self.assertIn("delete custom.resolution", blk, "「恢复默认」没清掉显式值")
+        for name in ("quality", "n"):
+            self.assertIn("delete custom." + name, blk, "恢复默认漏了 %s" % name)
+        # 换比例要保住当前档：4K 上调比例不该静默掉回 1K
+        self.assertIn("patch.tier ? String(patch.tier) : curTier", blk,
+                      "换比例没沿用当前清晰度档，会静默改档位（等于悄悄涨价/降画质）")
 
 
 class ModelAppResolutionSubmitTests(unittest.TestCase):
@@ -7822,7 +7944,7 @@ class VideoGenStandardTests(unittest.TestCase):
         self.assertTrue(after["ok"], f"改造后应全过：{after['checks']}")
         adapted = mod.adapt(raw)
         self.assertEqual(adapted["video_standard"]["schema"], "video-gen-standard/v1")
-        self.assertEqual(adapted["video_standard"]["duration_options"], [5, 10])
+        self.assertEqual(adapted["video_standard"]["duration_options"], [5, 10, 15])
         self.assertNotIn("quality", {n for n, _ in mod.iter_vars(adapted, "fields")})
 
 
@@ -12688,6 +12810,272 @@ class VOSR2SeedVR2UpscaleTests(unittest.TestCase):
         agent_js = (ROOT / "static/js/canvas-agent.js").read_text(encoding="utf-8")
         self.assertIn("视频放大暂无工具", agent_js,
                       "media.upscale 对视频节点要如实拒绝")
+
+
+class UpscaleDefaultOffTests(unittest.TestCase):
+    """出图链路默认不做本地放大（2026-11-28 用户：「超分是默认的吗，可以默认不加吗」）。
+
+    以前文生图隐式默认开 SeedVR2 极清放大：选了外部 API 模型，远端那几张图也会被
+    拉回本地 ComfyUI 再跑一遍，任务中心凭空多一条「本地」任务；没装本地 ComfyUI 的
+    节点还要白等一轮失败。现在只有节点上显式写了 `n.upscale === true` 才跑。
+    开关不进参数条（参数条只放比例 / 清晰度 / 张数），按用户 2026-11-28 的第二次要求
+    收进右键「图片基础操作」，紧挨着「放大图片…」—— 两者本来就是同一条
+    `builtin/upscale-vosr2-seedvr2` 链路，只是「出图后自动跑」与「现在手动跑」的区别。
+    """
+
+    def test_generation_path_needs_explicit_node_switch(self):
+        js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        self.assertNotIn("!isEditModel(model)", js,
+                         "不许再按「是不是编辑模型」推出放大开关，那等于默认开")
+        self.assertNotIn("n.upscale === undefined", js,
+                         "没写 upscale 的节点必须当成「不放大」")
+        self.assertGreaterEqual(js.count("n.upscale === true"), 2,
+                                "生成链路与跑片快照都要按节点显式开关判")
+
+    def test_switch_lives_in_right_click_image_tools(self):
+        js = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+        self.assertIn("出图后极清", js, "右键图片工具里要有这条开关")
+        self.assertIn("function cycleUpscale", js, "开关是三档循环：关 → ×2 → ×4 → 关")
+        body = js.split("function cycleUpscale")[1].split("function upscalePick")[0]
+        self.assertIn("n.upscale !== true) return 0", js, "默认关：没写就是不做")
+        self.assertIn("cur === 0 ? 2 : (cur === 2 ? 4 : 0)", body)
+        self.assertIn("delete n.upscale", body, "关掉要删键，别在画布里留个 false")
+        # 必须挨着「放大图片…」，且在同一组（图片基础操作）里：同一条链路的两入口
+        basic = js.split("label: '图片基础操作'")[1].split("label: 'AI 图像工具'")[0]
+        self.assertIn("放大图片…", basic)
+        self.assertIn("upscaleItemLabel(target.card)", basic, "要在图片基础操作组里")
+        self.assertIn("cycleUpscale(target.card)", basic)
+        self.assertLess(basic.index("放大图片…"), basic.index("upscaleItemLabel"),
+                        "排在放大入口之后")
+        # 参数条上不许再有这颗：那是比例/清晰度/张数的位置
+        dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+        self.assertNotIn("极清", dock, "参数条不放后处理开关")
+        self.assertNotIn('data-act="upx"', dock)
+
+
+class ChannelPopTwoColumnTests(unittest.TestCase):
+    """执行渠道弹层是「左列渠道厂商 / 右列机器范围」两栏（2026-11-28 用户：
+    「左侧还是做成相当于渠道厂商，选择后右边的范围变小」）。
+
+    原来是一条长列表（跟随全局 → 随机可用 → 各家渠道），选谁都得上下翻，而且
+    「这一家下面有几台机器、哪台在线」根本没地方看。现在左列只放清单，右列只显示
+    选中的那一家。**点左列只切右列，不落盘**——换执行端是整条链路的事，
+    必须点右栏底部那颗按钮（或双击左列）才写 node.channelId。
+    """
+
+    def setUp(self):
+        self.js = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+        self.css = (ROOT / "static/css/canvas-node-dock.css").read_text(encoding="utf-8")
+        self.pop = self.js.split("function openChannelPop")[1].split("function paintParams")[0]
+
+    def test_two_columns_markup(self):
+        self.assertIn("'<div class=\"ndch\">'", self.pop, "弹层要分左右两栏")
+        self.assertIn("ndch-cats", self.pop, "左栏是渠道清单")
+        self.assertIn("ndch-detail", self.pop, "右栏是选中那一家的详情")
+        self.assertIn("detailHtml", self.pop, "右栏内容要按选中项单独渲染")
+        # 宽度 / 两栏比例挂在 data-act 上：别的弹层（比例、参数、历史）不继承这套宽度
+        self.assertIn('paramPop.dataset.act = \'channel\'', self.pop)
+        self.assertIn('.nd-param-pop[data-act="channel"]', self.css)
+        cats = self.css.split(".ndch-cats {")[1].split("}")[0]
+        self.assertIn("width: 148px", cats, "左栏定宽，右栏才收得窄")
+        det = self.css.split(".ndch-detail {")[1].split("}")[0]
+        self.assertIn("flex: 1 1 auto", det, "右栏吃剩余宽度")
+
+    def test_left_click_only_previews(self):
+        handler = self.pop.split(".ndch-cat[data-ch]")[1].split("ondblclick")[0]
+        self.assertIn("selId = id", handler, "点左栏只切选中项")
+        self.assertNotIn("n.channelId", handler, "点左栏不许直接落盘")
+        self.assertNotIn("commit(", handler, "点左栏不提交")
+        # 提交只有一条路径：右栏那颗按钮（双击是快捷方式，仍走同一个 commit）
+        self.assertIn("data-use=", self.pop, "右栏要有一颗「用这个渠道」")
+        self.assertIn("commit(selId)", self.pop, "按钮走唯一提交函数")
+        commit = self.pop.split("const commit = (id) => {")[1].split("const draw =")[0]
+        self.assertIn("if (id) n.channelId = id; else delete n.channelId;", commit,
+                      "空 = 删键（跟随全局靠「没有这个键」表达）")
+
+    def test_dead_channel_readable_but_not_selectable(self):
+        self.assertIn("const dead = Array.isArray(c.live_nodes) && c.live_nodes.length === 0",
+                      self.pop)
+        # 左栏仍可点开看原因（不 disabled），但右栏按钮置灰
+        self.assertIn("label = '节点全停用，用不了'; disabled = true;", self.pop,
+                      "全停用的渠道不能提交，但仍能点开看原因")
+        self.assertIn("(disabled ? ' disabled' : '')", self.pop)
+        self.assertIn("if (!ent || ent.dead) return;", self.pop,
+                      "双击也要挡住已停用的渠道")
+
+    def test_external_vendor_listed_but_never_pinned(self):
+        """模型接入的厂商（A2A Fans）要出现在同一份清单里，但不能被钉成渠道。
+
+        2026-11-28 用户：「还有刚刚新增的 a2a 厂商呢」—— 渠道弹层只列 ComfyUI
+        渠道（protocol='comfyui'），模型接入里刚接的 A2A Fans 根本不出现。它是
+        providers.json 里的连接（/api/model-providers），不是执行端。
+        """
+        # 数据源：exec-channels 之外再拉模型接入；两边的外部厂商按 base 去重
+        self.assertIn("'/api/model-providers'", self.js)
+        self.assertIn("function vendorRows", self.js)
+        self.assertIn("function mergeVendors", self.js)
+        self.assertIn("chState.extChannels = all.filter(c => c.protocol === 'external')", self.js)
+        self.assertIn("all.filter(c => c.protocol === 'comfyui')", self.js,
+                      "外部厂商不许混进 ComfyUI 渠道列表与「随机可用」口径")
+        # 左栏第三组
+        self.assertIn("外部 API 厂商", self.pop, "左栏要有外部 API 厂商分组")
+        self.assertIn("kind: 'ext'", self.pop)
+        # 节点用的正是这一家的模型 → pill 改写厂商名（以前固定写节点 channelId）
+        pill = self.js.split("function channelPill")[1].split("function openChannelPop")[0]
+        self.assertIn("const ext = extVendorOf(n);", pill)
+        self.assertIn("'执行厂商：'", pill)
+        label = self.js.split("function channelLabel")[1].split("function channelPill")[0]
+        self.assertIn("if (ext) return ext.name;", label)
+        # 钉不上渠道：提交函数对 ext 与「外部模型节点」都直接返回
+        self.assertIn("if (id && extRows().some(c => c.id === id)) return;", self.pop)
+        self.assertIn("if (mine) return;", self.pop)
+        # 外部模型节点：ComfyUI 那三档按钮改成「换回本地模板并用这家」，
+        # 点了清模型 + 钉渠道（渠道与模型联动，不再是一颗死掉的灰按钮）
+        self.assertIn("const backToLocal = !!(mine && e.kind !== 'ext');", self.pop)
+        self.assertIn("'换回本地模板并用「'", self.pop)
+        self.assertIn("const switchBack = (ent) =>", self.pop)
+        self.assertIn("if (mine) switchBack(ent);", self.pop)
+        # 厂商清单是异步拉的：mine 每次 draw 重算，不能在开放时算一次就冻住；
+        # 名单回来时连「执行厂商」那一栏也要纠正到外部 API
+        self.assertIn("const syncMine = () =>", self.pop)
+        self.assertIn("if (!picked && mine) { vendorTab = 'external'; selId = mine.id; }", self.pop)
+
+    def test_machine_list_is_shown_in_right_column(self):
+        self.assertIn("machinesHtml", self.pop, "右栏要列出这一家的机器")
+        self.assertIn("live_nodes", self.pop, "渠道的机器清单取 live_nodes")
+        self.assertIn("available", self.pop, "随机可用取在线节点清单")
+        # 名字与地址相同时不重复写两遍（有些节点 label 就是 host）
+        row = self.pop.split("const machineRow =")[1].split("const machinesHtml")[0]
+        self.assertIn("sub !== name", row)
+
+    def test_endpoint_config_is_spelled_out(self):
+        """「明确 comfyui 配置」（2026-11-28 用户）：右栏每个端点要写出
+        地址 / 并发 / 要不要 Token。只看渠道名（本机 ComfyUI、仙云宫-1）分不清
+        连的到底是哪个 ComfyUI，云端那台尤其只能靠猜。"""
+        self.assertIn("const endpointRow = (it) =>", self.pop)
+        self.assertIn("const epText = (it) =>", self.pop)
+        ep = self.pop.split("const epText = (it) =>")[1].split("const endpointRow")[0]
+        for key in ("it.url", "'并发 '", "需 Token", "免 Token"):
+            self.assertIn(key, ep, "端点配置行缺 %s" % key)
+        # 机器行专用 endpointRow（不是给外部模型用的 machineRow）
+        self.assertIn("list.map(endpointRow)", self.pop)
+        # label 就是 host 时不重复写名字（否则上面截断一行、下面完整一行，同一件事两遍）
+        self.assertIn("label !== host", self.pop)
+        # 左栏分组写明这是 ComfyUI 执行端，不是笼统的「渠道厂商」
+        self.assertIn("ComfyUI 执行端", self.pop)
+
+
+class ChannelModelLinkTests(unittest.TestCase):
+    """执行渠道与模型必须联动（2026-11-28 用户：「执行渠道和模型要有联动」）。
+
+    以前两边各说各话：渠道弹层把外部厂商的模型当只读清单摆着，底部按钮写
+    「由模型决定」死灰一片；模型菜单不知道节点钉了哪条渠道，外部模型的醒目标签
+    也只是笼统的「外部 API」。现在两条路都通：
+
+    * 渠道 → 模型：右栏列出的厂商模型可点（点一行就换成它），ComfyUI 渠道那颗
+      按钮改成「换回本地模板并用这家」（清模型 + 钉渠道，一步到位）；
+    * 模型 → 渠道：菜单头写「执行：xxx」，外部模型行标厂商名而不是「外部 API」，
+      节点钉着 ComfyUI 渠道时在悬停里说清「选它会改执行厂商」。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+        cls.menu = (ROOT / "static/js/canvas-model-menu.js").read_text(encoding="utf-8")
+        cls.pop = cls.dock.split("function openChannelPop")[1].split("function paintParams")[0]
+        cls.css = (ROOT / "static/css/canvas-node-dock.css").read_text(encoding="utf-8")
+
+    def test_vendor_models_are_clickable_and_route_through_one_writer(self):
+        self.assertIn("data-extmodel=", self.pop, "外部厂商的模型行要可点")
+        self.assertIn("const applyModel = (mid, vendorName) =>", self.pop)
+        # 换模型只有一条写路径：模型菜单的 pickModel（customModel/workflow/params 的规则只有一份）
+        self.assertIn("window.__cmm.pick(mid, target)", self.pop)
+        self.assertNotIn("n.customModel = {", self.pop,
+                         "渠道弹层不许自己拼 customModel，否则两处规则会漂")
+        # 产物兼容复用菜单那份判定，别在 dock 里再写一套
+        self.assertIn("window.__cmm.fits", self.pop)
+        self.assertIn("ndch-mp", self.css, "可点的模型行要有自己的样式")
+
+    def test_vendor_without_compatible_models_says_so(self):
+        self.assertIn("这一家没有能用于", self.pop, "没有该产物模型时要说明，不是灰着不说")
+        self.assertIn("这一家没有' + kindWord + '模型", self.pop)
+
+    def test_comfy_channel_button_switches_back_to_local_template(self):
+        self.assertIn("const switchBack = (ent) =>", self.pop)
+        self.assertIn("window.__cmm.pick('', target)", self.pop, "清模型也要走唯一写入口")
+        self.assertIn("target.channelId = ent.id", self.pop)
+        self.assertIn("'换回本地模板并用「'", self.pop)
+        self.assertIn("'换回本地模板并跟随全局'", self.pop)
+
+    def test_model_menu_exposes_pick_for_other_entry_points(self):
+        self.assertIn("function pickModel(id, forNode)", self.menu)
+        self.assertIn("var node = forNode || currentNode();", self.menu)
+        self.assertIn("pick: pickModel,", self.menu, "__cmm 要暴露唯一写入口")
+
+    def test_model_menu_names_the_execution_side(self):
+        # 外部模型标厂商名（A2A Fans），不是笼统的「外部 API」
+        self.assertIn("state.vendorOf[vm]", self.menu)
+        self.assertIn("function loadVendors", self.menu)
+        # 菜单头写「执行：xxx」，节点钉的渠道与全局默认要分开说
+        self.assertIn("' · 执行：' + exec.label", self.menu)
+        self.assertIn("function execOf(node)", self.menu)
+        self.assertIn("state.channelNames[cid] || cid", self.menu, "钉的渠道要写名字，不是裸 id")
+        # 钉了 ComfyUI 渠道却选外部模型：不挡，但要说清会改执行厂商
+        self.assertIn("选它会把这个节点的执行厂商换成", self.menu)
+
+
+class VendorPolicyTests(unittest.TestCase):
+    """执行厂商是第一层（2026-11-28 用户：「执行厂商：comfyui 或 外部API，当选 comfyui
+    的时候可以设置 是跟随全局 或 随机可用 或指定。然后根据这个策略再进一步筛选可用模型」）。
+
+    * 弹层顶部是厂商开关（ComfyUI / 外部 API），左栏只列当前厂商的第二层：
+      ComfyUI → 跟随全局 / 随机可用 / 执行端；外部 API → 哪一家；
+    * 切厂商只换栏、不落盘；写 `node.vendor` 只在真正提交时（选渠道 / 点模型）；
+    * 模型菜单按 vendor 收窄候选集，被挡掉的个数写在脚注里，不让人以为模型丢了。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+        cls.menu = (ROOT / "static/js/canvas-model-menu.js").read_text(encoding="utf-8")
+        cls.pop = cls.dock.split("function openChannelPop")[1].split("function paintParams")[0]
+        cls.css = (ROOT / "static/css/canvas-node-dock.css").read_text(encoding="utf-8")
+
+    def test_vendor_switch_is_the_first_level(self):
+        self.assertIn('data-vendor="comfyui"', self.pop)
+        self.assertIn('data-vendor="external"', self.pop)
+        self.assertIn("let vendorTab = vendorOf(n);", self.pop, "打开时停在节点现在那一类厂商上")
+        self.assertIn("function vendorOf(n)", self.dock)
+        # 顶部开关 + 下面两栏：一条横条不能塞进左栏，否则又变成「同级清单」
+        self.assertIn("'<div class=\"ndch-main\">'", self.pop)
+        self.assertIn(".ndch-vendor", self.css)
+        self.assertIn(".ndch-main", self.css)
+
+    def test_switching_vendor_only_previews(self):
+        seg = self.pop.split("querySelectorAll('[data-vendor]')")[1] \
+            .split("querySelectorAll('.ndch-cat[data-ch]')")[0]
+        self.assertIn("vendorTab = v;", seg)
+        self.assertNotIn("n.vendor", seg, "切栏只是预览，不能写节点")
+        commit = self.pop.split("const commit = (id) =>")[1].split("const draw")[0]
+        self.assertIn("n.vendor = 'comfyui';", commit, "ComfyUI 这一栏提交时把厂商一并钉住")
+
+    def test_pill_says_external_when_vendor_is_external(self):
+        # 厂商切到外部 API、还没挑模型：pill 不能继续挂渠道名
+        self.assertIn("if (vendorOf(n) === 'external') return '外部 API';", self.dock)
+        self.assertIn("执行厂商：外部 API", self.dock)
+
+    def test_model_menu_filters_by_vendor(self):
+        self.assertIn("function vendorOfNode(node)", self.menu)
+        self.assertIn("var vd = vendorOfNode(node);", self.menu)
+        self.assertIn("(vd === 'external') !== isExt", self.menu,
+                      "ComfyUI 与外部 API 的模型集必须互斥")
+        self.assertIn("hiddenByVendor", self.menu)
+        self.assertIn("模型按这个策略已隐藏", self.menu)
+        self.assertIn("cmm-foot-dim", self.menu)
+        # pickModel 是唯一写入口：选模型时厂商跟着写
+        pick = self.menu.split("function pickModel(id, forNode)")[1].split("state.renderedFor = ''")[0]
+        self.assertIn("node.vendor = 'comfyui';", pick)
+        self.assertIn("? 'external' : 'comfyui'", pick)
 
 
 class DistributionConfigTests(unittest.TestCase):

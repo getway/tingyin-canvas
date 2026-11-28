@@ -467,16 +467,16 @@
     });
   }
 
-  /* 时长档：标准口径 5 / 10 秒。H3 这类 number 声明没有 options，
+  /* 时长档：标准口径 5 / 10 / 15 秒。H3 这类 number 声明没有 options，
      按 min/max 挑标准档；只列模板跑得到的秒数，避免胶囊点了提交被拒。 */
   function durationOptionsOf(decl) {
     var opts = paramOptions(decl);
     if (opts.length) return opts;
     var min = decl && decl.min !== undefined ? Number(decl.min) : 1;
-    var max = decl && decl.max !== undefined ? Number(decl.max) : 15;
+    var max = decl && decl.max !== undefined ? Number(decl.max) : 30;
     if (!Number.isFinite(min)) min = 1;
-    if (!Number.isFinite(max)) max = 15;
-    return [5, 10].filter(function (v) { return v >= min && v <= max; })
+    if (!Number.isFinite(max)) max = 30;
+    return [5, 10, 15].filter(function (v) { return v >= min && v <= max; })
       .map(function (v) { return { value: String(v), label: v + 's' }; });
   }
 

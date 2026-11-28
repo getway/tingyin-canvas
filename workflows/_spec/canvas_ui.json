@@ -29,14 +29,14 @@
       {"id": "1080p", "mp": 1.5, "label": "1080p · 1.5MP"}
     ],
     "duration": {
-      "min": 4,
-      "max": 15,
+      "min": 1,
+      "max": 30,
       "step": 1,
       "default": 5,
-      "options": [5, 10],
+      "options": [5, 10, 15],
       "clamp": [
         1,
-        60
+        30
       ]
     }
   },

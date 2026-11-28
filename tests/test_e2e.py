@@ -14784,8 +14784,12 @@ def c249_new_node_defaults_to_random_channel():
     assert 'health["available"] = available' in channels, \
         "后端 any 汇总没带可用节点清单"
     assert "_channel_name_of" in channels, "可用节点没优先报渠道名"
-    assert "ndpp-any-nodes" in dock and ".ndpp-any-nodes" in css, \
-        "随机可用档没有可用节点清单的展示与样式"
+    # 「随机可用」的在线节点清单落在渠道弹层右栏（2026-11-28 起是两栏：
+    # 左列渠道厂商 / 右列选中那一家的机器范围），不再是一条缩进小字
+    assert "machinesHtml" in dock and 'chState.any && chState.any.available' in dock, \
+        "随机可用档没有把可用节点清单摆到右栏"
+    assert ".ndch-machines" in css and ".ndch-m {" in css, \
+        "右栏的机器清单没有样式"
 
     if not shutil.which("node"):
         print("       skip（本机没有 node，静态断言已过）")

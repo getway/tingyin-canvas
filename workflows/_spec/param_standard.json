@@ -83,7 +83,7 @@
         {"id": "size", "label": "输出尺寸", "type": "wh", "group": "size", "derived": true,
          "maps": ["width", "height", "aspect_ratio", "megapixels"], "convert": "ratio_tier_to_wh"},
         {"id": "duration", "label": "时长", "type": "int", "group": "time", "default": 5,
-         "min": 1, "max": 15, "unit": "秒", "options": [5, 10],
+         "min": 1, "max": 30, "unit": "秒", "options": [5, 10, 15],
          "maps": ["duration_seconds", "total_frames", "fps"], "convert": "seconds_frames"},
         {"id": "count", "label": "条数", "type": "int", "group": "output", "default": 1,
          "min": 1, "max": 4, "options": [1, 2, 4],

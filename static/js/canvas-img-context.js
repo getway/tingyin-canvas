@@ -349,7 +349,7 @@
          产物仍是新节点 + 连线，原图不动（R2）。这一类都作用在已有像素上，不重新生成画面。 */
       {
         label: '图片基础操作',
-        title: '裁剪 · 旋转 · 翻转 · 重置尺寸 · 放大（本地处理，不重新生成画面）',
+        title: '裁剪 · 旋转 · 翻转 · 重置尺寸 · 放大 · 出图后极清（本地处理，不重新生成画面）',
         children: [
           {
             label: '裁剪图片…', onClick: function () { mediaTool('crop', target.card); }
@@ -397,6 +397,19 @@
             label: '放大图片…',
             title: '快速 4 倍（ESRGAN），或高清修复到 2K / 4K / 6K（VOSR2 + SeedVR2）',
             onClick: function () { upscalePick(target.card); }
+          },
+          {
+            /* 2026-11-28 用户：「极清开关还是放到鼠标右键的图片工具里面，看看是不是和
+               之前放大是一样的」——是同一套东西：都走 builtin/upscale-vosr2-seedvr2
+               （同一条组装函数、同一个本地任务通道），差别只在
+                 · 这条：出图后**自动**跑，档位是「原长边 ×2 / ×4」；
+                 · 上面那条：对**已经有的**这张图**现在**跑，档位是「长边到 2048/4096/6144」。
+               所以它不该占参数条（参数条只放比例/清晰度/张数这类「下一次怎么出」的旋钮），
+               收进这一组；默认关，点一下按 关 → ×2 → ×4 → 关 循环，标签上直接写当前状态。 */
+            label: upscaleItemLabel(target.card),
+            title: '出图后自动极清：默认关。和「放大图片…」同一条 VOSR2 + SeedVR2 链路，'
+              + '只是让下一次出图后自动再放一遍（原长边 ×2 / ×4）。点一下切档：关 → ×2 → ×4',
+            onClick: function () { cycleUpscale(target.card); }
           }
         ]
       },
@@ -508,6 +521,42 @@
       return;
     }
     studio.upscale(id);
+  }
+
+  /* 出图后自动极清（节点字段 n.upscale / n.upscaleScale）：默认关。
+     与「放大图片…」是同一条 builtin/upscale-vosr2-seedvr2 链路（同一份组装、
+     同一个本地任务通道），差别只有两处：
+       · 跑的时间：这条是「下一次出图之后自动跑」，那条是「现在对这张图跑」；
+       · 档位口径：这条是「原长边 ×2 / ×4」，那条是「长边到 2048 / 4096 / 6144」。
+     2026-11-28 用户要求把开关从参数条挪进右键图片工具 —— 参数条只放比例 /
+     清晰度 / 张数这类「下一次怎么出」的旋钮，后处理归同一组。 */
+  function upscaleLevel(card) {
+    var id = card && card.getAttribute('data-id');
+    var h3 = window.__h3;
+    var n = (id && h3 && h3.nodeById) ? h3.nodeById(id) : null;
+    if (!n || n.upscale !== true) return 0;
+    return Number(n.upscaleScale) === 4 ? 4 : 2;
+  }
+
+  function upscaleItemLabel(card) {
+    var k = upscaleLevel(card);
+    if (!k) return '出图后极清：关（点一下开 ×2）';
+    return '出图后极清：×' + k + '（点一下切 ' + (k === 2 ? '×4' : '关') + '）';
+  }
+
+  function cycleUpscale(card) {
+    var id = card && card.getAttribute('data-id');
+    var h3 = window.__h3;
+    var n = (id && h3 && h3.nodeById) ? h3.nodeById(id) : null;
+    if (!n) { toast('节点还没准备好，刷新后再试', true); return; }
+    var cur = upscaleLevel(card);
+    var next = cur === 0 ? 2 : (cur === 2 ? 4 : 0);
+    if (next) { n.upscale = true; n.upscaleScale = next; }
+    else { delete n.upscale; delete n.upscaleScale; }   // 关掉 = 删键，别留个 false 在画布里
+    try { h3.render(); h3.scheduleSave(); } catch (e) { }
+    toast(next
+      ? '出图后极清 ×' + next + ' 已开：下次出图后在本地再放一遍（原长边 ×' + next + '）'
+      : '出图后极清已关：出图就是成品，不再跑本地放大');
   }
 
   /* 放大图片（2026-11-22 用户：「图片放大放到这个工具中，替换之前的」）：

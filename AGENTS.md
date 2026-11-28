@@ -1187,10 +1187,35 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
   （掉线的端点由 `DEAD_PENALTY` 垫底）。素材上传同理会传遍每一台。
 - `listing(probe=1)` 多返回一份 `any`：和渠道 `health` 同形，另有 `pick`（会落到哪台，
   **优先给渠道名**，端点没挂渠道才给地址）与 `pick_key`。它不属于任何渠道，所以自己算。
-- UI：弹层第一项固定是「跟随全局」，第二项「随机可用」，其余渠道按闲置→排队→离线排；
-  每行状态写成「可用 · 闲置」/「不可用 · 离线」，不只是靠色点——用户问的就是「能不能用」。
-  pill 文本「⇄ 随机可用」，tooltip 带当前落点。
-- 用例：`ChannelTests.test_random_available_mode_spans_whole_pool`。
+- `any.available` 每项带端点配置本体：`url` / `label` / `concurrency` / `has_token`。
+  右栏必须写出来（`endpointRow` → `.ndch-ep`：`http://… · 并发 1 · 免 Token`）——
+  只看渠道名（「本机 ComfyUI」「仙云宫-1」）分不清连的是哪个 ComfyUI，云端那台尤其只能猜
+  （2026-11-28 用户：「明确 comfyui 配置」）。`label` 本身就是 host 时不重复写名字。
+- **执行厂商是第一层**（2026-11-28 用户：「执行厂商：comfyui 或 外部API，当选 comfyui 的时候
+  可以设置 是跟随全局 或 随机可用 或指定。然后根据这个策略再进一步筛选可用模型」）：
+  弹层顶部一条 `.ndch-vendor` 两档开关（ComfyUI / 外部 API），下面 `.ndch-main` 才是两栏。
+  ComfyUI 一栏左列是「跟随全局 / 随机可用 / ComfyUI 执行端」，外部 API 一栏左列是各家厂商；
+  **切栏只换右栏，不落盘**，`node.vendor` 只在提交时写（选渠道 → `'comfyui'`，
+  点外部模型 → `pickModel` 写 `'external'`）。老画布没有 `vendor` 字段时用模型反推
+  （`vendorOf()` / `vendorOfNode()`），所以外部模型的节点打开就停在外部 API 那一栏。
+- **模型菜单按厂商收窄**：`vendorOfNode(node) === 'external'` 只列 `source_kind='external'`，
+  否则只列 ComfyUI 能跑的模板；被挡掉的个数写进 `cmm-foot-dim` 脚注（「另有 N 个「外部 API」
+  模型按这个策略已隐藏 —— 要换一类，点参数条上的「⇄」」）。收窄在 `renderTabs` 之前，
+  页签计数 / 搜索 / 折叠一起继承。
+- UI：弹层是**两栏**（2026-11-28 用户：「左侧还是做成相当于渠道厂商，选择后右边的范围变小」）——
+  左栏只放清单（ComfyUI 一栏：「跟随全局」「随机可用」两档 + 「ComfyUI 执行端」分组；
+  外部 API 一栏：各家厂商），渠道按闲置→排队→离线排，右栏只显示
+  **选中那一家**的详情：状态一行写成「可用 · 闲置」/「不可用 · 离线」（不只是靠色点，
+  用户问的就是「能不能用」）、`live_nodes` 的机器清单（每台下面一行端点配置）、台数与在线数、
+  失效提示，底部一颗
+  「用「某渠道」」按钮。**点左栏只切右栏，不落盘**；写 `node.channelId` 只有两条路——
+  那颗按钮或双击左栏（已停用的渠道仍可点开看原因，但按钮置灰、双击被挡，后端会回落本机，
+  不能假装钉住）。宽度挂在 `.nd-param-pop[data-act="channel"]` 上，别的弹层不继承。
+  pill 文本「⇄ 随机可用」，tooltip 带当前落点；`vendor='external'` 时 pill 写厂商名
+  （还没挑模型就写「外部 API」）。
+- 用例：`ChannelTests.test_random_available_mode_spans_whole_pool`、
+  `ChannelPopTwoColumnTests`（两栏结构 / 左栏只预览 / 停用渠道可看不可选 / 端点配置写全）、
+  `VendorPolicyTests`（厂商是第一层 / 切栏不落盘 / 菜单按厂商收窄）。
 
 #### 13.1.4 图片工具也能选渠道（2026-11-28）
 
@@ -1235,6 +1260,58 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
 - 用例：`c249_new_node_defaults_to_random_channel`（含指定策略分支）、
   `c250_global_new_node_channel_policy`（设置项与读写）、
   `ChannelTests.test_random_available_mode_spans_whole_pool`。
+
+#### 13.1.6 外部 API 厂商也在渠道弹层里（2026-11-28）
+
+用户：「还有刚刚新增的 a2a 厂商呢」——弹层只列 `protocol='comfyui'` 的渠道，模型接入
+（`/api/model-providers`，落 `data/providers.json`）里刚接的 A2A Fans 根本不出现。
+两套外部厂商要分清：
+
+| 来源 | 接口 | 落到弹层的方式 |
+| --- | --- | --- |
+| 新「模型接入」连接 | `GET /api/model-providers`（providers + models） | `vendorRows()` 转成厂商行，id = `pv:<provider>` |
+| 旧「外部 API 服务商」 | `exec-channels` 里 `protocol='external'` 的投影行 | 直接并进来，按 `base` 与上者去重（`mergeVendors()`） |
+
+- 左栏第三组「外部 API 厂商」，右栏列**模型清单 + 地址 + 已配置/缺密钥**，不是机器。
+- **写进 channelId 的永远只有 ComfyUI 渠道**：外部模型的执行端由 model id 决定（走
+  `tasks_provider` / `tasks_external`），渠道 id 在这条链上没有位置。`commit()` 对 ext id
+  与「外部模型节点」直接返回。
+- 节点用的正是这一家的模型（`n.customModel.id ∈ vendor.models[].id`）时，pill 改写成
+  `⇄ <厂商名>`（`extVendorOf()`），不再挂着节点 `channelId` 的「本机 ComfyUI」——
+  以前那个显示是假的，任务其实发给了外部 API。
+- **厂商清单是异步拉的，`mine` 必须每次 `draw()` 重算**：首帧拉不到就冻成 null，名单回来
+  后右栏会一直说「不是这一家」（实测踩过）。`selId` 在用户没手动点左栏前跟着 `mine` 走。
+- 用例：`ChannelPopTwoColumnTests.test_external_vendor_listed_but_never_pinned`。
+
+#### 13.1.7 渠道与模型联动（2026-11-28）
+
+用户：「执行渠道和模型要有联动」。在此之前两边各说各话：右栏的厂商模型是只读清单，
+底部按钮写着「由模型决定」死灰一片；模型菜单不知道节点钉了哪条渠道，外部模型的标签
+也只是笼统的「外部 API」。现在两条方向都通：
+
+**渠道 → 模型**
+- 外部厂商右栏的每个模型是一颗按钮（`data-extmodel`）。点一行 = 换模型：走
+  `__cmm.pick(id, node)`（唯一的写入口，`customModel` / `workflow` / `customParams` 的连带
+  规则只在 `pickModel` 里有一份，dock 不许自己拼 `customModel`）。当前在用的那行高亮「使用中」。
+- 兼容性复用菜单那份判定（`__cmm.fits(model, nodeKind)`）：视频节点看图片厂商，一行都点不了，
+  文案写「这一家没有能用于视频的模型」，不是灰着不说。
+- 底部按钮：`ext` 且不是当前那家 → 「用这家的「某个模型」」（第一个兼容模型）；`ext` 且就是
+  当前那家 → 「当前模型就在这一家」置灰。
+- **外部模型节点 + ComfyUI 渠道 →「换回本地模板并用「仙云宫-1」」**：点了先 `pick('')`
+  清模型（回到画布默认模板），再写 `channelId`。以前这里是死灰的「换回本地模板后可切换」，
+  等于告诉用户「不行」，没给路。
+
+**模型 → 渠道**（`canvas-model-menu.js`）
+- 菜单头追加「执行：xxx」：外部模型写厂商名、钉了渠道写渠道名、`any` 写随机可用、
+  没钉写「跟随全局 · <全局默认>」（`execOf(node)`，渠道名走 `state.channelNames`）。
+- 外部模型行的来源标签写**厂商名**（`state.vendorOf` ← `/api/model-providers` 的 label），
+  不是裸 provider id 或笼统的「外部 API」——要和画布上那颗渠道 pill 对上。
+- 节点当前是外部模型时，第一行改写「换回本地模板 · 默认执行端…」，说清选它会回到模板+渠道。
+- 钉着 ComfyUI 渠道却选外部模型：**不挡**（换厂商本来就是合法诉求），但悬停里写明
+  「会把这个节点的执行厂商换成 X，钉的渠道对这条链路不生效」。
+- 用例：`ChannelModelLinkTests`（模型行可点且只走一个写入口 / 没有兼容模型要说明 /
+  换回本地模板 / `__cmm.pick` 暴露 / 菜单写执行归属）。
+
 
 ### 13.2 外部 API 服务商并入渠道
 
@@ -2000,6 +2077,15 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 - **放大只有一个活条目** `builtin/upscale-vosr2-seedvr2`：目标长边 = 原长边 × 倍数
   （`fetchImageSize` 量原图），64 步长取整夹 1024–8192。`up/vosr2-*` / `up/seedvr2-image` 已随模板
   占位化删除，不许再被引用。
+- **出图链路不默认放大**（2026-11-28 用户：「超分是默认的吗，可以默认不加吗」）：`runImage` 与跑片
+  快照只认节点上显式写的 `n.upscale === true`，不写就是不做。以前是「文生图默认开、编辑默认关」的
+  隐式默认 —— 选了外部 API 模型也会把远端出的图拉回本地 ComfyUI 再跑一遍 SeedVR2，任务中心凭空多
+  一条「本地」任务，没装本地 ComfyUI 的节点还要白等一轮失败。
+- **这颗开关在右键「图片基础操作」里**（用户同第二轮：「放到右键的图片工具里面，看看是不是和之前
+  放大是一样的」）：它与「放大图片…」本来就是同一条 `builtin/upscale-vosr2-seedvr2` 链路，区别只有
+  「出图后自动跑（原长边 ×2/×4）」与「现在对这张图跑（长边到 2048/4096/6144）」。所以**参数条不放
+  它**（参数条只放比例 / 清晰度 / 张数），菜单里标签直接写当前档：`出图后极清：关 / ×2 / ×4`，
+  点一下按 关 → ×2 → ×4 → 关 循环，关掉是删键不是写 `false`。`UpscaleDefaultOffTests` 锁这两处。
 - **视频放大没有工具**：菜单不给假入口，`media.upscale` 对视频节点如实报错。
 - 提交后必须后台启动 `finishVosr2` 收尾（等任务 → 落新节点 → 清 pending，`localStorage` 兜底、
   刷新由 `resumeVosr2Pending` 接回）—— 没有这一步，agent 提交的任务 succeeded 后产物永远不落画布。

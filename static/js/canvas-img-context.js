@@ -1,5 +1,5 @@
 /* canvas-img-context.js —— 图片节点 / 图片素材卡的右键菜单
- * （下载 / 复制图片 / 复制链接 / 裁剪 / 旋转 / 翻转 / 删除节点）
+ * （下载 / 复制图片 / 复制链接 / 复制节点 / 裁剪 / 旋转 / 翻转 / 删除节点）
  *
  * 背景（2026-11-08 第十八轮，图片操作只保留本项目支持的）：
  *   选中图片卡后有底部工具条 + 右键菜单，其中本地管线能对上的只有三项
@@ -11,6 +11,9 @@
  *   2026-11-10 补「保存到我的资产」：同理，上游那条入口也被接管掉了——生成的图
  *   有提示词却进不了库。入库走 __h3.saveNodeToAssets（同一条 capture 通道，
  *   带这一版的提示词与生成参数 meta.gen）。
+ *   2026-11-28 补「复制节点」：同上，上游 Ctrl+C /「复制节点」也被本菜单接管挡掉 ——
+ *   图片节点只能「复制图片」（像素进系统剪贴板），没法像其它节点那样整卡复制、粘到
+ *   别的画布/窗口。这里复用 __h3.copyNode 的同一份实现（含上游素材、localStorage + 服务端）。
  *
  * 实现：
  *   · document capture 阶段拦 contextmenu：命中「含 <img> 且无 <video> 的节点卡」
@@ -334,6 +337,15 @@
         label: '复制图片链接', onClick: function () { copyText(abs, '图片链接已复制'); }
       },
       { sep: true },
+      /* 复制整张节点（含提示词/参数/上游素材），与上面的「复制图片」只复制像素不同：
+         它写的是节点剪贴板，Ctrl+V 能粘到别的画布/窗口。上游 nodeContextMenu 的
+         「复制节点」被本菜单接管挡掉，这里复用 __h3.copyNode 同一份实现。 */
+      {
+        label: '复制节点',
+        title: '整卡复制到节点剪贴板（含提示词 / 参数 / 素材），可粘到其他画布或窗口',
+        onClick: function () { copyNode(target.card); }
+      },
+      { sep: true },
       /* 本地媒体工具收进二级：裁剪 / 旋转 / 翻转 / 重置尺寸 / 放大，主菜单只留高频项。
          产物仍是新节点 + 连线，原图不动（R2）。这一类都作用在已有像素上，不重新生成画面。 */
       {
@@ -543,6 +555,16 @@
     var fn = window.__h3 && window.__h3.saveNodeToAssets;
     if (!id || typeof fn !== 'function') { toast('保存入口还没加载，刷新后再试', true); return; }
     try { fn(id); } catch (e) { toast('保存失败：' + (e && e.message ? e.message : e), true); }
+  }
+
+  /* 复制节点：整卡复制到节点剪贴板（含提示词 / 参数 / 上游素材），与「复制图片」
+     只把像素写进系统剪贴板是两回事。上游 Ctrl+C / nodeContextMenu 的「复制节点」
+     被本菜单接管挡掉，这里借 __h3.copyNode 复用同一实现（它自己 toast + 双写剪贴板）。 */
+  function copyNode(card) {
+    var id = card && card.getAttribute('data-id');
+    var fn = window.__h3 && window.__h3.copyNode;
+    if (!id || typeof fn !== 'function') { toast('复制入口还没加载，刷新后再试', true); return; }
+    try { fn(id); } catch (e) { toast('复制失败：' + (e && e.message ? e.message : e), true); }
   }
 
   /* 重命名 / 分类：弹窗在基线里（openNodeMetaDialog），这里只递节点 id。

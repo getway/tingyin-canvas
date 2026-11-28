@@ -14622,5 +14622,37 @@ def c245_system_image_paste_not_stolen_by_node_clipboard():
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
+@case
+def c248_image_context_menu_offers_copy_node():
+    """图片节点右键菜单要有「复制节点」（2026-11-28 用户「再增加一个节点复制」）。
+
+    图片卡右键菜单被 canvas-img-context.js 整体接管，上游 nodeContextMenu 的
+    「复制节点」和 Ctrl+C 都到不了它：菜单里只剩「复制图片」（像素进系统剪贴板），
+    整卡复制（提示词/参数/上游素材，可粘到其他画布窗口）没有入口。
+
+    修法复用与「保存到我的资产」「重命名」相同的补丁层通道：__h3 暴露 copyNode，
+    菜单项 onClick 调它。必须用同一份实现，不能在补丁层重写一份复制逻辑。
+    """
+    canvas_js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+    h3_exposed = canvas_js.split("window.__h3 = {")[1]
+    assert "copyNode," in h3_exposed, \
+        "copyNode 要挂到 __h3，图片右键菜单才能复用上游同一份复制实现"
+
+    ctx_js = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+    # 菜单项必须存在，且调用的是补丁层的 copyNode(card)：它与「复制图片」语义不同
+    assert "label: '复制节点'" in ctx_js, "图片右键菜单缺「复制节点」"
+    assert "onClick: function () { copyNode(target.card); }" in ctx_js, \
+        "「复制节点」要调用 copyNode(target.card)，复用整卡复制"
+    # 辅助函数必须走 __h3.copyNode，不能在补丁层另起一份复制逻辑
+    helper = re.search(r"function copyNode\(card\) \{(.{0,600}?)\n  \}", ctx_js, re.S)
+    assert helper, "补丁层缺 copyNode(card) 辅助函数"
+    assert "window.__h3 && window.__h3.copyNode" in helper.group(1), \
+        "copyNode 辅助函数必须转发给 __h3.copyNode，不能在补丁层重写复制逻辑"
+    assert "getAttribute('data-id')" in helper.group(1), "copyNode 要拿到节点 id"
+    # 菜单顺序：复制节点放在「复制图片链接」之后，与复制类操作聚在一起
+    seg = ctx_js.index("label: '复制图片链接'")
+    assert ctx_js.index("label: '复制节点'") > seg, "「复制节点」要跟在复制类操作后面"
+
+
 if __name__ == "__main__":
     sys.exit(main())

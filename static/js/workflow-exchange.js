@@ -1564,6 +1564,13 @@
         toast('这是刚才导出的文件，分析通过就说明闭环成立');
       } catch (e) { toast(humanize(e.message), true); }
     });
+    // 页面开着的时候盯着 ComfyUI 那边：用户在 ComfyUI 按了保存，回到这个标签页
+    // 状态条就该是「有改动」，不用手动刷新。只在页面可见时轮询，切走就停。
+    setInterval(function () {
+      if (document.visibilityState !== 'visible') return;
+      if (!resolveWorkflowName(currentRef())) return;
+      refreshComfyState();
+    }, 8000);
     $('#doneExport').addEventListener('click', function () {
       setDirection('export');
       if (state.imported) $('#exSource').value = 'model|' + state.imported.id;

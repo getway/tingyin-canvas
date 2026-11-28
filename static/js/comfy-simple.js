@@ -14,8 +14,77 @@
 (function () {
   'use strict';
 
-  var state = { node: '', url: '', name: '', nodes: 0, wf: 0, free: null, busy: false };
+  var state = { node: '', url: '', name: '', nodes: 0, wf: 0, free: null, busy: false,
+                chRows: [] };
   var booted = false;
+
+  /* ---------------------- 新节点默认渠道策略（AGENTS 9.4 唯一落盘例外） ------
+     用户 2026-11-28：全局默认策略要能在这里配。这是本页唯一写 localStorage 的项，
+     画布补丁层 canvas-node-dock.js 读同一把 key；坏值一律退回随机可用。
+     渠道清单复用执行端组件的 onData 回调，不新增接口。 */
+  var NCP_KEY = 'libtvs.canvasNewNodeChannel.v1';
+  function readNcp() {
+    try {
+      var raw = window.localStorage && window.localStorage.getItem(NCP_KEY);
+      if (!raw) return { mode: 'random', channel: '' };
+      var v = JSON.parse(raw);
+      return {
+        mode: v && v.mode === 'fixed' ? 'fixed' : 'random',
+        channel: v && typeof v.channel === 'string' ? v.channel : ''
+      };
+    } catch (e) {
+      return { mode: 'random', channel: '' };
+    }
+  }
+  function writeNcp(mode, channel) {
+    var v = { mode: mode === 'fixed' ? 'fixed' : 'random',
+              channel: mode === 'fixed' ? String(channel || '') : '' };
+    try { if (window.localStorage) window.localStorage.setItem(NCP_KEY, JSON.stringify(v)); }
+    catch (e) { toast('浏览器不让存设置，这次改动只对当前页面有效', true); }
+    return v;
+  }
+  function renderNcp(rows) {
+    var pol = readNcp();
+    var r = $('ncpRandom'), f = $('ncpFixed'), pick = $('ncpPick'), sel = $('ncpChannel');
+    if (!r || !f) return;
+    function paint() {
+      r.checked = pol.mode !== 'fixed';
+      f.checked = pol.mode === 'fixed';
+      var rl = r.closest('.cs-ncp-opt'), fl = f.closest('.cs-ncp-opt');
+      if (rl) rl.classList.toggle('on', r.checked);
+      if (fl) fl.classList.toggle('on', f.checked);
+      if (pick) pick.hidden = !f.checked;
+    }
+    paint();
+    /* 外部 API 走模型层，钉在节点渠道上没意义，这里只列 ComfyUI。 */
+    var list = (rows || []).filter(function (c) {
+      return c && c.enabled !== false && c.protocol === 'comfyui';
+    });
+    if (sel) {
+      var html = '';
+      list.forEach(function (c) {
+        html += '<option value="' + esc(c.id) + '">' + esc(c.name || c.id) + '</option>';
+      });
+      sel.innerHTML = html;
+      var exists = list.some(function (c) { return c.id === pol.channel; });
+      if (exists) sel.value = pol.channel;
+      else if (pol.mode === 'fixed' && pol.channel) {
+        /* 策略指向的渠道已删：退回随机并提示，不静默换成另一台。 */
+        writeNcp('random', '');
+        pol = readNcp();
+        paint();
+        toast('原先固定的渠道已不存在，已退回随机可用', true);
+      }
+    }
+    var hint = $('ncpHint');
+    if (hint) {
+      if (!list.length) hint.textContent = '还没有可用的 ComfyUI 渠道：先在上面新建一个执行端。';
+      else if (pol.mode === 'fixed') hint.textContent = '已保存：新节点固定使用「'
+        + (sel && sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : pol.channel)
+        + '」。';
+      else hint.textContent = '已保存：新节点默认随机可用，提交时从在线执行端里挑最闲的一台。';
+    }
+  }
 
   function $(id) { return document.getElementById(id); }
   function esc(v) {
@@ -68,6 +137,8 @@
   /* 摘要与下面的卡片读同一份数据（组件的 onData 回调），不再各拉一次。 */
   function paintSummary(d) {
     var rows = (d && d.channels) || [];
+    state.chRows = rows;
+    renderNcp(rows);
     var def = rows.filter(function (c) { return c.is_default; })[0];
     var live = (def && def.live_nodes) || (d && d.nodes) || [];
     var first = live[0] || ((d && d.nodes) || [])[0] || null;
@@ -242,4 +313,25 @@
     else if (act === 'test') { testLink(btn); }
     else if (act === 'free') { freeVram(btn); }
   });
+
+  document.addEventListener('change', function (ev) {
+    var id = ev.target && ev.target.id;
+    if (id === 'ncpRandom' || id === 'ncpFixed') {
+      var mode = id === 'ncpFixed' ? 'fixed' : 'random';
+      var sel = $('ncpChannel');
+      writeNcp(mode, sel ? sel.value : '');
+      renderNcp(state.chRows);
+      toast(mode === 'fixed' ? '已保存：新节点固定使用所选渠道'
+                             : '已保存：新节点默认随机可用');
+    } else if (id === 'ncpChannel') {
+      writeNcp('fixed', ev.target.value);
+      renderNcp(state.chRows);
+      toast('已保存：新节点固定使用「' + (ev.target.selectedOptions[0] || {}).text + '」');
+    }
+  });
+
+  /* 纯函数出口：用例直接验算策略读写，不必真在页面上点。 */
+  window.__comfySimple = {
+    ncpKey: NCP_KEY, read: readNcp, write: writeNcp, render: renderNcp
+  };
 })();

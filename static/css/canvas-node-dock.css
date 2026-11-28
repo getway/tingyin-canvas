@@ -601,6 +601,16 @@
 }
 .ndpp-item:disabled { opacity: .4; cursor: not-allowed; }
 .ndpp-item:disabled b { color: var(--h3-text-3, #9a9aa2); }
+/* 「随机可用」命中的在线节点清单：缩进小字，不抢渠道项本身的可点区域。
+   长名字折行不截断——用户就是要看清「会在这几台里挑」。 */
+.ndpp-any-nodes {
+  margin: 0 9px 3px;
+  padding-left: 9px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--h3-text-3, #9a9aa2);
+  border-left: 2px solid var(--h3-accent-soft, rgba(90, 130, 255, .3));
+}
 /* 渠道弹层：机器状态圆点（绿=闲置 / 橙=排队 / 红=离线） + 「实时探测」提示。
    颜色只在圆点上，不去染整行文字——状态是附加信息，别抢名字的视觉优先级。 */
 .ndpp-dot {

@@ -281,6 +281,8 @@
     var n = ctx.n;
     var body = Object.assign({}, ctx.plan.body, {
       client_id: CLIENT_ID,
+      /* 自定义节点跟基线生成同一口径：节点钉的渠道随任务走，空 = 跟随全局默认 */
+      channel_id: String(n.channelId || ''),
       snapshot: { canvas_id: canvasId(), node_id: n.id,
                   label: (H.nodeTitle && H.nodeTitle(n)) || ctx.decl.label }
     });

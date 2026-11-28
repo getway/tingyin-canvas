@@ -237,16 +237,19 @@ def resolve(model: dict) -> list[str]:
         return []
 
 
-def resolve_run(model: dict, channel_id: str = "") -> list[str]:
+def resolve_run(model: dict, channel_id: str = "", node_key: str = "") -> list[str]:
     """调试运行页的「本次渠道」：只展开目标，不写应用配置。
 
     和 ``save_channel`` 的区别是**不落盘**——上一页存的是长期默认，调试页选的
     只作用于这一次提交，刷新页面就回到应用设置。选择无效（渠道不存在、停用、
     外部渠道）时回落到应用自己的配置，不让一次临时选择把提交搞失败。
+
+    ``node_key`` 是画布级「只用一台」的钉子（见 ``_pin``），只在候选里收窄。
     """
     cid = str(channel_id or "").strip()
+    node = str(node_key or "").strip()
     if not cid or cid == AUTO:
-        return resolve(model)
+        return _pin(resolve(model), node)
     if _external_model(str((model or {}).get("id") or "")) is not None:
         return []
     try:
@@ -254,11 +257,11 @@ def resolve_run(model: dict, channel_id: str = "") -> list[str]:
         hit = channels.find(reg, cid)
         if hit is None or hit.get("enabled") is False or \
                 str(hit.get("protocol") or "") == "external":
-            return resolve(model)
+            return _pin(resolve(model), node)
         picked = [k for k in channels.expand(cid) if k in valid_keys()]
     except Exception:  # noqa: BLE001 - 临时选择不该拖垮提交
-        return resolve(model)
-    return picked or resolve(model)
+        return _pin(resolve(model), node)
+    return _pin(picked or resolve(model), node)
 
 
 def target_of_keys(keys: Any) -> list[dict]:
@@ -324,7 +327,25 @@ def _note_fallback(cid: str, keys: list[str]) -> None:
         pass
 
 
-def channel_keys(channel_id: str = "") -> list[str]:
+def _pin(keys: list[str], node_key: str, allowed: Any = None) -> list[str]:
+    """把候选端点收成用户点名的那一台；钉子不在候选内就**原样返回**。
+
+    画布级「只用一台（单发）」钉的是 ``<pid>:<endpoint_id>``。那台机器下线、被踢出
+    渠道、端点换了 id 之后钉子就对不上 —— 这时宁可回到渠道原来的候选（自动分流），
+    也不能让整张画布的节点一起报「执行端不存在」。
+
+    ``keys`` 为空表示「不限端点」（交给执行池调度），这时改在 ``allowed``（全部启用
+    的端点）里核对钉子；没给 ``allowed`` 就当无从核对，原样放行。
+    """
+    key = str(node_key or "").strip()
+    if not key:
+        return keys
+    if key in list(keys or []) or (allowed is not None and key in list(allowed)):
+        return [key]
+    return keys
+
+
+def channel_keys(channel_id: str = "", node_key: str = "") -> list[str]:
     """本次任务允许的执行端 key；**空列表 = 不限端点**（交给执行池调度）。
 
     画布节点/旧契约没有 model 可查，只能按渠道算。三条规则：
@@ -334,22 +355,25 @@ def channel_keys(channel_id: str = "") -> list[str]:
     * 例外：全局默认还是内置「本机 ComfyUI」、而执行池里有多台机器时，返回空
       —— 老配置（从没建过渠道的多机池）本来就是池内负载均衡，钉到 `local_key()`
       的第一台等于把另外几台废掉。只有真的建了渠道才收窄。
+
+    ``node_key`` 非空时再收成这一台（见 ``_pin``）：一条任务只发一台，不群发。
     """
     cid = str(channel_id or "").strip()
+    node = str(node_key or "").strip()
     if cid:
         keys = [k for k in channels.expand(cid)]
         _note_fallback(cid, keys)
-        return keys
+        return _pin(keys, node)
     try:
         default = str(channels.load().get("default") or "")
     except Exception:  # noqa: BLE001 - 渠道文件坏了按「没渠道」处理
         default = ""
     if default in ("", channels.LOCAL_ID) and len(enabled_keys()) > 1:
-        return []
-    return [k for k in channels.expand(default)]
+        return _pin([], node, enabled_keys())
+    return _pin([k for k in channels.expand(default)], node)
 
 
-def upload_targets_for_channel(channel_id: str = "") -> list[dict]:
+def upload_targets_for_channel(channel_id: str = "", node_key: str = "") -> list[dict]:
     """按渠道取**素材上传**目标：画布那条链路没有 model，只能按渠道算。
 
     以前画布上传走的是「ComfyUI 设置」里的单机地址（没有这份配置时退回
@@ -360,11 +384,11 @@ def upload_targets_for_channel(channel_id: str = "") -> list[dict]:
     「不限端点」（``channel_keys`` 返回空）时要把池里**每一台**都传一遍：
     提交时池子可能派给任意一台，少传一台就是「Invalid image file」。
     """
-    keys = channel_keys(channel_id)
+    keys = channel_keys(channel_id, node_key)
     return target_of_keys(keys or enabled_keys())
 
 
-def upload_targets(model: dict, channel_id: str = "") -> list[dict]:
+def upload_targets(model: dict, channel_id: str = "", node_key: str = "") -> list[dict]:
     """本次提交的**素材上传**要打到的全部候选执行端。
 
     素材上传发生在提交之前（``gen_api`` 组请求时就要把参考图传到 ComfyUI
@@ -377,10 +401,10 @@ def upload_targets(model: dict, channel_id: str = "") -> list[dict]:
     由 ``comfy.upload_multi_scope`` 逐台传一遍：上传幂等（同名覆盖、名字带
     时间戳+uuid 全局唯一），多传一次远比「任务派到没图的那台」便宜。
     """
-    return target_of_keys(resolve_run(model, channel_id))
+    return target_of_keys(resolve_run(model, channel_id, node_key))
 
 
-def upload_target(model: dict, channel_id: str = "") -> Optional[dict]:
+def upload_target(model: dict, channel_id: str = "", node_key: str = "") -> Optional[dict]:
     """单端版本：候选执行端的第一个（保留给只需要一台的场景与既有测试）。"""
-    targets = upload_targets(model, channel_id)
+    targets = upload_targets(model, channel_id, node_key)
     return targets[0] if targets else None

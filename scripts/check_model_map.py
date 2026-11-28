@@ -11,6 +11,13 @@
 不预设「哪个文件该进哪个节点」——那本身就是配置要回答的问题；这里只回答
 「这个名字 ComfyUI 认不认」。零第三方依赖。
 
+判定分三档：命中 / 提交前会自动对齐 / 真的对不上。中间那档是「同一个文件的不同写法」
+（`Qwen\\x` ↔ `Qwen/x`、多一层或少一层子目录）：提交时 `normalize_to_pool` 会按候选
+清单改过去，所以不算跑不起来 —— 不分开的话，云端机器上每条 Windows 写法都会被报成
+「工具跑不起来」，用户照着改反而改坏本来就对的条目。
+接 --endpoint 时按提交口径叠加通配项 `"*"` 与端点表（本机不吃通配；端点表的键可以写
+本机真实文件名，提交前会反查回占位符），见 AGENTS §17.12。
+
 用法：
     python scripts/check_model_map.py            # 体检（有问题退出码 1）
     python scripts/check_model_map.py --json     # 机器可读（接 CI / 别处消费）
@@ -24,6 +31,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -166,6 +174,27 @@ def family(value: str) -> str:
     return stem.split("_")[0].split("-")[0]
 
 
+def aligned(value: str, pool: list[str]) -> str:
+    """提交时会被自动对齐成的写法；对齐不到返回空串。
+
+    与 `app/workflow_models.pick` 同一个口径，也和提交前的 `normalize_to_pool` 同一层：
+    跑在 Linux 上的云端 ComfyUI 不认 Windows 的 `Qwen\\x.safetensors`（反斜杠在那边
+    只是普通字符），子目录也可能比这边少一层。末段名在本池子里唯一命中时，提交前会
+    自动改成那一条 —— 所以这种条目**不是**「跑不起来」，只是写法不同。
+    同名多目录时不猜（猜错等于静默跑另一个文件），照旧报出来。
+    """
+    leaf = re.split(r"[\\/]", value)[-1].lower()
+    same = [o for o in pool if re.split(r"[\\/]", o)[-1].lower() == leaf]
+    if len(same) == 1:
+        return same[0]
+    if len(same) < 2:
+        return ""
+    parent = [p.lower() for p in re.split(r"[\\/]", value)[:-1] if p]
+    hits = [o for o in same
+            if parent and [p.lower() for p in re.split(r"[\\/]", o)[:-1]][-len(parent):] == parent]
+    return hits[0] if len(hits) == 1 else ""
+
+
 def guess(value: str, pool: list[str]) -> str:
     """最接近的候选：只在同一文件家族里找；找不到就返回空串。"""
     fam = family(value)
@@ -275,6 +304,49 @@ def endpoint_table(endpoint_id: str) -> dict[str, str]:
     return {str(k): str(v) for k, v in rows.items() if str(v).strip()}
 
 
+def is_local_url(url: str) -> bool:
+    """回环地址算本机：口径同 app/channels.is_local_url（本机端点不吃通配表）。"""
+    host = (urllib.parse.urlsplit(str(url or "")).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1", "0.0.0.0", "[::1]")
+
+
+def merged_mapping(mapping: dict[str, str], endpoint_id: str, local: bool) -> dict:
+    """全局表 → 通配项 `"*"` → 该端点自己的表，口径与提交时的 `relocalize` 一致。
+
+    两个坑，不按提交口径来体检就会给假结论：
+    - 端点表的键可以写成**本机真实文件名**（提交前按「真实名 → 占位符」反查），
+      只按占位符合并等于让这类条目在体检里完全失效。
+    - 通配项只给云机：本机套过来会把 `A\\x.safetensors` 改成 `A/x.safetensors`，
+      而本机 ComfyUI 只认前者。
+    """
+    out = dict(mapping)
+    endpoints = {}
+    path = ROOT / "data" / "model_maps.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        endpoints = data.get("endpoints") or {}
+    except (OSError, json.JSONDecodeError):
+        endpoints = {}
+    layers = []
+    if not local:
+        layers.append(endpoints.get("*") or {})
+    layers.append(endpoints.get(endpoint_id) or {})
+    for table in layers:
+        if not isinstance(table, dict):
+            continue
+        back = {v: k for k, v in out.items()}
+        for key, val in table.items():
+            val = str(val or "").strip()
+            if not val:
+                continue
+            key = str(key or "").strip()
+            if key in out or not back.get(key):
+                out[key] = val
+            else:
+                out[back[key]] = val
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="校验模型映射指向的文件在 ComfyUI 里存在")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
@@ -303,8 +375,8 @@ def main() -> int:
             print("× 没有这个执行端点：%s（用 --list 看可用的）" % endpoint_id)
             return 2
         label = row["label"]
-        # 端点表覆盖全局表：云端那台机器的名字跟本机不是一回事
-        mapping.update(endpoint_table(endpoint_id))
+        # 端点表覆盖全局表：云端那台机器的名字跟本机不是一回事（通配项只给云机）
+        mapping = merged_mapping(mapping, endpoint_id, is_local_url(row["url"]))
     if not mapping:
         print("· 没有模型映射（.env 里 SIMPLE_MODEL_MAP 为空）："
               "占位符会在提交前被拦下，这里无事可做")
@@ -328,7 +400,7 @@ def main() -> int:
                 pool.append(item)
 
     report: dict = {"base": base, "mapped": len(mapping), "pool": len(pool),
-                    "inputs": len(options), "ok": [], "bad": []}
+                    "inputs": len(options), "ok": [], "aligned": [], "bad": []}
     used = used_by_catalog(set(mapping))
     for placeholder, real in sorted(mapping.items()):
         item = {"placeholder": placeholder, "value": real,
@@ -340,9 +412,18 @@ def main() -> int:
         elif real in pool:
             report["ok"].append(item)
         else:
-            item["reason"] = "ComfyUI 的候选清单里没有这个文件"
-            item["hint"] = guess(real, pool)
-            report["bad"].append(item)
+            # 同名文件只是写法不同（分隔符 / 子目录层数）：提交前会自动对齐，不算问题。
+            # 不这么分档的话，云端机器上每条 `Qwen\x` 都会被报成「工具跑不起来」，
+            # 用户照着「改 name」去配，改出来的反而是本来就对的条目。
+            fixed = aligned(real, pool)
+            if fixed:
+                item["aligned_to"] = fixed
+                item["reason"] = "提交前会按候选清单自动对齐成 %s（同一个文件的不同写法）" % fixed
+                report["aligned"].append(item)
+            else:
+                item["reason"] = "ComfyUI 的候选清单里没有这个文件"
+                item["hint"] = guess(real, pool)
+                report["bad"].append(item)
 
     blockers = [i for i in report["bad"] if i["in_catalog"]]
 
@@ -356,6 +437,9 @@ def main() -> int:
         if args.verbose:
             for item in report["ok"]:
                 print("  ✓ %-34s %s" % (item["placeholder"], item["value"]))
+        for item in report["aligned"]:
+            print("  ~ %-34s %s" % (item["placeholder"], item["value"]))
+            print("       %s" % item["reason"])
         for item in report["bad"]:
             mark = "×" if item["in_catalog"] else "·"
             tag = "" if item["in_catalog"] else "（生成目录里没有工具用它，属陈旧条目）"
@@ -364,8 +448,8 @@ def main() -> int:
             if item.get("hint"):
                 print("       → 最接近的是：%s" % item["hint"])
         print("")
-        print("结论：%d 条通过，%d 条对不上（其中 %d 条会让生成目录里的工具跑不起来）"
-              % (len(report["ok"]), len(report["bad"]), len(blockers)))
+        print("结论：%d 条通过，%d 条提交时自动对齐，%d 条对不上（其中 %d 条会让生成目录里的工具跑不起来）"
+              % (len(report["ok"]), len(report["aligned"]), len(report["bad"]), len(blockers)))
         if blockers:
             if endpoint_id:
                 print("改法：这台机器该叫什么名字，写进 data/model_maps.json 的 endpoints.%s；"

@@ -70,6 +70,49 @@ html[data-embed="1"] .cs-body { padding: 14px 14px 28px; flex: none; overflow: v
 .cs-pool .ch-list { gap: 10px; }
 .cs-pool .ch-card { background: var(--card2); }
 .cs-pool .ch-form { background: var(--card2); margin-bottom: 12px; }
+
+/* 新节点默认渠道：本页唯一的表单块（AGENTS 9.4 的明确例外）。
+   2026-11-28 用户口径「默认渠道要放在执行端这里」——它嵌在「执行端」白卡内部、
+   紧挨「默认 / 地址」两行，所以做成段内浅底小块，不再单独占一张 .cs-sec。
+   两档卡横排省高度；选中态由 JS 打 .on，不用 :has()。 */
+.cs-ncp-wrap {
+  margin: 10px 0 2px; padding: 11px 13px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card2);
+}
+.cs-ncp-title { font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 9px; }
+.cs-ncp-title span {
+  display: inline-block; margin-left: 8px; font-size: 11px; font-weight: 400;
+  color: var(--text3); line-height: 1.5;
+}
+.cs-ncp { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cs-ncp-opt {
+  display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--card);
+  cursor: pointer; transition: border-color .15s, background .15s;
+}
+.cs-ncp-opt:hover { border-color: var(--accent); }
+.cs-ncp-opt.on { border-color: var(--accent); background: var(--accent-soft, var(--card)); }
+.cs-ncp-opt input { margin: 3px 0 0; accent-color: var(--accent); }
+.cs-ncp-opt b { display: block; font-size: 12.5px; color: var(--text); font-weight: 600; }
+.cs-ncp-opt span {
+  display: block; margin-top: 3px; font-size: 11px; line-height: 1.5; color: var(--text3);
+}
+.cs-ncp-pick {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 10px;
+  padding: 2px 0 0 26px;
+}
+.cs-ncp-pick[hidden] { display: none; }
+.cs-ncp-pick label { font-size: 11.5px; color: var(--text2); white-space: nowrap; }
+.cs-ncp-pick select {
+  min-width: 190px; max-width: 100%; padding: 6px 10px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--card); color: var(--text);
+  font: inherit; font-size: 12px;
+}
+.cs-ncp-hint {
+  grid-column: 1 / -1; font-size: 11px; line-height: 1.6;
+  color: var(--text3); margin: 8px 0 0;
+}
+
 .cs-advanced summary { cursor: pointer; font-size: 12.5px; color: var(--text2); }
 .cs-advanced summary:hover { color: var(--text); }
 .cs-links { display: grid; gap: 7px; margin-top: 12px; }

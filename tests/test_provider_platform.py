@@ -1317,6 +1317,43 @@ class VendorWizardTests(Base):
         self.assertEqual(provider_store.catalog_of("siliconflow")["source"], "remote")
         self.assertEqual(provider_store.model_of("siliconflow/qwen-qwen3-8b")["name"], "Qwen/Qwen3-8B")
 
+    def test_catalog_reuses_saved_agent_key(self):
+        """设置 →「AI 助手」的「拉取模型」：前端拿不到明文 Key，只传 agent_id。
+
+        2026-11-28 用户口径「之前的拉模型也需要」。这条端口本来就是只读探测，
+        这里钉住三件事：① 缺 Key 时按 id 取一次服务端已存的值（否则存过 Key 的
+        助手永远 401）；② 地址也能从助手补；③ 明文 Key 既不出现在响应里，
+        也不会顺手把 providers.json 写脏（草稿不落盘）。
+        """
+        agent = agent_store.upsert({
+            "name": "DS-flash", "base_url": "https://api.deepseek.com/v1",
+            "api_key": FAKE_KEY, "models": ["deepseek-chat"], "enabled": True})
+        before = json.dumps(provider_store.providers(), ensure_ascii=False)
+        seen: dict = {}
+
+        def fake_probe(draft, path, method, key):
+            seen["key"] = key
+            seen["base"] = draft.get("base")
+            seen["path"] = path
+            return {"ok": True, "status": 200, "latency_ms": 1,
+                    "models": ["deepseek-chat", "deepseek-reasoner"]}
+
+        with mock.patch.object(provider_wizard.model_protocol, "probe",
+                               side_effect=fake_probe):
+            res = self.client.post("/api/provider-wizard/catalog",
+                                   json={"agent_id": agent["id"]})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(seen["key"], FAKE_KEY, "没复用服务端已存的 Key")
+        self.assertEqual(seen["base"], "https://api.deepseek.com/v1", "地址没从助手补上")
+        self.assertEqual(seen["path"], "/models", "拉清单只能打只读的 /models")
+        body = res.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["count"], 2)
+        self.assertTrue(all("uses" in row for row in body["models"]), "型号缺用途标注")
+        self.assertNotIn(FAKE_KEY, res.text, "响应里出现了明文 Key")
+        self.assertEqual(json.dumps(provider_store.providers(), ensure_ascii=False), before,
+                         "只读探测写脏了 providers.json")
+
     def test_model_rows_dedupe_case_insensitively(self):
         rows = provider_wizard._model_rows(
             {"models": [{"name": "Image 2"}, {"name": "image 2"}]}, "openai-compatible")

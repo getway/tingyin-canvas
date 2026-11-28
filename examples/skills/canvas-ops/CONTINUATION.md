@@ -103,7 +103,8 @@ Agent 应重新调用 `canvas_get`，确认目标节点和用户意图后，再�
 | `LISTENING_TIMEOUT` | `20` | 单次 HTTP 超时秒数，运行时限制为 1–300 |
 
 桥接层默认拒绝非回环地址，REST 调用不跟随 HTTP 重定向，避免把可选 Token 带到另一台主机。
-远程模式仍要求调用者自行提供 TLS、鉴权与网络隔离；不要建议用户把本机无鉴权服务暴露公网。
+远程模式仍要求调用者自行提供 TLS 与网络隔离；本机的「设置 → 常规 → 访问鉴权」默认关闭，
+对外前先让用户打开它（HTTP Basic）。
 
 Skill 安装也做了覆盖保护：
 
@@ -182,7 +183,8 @@ python scripts\listening_bridge.py task list --limit 5
 - 没有画布视口读写工具；MCP 不控制当前浏览器页面。
 - 任务状态靠轮询，没有 MCP 推送或事件订阅。
 - `node_add` 只创建基础节点结构；复杂视频段、参考素材和多段编排仍应由画布前端生成。
-- 当前无鉴权是本机部署的设计前提；远程使用需要外部网关，不应直接打开 `SIMPLE_ALLOW_REMOTE`。
+- 访问鉴权默认关闭是本机部署的设计前提；远程使用应先在「设置 → 常规 → 访问鉴权」里开 Basic，
+  再考虑 `SIMPLE_ALLOW_REMOTE`，或走外部网关。
 - 当前只使用 stdio tools 能力；resources、prompts、sampling 与 MCP 推送尚未接入。
 
 ## 8. 下一轮建议与验收口径

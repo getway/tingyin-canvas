@@ -43,7 +43,8 @@ python scripts\listening_bridge.py skills-pack --output "%TEMP%\canvas-ops.zip" 
 不需要页面在场；每个工具的参数与返回见 [`MCP-TOOLS.md`](MCP-TOOLS.md) 第三节。
 
 默认只允许 `LISTENING_API_URL=http://127.0.0.1:3200`。要指向其它地址必须显式设置
-`LISTENING_ALLOW_REMOTE=1`；调用方仍应自行加鉴权，不要把本机无鉴权服务直接暴露公网。
+`LISTENING_ALLOW_REMOTE=1`；不要把本机服务直接暴露公网，对外时先开「设置 → 常规 → 访问鉴权」
+（HTTP Basic；`/api/mcp` 本身仍走 MCP 自己的 Bearer 令牌）。
 可选 `LISTENING_API_TOKEN` 只作为请求头传递，不落盘；`LISTENING_TIMEOUT` 默认 20 秒。
 REST 调用不跟随重定向。内置 Skill 在 `examples/skills/canvas-ops/`，安装后教 Agent
 先读状态、再小范围改节点。工具映射、冲突处理、验证矩阵和后续路线见

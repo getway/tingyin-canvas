@@ -457,6 +457,29 @@ def reverse(table: dict[str, str] | None = None) -> dict[str, str]:
     return {real: placeholder for placeholder, real in table.items()}
 
 
+# 只改精度、不改权重的修饰词：同一个模型的另一种量化。
+# int8/fp8 是「同一个文件压得更小」，改映射指过去是对的；turbo/lightning 等蒸馏词
+# 不在这个表里 —— 它们是另一套权重（步数与 CFG 都不同），下面的 _weights_key 会
+# 让两者区分开。
+_QUANT_TOKENS = frozenset({
+    "int4", "int8", "fp4", "fp8", "fp16", "bf16", "fp32", "nvfp4", "awq", "gptq",
+    "convrot", "scaled", "e4m3fn", "e5m2", "q4", "q8",
+})
+
+
+def _weights_key(value: str) -> str:
+    """去掉精度/量化修饰后的名字：用来分「另一种量化」和「另一套权重」。
+
+    `qwen_image_2.1_bf16` 与 `qwen_image_2.1_int8_convrot` 都归到 `qwen_image_2_1`
+    —— 同一个权重，只是精度不同，改名表指过去是对的。
+    `qwen_image_2.1_turbo_int8_convrot` 归到 `qwen_image_2_1_turbo` —— 蒸馏版，
+    步数、CFG、采样器都为它单独调过，指过去等于拿原权重的参数跑它。
+    """
+    stem = _leaf(value).rsplit(".", 1)[0]
+    parts = re.split(r"[_\-. ]+", stem)
+    return "_".join(part for part in parts if part and part not in _QUANT_TOKENS)
+
+
 def _family(value: str) -> str:
     """文件名家族：krea2_turbo_int8 → krea2，qwen3vl_4b_fp8 → qwen3vl。
 
@@ -556,23 +579,37 @@ def ensure_known(value: Any, endpoint_id: str = "",
         if item["hint"]:
             line += "，最接近的是 %s" % item["hint"]
         lines.append("%s：%s" % (item["node"], line) if item.get("node") else line)
+    # 「最接近的候选」未必是同一条权重的另一种量化：云端常只装 turbo/lightning
+    # 蒸馏版，名字像、权重不是一套。那种情况下改映射等于拿原权重的步数与 CFG 去跑
+    # 蒸馏权重（2026-11-28 ep-f466eb90c0 实证：只有 qwen_image_2.1_turbo_int8），
+    # 所以话术要分开——不然用户会照着「配同义名」把配置改成一个看着能跑、画质变味的状态。
+    other = [item for item in bad
+             if item["hint"]
+             and _weights_key(item["hint"].split(" / ")[0]) != _weights_key(item["value"])]
     tail = ("改 %s 的 SIMPLE_MODEL_MAP 后重启服务；"
             "也可以跑 python scripts/check_model_map.py 一次看全部对不上的条目。"
             % config.env_file())
     base = str((comfy.current_target() or {}).get("base") or "")
     if endpoint_id:
-        # 有端点表却还漏，说明这条没配；没配端点表就当整台机器都没装这些模型
-        tail = ("这台执行端（%s）的候选清单只有 %d 个模型文件。"
-                "如果它本来就装着别的版本，在 data/model_maps.json 里给端点 %s 配同义名；"
-                "如果是云端官方镜像，它可能根本没装这些模型——改名字不会让文件长出来，"
-                "换回装了模型的那台，或者把模型传到云端数据盘。"
-                "体检：python scripts/check_model_map.py --endpoint %s"
-                % (base or endpoint_id, len(pool), endpoint_id, endpoint_id))
-    raise ModelFileMissing(
-        "工作流里的模型文件名 ComfyUI 不认（改了名、漏了子目录、或复制时编码坏了）："
-        + "；".join(lines)
-        + "。" + tail
-    )
+        if other:
+            tail = ("这台执行端（%s）装的是同族的另一套权重（见上），和这里要的不是同一个文件——"
+                    "model_maps.json 只能改名字，改不了这份工作流为原权重调好的步数与 CFG，"
+                    "指过去等于用不对的参数跑另一套权重。换一条为它配套的工作流/工具，"
+                    "或把这个权重传到这台机器的数据盘。"
+                    "体检：python scripts/check_model_map.py --endpoint %s"
+                    % (base or endpoint_id, endpoint_id))
+        else:
+            # 有端点表却还漏，说明这条没配；没配端点表就当整台机器都没装这些模型
+            tail = ("这台执行端（%s）的候选清单只有 %d 个模型文件。"
+                    "如果它本来就装着别的版本，在 data/model_maps.json 里给端点 %s 配同义名；"
+                    "如果是云端官方镜像，它可能根本没装这些模型——改名字不会让文件长出来，"
+                    "换回装了模型的那台，或者把模型传到云端数据盘。"
+                    "体检：python scripts/check_model_map.py --endpoint %s"
+                    % (base or endpoint_id, len(pool), endpoint_id, endpoint_id))
+    head = ("工作流里的模型文件在这台执行端没有对应版本（不是改名、也不是编码问题）："
+            if other else
+            "工作流里的模型文件名 ComfyUI 不认（改了名、漏了子目录、或复制时编码坏了）：")
+    raise ModelFileMissing(head + "；".join(lines) + "。" + tail)
 
 
 def ensure_nodes(value: Any, endpoint_id: str = "") -> None:

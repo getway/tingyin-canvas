@@ -35,12 +35,17 @@ for path in (ROOT, ROOT / "scripts"):
 import cdp  # noqa: E402
 
 BASE = os.environ.get("SIMPLE_BASE") or "http://127.0.0.1:3200"
-SOURCE_IMAGE = "/assets/output/comfy_1795843056_c33214e17d.png"
+SOURCE_IMAGE = os.environ.get("TEST_SOURCE_IMAGE") or "/assets/output/comfy_1795843056_c33214e17d.png"
 SOURCE_AUDIO = "/assets/input/adopt_20261116_223906_1.mp3"
 
 PROMPT_IMAGE = "一只橘猫坐在木窗台上，午后暖光，写实摄影"
 PROMPT_EDIT = "把画面改成黄昏暖光，保留主体与构图"
-PROMPT_VIDEO = "一位穿灰蓝工装的中年男人靠在砖墙上抽烟，侧脸被斜射的阳光切开，镜头缓慢推近"
+# 视频统一用一句「有正脸 + 有侧光 + 有推镜」的画面当探针：正脸验多参考一致性，
+# 嘴部验对口型，侧光验光影层次，推镜验时序一致。别放烟雾、雨雪这类持续飘散的
+# 高动态元素——它们会盖住帧间差异，横向比模板时看不出真实差别。
+PROMPT_VIDEO = os.environ.get("TEST_PROMPT_VIDEO") or (
+    "一位穿深灰毛衣的年轻女子坐在木窗前低头翻书，午后侧光勾出侧脸轮廓，镜头缓慢推近"
+)
 
 # kind: image / video；key 是画布选模型用的短名（custom/x → x）；refs 要接的上游素材
 PLAN = [   # hardcode-ok: 探针夹具——这份表就是「要跑哪几条工具 + 各自喂什么素材」，不是产品目录
@@ -282,12 +287,19 @@ def main() -> int:
     ap.add_argument("--base", default="", help="服务地址，默认 $SIMPLE_BASE 或 3200")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--out", default="")
+    ap.add_argument("--src-video", default="",
+                    help="锚点接续模板（h3-anchor）要接的那段源视频，默认取 assets/output 最新一条")
     args = ap.parse_args()
 
     global SRC_VIDEO, BASE
     if args.base:
         BASE = args.base.rstrip("/")
-    SRC_VIDEO = newest_video()
+    SRC_VIDEO = args.src_video or os.environ.get("TEST_SRC_VIDEO") or newest_video()
+    # 锚点模板的第一镜就是这段源视频，取错了整条片子看着就像「没换过提示词」。
+    # 不静默兜底：明确打出来源，方便一眼看出是不是接了上一批的旧片。
+    print("锚点源视频：%s%s" % (SRC_VIDEO or "(没有可接的片，锚点条目会跳过)",
+                              "" if args.src_video or os.environ.get("TEST_SRC_VIDEO")
+                              else "  ← 自动取的最新一条，注意别是上一批的片"))
     steps = [s for s in PLAN if (not args.only or s["kind"] == args.only)
              and (not args.model or s["id"] in args.model.split(","))]
 
@@ -309,6 +321,13 @@ def main() -> int:
             step["_pos"] = (260 + col * 520, 200 + row * 420)
             step["_seq"] = i + 1
             print("\n[%d/%d] %s" % (i + 1, len(steps), step["id"]))
+            if step.get("refs", {}).get("videos") and not SRC_VIDEO:
+                rows.append({"model": step["id"], "kind": step["kind"], "ok": False,
+                             "status": "skip", "ms": 0, "images": 0, "video": False,
+                             "error": "没有可接续的源视频（用 --src-video 指定）",
+                             "resolved": {}, "wired": [], "canvas": cid})
+                print("    skip   没有可接续的源视频（用 --src-video 指定）")
+                continue
             try:
                 res = run_one(page, step, args.channel, args.timeout)
             except Exception as exc:  # noqa: BLE001 - 单条异常不打断整轮

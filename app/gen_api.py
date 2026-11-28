@@ -809,8 +809,15 @@ def submit(payload: Optional[dict] = None) -> dict:
         # 旧契约通道也要补锚点窗：**画布提交走的正是这条路**（body 里没有 model_id，
         # 模板名塞在 type 里）。早先只有窄接口那条分支补，于是画布上点生成等于没补：
         # 接口通、日志干净、出来还是整体晚 0.9167s。workflow 以 workflow_json 为准。
+        # 补锚点窗会**把重叠音频传进执行端**（anchor_overlap → comfy.upload_path），
+        # 所以必须先绑上节点钉的那台：不绑就走 current_target()（默认本机 8188），
+        # 云端渠道上点「口播锚点接续」就成了「往本机传音频」，本机没开 ComfyUI 时
+        # 直接 500（2026-11-28 仙云宫实测：h3-lipsync-anchor 500 就是这个）。
+        targets = _app_exec.target_of_keys(legacy["exec_targets"])
         try:
-            legacy = anchor_overlap.compensate(str(payload.get("workflow_json") or ""), legacy)
+            with comfy.target_scope(targets[0] if targets else None):
+                legacy = anchor_overlap.compensate(
+                    str(payload.get("workflow_json") or ""), legacy)
         except anchor_overlap.AnchorError as exc:
             raise GenError(str(exc)) from exc
         return tasks.submit(legacy)

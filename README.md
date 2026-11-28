@@ -4,13 +4,16 @@
 
 **听音 Canvas 是一款面向 AI 视频创作的开源无限画布工作台。**
 
-![Version](https://img.shields.io/badge/version-0.2.35-6366f1)
+**👉 在线体验：[demo.oneops.top](https://demo.oneops.top/)** — 不用装、不用注册，浏览器直接开一个画布试。
+
+![Version](https://img.shields.io/badge/version-0.2.39-6366f1)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-6-22c55e)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-6b7280)
+[![Live Demo](https://img.shields.io/badge/live%20demo-demo.oneops.top-22c55e)](https://demo.oneops.top/)
 
-[它解决什么](#它解决什么) · [功能](#功能) · [界面](#界面) · [跑起来](#跑起来) · [模板](#模板) · [三种跑法](#三种跑法一套后端) · [文档](#文档) · [许可](#许可)
+[在线体验](https://demo.oneops.top/) · [它解决什么](#它解决什么) · [功能](#功能) · [界面](#界面) · [跑起来](#跑起来) · [模板](#模板) · [三种跑法](#三种跑法一套后端) · [文档](#文档) · [许可](#许可)
 
 ---
 
@@ -92,6 +95,8 @@
 ---
 
 ## 跑起来
+
+> 只是想先看看长什么样？开 **[demo.oneops.top](https://demo.oneops.top/)** 就够了，不用装东西。下面是装到自己机器上的方式。
 
 ```bat
 :: Windows

@@ -26,16 +26,17 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from . import __author__, __version__
-from . import apps, asset_version, assets, canvas_store, clipboard_store, config, depcheck, diag
+from . import apps, asset_version, assets, auth_guard, canvas_store, clipboard_store, config, depcheck, diag
 from . import live_bridge
-from . import imports, transfer
+from . import imports, net_config, transfer
 from . import (routes_assets, routes_agent, routes_agent_pipelines, routes_canvas,
                routes_gen, routes_gen_concurrency, routes_h3_lint, routes_imports,
                routes_import_simple, routes_pipeline_runs, routes_plugins,
                routes_provider, routes_provider_wizard, routes_prompt_ai,
                routes_prompt_skills, routes_update)
-from . import (routes_app_exec, routes_channels, routes_mcp, routes_plugin_host,
-               routes_plugin_roots, routes_studio, routes_taskcenter)
+from . import (routes_app_exec, routes_channels, routes_mcp, routes_net,
+               routes_plugin_host, routes_plugin_roots, routes_studio, routes_taskcenter)
+from . import routes_auth
 from . import routes_media as media_routes
 from . import routes_home
 from . import routes_live
@@ -90,6 +91,11 @@ async def _static_cache_headers(request: Request, call_next):
 # ------------------------- 准入与安全头 -------------------------
 # Host 头必须是本机名，否则 421：防 DNS rebinding（恶意域名解析到 127.0.0.1 后
 # 浏览器会把它当同源，能读到本机接口的响应）。对外提供服务须显式关掉这道闸。
+#
+# 访问鉴权（设置 → 常规）是**另一件事**：默认关闭，开启后全站要 HTTP Basic。
+# 为什么用 Basic 而不是给前端发 token：页面、图片、iframe 嵌入页都在同一个源上，
+# 只有浏览器自带的凭据缓存能一次覆盖它们；自定义头覆盖不了 <img>/<iframe>。
+# `/api/mcp` 自己有一套 Bearer 令牌（外面客户端不一定能弹 Basic 框），单独放行。
 def _host_name(value: str) -> str:
     raw = (value or "").strip().lower()
     if raw.startswith("["):                    # [::1]:3200
@@ -97,18 +103,60 @@ def _host_name(value: str) -> str:
     return raw.split(":", 1)[0]
 
 
+_AUTH_SKIP_PATHS = ("/api/mcp", "/mcp")
+
+_AUTH_HTML = (
+    '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">'
+    '<title>需要登录 · 听音</title></head>'
+    '<body style="margin:0;display:flex;align-items:center;justify-content:center;'
+    'height:100vh;font:15px/1.7 system-ui,-apple-system,Segoe UI,Microsoft YaHei,sans-serif;'
+    'background:#111;color:#eee">'
+    '<div style="max-width:460px;padding:28px;border:1px solid #333;border-radius:14px">'
+    '<b style="font-size:17px">这台机器开启了访问鉴权</b>'
+    '<p style="color:#aaa;margin:10px 0 0">浏览器应该弹出登录框。没弹或忘了账号密码时：'
+    '在设置里关掉鉴权，或设环境变量 <code>SIMPLE_AUTH_DISABLED=1</code> 重启，'
+    '也可以删掉数据目录里的 <code>auth.json</code>。</p>'
+    '</div></body></html>'
+)
+
+
+def _auth_needed(request: Request) -> bool:
+    """这一条请求要不要过 Basic。开关关闭时一律不拦（默认形态不变）。"""
+    if request.method == "OPTIONS":        # CORS 预检不带凭据，拦了等于把跨源接口弄死
+        return False
+    if request.url.path in _AUTH_SKIP_PATHS:
+        return False
+    return auth_guard.enabled()
+
+
+def _unauthorized(request: Request) -> Any:
+    """401 必须带 WWW-Authenticate，否则浏览器不弹框、只看到一串 JSON。"""
+    headers = {"WWW-Authenticate": auth_guard.REALM}
+    wants_html = "text/html" in (request.headers.get("accept") or "")
+    if wants_html and not request.url.path.startswith("/api/"):
+        return HTMLResponse(_AUTH_HTML, status_code=401, headers=headers)
+    return JSONResponse({"detail": "需要登录：这台机器开启了访问鉴权"},
+                        status_code=401, headers=headers)
+
+
 @app.middleware("http")
 async def _guard_and_security_headers(request: Request, call_next):
     blocked = False
-    if not config.ALLOW_REMOTE:
+    # 设置里明确选了非回环监听时，保存那一步已经强制要求先开鉴权；这里随之放行
+    # Host 白名单，否则「改成 0.0.0.0」会让局域网请求全被 421 挡回去。
+    if not (config.ALLOW_REMOTE or net_config.external_listen()):
         name = _host_name(request.headers.get("host", ""))
         blocked = bool(name) and name not in config.LOOPBACK_HOSTS
     if blocked:
         response = JSONResponse(
             status_code=421,
-            content={"detail": "只接受本机回环地址访问；对外服务请先加鉴权，"
-                               "再设置 SIMPLE_ALLOW_REMOTE=1"},
+            content={"detail": "只接受本机回环地址访问。要在局域网提供服务：先打开"
+                               "「设置 → 常规 → 访问鉴权」，再把「服务监听」改成"
+                               " 0.0.0.0（或设 SIMPLE_ALLOW_REMOTE=1）"},
         )
+    elif _auth_needed(request) and not auth_guard.check(
+            request.headers.get("authorization", "")):
+        response = _unauthorized(request)
     else:
         response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -401,6 +449,14 @@ app.include_router(routes_provider_wizard.router)
 # scripts/listening_bridge.py（stdio 模式也用它，不复制第二份）。
 app.include_router(routes_mcp.router)
 
+# 访问鉴权：设置 → 常规里的一个开关（默认关闭）。真正拦请求的是上面那个中间件，
+# 这里只提供「读状态 / 改用户名密码」两个接口；存储与校验在 app/auth_guard.py。
+app.include_router(routes_auth.router)
+
+# 服务监听：设置 → 常规里改监听地址与端口（重启生效）。存储与校验在 app/net_config.py；
+# 真正让新地址生效的是 serve.py 启动时读它，以及桌面壳 backend.rs 的 pick_port。
+app.include_router(routes_net.router)
+
 # 画布实时桥：外部 AI 通过 SSE 推 tool_call 给「用户正开着的那一屏画布」执行，
 # 补的是 REST 工具看不见的活状态（未保存改动 / 选区 / 点生成）。
 # 会话与分派在 app/live_bridge.py，工具表在 app/live_spec.py，页面侧在
@@ -447,7 +503,8 @@ async def status():
                      "comfy-simple", "import-simple", "mcp-tools", "mcp-server",
                      "agent-pipelines"],
         "generation": config.GENERATION_ENABLED,
-        "port": config.PORT,
+        # 实际监听端口（设置里改过就是新值，不是环境变量那份）
+        "port": net_config.running()[1],
         "canvas_count": len(canvas_store.list_canvases()),
         "asset_count": transfer.count_media_files(),
         "library_count": assets.count_assets(),

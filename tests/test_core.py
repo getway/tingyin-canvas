@@ -5458,6 +5458,61 @@ class ModelMapGuardTests(Base):
         self.assertIn("check_model_map.py", str(ctx.exception),
                       "报错要给出一次看全部条目的入口")
 
+    def test_endpoint_variant_is_not_a_rename(self):
+        """云端只装了 turbo 蒸馏版：这不是改名问题，别教用户去 model_maps 里硬指过去。
+
+        2026-11-28 ep-f466eb90c0 实证：工作流要 qwen_image_2.1_int8_convrot，
+        那台机器只有 qwen_image_2.1_turbo_int8_convrot。名字像、权重不是一套，
+        指过去等于拿原权重的 20 步 / CFG 2.5 去跑蒸馏版——能出图，但画质变味。
+        所以这种情形不能复用「配同义名」那套话术。
+        """
+        from app import comfy
+
+        old = comfy.file_options
+        saved_info = dict(comfy._INFO_CACHE)
+        comfy._INFO_CACHE.clear()  # 别让别的用例留下的节点表替我们决定候选
+        comfy.file_options = lambda: {"qwen_image_2.1_turbo_int8_convrot.safetensors"}
+        try:
+            with self.assertRaises(self.wm.ModelFileMissing) as ctx:
+                self.wm.ensure_known({"1": {"class_type": "UNETLoader", "inputs": {
+                    "unet_name": "qwen_image_2.1_int8_convrot.safetensors"}}},
+                    endpoint_id="ep-cloud")
+        finally:
+            comfy.file_options = old
+            comfy._INFO_CACHE.clear()
+            comfy._INFO_CACHE.update(saved_info)
+        msg = str(ctx.exception)
+        self.assertIn("不是同一个文件", msg)
+        self.assertIn("qwen_image_2.1_turbo_int8_convrot.safetensors", msg)
+        self.assertNotIn("配同义名", msg, "蒸馏版不能靠改名顶替")
+
+    def test_quantization_sibling_is_still_a_rename(self):
+        """同一个模型的另一种精度：改名表指过去是对的，话术照旧。"""
+        from app import comfy
+
+        old = comfy.file_options
+        saved_info = dict(comfy._INFO_CACHE)
+        comfy._INFO_CACHE.clear()
+        comfy.file_options = lambda: {"qwen_image_2.1_fp8_scaled.safetensors"}
+        try:
+            with self.assertRaises(self.wm.ModelFileMissing) as ctx:
+                self.wm.ensure_known({"1": {"class_type": "UNETLoader", "inputs": {
+                    "unet_name": "qwen_image_2.1_int8_convrot.safetensors"}}},
+                    endpoint_id="ep-cloud")
+        finally:
+            comfy.file_options = old
+            comfy._INFO_CACHE.clear()
+            comfy._INFO_CACHE.update(saved_info)
+        msg = str(ctx.exception)
+        self.assertIn("配同义名", msg)
+        self.assertNotIn("不是同一个文件", msg)
+
+    def test_weights_key_ignores_precision_only(self):
+        self.assertEqual(self.wm._weights_key("qwen_image_2.1_int8_convrot.safetensors"),
+                         self.wm._weights_key("Qwen/qwen_image_2.1_bf16.safetensors"))
+        self.assertNotEqual(self.wm._weights_key("qwen_image_2.1_int8_convrot.safetensors"),
+                            self.wm._weights_key("qwen_image_2.1_turbo_int8_convrot.safetensors"))
+
     def test_endpoint_map_rewrites_only_its_own_endpoint(self):
         """云端那台机器是另一套命名：端点表只在该端点生效，本机不动。"""
         from app import config, model_maps
@@ -5828,6 +5883,65 @@ class ModelPathNormalizeTests(Base):
         out, changes = self.wm.normalize_to_pool(wf, set(), {})
         self.assertEqual(out, wf)
         self.assertEqual(changes, [])
+
+    def test_health_report_uses_same_alignment_as_submit(self):
+        """体检脚本的分档要和提交口径一致：同名不同写法算「自动对齐」，不算跑不起来。
+
+        2026-11-28 云端实证：脚本只做严格成员判断，把 `Qwen\\x` 那批全报成
+        「生成目录里的工具跑不起来」，而提交前 `normalize_to_pool` 本来就会改成
+        `Qwen/x` —— 假警报会把用户引去改本来就对的配置。
+        """
+        import importlib.util
+        from pathlib import Path as _Path
+
+        path = _Path(__file__).resolve().parent.parent / "scripts" / "check_model_map.py"
+        spec = importlib.util.spec_from_file_location("check_model_map_under_test", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        self.assertEqual(mod.aligned("Qwen\\qwen3vl_8b.safetensors",
+                                     ["Qwen/qwen3vl_8b.safetensors"]),
+                         "Qwen/qwen3vl_8b.safetensors")
+        self.assertEqual(mod.aligned("Moss\\x.safetensors",
+                                     ["a/x.safetensors", "b/x.safetensors"]), "",
+                         "同名多目录不猜（猜错等于静默跑另一个文件）")
+        self.assertEqual(mod.aligned("nope.safetensors", ["other.safetensors"]), "")
+        self.assertTrue(mod.is_local_url("http://127.0.0.1:8188"))
+        self.assertFalse(mod.is_local_url("https://bs6wz8pzjbptvlqc-8188.container.x-gpu.com"))
+
+    def test_health_report_tables_follow_submit_semantics(self):
+        """体检叠加端点表的口径要和 relocalize 一致：通配只给云机、真实名键要反查。"""
+        import importlib.util
+        import json as _json
+        from pathlib import Path as _Path
+
+        path = _Path(__file__).resolve().parent.parent / "scripts" / "check_model_map.py"
+        spec = importlib.util.spec_from_file_location("check_model_map_under_test2", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        tmp = Path(tempfile.mkdtemp(prefix="cm-"))
+        (tmp / "data").mkdir()
+        (tmp / "data" / "model_maps.json").write_text(_json.dumps({"version": 1, "endpoints": {
+            "*": {"A\\x.safetensors": "A/x.safetensors"},
+            "ep-x": {"model-b.safetensors": "B/y.safetensors"},
+        }}), encoding="utf-8")
+        old_root, mod.ROOT = mod.ROOT, tmp
+        try:
+            table = {"model-a.safetensors": "A\\x.safetensors",
+                     "model-b.safetensors": "B\\y.safetensors",
+                     "model-c.safetensors": "C\\z.safetensors"}
+            cloud = mod.merged_mapping(table, "ep-x", local=False)
+            local = mod.merged_mapping(table, "ep-x", local=True)
+            self.assertEqual(cloud["model-a.safetensors"], "A/x.safetensors",
+                             "通配项按「真实名 → 占位符」反查后覆盖")
+            self.assertEqual(cloud["model-b.safetensors"], "B/y.safetensors",
+                             "端点表直接按占位符写也要生效")
+            self.assertEqual(cloud["model-c.safetensors"], "C\\z.safetensors")
+            self.assertEqual(local["model-a.safetensors"], "A\\x.safetensors",
+                             "本机端点不吃通配（会把 Windows 的 \\ 改成 /）")
+        finally:
+            mod.ROOT = old_root
 
     # ---- 「该节点该输入」口径（2026-11-28 本机实证）--------------------------
     # 现象：改名表把本机名 `Qwen\\x` 改成了 `/` 写法，全节点表的并集里「认」
@@ -6444,11 +6558,17 @@ class ChannelTests(Base):
         self.assertEqual(anyh["pick"], name,
                          "要说清会落到哪一台：报渠道名，不是 127.0.0.1:8188")
         self.assertEqual(anyh["pick_key"], keys[0])
+        # 「随机可用」档要把在线节点清单摆出来，按负载升序、报渠道名而非 key
+        self.assertEqual(len(anyh["available"]), 1)
+        self.assertEqual(anyh["available"][0]["name"], name)
+        self.assertEqual(anyh["available"][0]["key"], keys[0])
+        self.assertEqual(anyh["available"][0]["load"], 0)
         with mock.patch.object(self.poolmod, "status_many",
                                return_value=status(keys[0], online=False)):
             anyh = self.ch.listing(probe=True)["any"]
         self.assertFalse(anyh["online"])
         self.assertEqual(anyh["pick"], "", "一台都没在线时不许编一个 pick 出来")
+        self.assertEqual(anyh["available"], [], "全离线时不许编可用节点清单")
 
     def test_resolve_run_overrides_for_this_call_only(self):
         """调试运行的「本次渠道」只临时展开目标，不写应用配置。"""
@@ -13759,6 +13879,177 @@ class DesktopExternalLinkTests(unittest.TestCase):
         self.assertIn('esc(v.console) + \'" target="_blank"', self.wizard)
         self.assertIn('esc(v.docs) + \'" target="_blank"', self.wizard)
 
+
+
+class AuthGuardTests(unittest.TestCase):
+    """访问鉴权（设置 → 常规）：默认关闭、密码只存派生值、Basic 校验不放水。"""
+
+    def setUp(self):
+        import base64                                    # 只有这个类用得上
+        from app import auth_guard
+        self.ag = auth_guard
+        self.base64 = base64
+        self.dir = Path(tempfile.mkdtemp(prefix="ty-auth-"))
+        self._orig_path = auth_guard.path
+        auth_guard.path = lambda: self.dir / "auth.json"
+        os.environ.pop("SIMPLE_AUTH_DISABLED", None)
+
+    def tearDown(self):
+        self.ag.path = self._orig_path
+        os.environ.pop("SIMPLE_AUTH_DISABLED", None)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _basic(self, user: str, password: str) -> str:
+        raw = ("%s:%s" % (user, password)).encode("utf-8")
+        return "Basic " + self.base64.b64encode(raw).decode()
+
+    def test_default_is_off(self):
+        """装上就有开关，但不许默认开启：没有 auth.json 时一律放行。"""
+        self.assertFalse(self.ag.enabled())
+        view = self.ag.view()
+        self.assertFalse(view["enabled"])
+        self.assertFalse(view["has_password"])
+        self.assertFalse(self.ag.path().exists(), "没配过就不该落盘")
+
+    def test_enable_needs_password(self):
+        """不允许「空密码也算鉴权」——那等于没开。"""
+        with self.assertRaises(self.ag.ConfigError):
+            self.ag.update({"enabled": True})
+        with self.assertRaises(self.ag.ConfigError):
+            self.ag.update({"username": "admin", "password": "ab"})
+
+    def test_password_is_derived_and_basic_checked(self):
+        self.ag.update({"enabled": True, "username": "admin", "password": "secret123"})
+        text = self.ag.path().read_text(encoding="utf-8")
+        self.assertNotIn("secret123", text, "配置文件里存了明文密码")
+        self.assertTrue(self.ag.enabled())
+        self.assertTrue(self.ag.check(self._basic("admin", "secret123")))
+        self.assertFalse(self.ag.check(self._basic("admin", "wrong")))
+        self.assertFalse(self.ag.check(self._basic("root", "secret123")))
+        # 头部残缺 / 编码坏掉都按不通过
+        self.assertFalse(self.ag.check(""))
+        self.assertFalse(self.ag.check("Bearer x"))
+        self.assertFalse(self.ag.check("Basic !!!not-base64!!!"))
+        # 视图不回传密码或派生值
+        view = self.ag.view()
+        for key in ("hash", "salt", "password"):
+            self.assertNotIn(key, view)
+
+    def test_rename_keeps_password_and_env_can_force_off(self):
+        self.ag.update({"enabled": True, "username": "admin", "password": "secret123"})
+        # 密码框留空 = 不改密码
+        self.ag.update({"username": "boss"})
+        self.assertTrue(self.ag.check(self._basic("boss", "secret123")))
+        # 忘了密码：环境变量强制关闭，不用改文件也能进来
+        os.environ["SIMPLE_AUTH_DISABLED"] = "1"
+        self.assertFalse(self.ag.enabled())
+        self.assertTrue(self.ag.view()["forced_off"])
+        self.assertTrue(self.ag.view()["saved_enabled"])
+        os.environ.pop("SIMPLE_AUTH_DISABLED", None)
+        self.assertTrue(self.ag.enabled(), "去掉环境变量后应恢复文件里的开关")
+
+
+class NetConfigTests(unittest.TestCase):
+    """服务监听（设置 → 常规）：默认回环、不许无鉴权对外、端口要校验。"""
+
+    def setUp(self):
+        import socket
+        from app import auth_guard, net_config
+        self.nc = net_config
+        self.ag = auth_guard
+        self.socket = socket
+        self.dir = Path(tempfile.mkdtemp(prefix="ty-net-"))
+        self._orig_net = net_config.path
+        self._orig_auth = auth_guard.path
+        net_config.path = lambda: self.dir / "network.json"
+        auth_guard.path = lambda: self.dir / "auth.json"
+        self._env = {k: os.environ.pop(k, None) for k in ("SIMPLE_HOST", "SIMPLE_PORT")}
+        net_config.set_override_port(None)
+        net_config._RUNNING = None
+        net_config._CACHE.update(key=None, data=None)
+
+    def tearDown(self):
+        self.nc.path = self._orig_net
+        self.ag.path = self._orig_auth
+        self.nc.set_override_port(None)
+        self.nc._RUNNING = None
+        self.nc._CACHE.update(key=None, data=None)
+        for key, value in self._env.items():
+            if value is not None:
+                os.environ[key] = value
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_default_listens_on_loopback(self):
+        """没配过 = 127.0.0.1:3200；装完默认不能对外，这是 R6 的底线。"""
+        self.assertEqual(self.nc.effective(), ("127.0.0.1", 3200))
+        view = self.nc.view()
+        self.assertFalse(view["saved"])
+        self.assertFalse(view["external"])
+        self.assertFalse(self.nc.path().exists(), "没配过就不该落盘")
+
+    def test_rejects_bad_host_and_port(self):
+        for bad in ({"port": 0}, {"port": 70000}, {"port": "abc"},
+                    {"host": ""}, {"host": "example.com"}):
+            with self.assertRaises(self.nc.ConfigError, msg=repr(bad)):
+                self.nc.update(bad)
+
+    def test_external_host_needs_auth_first(self):
+        """对外监听前必须先开鉴权：这是保存时唯一的硬门槛。"""
+        with self.assertRaises(self.nc.ConfigError):
+            self.nc.update({"host": "0.0.0.0", "port": 3311})
+        self.ag.update({"username": "u", "password": "pass1234", "enabled": True})
+        view = self.nc.update({"host": "0.0.0.0", "port": 3311})
+        self.assertTrue(view["external"])
+        self.assertTrue(view["wildcard"])
+        self.assertTrue(self.nc.external_listen(), "对外监听要放行 Host 闸")
+
+    def _free_port(self) -> int:
+        sock = self.socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        return port
+
+    def test_saved_values_win_over_env_and_need_restart(self):
+        """文件比环境变量强（桌面版会注入 SIMPLE_PORT），且 pending 要能算出来。"""
+        os.environ["SIMPLE_PORT"] = "3400"
+        self.assertEqual(self.nc.effective()[1], 3400, "没有文件时环境变量仍然生效")
+        want = self._free_port()
+        view = self.nc.update({"host": "127.0.0.1", "port": want})
+        self.assertEqual((view["host"], view["port"]), ("127.0.0.1", want))
+        self.assertEqual(self.nc.effective(), ("127.0.0.1", want))
+        # 进程实际还在老端口 → 界面要显示「待重启」
+        self.nc.mark_running("127.0.0.1", 3400)
+        view = self.nc.view()
+        self.assertTrue(view["pending"])
+        self.assertEqual(view["running_port"], 3400)
+        # 命令行 --port 只影响本次进程
+        self.nc.set_override_port(3499)
+        self.assertEqual(self.nc.effective()[1], 3499)
+        self.nc.set_override_port(None)
+        self.assertEqual(self.nc.effective()[1], want)
+
+    def test_busy_port_rejected(self):
+        """端口被别的程序占着时先说清楚，别等重启完才发现起不来。"""
+        sock = self.socket.socket()
+        try:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(1)
+            busy = sock.getsockname()[1]
+            with self.assertRaises(self.nc.ConfigError):
+                self.nc.update({"host": "127.0.0.1", "port": busy})
+            # 目标就是当前端口时不查（那当然被自己占着）
+            self.nc.mark_running("127.0.0.1", busy)
+            self.nc.update({"host": "127.0.0.1", "port": busy})
+        finally:
+            sock.close()
+
+    def test_reset_returns_to_default(self):
+        self.nc.update({"host": "127.0.0.1", "port": self._free_port()})
+        self.assertTrue(self.nc.path().exists())
+        self.nc.reset()
+        self.assertFalse(self.nc.view()["saved"])
+        self.assertEqual(self.nc.effective(), ("127.0.0.1", 3200))
 
 
 class DocsContractTests(unittest.TestCase):

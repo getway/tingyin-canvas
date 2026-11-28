@@ -4,8 +4,8 @@
 
    早先这里是「一整个设置页」的样式（概览条、四张入口卡、整页分区标题）。
    设置改成浮层之后那些结构没有了，样式一并删掉——留着不用的类名，下一个人
-   会以为还有一页在用。MCP 面板与开关是唯一被整块保留的部分：它是弹窗「常规」
-   那一栏的全部内容。 */
+   会以为还有一页在用。   MCP 面板与开关是唯一被整块保留的部分：它与后加的「访问鉴权」面板一起
+   构成弹窗「常规」那一栏的全部内容；鉴权只是复用 .mcp-* 骨架 + .auth-input。 */
 
 /* ------------------------------------------------------------- MCP 开关 */
 /* 这一块是「开关 + 一张说明牌」，不是表单：只有两个勾选项与三个按钮。
@@ -60,6 +60,16 @@
 }
 .mcp-copy .btn { padding: 4px 10px; font-size: 11.5px; height: 30px; flex: none; }
 
+/* 鉴权面板复用 mcp-panel 的骨架，只是把「地址/令牌」两个 code 换成输入框 */
+.auth-input {
+  flex: 1; min-width: 0; font: inherit; font-size: 12.5px; height: 36px;
+  background: var(--card2); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px; color: var(--text); outline: none;
+  transition: border-color .16s;
+}
+.auth-input:focus { border-color: var(--accent); }
+.auth-input::placeholder { color: var(--text3); }
+
 .mcp-opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(256px, 1fr)); gap: 10px; }
 .mcp-opt {
   display: flex; gap: 10px; align-items: flex-start; cursor: pointer;
@@ -96,6 +106,55 @@
 .mcp-check { font-size: 11.5px; line-height: 1.65; color: var(--text3); }
 .mcp-check.ok { color: var(--tone-ok); }
 .mcp-check.bad { color: var(--tone-danger); }
+
+/* 服务监听：下拉与数字框复用 .auth-input 的骨架，只补原生控件在深色下的细节——
+   select 的默认箭头在深色背景上几乎看不见，number 的上下箭头会把窄输入框挤花。 */
+select.auth-input {
+  appearance: none; -webkit-appearance: none; cursor: pointer; padding-right: 28px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text3) 50%),
+                    linear-gradient(135deg, var(--text3) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 15px, calc(100% - 10px) 15px;
+  background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+}
+select.auth-input option { background: var(--card); color: var(--text); }
+input.auth-input[type="number"] { -moz-appearance: textfield; }
+input.auth-input[type="number"]::-webkit-outer-spin-button,
+input.auth-input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none; margin: 0;
+}
+
+/* 风险提醒：常驻在鉴权面板下方，不做成弹窗或勾选框。
+   这里提醒的是「拦不住的事」——明文传输、账号扩散、额度被消耗，
+   这些都是打开鉴权之后仍然存在的，点一次「知道了」就消失的提示起不到作用。 */
+.auth-risk {
+  margin-top: 12px; padding: 12px 14px 13px;
+  border: 1px solid var(--line); border-left: 3px solid var(--tone-warn);
+  border-radius: 10px; background: var(--card2);
+}
+.auth-risk h4 {
+  display: flex; align-items: center; gap: 6px;
+  margin: 0 0 8px; font-size: 12.5px; font-weight: 600; color: var(--text);
+}
+.auth-risk h4 .auth-risk-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--tone-warn); flex: none;
+}
+.auth-risk ul { margin: 0; padding-left: 18px; }
+.auth-risk li { font-size: 11.5px; line-height: 1.75; color: var(--text3); }
+.auth-risk li + li { margin-top: 4px; }
+.auth-risk b { font-weight: 600; color: var(--text2); }
+.auth-risk .auth-risk-note {
+  display: block; margin-top: 9px; padding-top: 8px;
+  border-top: 1px dashed var(--line2);
+  font-size: 11px; line-height: 1.7; color: var(--text3);
+}
+
+/* 免责条款：关于栏的收尾。用编号列表而不是长段落——逐条读得下去，
+   也方便对「哪一条说了什么」；字号比正文小一档，不抢「本机环境」的信息。 */
+.sm-terms { margin: 8px 0 0; padding-left: 20px; }
+.sm-terms li { font-size: 12px; line-height: 1.8; color: var(--text2); }
+.sm-terms li + li { margin-top: 7px; }
+.sm-terms b { font-weight: 600; color: var(--text); }
+.sm-terms code { font-size: 11.5px; }
 
 /* ============================================================ 设置弹窗
    设置不再是「一页」，是一层：任何页面按 Ctrl+, 或点侧栏 / 顶栏的设置，
@@ -264,6 +323,103 @@
   background: var(--pill); border-radius: 5px; padding: 1px 5px;
 }
 .sm-hint { font-size: 11px; line-height: 1.7; color: var(--text3); margin: 10px 0 0; }
+
+/* AI 助手栏（2026-11-28）：从 iframe 载 /pipelines 改成弹窗内直接管理。
+   一行一个助手：名字 + 模型数（+ 来源）+ 地址 + 编辑/测试/删除；
+   下面是同一段里的编辑表单，切进表单时列表先收起来，省得两截并排。 */
+.sm-ag-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap;
+}
+.sm-ag-headacts { margin: 0; flex: none; }
+.sm-ag-list { display: grid; gap: 8px; margin-top: 4px; }
+.sm-ag-card {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 11px 13px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card2);
+}
+.sm-ag-card.off { opacity: .68; }
+.sm-ag-main { flex: 1; min-width: 0; }
+.sm-ag-name { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.sm-ag-name b { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.sm-ag-badge {
+  font-size: 10px; padding: 1px 7px; border-radius: 12px;
+  border: 1px solid var(--line2); color: var(--text3); white-space: nowrap;
+}
+.sm-ag-badge.link { color: var(--accent); border-color: var(--accent); }
+.sm-ag-main code {
+  display: block; margin-top: 5px; word-break: break-all;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px; color: var(--text3);
+}
+.sm-ag-acts { display: flex; gap: 6px; flex: none; }
+
+.sm-ag-form { display: grid; gap: 10px; max-width: 580px; margin-top: 4px; }
+.sm-ag-field {
+  display: grid; grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center; gap: 10px;
+}
+.sm-ag-field > span { font-size: 12px; color: var(--text3); }
+.sm-ag-field input {
+  width: 100%; height: 32px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--line2); background: var(--card2); color: var(--text);
+  font: inherit; font-size: 12px;
+}
+.sm-ag-field input:focus { outline: none; border-color: var(--accent); }
+.sm-ag-caps {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 4px 0 2px 94px;
+}
+.sm-ag-caps > b { font-size: 12px; font-weight: 600; color: var(--text2); }
+.sm-ag-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text2); }
+.sm-ag-check input { accent-color: var(--accent); }
+.sm-ag-msg { font-size: 11.5px; color: var(--text3); }
+.sm-ag-msg.bad { color: var(--danger, #d9534f); }
+
+/* 「拉取模型」：输入框和按钮同一行，拉回来的清单占满整行（2026-11-28）。
+   清单是临时的勾选面板，勾选结果直接写回上面的输入框，不另存一份。 */
+.sm-ag-modelrow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sm-ag-modelrow input { flex: 1; min-width: 0; }
+.sm-ag-fetch { flex: none; white-space: nowrap; }
+.sm-ag-fetch[hidden] { display: none; }
+.sm-ag-field .sm-ag-note,
+.sm-ag-field .sm-ag-models { grid-column: 1 / -1; }
+.sm-ag-note { margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--text3); }
+.sm-ag-note:empty { display: none; }
+.sm-ag-note.bad { color: var(--danger, #d9534f); }
+.sm-ag-models {
+  border: 1px solid var(--line2); border-radius: 9px; background: var(--card2);
+  padding: 8px 10px; max-height: 232px; overflow: auto;
+}
+.sm-ag-models[hidden] { display: none; }
+.sm-ag-mhead {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; margin-bottom: 6px; font-size: 11.5px; color: var(--text3);
+}
+.sm-ag-mhead b { font-size: 11.5px; font-weight: 600; color: var(--text2); }
+.sm-ag-mrow {
+  display: flex; align-items: center; gap: 8px; padding: 4px 6px;
+  border-radius: 7px; font-size: 12px; color: var(--text2); cursor: pointer;
+}
+.sm-ag-mrow:hover { background: var(--card); }
+.sm-ag-mrow.on { background: var(--card); color: var(--text); }
+.sm-ag-mrow input {
+  width: 14px; height: 14px; margin: 0; flex: none; accent-color: var(--accent);
+  border: 0; background: none; padding: 0;
+}
+.sm-ag-mrow span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sm-ag-mrow code {
+  flex: none; font-size: 10.5px; color: var(--text3); max-width: 45%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sm-ag-mrow em {
+  flex: none; font-style: normal; font-size: 10.5px; color: var(--text3);
+  border: 1px solid var(--line2); border-radius: 5px; padding: 0 4px;
+}
+@media (max-width: 560px) {
+  .sm-ag-field { grid-template-columns: 1fr; gap: 4px; }
+  .sm-ag-caps { padding-left: 0; }
+}
 
 /* 一行按钮（安装包下载用）：主按钮 + 复制，宽度按内容，不铺满。
    ★ 不依赖 shell.css 的 `.btn`：设置弹窗在画布页也会打开，而画布页不载 shell.css，

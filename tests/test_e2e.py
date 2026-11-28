@@ -10697,8 +10697,22 @@ def c164_comfy_simple_is_a_summary_not_a_form():
                             "/api/gen/workflows/imported", "/api/comfy/memory",
                             "/api/comfy/free"]), paths
     assert "__execPool.mount" in js, "执行端管理要靠挂载组件，不许在本页再写一套"
-    for forbidden in ("<input", "<form", 'data-act="new"', "localStorage.setItem"):
-        assert forbidden not in page and forbidden not in js, "简洁页不许自己存配置：" + forbidden
+
+    # 唯一例外（2026-11-28 用户拍板）：「新节点默认渠道」要放在执行端旁边，
+    # 所以这一块可以用 radio + select 并落 localStorage；接口清单仍一个不多，
+    # 执行端表单仍在组件里，别处不许因此长出第二套。
+    ncp = page.split('id="csNewNodeChannel"', 1)[1].split('<!-- /csNewNodeChannel -->', 1)[0]
+    assert '<input type="radio"' in ncp and '<select' in ncp, "策略卡缺两档或渠道下拉"
+    assert page.index('id="csServer"') < page.index('id="csNewNodeChannel"') \
+        < page.index('id="csPool"'), "策略卡要嵌在「执行端」段内、列表上方"
+    rest = page.replace(ncp, '')
+    for forbidden in ("<input", "<form", 'data-act="new"'):
+        assert forbidden not in rest, "策略卡之外不许写表单：" + forbidden
+    assert js.count("localStorage.setItem") == 1 and "localStorage.setItem(NCP_KEY" in js, \
+        "只有新节点渠道策略能落盘，且只写这一把 key"
+    assert "libtvs.canvasNewNodeChannel.v1" in js
+    assert "renderNcp(rows)" in js and "api('/api/exec-channels'" not in js, \
+        "渠道清单必须复用执行端回调，不许为策略再拉一次接口"
     assert "8188" not in js and "8188" not in page, "地址必须来自接口，不许写死"
 
     # ③ 副作用口径：只卸模型、先问一句
@@ -13782,6 +13796,134 @@ def c227_mask_studio_wiring():
 
 
 @case
+def c246_mask_studio_channel_picker():
+    """蒙版工作室的执行渠道：与画布节点同一口径，提交必须带 channel_id。
+
+    ① 提交区有渠道下拉，清单取 /api/exec-channels?probe=1（带实时状态）；
+    ② 选项顺序与置灰语义由 channelOptions 纯函数保证，用例直接验算；
+    ③ submit 的 body 带 channel_id（空串 = 跟随全局），快捷放大取节点渠道。
+    """
+    src = (ROOT / "static/js/canvas-mask-studio.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/canvas-mask-studio.css").read_text(encoding="utf-8")
+    assert 'id="mksChannel"' in src, "提交区没有执行渠道下拉"
+    assert "/api/exec-channels?probe=1" in src, "渠道清单没带实时探测"
+    assert "channel_id: channelId || ''" in src, "提交没带 channel_id"
+    assert "submit(mode, params, file.url, prompt, host, channelId)" in src
+    assert "submit(mode, params, assetUrl, prompt, host, channelId)" in src
+    assert "String(node.channelId || '')" in src, "快捷放大没取节点渠道"
+    assert ".mks-select" in css, "渠道下拉没样式"
+
+    if not shutil.which("node"):
+        print("       skip（本机没有 node，静态断言已过）")
+        return
+    script = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    const loose = { hidden: true, style: {}, textContent: '', innerHTML: '', value: '',
+      files: [], className: '', disabled: false,
+      classList: { add(){}, remove(){}, toggle(){} },
+      addEventListener(){}, setAttribute(){}, appendChild(){},
+      querySelectorAll(){ return []; }, querySelector(){ return null; } };
+    const sandbox = { window: {}, console, setTimeout, clearTimeout,
+      JSON, Date, Math, Number, String, Object, Array, RegExp, Error,
+      URL, Blob: function(){}, Image: function(){},
+      document: { readyState: 'complete',
+        querySelector(){ return null; },
+        createElement(){ return Object.assign({}, loose, { getContext(){ return null; } }); },
+        head: { appendChild(){} },
+        body: { appendChild(){} },
+        addEventListener(){} } };
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    const api = sandbox.window.__maskstudio;
+    assert.strictEqual(typeof api.channelOptions, 'function', 'channelOptions 没暴露');
+    const rows = [
+      { id: 'ch-b', name: '排队机', protocol: 'comfyui', enabled: true, node_count: 1,
+        health: { online: true, queue: 3, local: 0 } },
+      { id: 'ch-a', name: '闲置机', protocol: 'comfyui', enabled: true, node_count: 2,
+        health: { online: true, queue: 0, local: 0 } },
+      { id: 'ch-c', name: '离线机', protocol: 'comfyui', enabled: true, node_count: 1,
+        health: { online: false, queue: 0, local: 0 } },
+      { id: 'ch-dead', name: '全停用', protocol: 'comfyui', enabled: true, node_count: 1,
+        live_nodes: [], health: { online: true, queue: 0, local: 0 } }
+    ];
+    const any = { online: true, queue: 0, local: 0, pick: '仙云宫-1' };
+    const opts = api.channelOptions(rows, '仙云宫-1', any, '');
+    assert.strictEqual(opts[0].value, '', '第一项必须是跟随全局');
+    assert.ok(opts[0].label.includes('仙云宫-1'), '跟随项要写明全局默认是谁');
+    assert.strictEqual(opts[1].value, 'any', '第二项必须是随机可用');
+    assert.ok(opts[1].label.includes('仙云宫-1'), '随机可用要写明当前落点');
+    const ids = opts.slice(2).map(o => o.value);
+    /* vm 里的数组属于另一个 realm，先转成本地数组再比 */
+    assert.deepStrictEqual(Array.from(ids), ['ch-a', 'ch-b', 'ch-c', 'ch-dead'],
+      '闲置→排队→离线→停用，顺序不对：' + ids.join(','));
+    const dead = opts.find(o => o.value === 'ch-dead');
+    assert.strictEqual(dead.disabled, true, '全停用的渠道必须置灰');
+    assert.ok(dead.label.includes('节点全部停用'), '置灰要说清原因');
+    const gone = api.channelOptions(rows, '', any, 'ch-gone');
+    assert.strictEqual(gone[0].value, 'ch-gone', '当前渠道不在列表也要保留一项');
+    assert.ok(gone[0].label.includes('已不在列表'), '不能静默跳到跟随全局');
+    console.log('蒙版工作室渠道选项 OK');
+    """
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static/js/canvas-mask-studio.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
+def c247_other_gen_entries_carry_channel():
+    """其它生成入口也认渠道：自定义节点继承节点渠道，灵感版本对比有下拉。
+
+    ① 自定义节点 /api/canvas-comfy-tasks 的 body 带 channel_id（空 = 跟随全局）；
+    ② 版本对比弹窗有执行渠道下拉，清单取 /api/exec-channels?probe=1，提交带 channel_id；
+    ③ 选项语义（跟随 / 随机 / 闲置→排队→离线→停用）由纯函数 cmpChannelOptions 验算。
+    """
+    custom = (ROOT / "static/js/canvas-custom-node.js").read_text(encoding="utf-8")
+    market = (ROOT / "static/js/inspiration-market.js").read_text(encoding="utf-8")
+    html = (ROOT / "static/asset-manager.html").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/asset-manager.css").read_text(encoding="utf-8")
+    assert "channel_id: String(n.channelId || '')" in custom, "自定义节点没带节点渠道"
+    assert 'id="mkCmpChannel"' in html, "版本对比弹窗没有执行渠道下拉"
+    assert ".mk-cmp-select" in css, "版本对比渠道下拉没样式"
+    assert "/api/exec-channels?probe=1" in market, "版本对比渠道清单没带实时探测"
+    assert "channel_id: state.cmp.channelId || ''" in market, "版本对比提交没带渠道"
+
+    if not shutil.which("node"):
+        print("       skip（本机没有 node，静态断言已过）")
+        return
+    script = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    const sandbox = { window: {}, console, setTimeout, clearTimeout,
+      JSON, Date, Math, Number, String, Object, Array, RegExp, Error,
+      document: { querySelector() { return null; }, addEventListener() {} } };
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    const options = sandbox.window.InspirationMarket && sandbox.window.InspirationMarket.cmpChannelOptions;
+    assert.strictEqual(typeof options, 'function', 'cmpChannelOptions 没暴露');
+    const rows = [
+      { id: 'ch-b', name: '排队机', node_count: 1, health: { online: true, queue: 2, local: 0 } },
+      { id: 'ch-a', name: '闲置机', node_count: 2, health: { online: true, queue: 0, local: 0 } },
+      { id: 'ch-dead', name: '全停用', node_count: 1, live_nodes: [],
+        health: { online: true, queue: 0, local: 0 } }
+    ];
+    const opts = options(rows, '仙云宫-1', { online: true, queue: 0, local: 0, pick: '本机 ComfyUI' }, '');
+    assert.strictEqual(opts[0].value, '', '第一项必须是跟随全局');
+    assert.ok(opts[0].label.includes('仙云宫-1'), '跟随项要写明全局默认');
+    assert.strictEqual(opts[1].value, 'any', '第二项必须是随机可用');
+    assert.deepStrictEqual(Array.from(opts.slice(2).map(o => o.value)),
+      ['ch-a', 'ch-b', 'ch-dead'], '闲置→排队→停用的顺序不对');
+    assert.strictEqual(opts[4].disabled, true, '全停用渠道必须置灰');
+    console.log('其它生成入口渠道接线 OK');
+    """
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static/js/inspiration-market.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
 def c228_side_dropdown_collapsed_by_default():
     """分镜台侧栏改成 libtv 式资源面板（2026-11-21 用户口径 + 截图）。
 
@@ -14623,6 +14765,170 @@ def c245_system_image_paste_not_stolen_by_node_clipboard():
 
 
 @case
+def c249_new_node_defaults_to_random_channel():
+    """新节点默认「随机可用」+ 这一档显示可用节点（2026-11-28 用户口径）。
+
+    ① 补丁层给新建节点写 channelId='any'（不碰 R3 基线）；老节点 / 用户手动
+       改回「跟随全局」的节点不被回填；
+    ② 后端 listing(probe) 的 any 汇总带 available 在线节点清单；
+    ③ 前端「随机可用」档把「会在这几台里挑」显示出来。
+    """
+    dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+    channels = (ROOT / "app/channels.py").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/canvas-node-dock.css").read_text(encoding="utf-8")
+    assert "n.channelId = (pol.mode === 'fixed' && pol.channel) ? pol.channel : 'any';" in dock, \
+        "新节点没按全局策略写默认渠道（随机 / 指定）"
+    assert "MutationObserver" in dock and "childList: true" in dock, \
+        "没用 childList 认新建节点"
+    assert "channelId' in n" in dock, "回填没跳过已有 channelId 的节点"
+    assert 'health["available"] = available' in channels, \
+        "后端 any 汇总没带可用节点清单"
+    assert "_channel_name_of" in channels, "可用节点没优先报渠道名"
+    assert "ndpp-any-nodes" in dock and ".ndpp-any-nodes" in css, \
+        "随机可用档没有可用节点清单的展示与样式"
+
+    if not shutil.which("node"):
+        print("       skip（本机没有 node，静态断言已过）")
+        return
+    script = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    const store = {};
+    const sandbox = { window: { localStorage: {
+      getItem(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+      setItem(k, v) { store[k] = String(v); }
+    } }, console, setTimeout, clearTimeout,
+      JSON, Date, Math, Number, String, Object, Array, RegExp, Error, Set,
+      URLSearchParams, location: { search: '', pathname: '/h3.html' },
+      document: { readyState: 'loading', querySelector() { return null; },
+        addEventListener() {}, getElementById() { return null; },
+        createElement() { return {}; } } };
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    const nd = sandbox.window.__nd;
+    assert.ok(nd, '__nd 没暴露');
+
+    // 新节点：无 channelId → 写 any；已有 channelId（含用户钉的渠道）→ 不动
+    const fresh = { id: 'v-new', type: 'minimax' };
+    assert.strictEqual(nd.defaultChannelOnNew(fresh), true, '新节点该写默认渠道');
+    assert.strictEqual(fresh.channelId, 'any', '默认必须是随机可用 any');
+    const pinned = { id: 'v-pin', channelId: 'ch-x' };
+    assert.strictEqual(nd.defaultChannelOnNew(pinned), false, '已钉渠道的节点不该回填');
+    assert.strictEqual(pinned.channelId, 'ch-x');
+    const follow = { id: 'v-follow', channelId: '' };
+    assert.strictEqual(nd.defaultChannelOnNew(follow), false, '空串渠道也算已有选择');
+
+    // 可用节点清单：摘前三个 + 折成「等」
+    nd.setAnyForTest({ online: true, queue: 0, local: 0,
+      pick: '本机 ComfyUI', nodes: 4, online_nodes: 4,
+      available: [{ name: '本机 ComfyUI', load: 0 }, { name: '仙云宫-1', load: 0 },
+                  { name: 'lightbot', load: 1 }, { name: '备用机', load: 2 }] });
+    const txt = nd.anyNodesText();
+    assert.ok(txt.includes('4 台') && txt.includes('本机 ComfyUI'), txt);
+    assert.ok(txt.includes('等'), '超过三台要折成「等」：' + txt);
+    assert.ok(!txt.includes('备用机'), '第四台不该列进名字：' + txt);
+    nd.setAnyForTest({ online: false, available: [] });
+    assert.strictEqual(nd.anyNodesText(), '', '没有在线节点时不编清单');
+
+    // anyText 仍保持简洁（落点 + 在线数），不塞节点名
+    nd.setAnyForTest({ online: true, queue: 0, local: 0, pick: '本机 ComfyUI',
+      nodes: 2, online_nodes: 2,
+      available: [{ name: '本机 ComfyUI', load: 0 }] });
+    const short = nd.anyText();
+    assert.ok(short.includes('本机 ComfyUI') && short.includes('在线 2/2'), short);
+    assert.ok(!short.includes('会在这'), '副标题不该塞节点清单：' + short);
+
+    // 全局策略切成「指定渠道」：新节点钉到所选渠道；坏配置退回随机
+    store[nd.ncpKey()] = JSON.stringify({ mode: 'fixed', channel: 'ch-cloud' });
+    const fixedPol = nd.readNewChannelPolicy();
+    assert.strictEqual(fixedPol.mode, 'fixed');
+    assert.strictEqual(fixedPol.channel, 'ch-cloud');
+    const fixed = { id: 'v-fixed' };
+    assert.strictEqual(nd.defaultChannelOnNew(fixed), true, '指定策略下也该写默认渠道');
+    assert.strictEqual(fixed.channelId, 'ch-cloud', '指定策略下新节点该钉在所选渠道');
+    store[nd.ncpKey()] = '{bad json';
+    assert.strictEqual(nd.readNewChannelPolicy().mode, 'random', '坏配置必须退回随机');
+    console.log('新节点默认渠道策略 + 可用节点清单 OK');
+    """
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static/js/canvas-node-dock.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
+def c250_global_new_node_channel_policy():
+    """ComfyUI 栏全局配「新节点默认渠道」：随机可用 / 指定渠道（2026-11-28 用户口径）。
+
+    锁三件事：① 策略卡嵌在「执行端」段内、紧挨「默认」行且在列表上方（用户指定位置），
+    两档 + 渠道下拉，清单复用执行端回调、不新增接口；② 策略存同源 localStorage，
+    画布补丁层读同一把 key；③ 没配过 / 值坏了一律退回随机，不让坏配置把新节点钉死。
+    """
+    page = (ROOT / "static/comfy-simple.html").read_text(encoding="utf-8")
+    js = (ROOT / "static/js/comfy-simple.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/comfy-simple.css").read_text(encoding="utf-8")
+    modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+    for token in ('id="csNewNodeChannel"', 'id="ncpRandom"', 'id="ncpFixed"',
+                  'id="ncpChannel"', 'id="ncpHint"'):
+        assert token in page, "ComfyUI 栏缺 " + token
+    assert page.index('id="csServer"') < page.index('id="csNewNodeChannel"') \
+        < page.index('id="csPool"') < page.index('id="csWorkflows"'), \
+        "策略卡要嵌在执行端段内、列表上方，不再单独占一段"
+    for token in ('function readNcp', 'function writeNcp', 'function renderNcp',
+                  'window.__comfySimple', 'renderNcp(rows)'):
+        assert token in js, "策略读写没接上执行端回调：" + token
+    assert '.cs-ncp-opt.on' in css and '.cs-ncp-pick[hidden]' in css, \
+        "策略卡片的选中态 / 指定渠道下拉的显隐没样式"
+    assert 'ncp' not in modal.lower(), "策略项还在常规栏，没搬干净"
+    key = 'libtvs.canvasNewNodeChannel.v1'
+    assert key in js and key in dock, "设置页与画布没读同一把策略 key"
+    assert 'function readNewChannelPolicy' in dock and 'readNewChannelPolicy,' in dock
+
+    if not shutil.which("node"):
+        print("       skip（本机没有 node，静态断言已过）")
+        return
+    script = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    const store = {};
+    const sandbox = { window: { localStorage: {
+      getItem(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+      setItem(k, v) { store[k] = String(v); }
+    }, __execPool: { mount() { return { refresh() {} }; } } },
+      console, setTimeout, clearTimeout,
+      JSON, Date, Math, Number, String, Object, Array, RegExp, Error, Set, Promise,
+      document: { readyState: 'loading', querySelector() { return null; },
+        addEventListener() {}, getElementById() { return null; },
+        createElement() { return {}; } } };
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    const sm = sandbox.window.__comfySimple;
+    assert.ok(sm && sm.read && sm.write, '__comfySimple 没暴露策略读写');
+    assert.strictEqual(sm.ncpKey, 'libtvs.canvasNewNodeChannel.v1');
+
+    let p = sm.read();
+    assert.strictEqual(p.mode, 'random', '没配过默认随机');
+    sm.write('fixed', 'ch-cloud');
+    p = sm.read();
+    assert.strictEqual(p.mode, 'fixed');
+    assert.strictEqual(p.channel, 'ch-cloud');
+    sm.write('random', '');
+    p = sm.read();
+    assert.strictEqual(p.mode, 'random');
+    assert.strictEqual(p.channel, '', '随机档不该残留旧渠道');
+    store[sm.ncpKey] = '{bad json';
+    p = sm.read();
+    assert.strictEqual(p.mode, 'random', '坏配置必须退回随机');
+    console.log('ComfyUI 栏全局渠道策略读写 OK');
+    """
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static/js/comfy-simple.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
 def c248_image_context_menu_copy_merges_pixel_and_node():
     """图片右键菜单「复制」「复制图片」「复制节点」三选二 → 一条「复制」（2026-11-28）。
 
@@ -14912,6 +15218,118 @@ def c253_image_edit_defaults_to_source_ratio():
 
 
 @case
+def c254_agent_config_lives_in_settings_modal():
+    """助手配置收进设置弹窗「AI 助手」栏（2026-11-28 用户口径）。
+
+    用户问「DS-flash 在哪配」——它其实是 data/agents.json 里的一条助手记录，以前
+    只有画布面板的齿轮能改，任务台 / 设置弹窗都只能选不能改。现在：
+    ① AI 助手栏不再 iframe 载 /pipelines，改成弹窗内直接增删改（tab 仍在原位，
+       c163 锁的 7 栏顺序不变）；
+    ② 走 /api/agents 那套 REST；Key 留空不改，关联「模型接入」的引用不被清掉；
+    ③ /pipelines（步骤 / 技能）留一个链接，两件事不混成一件。
+    """
+    modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/settings.css").read_text(encoding="utf-8")
+
+    # ① 栏位还在原位，但不再 iframe 载 /pipelines
+    tab = re.search(r"\{ id: 'pipelines',([^}]*)\}", modal)
+    assert tab, "AI 助手栏丢了"
+    assert "page:" not in tab.group(1), "AI 助手栏不该再 iframe 载 /pipelines"
+    assert "function agentsHtml" in modal and 'data-tab="pipelines"' in modal
+    assert "appearanceHtml() + agentsHtml()" in modal, "agentsHtml 没装进右栏"
+
+    # ② 列表 + 表单 + REST
+    for token in ('id="smAgList"', 'id="smAgNew"', 'id="smAgEditSec"',
+                  'id="smAgName"', 'id="smAgBase"', 'id="smAgKey"', 'id="smAgModels"',
+                  'id="smAgSave"', 'id="smAgCancel"', 'id="smAgTest"',
+                  'function loadAgents', 'function showAgentForm', 'function saveAgent',
+                  'function deleteAgent', 'function testAgent'):
+        assert token in modal, "AI 助手栏缺 " + token
+    assert "api('/api/agents')" in modal
+    assert "'/api/agents/' + encodeURIComponent(d.id)" in modal
+    assert "'/test', 'POST'" in modal, "测试连接没接 /api/agents/{id}/test"
+    # 改名字不能把「模型接入」的关联清掉
+    assert "payload.provider_ref = d.provider_ref" in modal
+    assert "payload.model_ref = d.model_ref" in modal
+    # Key 留空不改：只有填了才带 api_key
+    assert "if (k) payload.api_key = k;" in modal
+    # ③ 步骤 / 技能的入口还在
+    assert 'href="/pipelines"' in modal
+    # ④ 「拉取模型」复用模型接入向导那条只读端口（2026-11-28 用户口径：
+    #    「之前的拉模型也需要」）。不新增后端路由、不落盘；编辑存过 Key 的助手
+    #    时前端拿不到明文，只传 agent_id 让后端补。
+    for token in ('id="smAgFetch"', 'id="smAgFetchHint"', 'id="smAgModelBox"',
+                  "'/api/provider-wizard/catalog'", 'body.agent_id = d.id',
+                  'data-ag-model', 'function fetchAgentModels', 'function agToggleModel'):
+        assert token in modal, "AI 助手栏缺「拉取模型」接线：" + token
+    for token in (".sm-ag-modelrow", ".sm-ag-mrow", ".sm-ag-note"):
+        assert token in css, "AI 助手栏缺「拉取模型」样式：" + token
+    for token in (".sm-ag-card", ".sm-ag-field", ".sm-ag-check", ".sm-ag-badge"):
+        assert token in css, "AI 助手栏缺样式：" + token
+
+    if not shutil.which("node"):
+        print("       skip（本机没有 node，静态断言已过）")
+        return
+    script = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    const els = {};
+    function mkEl(id) {
+      if (!els[id]) els[id] = {
+        id, innerHTML: '', textContent: '', value: '', placeholder: '',
+        hidden: false, checked: false, disabled: false, className: '',
+        focus() {}, closest() { return null; }, querySelector() { return null; }
+      };
+      return els[id];
+    }
+    const agents = [
+      { id: 'a1', name: 'DS-flash', base_url: 'https://api.deepseek.com/v1',
+        models: ['deepseek-chat'], model_options: [{ name: 'deepseek-chat' }],
+        enabled: true, capabilities: { read: true, write: true, delete: false } },
+      { id: 'a2', name: 'glm5.3', base_url: '', models: [], model_options: [],
+        enabled: false, capabilities: { read: true, write: false, delete: false } }
+    ];
+    const sandbox = {
+      console, setTimeout, clearTimeout,
+      JSON, Date, Math, Number, String, Object, Array, RegExp, Error, Set, Promise,
+      location: { search: '' },
+      fetch: async function () {
+        return { ok: true, text: async function () { return JSON.stringify({ agents }); } };
+      },
+      confirm: function () { return true; },
+      document: {
+        readyState: 'loading',
+        querySelector() { return null; }, querySelectorAll() { return []; },
+        addEventListener() {},
+        getElementById(id) { return mkEl(id); },
+        createElement() { return mkEl('tmp'); },
+        head: { appendChild() {} }, body: { appendChild() {}, style: {} },
+        documentElement: { setAttribute() {}, removeAttribute() {} }
+      }
+    };
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    const sm = sandbox.__settingsModal;
+    assert.ok(sm && sm.agents, '__settingsModal 没暴露 agents');
+    sm.agents.load().then(function () {
+      const rows = sm.agents.list();
+      assert.strictEqual(rows.length, 2, '没读到助手清单');
+      const html = mkEl('smAgList').innerHTML;
+      assert.ok(html.indexOf('DS-flash') >= 0, '列表没渲染 DS-flash');
+      assert.ok(html.indexOf('1 个模型') >= 0, '模型数没按 model_options 算');
+      assert.ok(html.indexOf('已停用') >= 0, '停用状态没标出来');
+      assert.ok(html.indexOf('来自模型接入') < 0, '没关联 provider 的助手不该标来源');
+      console.log('设置弹窗助手栏 OK');
+    }).catch(function (e) { console.error(e); process.exit(1); });
+    """
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static/js/settings-modal.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
 def c259_settings_close_never_focuses_a_text_field():
     """关设置弹窗不能把焦点还进输入框（2026-11-28 用户：新建助手后「新助手」
     自己出现在画布搜索框里）。
@@ -15064,6 +15482,198 @@ def c260_search_box_never_inherits_restored_value():
     """
     proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+@case
+def c261_platform_auth_switch_defaults_off():
+    """设置 → 常规 → 访问鉴权（2026-11-28 用户口径）：默认关闭，可自定义账号密码。
+
+    为什么必须是 HTTP Basic、为什么默认必须是关，见 `app/auth_guard.py` 头注释
+    （一个源里页面/图片/iframe 都要一起护住，只有浏览器凭据缓存能做到）。
+    这条锁五件事：
+    ① 默认关闭时 200，和加开关之前一模一样；
+    ② 打开后无凭据一律 401，且**必须**带 WWW-Authenticate，否则浏览器不弹框；
+    ③ 密码只存派生值：配置文件里没有明文，接口也不回传；
+    ④ 只改用户名时密码保持不变（「留空表示不修改」）；
+    ⑤ `/api/mcp` 走自己的 Bearer 令牌，不被 Basic 拦。
+    """
+    modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/settings.css").read_text(encoding="utf-8")
+    guard = (ROOT / "app/auth_guard.py").read_text(encoding="utf-8")
+
+    for token in ('id="authPanel"', 'id="authSwitch"', 'id="authUser"',
+                  'id="authPass"', 'id="authSave"', 'function loadAuth',
+                  'function saveAuth', "'/api/auth/config'"):
+        assert token in modal, "常规栏缺访问鉴权：" + token
+    assert ".auth-input" in css, "鉴权输入框缺样式"
+    # 后端：只存派生值，比对走 compare_digest，自救开关写在面板提示里
+    assert "pbkdf2_hmac" in guard and "compare_digest" in guard
+    assert "SIMPLE_AUTH_DISABLED" in guard and "SIMPLE_AUTH_DISABLED" in modal
+
+    def basic(user: str, password: str) -> dict:
+        return {"Authorization": "Basic "
+                + base64.b64encode(("%s:%s" % (user, password)).encode()).decode()}
+
+    # ① 默认关闭：不加任何凭据也能读接口
+    assert api("GET", "/api/edition")[0] == 200, "默认必须关闭鉴权"
+
+    # ② 打开（首次设置不需要凭据——那时候还没有密码，要求登录会成死循环）
+    status, data = api("POST", "/api/auth/config",
+                       {"enabled": True, "username": "e2e", "password": "e2e-pass"})
+    assert status == 200, data
+    assert data.get("enabled") is True and data.get("has_password") is True
+    assert "hash" not in data and "password" not in data, "接口把密码/派生值吐回来了"
+
+    good = basic("e2e", "e2e-pass")
+    try:
+        status, hdrs, _ = request("GET", "/api/edition")
+        assert status == 401, "开启后无凭据必须 401，实际 %s" % status
+        assert "basic" in hdrs.get("www-authenticate", "").lower(), \
+            "401 没带 WWW-Authenticate，浏览器不会弹登录框"
+
+        assert request("GET", "/", headers={"Accept": "text/html"})[0] == 401, "页面没被拦住"
+        assert request("GET", "/static/js/settings-modal.js")[0] == 401, "静态资源没被拦住"
+        assert request("GET", "/api/edition",
+                       headers=basic("e2e", "wrong"))[0] == 401, "错密码也放行了"
+        assert request("GET", "/api/edition", headers=good)[0] == 200, "对凭据进不来"
+
+        # ④ 只改用户名：旧密码继续有效（密码框留空的语义）
+        assert api("POST", "/api/auth/config", {"username": "e2e2"},
+                   headers=good)[0] == 200
+        good = basic("e2e2", "e2e-pass")
+        assert request("GET", "/api/edition", headers=good)[0] == 200, "改用户名把密码弄丢了"
+
+        # ⑤ 自带令牌的端点不被 Basic 拦：405（方法不对）说明进到路由了，不是 401
+        assert request("GET", "/api/mcp")[0] == 405, "/api/mcp 不该被 Basic 拦"
+
+        # ③ 配置文件里没有明文密码
+        auth_file = E2E_DATA_DIR / "auth.json"
+        assert auth_file.is_file(), "auth.json 没落盘"
+        text = auth_file.read_text(encoding="utf-8")
+        assert "e2e-pass" not in text, "auth.json 里存了明文密码"
+        assert '"hash"' in text and '"salt"' in text
+    finally:
+        api("POST", "/api/auth/config", {"enabled": False}, headers=good)
+
+    # 关掉之后恢复原样（后续用例不该被这条影响）
+    assert api("GET", "/api/edition")[0] == 200, "关闭后还要求登录"
+
+
+@case
+def c262_auth_risk_notice_and_disclaimer():
+    """风险提醒 + 免责条款（2026-11-28 用户口径「增加风险提醒以及免责条款」）。
+
+    两处落点，各有各的理由：
+
+    - 「风险提醒」常驻在鉴权面板下方，不做弹窗、不做勾选。它说的四件事
+      （明文传输、账号即等于全部数据与模型额度、和 MCP 局域网开关是两道闸、
+      端口/防火墙不归软件管）在**开启之后依然成立**，属于「用的时候要记得」。
+      做成一次性确认框，点掉就再也看不见，等于没提醒。
+    - 「免责条款」常驻「关于」栏，也不做阻断式「同意」。本仓库是 Apache-2.0，
+      分发时额外附加条件是被许可禁止的；所以只做「可查」，并明确写「不构成
+      对该许可的额外限制」，冲突以 LICENSE 全文为准。
+    """
+    modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/settings.css").read_text(encoding="utf-8")
+    licensing = (ROOT / "LICENSING.md").read_text(encoding="utf-8")
+    faq = (ROOT / "docs/FAQ.md").read_text(encoding="utf-8")
+
+    # ① 鉴权面板下方：风险提醒在，四条风险各有落点，末尾指向完整条款
+    for token in ('id="authRisk"', "auth-risk-dot", "开启前的风险提醒",
+                  "明文随请求发出去", "HTTPS", "能登录就等于能用你的一切",
+                  "两道闸", "路由器映射", "关于 → 风险提醒与免责条款"):
+        assert token in modal, "鉴权面板缺风险提醒：" + token
+    assert ".auth-risk" in css and ".auth-risk-note" in css, "风险提醒缺样式"
+
+    # ② 关于栏：条款整块在，六条覆盖「担保 / 内容 / 暴露 / 数据 / 中断 / 第三方」
+    assert "function disclaimerHtml" in modal and 'id="smTerms"' in modal, \
+        "关于栏缺免责条款"
+    assert "disclaimerHtml()" in modal.split("function aboutHtml")[1].split("function")[0], \
+        "免责条款没挂进关于栏"
+    for token in ("按「现状」提供", "生成内容由使用者负责", "对外开放的风险自负",
+                  "数据与密钥自负", "不承诺不中断、无错误", "第三方服务另有条款",
+                  "不构成对该许可的额外限制", "Apache-2.0", "LICENSE"):
+        assert token in modal, "免责条款缺条目：" + token
+    assert ".sm-terms" in css, "免责条款缺样式"
+    # 「不构成额外限制」这句不能只在代码里，UI 文案里也要有——它决定这些话
+    # 是「提醒」还是「新许可条件」。
+    assert "不构成对该许可的额外限制" in modal
+
+    # ③ 文档与界面口径一致：LICENSING §6 覆盖生成内容合规，并指向界面两处
+    for token in ("生成内容对外发布时的合规", "设置 → 关于 → 风险提醒与免责条款",
+                  "不构成对 Apache 2.0 的额外限制"):
+        assert token in licensing, "LICENSING 第 6 节缺：" + token
+    assert "风险提醒" in faq, "FAQ 的对外访问条目没提风险提醒"
+
+
+@case
+def c263_listen_host_and_port_live_in_settings():
+    """服务监听（2026-11-28 用户口径「监听和端口都能在设置里改，改完重启生效」）。
+
+    锁五件事：
+    ① 默认回环、没配过不落盘；
+    ② 地址与端口在保存时就校验（400），不是存下去等启动才炸；
+    ③ 改非回环必须先开鉴权 —— R6「安全面不放宽」的具体落点；
+    ④ 保存**不重启**：`/api/status` 的 port 仍是当前进程的，界面靠 pending 提示；
+    ⑤ 保存成 0.0.0.0 后 Host 闸随之放行（外网 Host 不再 421），鉴权照旧要。
+    """
+    modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/settings.css").read_text(encoding="utf-8")
+    for token in ('id="netPanel"', 'id="netHost"', 'id="netPort"', 'id="netSave"',
+                  'id="netRestart"', "function loadNet", "function renderNet",
+                  "function saveNet", "'/api/net/config'"):
+        assert token in modal, "常规栏缺服务监听：" + token
+    assert "select.auth-input" in css, "监听下拉缺样式"
+
+    # ① 默认值（e2e 的端口是随机分配的，所以对比的是「当前生效」而不是 3200）
+    status, view = api("GET", "/api/net/config")
+    assert status == 200, view
+    assert view["host"] == "127.0.0.1", view
+    assert view["port"] == STATE["port"], view
+    assert view["saved"] is False, "没配过就不该有 network.json"
+    run_port = view["running_port"]
+    assert run_port == STATE["port"], (run_port, STATE["port"])
+
+    # ② 非法地址 / 端口
+    for bad in ({"port": 0}, {"port": 70000}, {"port": "abc"}, {"host": "example.com"}):
+        st, data = api("POST", "/api/net/config", bad)
+        assert st == 400, (bad, st, data)
+
+    alt = free_port()
+    assert alt != run_port
+
+    # ③ 没开鉴权时不许对外
+    st, data = api("POST", "/api/net/config", {"host": "0.0.0.0", "port": alt})
+    assert st == 400 and "鉴权" in str((data or {}).get("detail")), (st, data)
+
+    # ④ 回环内换端口：保存成功、pending，但当前进程没换
+    st, data = api("POST", "/api/net/config", {"host": "127.0.0.1", "port": alt})
+    assert st == 200 and data["pending"] is True, (st, data)
+    assert api("GET", "/api/status")[1]["port"] == run_port, "保存时不该偷偷换端口"
+    assert "http://127.0.0.1:%d/" % alt in (data.get("hint") or ""), data
+
+    # ⑤ 开鉴权 → 可以对外；Host 闸放行（变成 401，而不是 421）
+    api("POST", "/api/auth/config",
+        {"enabled": True, "username": "net", "password": "net-pass"})
+    good = {"Authorization": "Basic "
+            + base64.b64encode(b"net:net-pass").decode()}
+    try:
+        st, data = api("POST", "/api/net/config",
+                       {"host": "0.0.0.0", "port": alt}, headers=good)
+        assert st == 200 and data["external"] is True, (st, data)
+        st, _, _ = request("GET", "/api/edition", headers={"Host": "192.168.1.9:3200"})
+        assert st == 401, "Host 闸应放行、改为要求登录，实际 %s" % st
+        # 带凭据能从外网 Host 进来：证明放行是真放行，不是把请求吞了
+        assert request("GET", "/api/edition",
+                       headers=dict(good, Host="192.168.1.9:3200"))[0] == 200
+    finally:
+        api("POST", "/api/net/config", {"host": "127.0.0.1", "port": run_port},
+            headers=good)
+        api("POST", "/api/auth/config", {"enabled": False}, headers=good)
+
+    # 收尾：回到回环地址；文件留下（后续用例看到的 effective 仍是同一个端口）
+    assert api("GET", "/api/net/config")[1]["external"] is False
+    assert (E2E_DATA_DIR / "network.json").is_file(), "network.json 没落盘"
 
 
 if __name__ == "__main__":

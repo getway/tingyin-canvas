@@ -2298,6 +2298,63 @@ non_diegetic_music:
   const chState = { rows: null, defaultName: '', any: null,
     loading: false, failed: false, waiters: [] };
 
+  /* ------------------- 新节点默认执行渠道 = 随机可用 -------------------
+     用户 2026-11-28：画布上新建的节点默认走「随机可用」，全局默认那台离线时
+     也能跑；老画布里没 channelId 字段的节点仍是「跟随全局」，用户手动改回的
+     节点也不回填。基线 h3-canvas.js 的四个 addXxxNodeAt 不碰（R3），这里用
+     #nodeLayer 的 childList 认「本次会话新建的卡片」：画布首次加载的那一批
+     先从 state.nodes 全量记进 known，之后新出现的 id 才写 any。
+     seed 走 state.nodes 而非 addedNodes——空画布首个新节点来之前就先记基线，
+     否则第一个新节点会被当成「老节点」漏掉。 */
+  const chKnown = new Set();
+  let chSeeded = false;
+  /* 策略的真源在设置弹窗「常规」栏（2026-11-28 用户口径：随机 / 指定全局配）。
+     这里按同一把 key 直接读 localStorage，弹窗没打开也能生效；值坏了一律退回
+     随机可用，不让一条坏配置把画布上所有新节点钉死。 */
+  const NCP_KEY = 'libtvs.canvasNewNodeChannel.v1';
+  function readNewChannelPolicy() {
+    try {
+      const raw = window.localStorage && window.localStorage.getItem(NCP_KEY);
+      if (!raw) return { mode: 'random', channel: '' };
+      const v = JSON.parse(raw);
+      return {
+        mode: v && v.mode === 'fixed' ? 'fixed' : 'random',
+        channel: v && typeof v.channel === 'string' ? v.channel : ''
+      };
+    } catch (e) {
+      return { mode: 'random', channel: '' };
+    }
+  }
+  function seedChannelKnown() {
+    if (chSeeded) return;
+    (((st() || {}).nodes) || []).forEach(n => { if (n && n.id) chKnown.add(n.id); });
+    chSeeded = true;
+  }
+  function defaultChannelOnNew(n) {
+    if (!n || !n.id || ('channelId' in n)) return false;
+    const pol = readNewChannelPolicy();
+    n.channelId = (pol.mode === 'fixed' && pol.channel) ? pol.channel : 'any';
+    return true;
+  }
+  function watchNewNodes() {
+    const layer = document.getElementById('nodeLayer');
+    if (!layer || typeof MutationObserver === 'undefined') return;
+    const apply = added => Array.from(added || []).forEach(el => {
+      const id = el && el.dataset && el.dataset.id;
+      if (!id) return;
+      if (!chSeeded) seedChannelKnown();
+      if (chKnown.has(id)) return;
+      chKnown.add(id);
+      const node = ((((st() || {}).nodes) || []).find(x => x.id === id));
+      if (node && defaultChannelOnNew(node)) {
+        try { if (window.__h3) window.__h3.scheduleSave(); } catch (e) { }
+      }
+    });
+    new MutationObserver(muts => muts.forEach(m => {
+      if (m.addedNodes && m.addedNodes.length) apply(m.addedNodes);
+    })).observe(layer, { childList: true });
+  }
+
   /* 拉渠道名单。waiters 是「等名单回来再重画」的回调队列 —— 弹层首帧点开时
      名单往往还没到（异步），早先只重画参数条 pill，已经打开的那份弹层就永远
      空着，界面上等于「执行渠道」下面只有「跟随全局」一项，看着像没有渠道。 */
@@ -2349,6 +2406,17 @@ non_diegetic_music:
     return busy
       ? '都在排队 · 共 ' + busy + ' 条' + tag
       : '当前 ' + (h.pick || '最闲那台') + ' 闲置' + tag;
+  }
+
+  /* 「随机可用」命中的在线节点清单：把「会在这几台里挑」摆出来。
+     摘前三个名字，再多折成「等 N 台」，别把十几台全塞一行把弹层撑破。 */
+  function anyNodesText() {
+    const h = chState.any;
+    const avail = (h && Array.isArray(h.available)) ? h.available : [];
+    const names = avail.map(r => r && r.name).filter(Boolean);
+    if (!names.length) return '';
+    return '会在这 ' + names.length + ' 台里挑：' + names.slice(0, 3).join('、')
+      + (names.length > 3 ? ' 等' : '');
   }
 
   function channelLabel(n) {
@@ -2425,6 +2493,10 @@ non_diegetic_music:
          所以它自己的可用性按**全池**算，不是某个渠道的 health。 */
       html += item('any', '随机可用',
         anyText() || '池里哪台闲就用哪台', cur === 'any', stateOf({ health: chState.any }));
+      /* 随机可用不需要选机器，但用户有权知道「现在哪几台在线、会落到谁」——
+         单独一行小字列出来。没探测结果（未提供 available）时不显示，不编数据。 */
+      const anyNodes = anyNodesText();
+      if (anyNodes) html += '<div class="ndpp-any-nodes">' + esc(anyNodes) + '</div>';
       /* 闲置的排前面：用户点开就是为了「挑一台不排队的」，让他在第一行点到。
          同档按队列短的在前，离线沉底（仍可选——云实例可能刚在启动）。 */
       const sorted = rows.slice().sort((a, b) => {
@@ -3036,6 +3108,10 @@ non_diegetic_music:
     link.dataset.ndCss = '1';
     document.head.appendChild(link);
     build();
+    /* 新节点默认渠道：先挂 childList 监听（此刻 nodeLayer 已在 DOM），
+       等画布 JSON 加载完 state.nodes 第一次非空时再 seed 基线——顺序反过来会漏
+       加载窗口期内新建的节点。 */
+    watchNewNodes();
 
     /* 完整面板的生成按钮走 h3-canvas.js 原生 #runBtn（不经过 dock 的 runHost），
        这里用 capture 前置钩子补上「上游草稿卡自动带入」——不碰 R3 基线，
@@ -3081,6 +3157,9 @@ non_diegetic_music:
       });
     }
     (function loop() {
+      /* 画布 JSON 到位、节点第一次铺进 DOM 时记基线：这之前 state.nodes 是空的，
+         seed 会把空集合记为已存在——那样首批加载的节点反被当成「新建」写 any。 */
+      if (!chSeeded && ((st() || {}).nodes || []).length) seedChannelKnown();
       if (wakeFrames > 0) {
         wakeFrames -= 1;
         try { syncPanelTakeover(); syncHost(); place(); } catch (e) { }
@@ -3104,6 +3183,11 @@ non_diegetic_music:
     refListOf, paintRefStrip, previewRef, closePreview, insertRefToPrompt, thumbUrl,
     host: () => ndState.host,
     promptTa: () => dock.querySelector('.nd-prompt'),
+    /* 新节点默认渠道 / 随机可用清单：验收直接喂假节点与假探测结果，不真建画布 */
+    seedChannelKnown, defaultChannelOnNew, anyNodesText, anyText,
+    readNewChannelPolicy, ncpKey: () => NCP_KEY,
+    chKnown: () => Array.from(chKnown),
+    setAnyForTest: (data) => { chState.any = data; },
     fileInput
   };
 })();

@@ -797,6 +797,9 @@ def submit(payload: Optional[dict] = None) -> dict:
         from . import app_exec as _app_exec, plugin_roots
         template = str(payload.get("type") or "").strip()
         channel_id = str(payload.get("channel_id") or "").strip()
+        # 画布级「只用一台」：整张画布钉在一台机器上时，节点提交不带 channel_id 也会被
+        # 前端补上画布的渠道与机器（见 canvas-exec-source.js），这里按同一口径收窄。
+        channel_node = str(payload.get("channel_node") or "").strip()
         legacy = {**payload, "ui_options": raw_options,
                   "root_plugin": plugin_roots.DEFAULT_ROOT,
                   "model_id": f"template/{template}" if template else ""}
@@ -804,14 +807,16 @@ def submit(payload: Optional[dict] = None) -> dict:
         # 应用页选的渠道、全局默认渠道对画布一律不生效，任务只在执行池里被
         # least_queue 随便派一台。这里按渠道补上，口径与窄接口一致：
         # 节点上选了渠道就钉住，没选就跟随全局（多机老配置仍交给池调度）。
-        legacy["exec_targets"] = _app_exec.channel_keys(channel_id)
+        legacy["exec_targets"] = _app_exec.channel_keys(channel_id, channel_node)
         legacy["channel_id"] = channel_id
+        legacy["channel_node"] = channel_node
         # 旧契约通道也要补锚点窗：**画布提交走的正是这条路**（body 里没有 model_id，
         # 模板名塞在 type 里）。早先只有窄接口那条分支补，于是画布上点生成等于没补：
         # 接口通、日志干净、出来还是整体晚 0.9167s。workflow 以 workflow_json 为准。
+        #
         # 补锚点窗会**把重叠音频传进执行端**（anchor_overlap → comfy.upload_path），
         # 所以必须先绑上节点钉的那台：不绑就走 current_target()（默认本机 8188），
-        # 云端渠道上点「口播锚点接续」就成了「往本机传音频」，本机没开 ComfyUI 时
+        # 云端渠道上点「口播锚点接续」会变成「往本机传音频」，本机没开 ComfyUI 时
         # 直接 500（2026-11-28 仙云宫实测：h3-lipsync-anchor 500 就是这个）。
         targets = _app_exec.target_of_keys(legacy["exec_targets"])
         try:
@@ -860,8 +865,9 @@ def submit(payload: Optional[dict] = None) -> dict:
         # 同一台时（换过端口 / 加了渠道 / 多 URL 池），文生图照样成功，一带参考图
         # 就报「Invalid image file」——看着像工作流坏了，其实是图传到了另一台机器。
         from . import app_exec as _app_exec
-        with comfy.upload_multi_scope(
-                _app_exec.upload_targets(model, str(payload.get("channel_id") or ""))):
+        with comfy.upload_multi_scope(_app_exec.upload_targets(
+                model, str(payload.get("channel_id") or ""),
+                str(payload.get("channel_node") or ""))):
             request = _local_request(model, payload)
             # 锚点模板（契约里声明 anchor_window 的）：请求时长 +0.9167s，并把上一段
             # 尾音拼到驱动音前面。不做这一步，920 裁掉的 22 帧会把整段内容往前顶
@@ -879,7 +885,8 @@ def submit(payload: Optional[dict] = None) -> dict:
     # 没勾过就自动用本机默认端。调试运行页可带 channel_id 临时覆盖本次渠道（不落盘）。
     # root_plugin 只作执行池关闭时的回落目标。
     from . import app_exec, plugin_roots
-    request["exec_targets"] = app_exec.resolve_run(model, payload.get("channel_id"))
+    request["exec_targets"] = app_exec.resolve_run(
+        model, payload.get("channel_id"), str(payload.get("channel_node") or ""))
     request["root_plugin"] = plugin_roots.pid_for(model)
 
     task = tasks.submit(request)

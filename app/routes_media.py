@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from . import app_exec, audio_segment, comfy, config, diag, media, media_tools
@@ -486,7 +486,9 @@ def upload_ensure(payload: dict = Body(default={})):
     # 目录命中残留就 reused、跳过上传，结果 ComfyUI 当前 input 里根本没有 →
     # LoadImage 校验失败 `Invalid image file: xxx.png`。
     # has_input 离线返回 False → 走真上传，让连接错误自然暴露，不会静默跳过。
-    targets = app_exec.upload_targets_for_channel(str((payload or {}).get("channel_id") or ""))
+    payload = payload or {}
+    targets = app_exec.upload_targets_for_channel(
+        str(payload.get("channel_id") or ""), str(payload.get("channel_node") or ""))
     with comfy.upload_multi_scope(targets):
         if comfy.has_input(name):
             return {"comfy_name": name, "name": name, "size": size, "reused": True}
@@ -500,7 +502,9 @@ def upload_ensure(payload: dict = Body(default={})):
 @router.post("/api/upload")
 @router.post("/api/ai/upload")
 async def upload(files: list[UploadFile] = File(default=[]),
-                 file: Optional[UploadFile] = File(default=None)):
+                 file: Optional[UploadFile] = File(default=None),
+                 channel_id: str = Form(default=""),
+                 channel_node: str = Form(default="")):
     """上传落 assets/input，并转投一份到 ComfyUI input（生成任务要用 ComfyUI 侧文件名）。
 
     转投失败不算上传失败：文件已经落盘，comfy_ready=false 让前端知道「能存画布，
@@ -516,9 +520,10 @@ async def upload(files: list[UploadFile] = File(default=[]),
     if not incoming:
         raise HTTPException(status_code=400, detail="没有收到文件")
     # 每个请求只解析一次渠道（同一批文件打同一组机器）；没有渠道/解析失败走
-    # upload_targets_for_channel 自己的兜底，不在这里判空。
+    # upload_targets_for_channel 自己的兜底，不在这里判空。画布钉了执行源时表单
+    # 带 channel_id / channel_node（canvas-exec-source.js 注入），素材就只投那一台。
     try:
-        targets = app_exec.upload_targets_for_channel("")
+        targets = app_exec.upload_targets_for_channel(channel_id, channel_node)
     except Exception:  # noqa: BLE001 - 配置读不到就当没渠道，回落单机地址
         targets = []
     results = []

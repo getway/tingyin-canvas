@@ -59,6 +59,25 @@
         </div>
         <div class="cs-row"><span class="cs-key">默认</span><b id="csServerName">读取中…</b><span class="cs-badge" id="csServerState">未检测</span></div>
         <div class="cs-row"><span class="cs-key">地址</span><code id="csServerUrl">—</code></div>
+
+        <!-- 新节点默认渠道（2026-11-28 用户口径）：属于「执行端」这一段，紧挨「默认」那行。
+             本页唯一允许落盘的设置项；渠道下拉复用下面执行端组件回调里已有的 channels，
+             不另发接口；策略值存同源 localStorage，与画布补丁层读同一把 key。 -->
+        <div class="cs-ncp-wrap" id="csNewNodeChannel">
+          <div class="cs-ncp-title">新节点默认渠道<span>画布新建节点按这里挑执行渠道，只影响之后新建的节点</span></div>
+          <div class="cs-ncp">
+            <label class="cs-ncp-opt"><input type="radio" name="ncpMode" value="random" id="ncpRandom" checked>
+              <div><b>随机可用</b><span>从在线执行端里挑最闲的一台；默认那台离线也照跑。</span></div></label>
+            <label class="cs-ncp-opt"><input type="radio" name="ncpMode" value="fixed" id="ncpFixed">
+              <div><b>指定渠道</b><span>钉在下面选的渠道上，之后仍可在节点上单独改。</span></div></label>
+            <div class="cs-ncp-pick" id="ncpPick" hidden>
+              <label for="ncpChannel">固定使用</label>
+              <select id="ncpChannel"></select>
+            </div>
+          </div>
+          <p class="cs-ncp-hint" id="ncpHint">读取渠道中…</p>
+        </div><!-- /csNewNodeChannel -->
+
         <!-- 执行端管理（列表 / 新建 / 编辑 / 测试 / 释放显存 / 设默认 / 生成并发）
              与 /channels 是同一个组件，这里只给一个挂载点（AGENTS 9.5）。 -->
         <div class="cs-pool" id="csPool"></div>

@@ -67,7 +67,10 @@
     { id: 'general', label: '常规', icon: 'slider', group: 'app' },
     { id: 'comfy', label: 'ComfyUI', icon: 'comfy', page: '/comfy-simple', count: 'navComfy', group: 'link' },
     { id: 'models', label: '模型接入', icon: 'box', page: '/model-providers', count: 'navProviders', group: 'link' },
-    { id: 'pipelines', label: 'AI 助手', icon: 'flow', page: '/pipelines', group: 'link' },
+    /* 2026-11-28 用户口径「助手配置放到配置 UI 里」：这一栏从「iframe 载 /pipelines」
+       改成弹窗内直接管理助手（新建 / 编辑 / 删除 / 测连接）。/pipelines 那页（步骤、
+       技能、厂商）仍在，入口收在本栏底部一个链接里——两件事别混成一件。 */
+    { id: 'pipelines', label: 'AI 助手', icon: 'flow', group: 'link' },
     { id: 'interop', label: '工作流互通', icon: 'swap', page: '/workflow-exchange', group: 'link' },
     { id: 'about', label: '关于', icon: 'info', group: 'other' }
   ];
@@ -75,7 +78,11 @@
   /* 默认落在外观：打开设置第一眼是选主题（高频），MCP 留在常规那一栏（低频）。
      深链 /settings?tab=xxx 与侧栏 data-settings-tab 仍可覆盖它。 */
   var state = { tab: 'appearance', mcp: null, tokenShown: false, plain: '', frames: {},
-                status: null, lastFocus: null, built: false };
+                status: null, lastFocus: null, built: false,
+                auth: null, net: null,
+                agents: null, agDraft: null,
+                /* 「拉取模型」拉回来的清单：只活在内存里，保存助手时不带它 */
+                agCatalog: [], agShowAll: false };
 
   function svg(body) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
@@ -152,11 +159,50 @@
     }
   }
 
-  /* 「常规」= MCP 服务。这里只有一个决定（开不开），所以是开关 + 说明牌，
-     不做成设置项表格；地址/令牌/工具清单是「看一眼、抄一份」的信息，排在下面。 */
+  /* 「常规」= 服务监听 + MCP 服务 + 访问鉴权。
+     监听是整站的地址，排最前面；它与另外两块不同：**改完要重启才生效**
+     （socket 在启动时就绑定了），所以这里是「表单 + 保存 + 重启」，
+     不是开关。MCP 与鉴权都是「只有开不开一个决定」，用开关 + 说明牌。 */
   function generalHtml() {
     return ''
       + '<div class="sm-tab" data-tab="general">'
+      + '  <div class="sm-sec">'
+      + '    <h3>服务监听</h3>'
+      + '    <p>这一套在哪个地址、哪个端口上提供服务。改完点保存，<b>重启后生效</b>——'
+      + '       监听地址在启动那一刻就绑定了，运行中换不掉。改成「所有网卡」之前，'
+      + '       先打开下面的访问鉴权。</p>'
+      + '    <div class="mcp-panel" id="netPanel">'
+      + '      <div class="mcp-hero">'
+      + '        <div>'
+      + '          <div class="mcp-state"><span class="mcp-dot"></span>'
+      + '            <b id="netState">127.0.0.1:3200</b>'
+      + '            <span class="mcp-badge" id="netBadge">仅本机</span>'
+      + '            <span class="mcp-badge write" id="netPending" hidden>待重启</span></div>'
+      + '          <p class="mcp-sub" id="netSub">读取中…</p>'
+      + '        </div>'
+      + '      </div>'
+      + '      <div class="mcp-rows">'
+      + '        <div class="mcp-row"><label>监听地址</label>'
+      + '          <div class="mcp-copy"><select class="auth-input" id="netHost">'
+      + '            <option value="127.0.0.1">仅本机（127.0.0.1）</option>'
+      + '            <option value="0.0.0.0">所有网卡（0.0.0.0，局域网可访问）</option>'
+      + '            <option value="__custom">自定义 IP…</option>'
+      + '          </select></div></div>'
+      + '        <div class="mcp-row" id="netCustomRow" hidden><label>自定义地址</label>'
+      + '          <div class="mcp-copy"><input class="auth-input" id="netHostCustom"'
+      + '            type="text" spellcheck="false" placeholder="比如 192.168.1.10"></div></div>'
+      + '        <div class="mcp-row"><label>端口</label>'
+      + '          <div class="mcp-copy"><input class="auth-input" id="netPort" type="number"'
+      + '            min="1" max="65535" step="1" inputmode="numeric"></div></div>'
+      + '      </div>'
+      + '      <div class="mcp-foot-row">'
+      + '        <button class="btn primary" type="button" id="netSave">保存</button>'
+      + '        <button class="btn ghost" type="button" id="netRestart" hidden>立即重启</button>'
+      + '        <span class="mcp-check" id="netHint"></span>'
+      + '      </div>'
+      + '      <p class="sm-hint" id="netFoot"></p>'
+      + '    </div>'
+      + '  </div>'
       + '  <div class="sm-sec">'
       + '    <h3>MCP 服务</h3>'
       + '    <p>打开后，本项目就是一台 MCP 服务器：外面的 AI（Claude Desktop、Cursor、'
@@ -210,6 +256,57 @@
       + '      <p class="sm-hint" id="mcpLast"></p>'
       + '    </div>'
       + '  </div>'
+      + '  <div class="sm-sec">'
+      + '    <h3>访问鉴权</h3>'
+      + '    <p>默认关闭，只有本机能打开这一套。打开后浏览器会要用户名和密码，'
+      + '       页面、图片、iframe 嵌入页一起受保护（<code>/api/mcp</code> 除外，'
+      + '       那里仍用 MCP 自己的令牌）。改完点保存，立即生效。</p>'
+      + '    <div class="mcp-panel" id="authPanel">'
+      + '      <div class="mcp-hero">'
+      + '        <div>'
+      + '          <div class="mcp-state"><span class="mcp-dot"></span><b id="authState">已关闭</b>'
+      + '            <span class="mcp-badge" id="authBadge">不需要密码</span></div>'
+      + '          <p class="mcp-sub" id="authSub">关闭时打开这一页不需要任何凭据。</p>'
+      + '        </div>'
+      + '        <label class="st-switch" title="打开后访问需要用户名和密码">'
+      + '          <input type="checkbox" id="authSwitch"><span class="st-switch-track"><i></i></span>'
+      + '        </label>'
+      + '      </div>'
+      + '      <div class="mcp-rows">'
+      + '        <div class="mcp-row"><label>用户名</label>'
+      + '          <div class="mcp-copy"><input class="auth-input" id="authUser" type="text"'
+      + '            autocomplete="username" spellcheck="false" placeholder="比如 admin"></div></div>'
+      + '        <div class="mcp-row"><label>密码</label>'
+      + '          <div class="mcp-copy"><input class="auth-input" id="authPass" type="password"'
+      + '            autocomplete="new-password" placeholder="留空表示不修改"></div></div>'
+      + '      </div>'
+      + '      <div class="mcp-foot-row">'
+      + '        <button class="btn primary" type="button" id="authSave">保存</button>'
+      + '        <span class="mcp-check" id="authHint">密码只存派生值，不存明文。</span>'
+      + '      </div>'
+      + '      <p class="sm-hint" id="authFoot"></p>'
+      + '    </div>'
+      /* 风险提醒常驻，不做成弹一次就被点掉的确认框：它说的四件事
+         （明文传输、账号即权限、与局域网开关是两道闸、端口不归软件管）
+         在打开鉴权之后依然成立，属于「用的时候要记得」而不是「开的时候点一下」。 */
+      + '    <div class="auth-risk" id="authRisk">'
+      + '      <h4><span class="auth-risk-dot"></span>开启前的风险提醒</h4>'
+      + '      <ul>'
+      + '        <li><b>它只拦「不知道密码的人」。</b>用户名和密码是明文随请求发出去的，'
+      + '          HTTP 下同网段抓包能看到凭据和页面内容。要防这一层，得在前面套 HTTPS '
+      + '          反向代理——本软件不做加密。</li>'
+      + '        <li><b>能登录就等于能用你的一切。</b>画布、素材、生成记录、已配置的模型'
+      + '          凭据都在同一个数据目录里；账号给出去，别人看到的是这些，'
+      + '          也能消耗你的模型额度。</li>'
+      + '        <li><b>和「允许局域网访问」是两道闸。</b>上面 MCP 面板那个开关放行网络，'
+      + '          这里要求密码；只开其中一个，都挡不住同网段的人。</li>'
+      + '        <li><b>端口、防火墙、路由器映射不归本软件管。</b>把 3200 暴露到公网之前，'
+      + '          先确认这三层，再打开鉴权。</li>'
+      + '      </ul>'
+      + '      <span class="auth-risk-note">继续开启或使用，即表示你已知悉上述风险，'
+      + '        并同意自行承担对外暴露带来的后果；完整条款见「关于 → 风险提醒与免责条款」。</span>'
+      + '    </div>'
+      + '  </div>'
       + '</div>';
   }
 
@@ -246,6 +343,60 @@
       + '</div>';
   }
 
+  /* 「AI 助手」栏（2026-11-28）：直接管 data/agents.json 里的助手，不再 iframe 载
+     /pipelines。理由：用户问「DS-flash 在哪配」——它其实是一条助手记录，配置入口
+     以前只在画布面板的齿轮里，任务台/设置里都只能选不能改。现在收进设置弹窗，
+     与 ComfyUI、模型接入并列；步骤/技能那套仍在 /pipelines，底部留一个链接。 */
+  function agentsHtml() {
+    return ''
+      + '<div class="sm-tab" data-tab="pipelines" hidden>'
+      + '  <div class="sm-sec">'
+      + '    <div class="sm-ag-head">'
+      + '      <div><h3>AI 助手</h3>'
+      + '        <p>一层助手 = 一套「API 地址 + Key + 模型 + 画布权限」。这里改完，画布面板与'
+      + '           任务台立即读到同一份配置；Key 只存服务端，不回传前端。</p></div>'
+      + '      <div class="sm-acts sm-ag-headacts">'
+      + '        <button class="btn primary" type="button" id="smAgNew">＋ 新建助手</button>'
+      + '        <a class="btn ghost" href="/pipelines" target="_blank" rel="noopener">步骤 / 技能</a>'
+      + '      </div>'
+      + '    </div>'
+      + '    <div class="sm-ag-list" id="smAgList"><p class="sm-hint">读取中…</p></div>'
+      + '  </div>'
+      + '  <div class="sm-sec" id="smAgEditSec" hidden>'
+      + '    <h3 id="smAgEditTitle">新建助手</h3>'
+      + '    <p id="smAgEditSub">填完保存即可；编辑已有助手时 Key 留空表示不修改。</p>'
+      + '    <div class="sm-ag-form">'
+      + '      <label class="sm-ag-field"><span>显示名</span>'
+      + '        <input id="smAgName" placeholder="例如 DS-flash"></label>'
+      + '      <label class="sm-ag-field"><span>API 地址</span>'
+      + '        <input id="smAgBase" placeholder="https://api.deepseek.com/v1"></label>'
+      + '      <label class="sm-ag-field"><span>API Key</span>'
+      + '        <input id="smAgKey" type="password" autocomplete="off" placeholder="尚未设置"></label>'
+      + '      <div class="sm-ag-field"><span>模型</span>'
+      + '        <div class="sm-ag-modelrow">'
+      + '          <input id="smAgModels" placeholder="逗号或换行分隔，第一个为默认">'
+      + '          <button class="btn ghost sm-ag-fetch" type="button" id="smAgFetch">拉取模型</button>'
+      + '        </div>'
+      + '        <p class="sm-ag-note" id="smAgFetchHint"></p>'
+      + '        <div class="sm-ag-models" id="smAgModelBox" hidden></div>'
+      + '      </div>'
+      + '      <div class="sm-ag-caps"><b>画布操作权限</b>'
+      + '        <label class="sm-ag-check"><input type="checkbox" id="smAgRead"> 读取</label>'
+      + '        <label class="sm-ag-check"><input type="checkbox" id="smAgWrite"> 写入</label>'
+      + '        <label class="sm-ag-check"><input type="checkbox" id="smAgDelete"> 删除节点</label>'
+      + '        <label class="sm-ag-check"><input type="checkbox" id="smAgEnabled"> 启用</label>'
+      + '      </div>'
+      + '      <div class="sm-acts">'
+      + '        <button class="btn primary" type="button" id="smAgSave">保存</button>'
+      + '        <button class="btn ghost" type="button" id="smAgCancel">取消</button>'
+      + '        <button class="btn ghost" type="button" id="smAgTest" hidden>测试连接</button>'
+      + '        <span class="sm-ag-msg" id="smAgMsg"></span>'
+      + '      </div>'
+      + '    </div>'
+      + '  </div>'
+      + '</div>';
+  }
+
   /* 安装包不在仓库里、也不在本机服务上，实际放在网盘共享目录。
      这一块全部由 /api/dist 下发（配置在数据目录的 distribution.json），
      页面上不留第二份地址：换网盘只需要改那个 JSON，刷新即生效。 */
@@ -277,6 +428,43 @@
       + '  </div>'
       + distHtml()
       + updateHtml()
+      + disclaimerHtml()
+      + '</div>';
+  }
+
+  /* 免责条款常驻「关于」栏，不做勾选流程。开源软件把「同意」做成阻断式弹窗，
+     等于在 Apache-2.0 之上加了额外条件——许可不允许。所以这里只做「可查」：
+     条款可读、可复制，权利仍以 LICENSE 全文为准。 */
+  function disclaimerHtml() {
+    return ''
+      + '<div class="sm-sec" id="smTerms">'
+      + '  <h3>风险提醒与免责条款</h3>'
+      + '  <p>这一节写给两种用法：要拿它交付东西，和要把它开放给别的机器。'
+      + '     条款不改变开源许可授予你的权利，冲突时以 <code>LICENSE</code> 为准。</p>'
+      + '  <ol class="sm-terms">'
+      + '    <li><b>按「现状」提供。</b>软件不附带任何明示或默示担保，包括适销性、'
+      + '      特定用途适用性与不侵权担保。代码以 Apache-2.0 授权，'
+      + '      本页提示不构成对该许可的额外限制。</li>'
+      + '    <li><b>生成内容由使用者负责。</b>图片、视频、音频、文本由第三方模型生成，'
+      + '      可能有错误、偏见或与事实不符。商用、发布或用于训练之前，请自行核验'
+      + '      著作权、肖像权、商标权与平台规则；因发布内容产生的纠纷与处罚，'
+      + '      由使用者承担。</li>'
+      + '    <li><b>对外开放的风险自负。</b>内置鉴权只是基础的账号密码门槛，'
+      + '      不加密传输，也不替代防火墙与访问控制。开放到局域网或公网'
+      + '      （含 <code>SIMPLE_ALLOW_REMOTE=1</code>）之前，请自行配置 HTTPS、'
+      + '      网络隔离与备份；因暴露导致的未授权访问、额度消耗、数据泄露，'
+      + '      作者不承担责任。</li>'
+      + '    <li><b>数据与密钥自负。</b>画布、素材、模型凭据保存在本机数据目录，'
+      + '      请自行备份与保管。磁盘故障、误删、系统重装造成的丢失，'
+      + '      以及凭据泄露后的损失，作者不承担责任。</li>'
+      + '    <li><b>不承诺不中断、无错误。</b>软件可能出错、卡住，或与新版模型/接口'
+      + '      不兼容；在法律允许的范围内，作者不对间接损失、利润损失与商誉损失'
+      + '      承担责任。</li>'
+      + '    <li><b>第三方服务另有条款。</b>调用外部模型、云盘、更新源时，适用其各自的'
+      + '      服务条款与隐私政策；本软件不对第三方服务的行为负责。</li>'
+      + '  </ol>'
+      + '  <p class="sm-hint">许可与来源见 <code>LICENSING.md</code>'
+      + '    （核心 Apache-2.0 / 示例 MIT）；数据处理口径见 <code>PRIVACY.md</code>。</p>'
       + '</div>';
   }
 
@@ -304,6 +492,10 @@
   }
 
   function build() {
+    /* boot() 会建一次，深链 `?tab=` 的 open() 也会建一次：没有这道闸，
+       从 /settings?tab=general 进来会得到两个 #smRoot（同 id 的元素取第一个，
+       显示的是它，但两份事件监听与两套 iframe 都挂着）。只许建一次。 */
+    if (state.built) return;
     injectCss();
 
     /* 左栏按 GROUPS 分段渲染：保持 TABS 里的顺序，分段只是插小标题。
@@ -320,7 +512,7 @@
       });
     });
 
-    var panes = generalHtml() + appearanceHtml();
+    var panes = generalHtml() + appearanceHtml() + agentsHtml();
     TABS.forEach(function (t) { if (t.page) panes += frameHtml(t); });
     panes += aboutHtml();
 
@@ -439,8 +631,9 @@
         acts.hidden = true;
       }
     }
-    if (id === 'general') loadMcp();
+    if (id === 'general') { loadNet(); loadMcp(); loadAuth(); }
     else if (id === 'appearance') { renderThemes(); loadWinSize(); }
+    else if (id === 'pipelines') loadAgents();
     else if (id === 'about') loadAbout();
     else ensureFrame(id);
   }
@@ -1020,6 +1213,495 @@
     syncFade();
   }
 
+  /* ------------------------------------------------------- AI 助手管理 */
+  /* 与画布面板（canvas-agent.js）的齿轮读写同一份 data/agents.json：
+     这里不复制 Key，也不另开一套字段——只把 REST 接口搬到一个全局能到的地方。 */
+
+  function agMsg(text, bad) {
+    var el = $('smAgMsg');
+    if (el) {
+      el.textContent = text || '';
+      el.className = 'sm-ag-msg' + (bad ? ' bad' : '');
+    }
+    if (text && bad) toast(text, true);
+  }
+
+  function agModelCount(a) {
+    var opts = (a && a.model_options) || [];
+    return opts.length || ((a && a.models) || []).length;
+  }
+
+  function renderAgentList() {
+    var box = $('smAgList');
+    if (!box) return;
+    var rows = state.agents || [];
+    if (!rows.length) {
+      box.innerHTML = '<p class="sm-hint">还没有助手。点右上角「新建助手」，填一个 API 地址、'
+        + 'Key 和模型就能用；模型也可以先到「模型接入」登记再关联。</p>';
+      return;
+    }
+    box.innerHTML = rows.map(function (a) {
+      var n = agModelCount(a);
+      var linked = !!(a.provider_ref || a.model_ref);
+      var dead = a.enabled === false;
+      return '<div class="sm-ag-card' + (dead ? ' off' : '') + '">'
+        + '<div class="sm-ag-main">'
+        + '<div class="sm-ag-name"><b>' + esc(a.name || a.id) + '</b>'
+        + '<span class="sm-ag-badge">' + (n ? n + ' 个模型' : '未关联模型') + '</span>'
+        + (linked ? '<span class="sm-ag-badge link">来自模型接入</span>' : '')
+        + (dead ? '<span class="sm-ag-badge off">已停用</span>' : '')
+        + '</div>'
+        + '<code>' + esc(a.base_url || '（未填地址）') + '</code>'
+        + '</div>'
+        + '<div class="sm-ag-acts">'
+        + '<button class="sm-mini" type="button" data-ag-edit="' + esc(a.id) + '">编辑</button>'
+        + '<button class="sm-mini" type="button" data-ag-test="' + esc(a.id) + '">测试</button>'
+        + '<button class="sm-mini" type="button" data-ag-del="' + esc(a.id) + '">删除</button>'
+        + '</div></div>';
+    }).join('');
+  }
+
+  async function loadAgents() {
+    var box = $('smAgList');
+    if (box && !(state.agents || []).length) box.innerHTML = '<p class="sm-hint">读取中…</p>';
+    try {
+      var d = await api('/api/agents');
+      state.agents = (d && d.agents) || [];
+      renderAgentList();
+    } catch (err) {
+      state.agents = [];
+      if (box) box.innerHTML = '<p class="sm-hint">读取失败：' + esc(err.message) + '</p>';
+    }
+  }
+
+  function showAgentForm(id) {
+    var rows = state.agents || [];
+    var a = id ? rows.filter(function (x) { return x.id === id; })[0] : null;
+    state.agDraft = a ? Object.assign({}, a) : {
+      id: '', name: '', base_url: '', models: [], enabled: true,
+      capabilities: { read: true, write: true, delete: false },
+      has_key: false, key_hint: ''
+    };
+    var sec = $('smAgEditSec'), list = $('smAgList');
+    if (!sec) return;
+    sec.hidden = false;
+    if (list) list.hidden = true;
+    $('smAgEditTitle').textContent = a ? ('编辑 · ' + (a.name || a.id)) : '新建助手';
+    $('smAgEditSub').textContent = a
+      ? ((a.provider_ref || a.model_ref)
+        ? '这条助手关联了「模型接入」，模型清单由那边管理；下面只改名字、地址与权限。'
+        : '改完保存即可；Key 留空表示不修改已保存的值。')
+      : '填完保存即可。模型可填多个，逗号或换行分隔，第一个为默认。';
+    var d = state.agDraft;
+    $('smAgName').value = d.name || '';
+    $('smAgBase').value = d.base_url || '';
+    $('smAgModels').value = (d.models || []).join(', ');
+    /* 换助手就得把上一条的型号清单清掉，否则会勾到别人家的型号 */
+    state.agCatalog = [];
+    state.agShowAll = false;
+    agPaintModelBox();
+    var linked = !!(d.provider_ref || d.model_ref);
+    if ($('smAgFetch')) $('smAgFetch').hidden = linked;
+    if ($('smAgModels')) $('smAgModels').disabled = linked;
+    agSetFetchHint(linked
+      ? '模型清单来自「模型接入」里那条连接，这里只读；要加减型号去那边改。'
+      : '');
+    var key = $('smAgKey');
+    key.value = '';
+    key.placeholder = d.has_key
+      ? ('已保存 ' + (d.key_hint || '••••') + '，留空不修改') : '尚未设置';
+    var caps = d.capabilities || {};
+    $('smAgRead').checked = caps.read !== false;
+    $('smAgWrite').checked = caps.write !== false;
+    $('smAgDelete').checked = !!caps.delete;
+    $('smAgEnabled').checked = d.enabled !== false;
+    /* 测试连接按 id 打，新建草稿还没有 id */
+    $('smAgTest').hidden = !d.id;
+    agMsg('');
+    if ($('smAgName')) $('smAgName').focus();
+  }
+
+  function hideAgentForm() {
+    var sec = $('smAgEditSec'), list = $('smAgList');
+    if (sec) sec.hidden = true;
+    if (list) list.hidden = false;
+    state.agDraft = null;
+    agMsg('');
+  }
+
+  function collectAgentForm() {
+    var d = state.agDraft || {};
+    var models = ($('smAgModels').value || '').split(/[,，\n]+/)
+      .map(function (s) { return s.trim(); }).filter(Boolean);
+    var payload = {
+      name: ($('smAgName').value || '').trim() || '新助手',
+      base_url: ($('smAgBase').value || '').trim(),
+      models: models,
+      capabilities: {
+        read: !!($('smAgRead') && $('smAgRead').checked),
+        write: !!($('smAgWrite') && $('smAgWrite').checked),
+        delete: !!($('smAgDelete') && $('smAgDelete').checked)
+      },
+      enabled: !!($('smAgEnabled') && $('smAgEnabled').checked),
+      type: d.type || 'openai-http'
+    };
+    /* 关联「模型接入」的助手：原样带回引用，别因为表单里没有这两项就把关联清掉 */
+    if (d.provider_ref) payload.provider_ref = d.provider_ref;
+    if (d.model_ref) payload.model_ref = d.model_ref;
+    var k = ($('smAgKey').value || '').trim();
+    if (k) payload.api_key = k;
+    return payload;
+  }
+
+  async function saveAgent() {
+    var d = state.agDraft || {};
+    var payload = collectAgentForm();
+    var btn = $('smAgSave');
+    if (btn) btn.disabled = true;
+    try {
+      await (d.id
+        ? api('/api/agents/' + encodeURIComponent(d.id), 'PUT', payload)
+        : api('/api/agents', 'POST', payload));
+      await loadAgents();
+      hideAgentForm();
+      toast(d.id ? '助手已保存' : '助手已创建');
+    } catch (err) {
+      agMsg(String((err && err.message) || err), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function deleteAgent(id) {
+    var a = (state.agents || []).filter(function (x) { return x.id === id; })[0] || {};
+    if (!window.confirm('删除助手「' + (a.name || id) + '」？\n\n'
+      + '会话记录会保留，只是从助手清单里移除。')) return;
+    try {
+      await api('/api/agents/' + encodeURIComponent(id), 'DELETE');
+      await loadAgents();
+      toast('已删除');
+    } catch (err) {
+      toast('删除失败：' + err.message, true);
+    }
+  }
+
+  async function testAgent(id, btn) {
+    var a = (state.agents || []).filter(function (x) { return x.id === id; })[0] || {};
+    var model = ((a.model_options || [])[0] || {}).name || (a.models || [])[0] || '';
+    var prev = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
+    try {
+      var out = await api('/api/agents/' + encodeURIComponent(id) + '/test', 'POST',
+        { model: model });
+      toast(out.ok
+        ? ('连接正常 · ' + out.latency_ms + 'ms · ' + (out.model || model))
+        : ('连不上：' + (out.reason || '未知原因')), !out.ok);
+    } catch (err) {
+      toast('测试失败：' + err.message, true);
+    }
+    if (btn) { btn.disabled = false; btn.textContent = prev; }
+  }
+
+  /* --------------------------------------------------- 「拉取模型」 */
+  /* 复用「模型接入」向导那条只读端口（POST /api/provider-wizard/catalog）：
+     只打一次 GET /models，不落盘、不扣费，分类口径也同一份（见 §13.4）。
+     以前这里只能手输型号名，用户得先去别处查一遍、再用逗号拼回来。
+     编辑已有助手时 Key 在服务端，前端拿不到明文，所以只传 agent_id 让后端补。 */
+
+  var AG_CHAT_USE = 'chat';
+
+  function agModelTokens() {
+    var el = $('smAgModels');
+    return (el ? el.value : '').split(/[,，\n]+/)
+      .map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+
+  function agHasToken(name) {
+    var low = String(name || '').toLowerCase();
+    return agModelTokens().some(function (x) { return x.toLowerCase() === low; });
+  }
+
+  function agSetFetchHint(text, bad) {
+    var el = $('smAgFetchHint');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'sm-ag-note' + (bad ? ' bad' : '') + (text ? ' on' : '');
+  }
+
+  /* 勾选直接写回「模型」输入框：不另存一份清单，避免「界面勾了、保存时没带上」。
+     手输的型号不会被这里吞掉——只增删被点的那一个。 */
+  function agToggleModel(name, on) {
+    var rows = agModelTokens();
+    var low = String(name || '').toLowerCase();
+    var hit = rows.filter(function (x) { return x.toLowerCase() === low; }).length > 0;
+    if (on && !hit) rows.push(name);
+    if (!on && hit) rows = rows.filter(function (x) { return x.toLowerCase() !== low; });
+    var el = $('smAgModels');
+    if (el) el.value = rows.join(', ');
+    agPaintModelBox();
+  }
+
+  function agPaintModelBox() {
+    var box = $('smAgModelBox');
+    if (!box) return;
+    var all = state.agCatalog || [];
+    if (!all.length) { box.hidden = true; box.innerHTML = ''; return; }
+    var chat = all.filter(function (r) {
+      return (r.uses || []).indexOf(AG_CHAT_USE) >= 0;
+    });
+    /* 助手只吃对话模型：默认只列能 chat 的，剩下那些是生图 / 生视频型号。
+       有些中转站型号名没法分类，所以留一个「看全部」的开关兜底。 */
+    var list = state.agShowAll ? all : chat;
+    var head = '<div class="sm-ag-mhead">'
+      + '<b>' + (state.agShowAll ? '全部型号' : '可用于对话')
+      + ' ' + list.length + ' 个</b>'
+      + '<button class="sm-mini" type="button" data-ag-mshow="1">'
+      + (state.agShowAll ? '只看对话' : '看全部 ' + all.length + ' 个') + '</button>'
+      + '</div>';
+    var body = list.map(function (r) {
+      var on = agHasToken(r.name);
+      return '<label class="sm-ag-mrow' + (on ? ' on' : '') + '">'
+        + '<input type="checkbox" data-ag-model="' + esc(r.name) + '"'
+        + (on ? ' checked' : '') + '>'
+        + '<span>' + esc(r.label || r.name) + '</span>'
+        + '<code>' + esc(r.name) + '</code>'
+        + '<em>' + esc(r.capability_label || r.capability || '') + '</em>'
+        + '</label>';
+    }).join('');
+    box.hidden = false;
+    box.innerHTML = head + (body || '<p class="sm-ag-note">这条连接下没有可识别的对话模型，'
+      + '可以点「看全部」手挑，或直接在输入框里填型号名。</p>');
+  }
+
+  async function fetchAgentModels() {
+    var d = state.agDraft || {};
+    var base = ($('smAgBase') ? $('smAgBase').value : '').trim();
+    if (!/^https?:\/\//i.test(base)) {
+      agSetFetchHint('先填 API 地址（http:// 或 https:// 开头），再拉模型', true);
+      if ($('smAgBase')) $('smAgBase').focus();
+      return;
+    }
+    var typed = ($('smAgKey') ? $('smAgKey').value : '').trim();
+    /* Key 三种来源：刚输的 / 服务端已存的（只给 id）/ 都没有（本地服务可留空） */
+    var stored = !!(d.id && d.has_key);
+    var btn = $('smAgFetch');
+    var prev = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '拉取中…'; }
+    agSetFetchHint('正在向厂商要模型清单（只读 GET /models，不扣费）…');
+    try {
+      var body = { base: base, policy_id: 'openai-compatible' };
+      if (typed) body.key = typed;
+      else if (stored) body.agent_id = d.id;
+      var r = await api('/api/provider-wizard/catalog', 'POST', body);
+      if (!r || !r.ok) {
+        agSetFetchHint('拉取失败：' + ((r && r.reason) || '未知原因')
+          + ((typed || stored) ? '' : '（这条还没存 Key，先在上面填一次）'), true);
+        return;
+      }
+      state.agCatalog = r.models || [];
+      state.agShowAll = false;
+      agPaintModelBox();
+      var chat = state.agCatalog.filter(function (x) {
+        return (x.uses || []).indexOf(AG_CHAT_USE) >= 0;
+      }).length;
+      agSetFetchHint('拉到 ' + (r.count || state.agCatalog.length) + ' 个型号，其中 '
+        + chat + ' 个能用于对话；勾上就写进上面的输入框。');
+    } catch (err) {
+      agSetFetchHint('拉取失败：' + ((err && err.message) || err), true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prev; }
+    }
+  }
+
+  /* ------------------------------------------------------------ 服务监听 */
+  /* 「改完重启生效」不是偷懒：uvicorn 在启动那一刻就把 socket 绑死了，运行中
+     换不掉。所以保存只写 `<数据目录>/network.json`，页面必须把「待重启」讲清楚。
+     桌面版顺手给一个「立即重启」——bridge.restart() 会重新走 prepare → pick_port，
+     后端也跟着换到新端口；网页版没法自我重启，只能把新地址告诉用户。 */
+  var NET = '/api/net/config';
+  var NET_HOSTS = { '127.0.0.1': 1, '0.0.0.0': 1 };
+
+  async function loadNet() {
+    try {
+      state.net = await api(NET);
+      renderNet();
+    } catch (err) {
+      if ($('netHint')) {
+        $('netHint').className = 'mcp-check bad';
+        $('netHint').textContent = '读不到监听配置：' + err.message;
+      }
+    }
+  }
+
+  function renderNet() {
+    var d = state.net;
+    if (!d || !$('netPanel')) return;
+    var host = d.host || '127.0.0.1';
+    var port = d.port || 3200;
+    var running = (d.running_host || host) + ':' + (d.running_port || port);
+    $('netState').textContent = host + ':' + port;
+    var badge = $('netBadge');
+    badge.textContent = host === '0.0.0.0' ? '所有网卡'
+      : (host === '127.0.0.1' ? '仅本机' : '自定义地址');
+    badge.className = 'mcp-badge' + (host === '127.0.0.1' ? '' : ' write');
+    if ($('netPending')) $('netPending').hidden = !d.pending;
+    $('netPanel').classList.toggle('is-on', !!d.pending);
+    $('netSub').textContent = d.pending
+      ? '当前监听 ' + running + '；已保存 ' + host + ':' + port + '，重启后生效。'
+      : '当前监听 ' + running + '。';
+
+    var sel = $('netHost');
+    if (sel) sel.value = NET_HOSTS[host] ? host : '__custom';
+    var custom = $('netHostCustom');
+    var isCustom = !NET_HOSTS[host];
+    if ($('netCustomRow')) $('netCustomRow').hidden = !isCustom;
+    if (custom && document.activeElement !== custom) custom.value = isCustom ? host : '';
+    var portEl = $('netPort');
+    if (portEl && document.activeElement !== portEl) portEl.value = String(port);
+
+    if ($('netRestart')) $('netRestart').hidden = !(d.pending && !!desk());
+
+    var hint = $('netHint');
+    if (hint) {
+      hint.className = 'mcp-check';
+      hint.textContent = d.external
+        ? '对外监听：Host 白名单已随之放行，但访问仍要账号密码。'
+        : '端口 1–65535；小于 1024 的需要管理员权限。';
+    }
+    var foot = $('netFoot');
+    if (foot) {
+      var bits = [];
+      var envs = [];
+      if (d.env_host) envs.push('SIMPLE_HOST=' + d.env_host);
+      if (d.env_port) envs.push('SIMPLE_PORT=' + d.env_port);
+      if (envs.length) bits.push('环境变量里有 ' + envs.join('、') + '，这里保存的值优先于它。');
+      bits.push('配置写在 ' + (d.config_path || 'network.json') + '。');
+      foot.textContent = bits.join(' ');
+    }
+    syncFade();
+  }
+
+  function setNetHint(msg, bad) {
+    var el = $('netHint');
+    if (!el) return;
+    el.className = 'mcp-check' + (bad ? ' bad' : '');
+    el.textContent = msg || '';
+  }
+
+  async function saveNet() {
+    var sel = (($('netHost') || {}).value) || '127.0.0.1';
+    var host = sel === '__custom'
+      ? ((($('netHostCustom') || {}).value) || '').trim()
+      : sel;
+    var port = parseInt(((($('netPort') || {}).value) || '').trim(), 10);
+    if (!host) { setNetHint('自定义地址不能为空', true); return; }
+    if (!(port >= 1 && port <= 65535)) {
+      setNetHint('端口要填 1–65535 之间的数字', true);
+      return;
+    }
+    var btn = $('netSave');
+    var old = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+    try {
+      var view = await api(NET, 'POST', { host: host, port: port });
+      state.net = view;
+      renderNet();
+      setNetHint(view.hint || '');
+      if (!view.pending) { toast('已保存，与当前监听一致'); return; }
+      if (desk()) {
+        toast('已保存，正在重启…');
+        setTimeout(function () { desk().restart(); }, 900);
+      } else {
+        toast('已保存：重启后用 http://' + view.host + ':' + view.port + '/ 打开');
+      }
+    } catch (err) {
+      setNetHint(err.message, true);
+      toast(err.message, true);
+      await loadNet();
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = old; }
+    }
+  }
+
+  /* ------------------------------------------------------------ 访问鉴权 */
+  /* 和 MCP 的开关不同：这里三样东西（开关 / 用户名 / 密码）是一个表单，
+     点「保存」一次性提交。开启要求已有密码，所以不能做成「勾一下就生效」。 */
+  var AUTH = '/api/auth/config';
+
+  async function loadAuth() {
+    try {
+      state.auth = await api(AUTH);
+      renderAuth();
+    } catch (err) {
+      if ($('authHint')) {
+        $('authHint').className = 'mcp-check bad';
+        $('authHint').textContent = '读不到鉴权配置：' + err.message;
+      }
+    }
+  }
+
+  function renderAuth() {
+    var d = state.auth;
+    if (!d || !$('authPanel')) return;
+    var on = !!d.enabled;
+    $('authPanel').classList.toggle('is-on', on);
+    $('authState').textContent = on ? '已开启' : '已关闭';
+    $('authBadge').textContent = on ? '需要登录' : '不需要密码';
+    $('authBadge').className = 'mcp-badge' + (on ? ' write' : '');
+    $('authSub').textContent = on
+      ? '访问这一套需要用户名和密码；浏览器记住后，图片与嵌入页也会自动带上。'
+      : '关闭时打开这一页不需要任何凭据，和以前一样。';
+    $('authSwitch').checked = on;
+    var user = $('authUser');
+    if (user && document.activeElement !== user) user.value = d.username || '';
+    var foot = $('authFoot');
+    if (!foot) return;
+    if (d.forced_off) {
+      foot.textContent = '环境变量 SIMPLE_AUTH_DISABLED=1 正在强制关闭鉴权，'
+        + '这个开关现在不生效；去掉它重启才会按这里的设置走。';
+    } else if (d.has_password) {
+      foot.textContent = '密码已设好。忘了的话：删掉 ' + (d.config_path || 'auth.json')
+        + '，或设 SIMPLE_AUTH_DISABLED=1 重启，都能进来重新设。';
+    } else {
+      foot.textContent = '还没有密码：填好用户名和密码，打开开关，再点保存。';
+    }
+  }
+
+  function setAuthHint(msg, bad) {
+    var el = $('authHint');
+    if (!el) return;
+    el.className = 'mcp-check' + (bad ? ' bad' : '');
+    el.textContent = msg || '密码只存派生值，不存明文。';
+  }
+
+  async function saveAuth() {
+    var btn = $('authSave');
+    var old = btn ? btn.textContent : '';
+    var body = {
+      enabled: !!($('authSwitch') || {}).checked,
+      username: (($('authUser') || {}).value || '').trim()
+    };
+    var pw = (($('authPass') || {}).value || '');
+    if (pw) body.password = pw;
+    var turningOn = body.enabled && !(state.auth && state.auth.enabled);
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+    try {
+      state.auth = await api(AUTH, 'POST', body);
+      if ($('authPass')) $('authPass').value = '';
+      renderAuth();
+      setAuthHint('');
+      toast(turningOn
+        ? '鉴权已开启：浏览器马上会弹出登录框，用刚设的账号密码'
+        : (body.enabled ? '已保存' : '鉴权已关闭：之后访问不再要密码'));
+    } catch (err) {
+      setAuthHint(err.message, true);
+      toast(err.message, true);
+      await loadAuth();
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = old; }
+    }
+  }
+
   async function loadMcp() {
     try {
       state.mcp = await api(CFG);
@@ -1147,8 +1829,57 @@
       }
     });
 
+    /* AI 助手：列表行用 data-ag-*，表单按钮用固定 id，统一委托到弹窗根。
+       与画布面板共用同一套 REST，不在这里另写一份落盘逻辑。 */
+    root.addEventListener('click', function (ev) {
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (t.closest('#smAgNew')) { showAgentForm(''); return; }
+      if (t.closest('#smAgSave')) { saveAgent(); return; }
+      if (t.closest('#smAgCancel')) { hideAgentForm(); return; }
+      if (t.closest('#smAgTest')) {
+        if (state.agDraft && state.agDraft.id) testAgent(state.agDraft.id, $('smAgTest'));
+        return;
+      }
+      if (t.closest('#smAgFetch')) { fetchAgentModels(); return; }
+      if (t.closest('[data-ag-mshow]')) {
+        state.agShowAll = !state.agShowAll;
+        agPaintModelBox();
+        return;
+      }
+      var eb = t.closest('[data-ag-edit]');
+      if (eb) { showAgentForm(eb.getAttribute('data-ag-edit')); return; }
+      var tb = t.closest('[data-ag-test]');
+      if (tb) { testAgent(tb.getAttribute('data-ag-test'), tb); return; }
+      var db = t.closest('[data-ag-del]');
+      if (db) { deleteAgent(db.getAttribute('data-ag-del')); return; }
+    });
+
+    /* 勾选的型号直接写回「模型」输入框；改地址就把上次拉的清单作废。 */
+    root.addEventListener('change', function (ev) {
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (t.id === 'smAgBase') {
+        state.agCatalog = [];
+        agPaintModelBox();
+        agSetFetchHint('');
+        return;
+      }
+      var box = t.closest('input[data-ag-model]');
+      if (box) agToggleModel(box.getAttribute('data-ag-model'), !!box.checked);
+    });
+
     root.addEventListener('change', function (ev) {
       var id = ev.target && ev.target.id;
+      if (id === 'netHost') {
+        // 只在「自定义」时才露出输入框；切走时把值清掉，避免切换回预置值后
+        // 还拿着上一次手填的地址去保存。
+        var custom = ev.target.value === '__custom';
+        if ($('netCustomRow')) $('netCustomRow').hidden = !custom;
+        if (custom && $('netHostCustom')) $('netHostCustom').focus();
+        else if ($('netHostCustom')) $('netHostCustom').value = '';
+        return;
+      }
       if (id === 'mcpSwitch') {
         var on = ev.target.checked;
         patch({ enabled: on }, on ? '已打开：外面的 AI 现在可以连了' : '已关闭：端点现在回 404');
@@ -1158,6 +1889,8 @@
       } else if (id === 'mcpLan') {
         var lan = ev.target.checked;
         patch({ allow_lan: lan }, lan ? '已允许局域网访问（仍需令牌）' : '只允许本机访问了');
+      } else if (id === 'authSwitch') {
+        setAuthHint('改动还没生效：点「保存」后才开始要求登录（或不再要求）。');
       }
     });
 
@@ -1166,6 +1899,13 @@
       if (id === 'mcpTokenToggle') toggleToken();
       else if (id === 'mcpRotate') rotate();
       else if (id === 'mcpSelfCheck') selfcheck();
+      else if (id === 'netSave') saveNet();
+      else if (id === 'netRestart') {
+        if (!desk()) return;
+        toast('正在重启应用…');
+        setTimeout(function () { desk().restart(); }, 400);
+      }
+      else if (id === 'authSave') saveAuth();
       else if (id === 'smHomeBtn') changeHome();
       else if (id === 'smUpdBtn') openUpdatePage();
       else if (id === 'smDistOpen') {
@@ -1189,6 +1929,14 @@
       var key = (ev.key || '').toLowerCase();
       if ((ev.ctrlKey || ev.metaKey) && key === ',') { ev.preventDefault(); open(); return; }
       if (key === 'escape' && root && !root.hidden) { ev.preventDefault(); close(); }
+    });
+
+    /* 鉴权表单里敲回车 = 点保存（两个输入框都算），省得每次去够鼠标 */
+    root.addEventListener('keydown', function (ev) {
+      var t = ev.target;
+      if (ev.key !== 'Enter' || !t || (t.id !== 'authUser' && t.id !== 'authPass')) return;
+      ev.preventDefault();
+      saveAuth();
     });
 
     /* 右栏滚动 / 窗口改尺寸都会改变「下面还有没有」 */
@@ -1236,6 +1984,16 @@
 
   window.__settingsModal = {
     open: open, close: close, tab: function () { return state.tab; },
+    /* 「AI 助手」栏的读写出口：用例直接调这里的纯逻辑，不必真点 DOM。
+       与画布面板的 window.__agent.openConfig 写的是同一份 data/agents.json。 */
+    agents: {
+      load: loadAgents,
+      list: function () { return state.agents || []; },
+      open: showAgentForm,
+      save: saveAgent,
+      remove: deleteAgent,
+      test: testAgent
+    },
     /* refresh 是「我改了配置，重读一次」的入口：分发配置也要跟着重新拉，
        否则改完 distribution.json 还得重启页面才看到。 */
     refresh: function () {

@@ -308,30 +308,42 @@ def _decorate(reg: dict, probe: bool = False,
     return out
 
 
+def _channel_name_of(key: str, reg: dict) -> str:
+    """端点 key 落在哪个渠道就报渠道名，没挂渠道才让调用方退回端点 label。"""
+    for ch in (reg or {}).get("channels") or []:
+        if key in (ch.get("nodes") or []):
+            return str(ch.get("name") or "")
+    return ""
+
+
 def _any_summary(nodes: list[dict], status: dict[str, dict], reg: dict) -> dict:
-    """「随机可用」这一档此刻能不能用：全池合起来算，外加最闲那台的名字。
+    """「随机可用」这一档此刻能不能用：全池合起来算，外加在线节点明细。
 
     和渠道的 health 分开算的理由：随机可用**不属于任何渠道**，它看的是所有启用
     端点。用户点它就是想「谁闲给谁」，那界面上就得看得出「现在有闲的吗、会落到谁」。
     ``pick`` 优先报渠道名（「本机 ComfyUI」比「127.0.0.1:8188」有用），端点没挂
     在任何渠道上才退回端点自己的 label。
+
+    ``available`` 是当前在线节点的清单（负载升序），让「随机可用」这一档能把
+    「会在这几台里挑」摆出来；它只是展示用的投影，调度仍按真实负载现算。
     """
     health = _health_of(nodes, status)
     best: Optional[tuple[int, str, str]] = None
+    available: list[dict] = []
     for node in nodes:
         row = status.get(node["key"]) or {}
         if not row.get("online"):
             continue
         load = int(row.get("queue") or 0) + int(row.get("local") or 0)
+        label = str(node.get("label") or node["key"])
+        name = _channel_name_of(node["key"], reg) or label
+        available.append({"key": node["key"], "name": name, "load": load})
         if best is None or load < best[0]:
-            best = (load, node["key"], str(node.get("label") or node["key"]))
+            best = (load, node["key"], name)
+    available.sort(key=lambda r: (r["load"], r["name"]))
+    health["available"] = available
     if best:
-        name = ""
-        for ch in (reg or {}).get("channels") or []:
-            if best[1] in (ch.get("nodes") or []):
-                name = str(ch.get("name") or "")
-                break
-        health["pick"] = name or best[2]
+        health["pick"] = best[2]
         health["pick_key"] = best[1]
     else:
         health["pick"] = ""

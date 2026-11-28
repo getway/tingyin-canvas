@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 import uvicorn  # noqa: E402
 
-from app import config, procutil, sysenv  # noqa: E402
+from app import config, net_config, procutil, sysenv  # noqa: E402
 from app.main import app  # noqa: E402
 
 
@@ -110,32 +110,37 @@ def main() -> None:
             print()
         sys.exit(1)
 
-    port = config.PORT
-    if not procutil.port_free(config.HOST, port):
+    host, port = net_config.effective()
+    # 记下「这一次真的监听在哪」：设置面板靠它算「改了但还没重启」。
+    net_config.mark_running(host, port)
+    if not procutil.port_free(host, port):
         print(f"[听音] 端口 {port} 已被占用。换端口：python run.py --port 3201")
         print("[听音] 或结束旧实例：python run.py --kill")
         sys.exit(1)
 
     print("=" * 62)
     print("  听音")
-    print(f"  首页（画布管理）: http://{config.HOST}:{port}/")
-    print(f"  分镜台:           http://{config.HOST}:{port}/h3/<canvasId>")
+    print(f"  首页（画布管理）: http://{host}:{port}/")
+    print(f"  分镜台:           http://{host}:{port}/h3/<canvasId>")
     print("  生成链路:         不含（本版本只有画布与画布管理）")
     describe_data_location()
-    if config.HOST not in config.LOOPBACK_HOSTS:
-        print("  警告：HOST 不是回环地址，服务将暴露到网络。本版本无鉴权，")
-        print("        对外提供服务前务必加访问控制；Host 白名单还需 SIMPLE_ALLOW_REMOTE=1 才会关闭。")
+    if host not in config.LOOPBACK_HOSTS:
+        print("  警告：HOST 不是回环地址，服务将暴露到网络。")
+        print("        请确认「设置 → 常规 → 访问鉴权」已设好账号密码并打开；")
+        print("        Host 白名单已随这次的监听地址一起放行。")
     print("=" * 62)
 
     if os.getenv("SIMPLE_OPEN_BROWSER", "1") == "1" and sysenv.has_display():
+        # 监听 0.0.0.0 / :: 时浏览器要连回环地址，不能直接开 0.0.0.0
+        open_host = "127.0.0.1" if net_config.is_wildcard(host) else host
         try:
-            webbrowser.open(f"http://{config.HOST}:{port}/canvas-list.html")
+            webbrowser.open(f"http://{open_host}:{port}/canvas-list.html")
         except (OSError, webbrowser.Error):
             print("[听音] 打开浏览器失败，请手动访问上面的地址。")
     # 自己拿 loop 再起 uvicorn：uvicorn.run() 内部自建 loop，装不上异常过滤，
     # 视频每次 seek 都会刷一条 WinError 10054（见文件头的说明）。
     try:
-        asyncio.run(serve_forever(config.HOST, port))
+        asyncio.run(serve_forever(host, port))
     except KeyboardInterrupt:
         pass
 

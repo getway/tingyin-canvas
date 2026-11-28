@@ -75,14 +75,19 @@ def run_install() -> int:
 
 
 def resolve_port(args: argparse.Namespace, config) -> int:
-    """--port > SIMPLE_PORT（含 .env） > 默认。
+    """--port > 设置里保存的（network.json） > SIMPLE_PORT（含 .env） > 默认。
 
-    真相只有 config.PORT 一份：它已经按 import 时的环境变量与 .env 算好了。
+    真相只有 `net_config.effective()` 一份：它已经按「文件 > 环境变量」算好了。
     这里再自己读一遍环境变量，就会出现「run.py 认为 3311、服务端听 3200」的分叉。
+    `--port` 走进程内覆盖（`set_override_port`），不落盘——临时换端口不该改掉
+    用户在设置页里存的值。
     """
+    from app import net_config  # 延迟导入：见文件头注释
+
     if args.port:
+        net_config.set_override_port(int(args.port))
         return int(args.port)
-    return int(config.PORT or DEFAULT_PORT)
+    return int(net_config.effective_port() or DEFAULT_PORT)
 
 
 def handle_busy_port(port: int, kill: bool) -> bool:
@@ -106,7 +111,8 @@ def main() -> int:
     sysenv.setup_console()
 
     parser = argparse.ArgumentParser(description="听音 启动器")
-    parser.add_argument("--port", type=int, default=0, help=f"覆盖 .env 里的 SIMPLE_PORT（默认 {DEFAULT_PORT}）")
+    parser.add_argument("--port", type=int, default=0,
+                        help=f"只覆盖本次启动的端口（不改设置里保存的值；默认取设置或 {DEFAULT_PORT}）")
     parser.add_argument("--kill", action="store_true", help="启动前结束占用端口的旧实例")
     parser.add_argument("--install", action="store_true", help="创建 .venv 并安装依赖")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")

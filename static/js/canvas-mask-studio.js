@@ -19,12 +19,14 @@
  * 则一增一减成对改对边 pad（left/right、top/bottom 的和不变），于是总尺寸
  * 不变、图片在固定画布里平移 —— 对应截图那句「拖拽图片调整位置」。
  *
- * 入口：图片节点右键 →「遮罩与蒙版」（canvas-img-context.js 调 __maskstudio.open）。
+ * 入口：图片节点右键 →「AI 图像工具」（canvas-img-context.js 调 __maskstudio.open）。
+ * 执行渠道与画布节点同一口径（AGENTS 13.1）：默认跟随宿主节点 channelId，
+ * 弹窗里可临时改，提交时作为 channel_id 走 /api/gen/tasks。
  */
 (function () {
   'use strict';
 
-  var VERSION = '2026.11.21.2';
+  var VERSION = '2026.11.28.1';
 
   /* 模式表：模型 id 是内置契约 id（builtin_apps.json 注册的那 5 个）。
      打开时不去猜，提交前问一次 /api/gen/models：缺了就直说缺哪个模型，
@@ -71,6 +73,119 @@
   function $(id) { return document.getElementById(id); }
   function toast(msg, bad) { if (mt() && mt().toast) mt().toast(msg, bad); }
   function rnd(n) { return Math.floor(Math.random() * n); }
+
+  /* 渠道名来自本机配置，不能信它不带尖括号 */
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  /* ------------------------------ 执行渠道 ------------------------------
+     图片工具与画布节点共用一套渠道口径（AGENTS 13.1.x）：
+       ''   = 跟随全局默认；'any' = 池里随机可用；ch-* = 钉在具体渠道。
+     清单取 /api/exec-channels?probe=1，只留启用的 comfyui 行。全停用的渠道
+     后端 expand() 会回落本机，选了等于骗人，直接置灰。
+     默认取宿主节点的 channelId —— 节点钉在哪台，作用在这张图上的处理也得
+     跟着走；弹窗里改只影响本次提交，不写回节点（调试态覆盖，见 13.1）。 */
+  var chState = { rows: null, defaultName: '', any: null,
+    loading: false, failed: false };
+
+  function channelRefresh() {
+    if (chState.loading) return;
+    chState.loading = true;
+    fetch('/api/exec-channels?probe=1', { headers: { 'Accept': 'application/json' } })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        chState.rows = ((d && d.channels) || []).filter(function (c) {
+          return c && c.enabled !== false && c.protocol === 'comfyui';
+        });
+        chState.defaultName = String((d && d.default_name) || '');
+        chState.any = (d && d.any) || null;
+        chState.failed = false;
+      })
+      .catch(function () { chState.rows = []; chState.failed = true; })
+      .then(function () {
+        chState.loading = false;
+        paintChannels();
+      });
+  }
+
+  function channelRows() {
+    if (!chState.rows && !chState.loading) channelRefresh();
+    return chState.rows || [];
+  }
+
+  function channelStatus(c) {
+    /* 节点全停用的渠道即使 /queue 显示为闲置也沉底：后端会回落本机，
+       排前面会让人以为还能选。 */
+    var live = Array.isArray(c && c.live_nodes) ? c.live_nodes.length : -1;
+    if (live === 0) return { rank: 4, txt: '' };
+    var h = c && c.health;
+    if (!h) return { rank: 2, txt: '' };
+    if (!h.online) return { rank: 3, txt: '不可用 · 离线' };
+    var busy = (Number(h.queue) || 0) + (Number(h.local) || 0);
+    return busy
+      ? { rank: 1, txt: '可用 · 排队 ' + busy }
+      : { rank: 0, txt: '可用 · 闲置' };
+  }
+
+  function anyLabel(a) {
+    if (!a) return '';
+    if (!a.online) return '当前没有在线执行端';
+    var busy = (Number(a.queue) || 0) + (Number(a.local) || 0);
+    if (busy) return '都在排队 · 共 ' + busy;
+    return '当前 ' + (a.pick || '最闲那台') + ' 闲置';
+  }
+
+  /* 纯函数：下拉选项表，给界面与用例共用。顺序固定
+     跟随 → 随机 → 闲置 → 排队 → 离线；全停用的渠道禁用。 */
+  function channelOptions(rows, defaultName, anyInfo, cur) {
+    var out = [{
+      value: '', label: defaultName ? '跟随全局（' + defaultName + '）' : '跟随全局',
+      disabled: false
+    }];
+    var anyTxt = anyLabel(anyInfo);
+    out.push({ value: 'any', label: '随机可用' + (anyTxt ? ' · ' + anyTxt : ''),
+      disabled: false });
+    (rows || []).slice().sort(function (x, y) {
+      var sx = channelStatus(x), sy = channelStatus(y);
+      return sx.rank - sy.rank
+        || ((x.health && x.health.queue) || 0) - ((y.health && y.health.queue) || 0);
+    }).forEach(function (c) {
+      var live = Array.isArray(c.live_nodes) ? c.live_nodes.length : -1;
+      var dead = live === 0;
+      var s = channelStatus(c);
+      out.push({
+        value: String(c.id || ''),
+        label: String(c.name || c.id || '') + ' · ' + (Number(c.node_count) || 0) + ' 台'
+          + (s.txt ? ' · ' + s.txt : '')
+          + (dead ? ' · 不可用 · 节点全部停用' : ''),
+        disabled: dead
+      });
+    });
+    /* 当前渠道被删/停用也留一项：否则 select 会悄悄跳到「跟随全局」，
+       用户以为还钉在旧机器上。标签写明「已不在列表」让他自己改。 */
+    if (cur && !out.some(function (o) { return o.value === cur; })) {
+      out.unshift({ value: cur, label: cur + '（已不在列表）', disabled: false });
+    }
+    return out;
+  }
+
+  function paintChannels() {
+    var sel = $('mksChannel');
+    if (!sel || !st) return;
+    var cur = st.channelId || '';
+    var opts = channelOptions(chState.rows, chState.defaultName, chState.any, cur);
+    if (!chState.rows && !chState.loading) {
+      opts.push({ value: '', label: chState.failed
+        ? '渠道列表读取失败（按默认渠道跑）' : '没有可用的 ComfyUI 渠道', disabled: true });
+    }
+    sel.innerHTML = opts.map(function (o) {
+      return '<option value="' + esc(o.value) + '"' + (o.disabled ? ' disabled' : '')
+        + (o.value === cur ? ' selected' : '') + '>' + esc(o.label) + '</option>';
+    }).join('');
+  }
 
   function nodeOf(id) {
     var h = h3();
@@ -199,6 +314,9 @@
             '</div>' +
             /* --- 提交区 --- */
             '<div class="mks-pane" data-pane="run">' +
+              '<div class="mks-field"><span>执行渠道</span>' +
+                '<select class="mks-select" id="mksChannel" ' +
+                'title="本次生成打到哪台执行端；改这里不会改节点上的渠道"></select></div>' +
               '<div class="mks-sect">提示词</div>' +
               '<textarea class="mks-prompt" id="mksPrompt" spellcheck="false"></textarea>' +
               '<div class="mks-row"><span>采样长边</span>' +
@@ -266,6 +384,11 @@
       });
     });
     $('mksFile').addEventListener('change', onMaskFile);
+    $('mksChannel').addEventListener('change', function () {
+      if (!st) return;
+      st.channelId = this.value || '';
+      paintChannels();
+    });
     $('mksRun').addEventListener('click', run);
 
     document.addEventListener('keydown', onKey, true);
@@ -290,6 +413,7 @@
       tool: 'brush', size: 48, feather: 0, maxSide: MAXSIDE.def,
       pads: { left: 20, right: 20, top: 20, bottom: 20 },
       ratio: 'free', ops: [], busy: false, taskId: '',
+      channelId: String(node.channelId || ''),
       last: null, drag: null, lasso: null, rect: null,
       g: { scale: 1, ox: 0, oy: 0, dw: 0, dh: 0 },
       w: 0, h: 0
@@ -311,6 +435,11 @@
     paintChips();
     setTool('brush');
     setMode(st.mode);
+    /* 先拿缓存画一版（点开就有内容），再每开一次重探一轮 —— 队列是实时量，
+       服务端 5 秒缓存兜底，不会为一次翻弹窗付出多轮超时。 */
+    channelRows();
+    paintChannels();
+    channelRefresh();
 
     m.loadImage(url).then(function (img) {
       if (!st) return;
@@ -1064,9 +1193,10 @@
       if (o.long_side) params.c_long_side = Number(o.long_side);
       var label = o.label || '超分';
       toast(label + '已排队，出图后会自动落成新节点');
+      /* 快捷放大不开弹窗，渠道取节点上钉的那台，不偷偷改用它处的选择 */
       return submit({ model: modelId, label: label, kind: 'image',
                       resultLabel: o.resultLabel || '超分 4x' },
-                    params, url, '', node);
+                    params, url, '', node, String(node.channelId || ''));
     });
   }
 
@@ -1088,9 +1218,10 @@
       seed: seedValue(),
       c_max_size: st.maxSide
     };
-    /* 上传 / 轮询期间用户可能把弹窗关了（st 被置空）：先把宿主节点抓住，
-       结果回来照样能落成新节点，不会因为关闭而丢产物。 */
+    /* 上传 / 轮询期间用户可能把弹窗关了（st 被置空）：先把宿主节点与渠道抓住，
+       结果回来照样能落成新节点，不会因为关闭而丢产物或丢用户刚选的渠道。 */
     var host = st.node;
+    var channelId = st.channelId || '';
 
     if (mode.kind === 'mask') {
       if (!maskHasInk()) { toast('先在图上涂出要处理的区域', true); return; }
@@ -1098,7 +1229,7 @@
       setStatus('<i class="mks-spin"></i>正在上传蒙版…', 'run');
       exportComposite()
         .then(function (blob) { return window.__mt.uploadBlob(blob, 'mask-' + Date.now() + '.png'); })
-        .then(function (file) { submit(mode, params, file.url, prompt, host); })
+        .then(function (file) { submit(mode, params, file.url, prompt, host, channelId); })
         .catch(fail);
     } else {
       var sum = st.pads.left + st.pads.right + st.pads.top + st.pads.bottom;
@@ -1110,18 +1241,20 @@
       setBusy(true);
       setStatus('<i class="mks-spin"></i>正在准备底图…', 'run');
       ensureAssetUrl(st.url)
-        .then(function (assetUrl) { submit(mode, params, assetUrl, prompt, host); })
+        .then(function (assetUrl) { submit(mode, params, assetUrl, prompt, host, channelId); })
         .catch(fail);
     }
   }
 
-  function submit(mode, params, imageUrl, prompt, hostNode) {
+  function submit(mode, params, imageUrl, prompt, hostNode, channelId) {
     setStatus('<i class="mks-spin"></i>排队中…', 'run');
     var body = {
       model_id: mode.model,
       prompt: prompt,
       params: params,
       refs: { images: [{ slot: 'input_image', url: imageUrl }] },
+      /* 空串 = 跟随全局默认（后端 app_exec.resolve_run 同一口径） */
+      channel_id: channelId || '',
       snapshot: { node_id: (hostNode && hostNode.id) || '', label: mode.label, seed: params.seed }
     };
     return fetch('/api/gen/tasks', {
@@ -1247,6 +1380,7 @@
       close: close,
       modes: Object.keys(MODES),
       padShift: padShift,
+      channelOptions: channelOptions,
       upscale: upscaleQuick
     };
   }

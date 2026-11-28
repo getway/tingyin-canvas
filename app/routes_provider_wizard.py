@@ -28,8 +28,8 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import (domains, model_protocol, provider_policies, provider_store,
-               secrets_store, vendor_catalog)
+from . import (agent_store, domains, model_protocol, provider_policies,
+               provider_store, secrets_store, vendor_catalog)
 
 router = APIRouter()
 ERRORS = (provider_store.StoreError, model_protocol.ProtocolError,
@@ -97,6 +97,29 @@ def _draft(payload: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
     return draft, key, policy_id
 
 
+def _with_saved_agent(payload: dict[str, Any]) -> dict[str, Any]:
+    """可选的 `agent_id`：用已存助手补齐地址与 Key（只补空着的字段）。
+
+    设置 →「AI 助手」里点「拉取模型」时，Key 早就存在服务端，前端拿不到明文，
+    表单里的 Key 框是空的。不带这一步，编辑一条存过 Key 的助手就只能得到 401。
+    取到的明文只活在**这一次**请求的 payload 里：不写盘、不回传、不进日志，
+    与「草稿不落盘」是同一条边界（见模块头三条）。
+    """
+    aid = str(payload.get("agent_id") or "").strip()
+    if not aid:
+        return dict(payload)
+    try:
+        agent = agent_store.get_agent(aid, raw=True) or {}
+    except Exception:  # noqa: BLE001 - 助手表读坏了不该拦住手填凭据那条路
+        return dict(payload)
+    out = dict(payload)
+    if not str(out.get("key") or "").strip():
+        out["key"] = str(agent.get("_key") or "")
+    if not str(out.get("base") or "").strip():
+        out["base"] = str(agent.get("base_url") or "")
+    return out
+
+
 def _short_id(label: str) -> str:
     """显示名可能是中文，连接 id 必须是合法英文；同名时加序号，不覆盖旧连接。"""
     slug = re.sub(r"[^a-z0-9]+", "-", str(label or "").lower()).strip("-")[:18]
@@ -158,7 +181,7 @@ def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, 
 def wizard_test(payload: dict = Body(default={})):
     """验证连接：GET /models，只读、不扣费、不落盘。"""
     try:
-        draft, key, _ = _draft(payload)
+        draft, key, _ = _draft(_with_saved_agent(payload))
     except ERRORS as exc:
         _bad(exc)
     result = model_protocol.probe(draft, "/models", "GET", key)
@@ -169,7 +192,12 @@ def wizard_test(payload: dict = Body(default={})):
 
 @router.post("/api/provider-wizard/catalog")
 def wizard_catalog(payload: dict = Body(default={})):
-    """拉取模型清单：同样只读、不落盘，型号能力只给建议值。"""
+    """拉取模型清单：同样只读、不落盘，型号能力只给建议值。
+
+    除了模型接入向导，设置 →「AI 助手」的「拉取模型」也走这条（多带一个
+    `agent_id` 以便复用服务端已存的 Key）。两处共用同一份探测与分类，不再各写一套。
+    """
+    payload = _with_saved_agent(payload)
     try:
         draft, key, policy_id = _draft(payload)
     except ERRORS as exc:

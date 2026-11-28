@@ -46,8 +46,87 @@ const state = {
   loading: false,
   polls: 0,
   coverFail: 0,
-  cmp: { selected: [], running: false, seq: 0, cells: {} },
+  cmp: { selected: [], running: false, seq: 0, cells: {}, channelId: '' },
 };
+
+/* ------------------------------- 执行渠道 -------------------------------
+ * 版本对比走 /api/gen/tasks，但没有宿主节点可继承：以前不传 channel_id，
+ * 全局默认改到哪台它就跟着跑哪台，用户看不出任务去了哪。这里补一行下拉，
+ * 口径与画布节点一致（AGENTS 13.1）：跟随全局 / 随机可用 / 具体渠道，
+ * 节点全停用的渠道置灰（后端会回落本机，不让它假装钉住）。 */
+const cmpCh = { rows: null, defName: '', any: null, loading: false, failed: false };
+
+function cmpChStatus(c) {
+  const live = Array.isArray(c && c.live_nodes) ? c.live_nodes.length : -1;
+  if (live === 0) return { rank: 4, txt: '' };
+  const h = c && c.health;
+  if (!h) return { rank: 2, txt: '' };
+  if (!h.online) return { rank: 3, txt: '不可用 · 离线' };
+  const busy = (Number(h.queue) || 0) + (Number(h.local) || 0);
+  return busy ? { rank: 1, txt: '可用 · 排队 ' + busy } : { rank: 0, txt: '可用 · 闲置' };
+}
+
+/* 纯函数：选项表，界面与用例共用 */
+function cmpChOptions(rows, defName, anyInfo, cur) {
+  const out = [{ value: '', label: defName ? '跟随全局（' + defName + '）' : '跟随全局',
+    disabled: false }];
+  let a = '';
+  if (anyInfo) {
+    a = !anyInfo.online ? '当前没有在线执行端'
+      : ((Number(anyInfo.queue) || 0) + (Number(anyInfo.local) || 0)) ? '都在排队'
+        : '当前 ' + (anyInfo.pick || '最闲那台') + ' 闲置';
+  }
+  out.push({ value: 'any', label: '随机可用' + (a ? ' · ' + a : ''), disabled: false });
+  (rows || []).slice().sort((x, y) => cmpChStatus(x).rank - cmpChStatus(y).rank
+    || ((x.health && x.health.queue) || 0) - ((y.health && y.health.queue) || 0)
+  ).forEach(c => {
+    const live = Array.isArray(c.live_nodes) ? c.live_nodes.length : -1;
+    const s = cmpChStatus(c);
+    out.push({
+      value: String(c.id || ''),
+      label: String(c.name || c.id || '') + ' · ' + (Number(c.node_count) || 0) + ' 台'
+        + (s.txt ? ' · ' + s.txt : '') + (live === 0 ? ' · 不可用 · 节点全部停用' : ''),
+      disabled: live === 0
+    });
+  });
+  if (cur && !out.some(o => o.value === cur)) {
+    out.unshift({ value: cur, label: cur + '（已不在列表）', disabled: false });
+  }
+  return out;
+}
+
+function paintCmpChannels() {
+  const sel = $('#mkCmpChannel');
+  if (!sel) return;
+  const cur = state.cmp.channelId || '';
+  const opts = cmpChOptions(cmpCh.rows, cmpCh.defName, cmpCh.any, cur);
+  if (!cmpCh.rows && !cmpCh.loading) {
+    opts.push({ value: '', label: cmpCh.failed
+      ? '渠道列表读取失败（按全局默认跑）' : '没有可用的 ComfyUI 渠道', disabled: true });
+  }
+  sel.innerHTML = opts.map(o => '<option value="' + esc(o.value) + '"'
+    + (o.disabled ? ' disabled' : '') + (o.value === cur ? ' selected' : '') + '>'
+    + esc(o.label) + '</option>').join('');
+}
+
+async function loadCmpChannels() {
+  if (cmpCh.loading) return;
+  cmpCh.loading = true;
+  try {
+    const d = await api('/api/exec-channels?probe=1');
+    cmpCh.rows = ((d && d.channels) || []).filter(c => c && c.enabled !== false
+      && c.protocol === 'comfyui');
+    cmpCh.defName = String((d && d.default_name) || '');
+    cmpCh.any = (d && d.any) || null;
+    cmpCh.failed = false;
+  } catch (e) {
+    cmpCh.rows = [];
+    cmpCh.failed = true;
+  } finally {
+    cmpCh.loading = false;
+    paintCmpChannels();
+  }
+}
 
 /* 远端封面按需下载，图床挂了（或本地网络连不上 CDN）就是一片空卡。
    连错四张就给一句人话，而不是让用户逐张点开猜。 */
@@ -721,6 +800,8 @@ async function openCompare() {
   $('#mkCmpSub').textContent = item.title || '';
   const prompt = $('#mkPrompt').value || item.prompt || '';
   $('#mkCmpPrompt').textContent = prompt;
+  /* 每次开弹窗重探一轮：队列是实时量，服务端 5 秒缓存兜底 */
+  loadCmpChannels();
   // 默认勾 3 个本地免费主力模型；这份清单是真实存在的本地模型，不再依赖写死的云端子串
   const byId = new Map(models.map(m => [m.id, m]));
   const picked = [];
@@ -887,7 +968,9 @@ async function runCompare() {
     const params = cmpDefaults(m);
     const neg = negativeFor(m);
     if (neg) params.negative_prompt = neg;
-    const payload = { model_id: m.id, params, prompt, snapshot: { label: '灵感版本对比' } };
+    const payload = { model_id: m.id, params, prompt,
+      channel_id: state.cmp.channelId || '',   // 空串 = 跟随全局默认
+      snapshot: { label: '灵感版本对比' } };
     let task;
     try {
       task = await post('/api/gen/tasks', payload);
@@ -1213,6 +1296,9 @@ function bind() {
     renderCmpCells(models);
   };
   $('#mkCmpRun').onclick = () => runCompare();
+  $('#mkCmpChannel').addEventListener('change', e => {
+    state.cmp.channelId = e.target.value || '';
+  });
   $('#mkCopyPrompt').onclick = () => copyText($('#mkPrompt').value, '提示词已复制');
   $('#mkCopyNegative').onclick = () => copyText($('#mkNegative').value, '负面提示词已复制');
   $('#mkSrcClose').onclick = () => closeSources();
@@ -1286,5 +1372,7 @@ window.InspirationMarket = {
   open(id) { if (id) openDetail(id); },
   /** 资产库改动后由外部调用，保证「已入库」角标不过期 */
   refresh() { if (booted) load(); },
+  /** 渠道选项表（纯函数，给 e2e 验算排序与置灰语义） */
+  cmpChannelOptions: cmpChOptions,
 };
 })();

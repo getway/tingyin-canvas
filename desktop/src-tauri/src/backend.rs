@@ -183,7 +183,7 @@ pub fn prepare(app: &AppHandle, cfg: &DesktopConfig, home: &Path) -> Result<Stri
         ));
     }
 
-    let port = pick_port(cfg)?;
+    let port = pick_port(cfg, user_port(home))?;
     let addr: SocketAddr = format!("{}:{port}", cfg.backend.host)
         .parse()
         .map_err(|_| "端口拼装失败".to_string())?;
@@ -410,9 +410,12 @@ fn free_port(cfg: &DesktopConfig) -> Result<u16, String> {
 /// `http://127.0.0.1:<port>/api/mcp` 重启一次就失效 —— 而 MCP 地址是手工粘进
 /// Claude / Cursor 配置的，没人会天天去改。顺延窗口保证了「同一台机器上端口
 /// 只会在这 10 个号里挑一个」，且常态就是 3200。
-fn pick_port(cfg: &DesktopConfig) -> Result<u16, String> {
+fn pick_port(cfg: &DesktopConfig, base_override: Option<u16>) -> Result<u16, String> {
     let host = cfg.backend.host.as_str();
-    let base = cfg.backend.port;
+    let base = base_override.unwrap_or(cfg.backend.port);
+    if base != cfg.backend.port {
+        eprintln!("[desktop] 设置里保存的监听端口是 {base}（配置默认 {}），按它起", cfg.backend.port);
+    }
     let span = cfg.backend.port_span.max(1);
 
     for offset in 0..span {
@@ -440,6 +443,24 @@ fn pick_port(cfg: &DesktopConfig) -> Result<u16, String> {
         cfg.backend.host
     );
     Ok(port)
+}
+
+/// 读 `<home>/data/network.json` 里的 port：用户在「设置 → 常规 → 服务监听」里
+/// 改的监听端口。
+///
+/// 为什么桌面壳也要读：`prepare()` 会给后端注入 `SIMPLE_PORT`（它自己挑的号），
+/// 而环境变量与命令行 `--port` 都会盖掉后端读到的那份文件。所以壳必须先把用户的
+/// 选择当成窗口起点，再顺延 —— 否则「设置里改端口」在桌面版永远不生效。
+/// 文件不存在 / 坏 JSON / 端口非法时一律返回 None，退回 desktop.config.json。
+fn user_port(home: &Path) -> Option<u16> {
+    let raw = std::fs::read_to_string(home.join("data").join("network.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let port = value.get("port")?.as_u64()?;
+    if (1..=u16::MAX as u64).contains(&port) {
+        Some(port as u16)
+    } else {
+        None
+    }
 }
 
 /// 把实际端口写到数据根，供排障和 MCP 配置核对（写不进去不影响启动）。

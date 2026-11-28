@@ -96,7 +96,7 @@ OpenAPI 标题、README / NOTICE 的产品名位置。
 | R3 | `static/js/h3-canvas.js`、`static/css/h3-canvas.css` 与完整版共用同一份基线（SHA-256 前缀 `DA3F5D2889FD357F` / `F720C69FD3354F73`），**默认不改**；确需改动要两个仓库同步提交、在 §26 的日志里登记并重跑门禁 |
 | R4 | URL 契约不变：`/assets/<input\|output>/<rel>`、`/api/view?filename=&type=&subfolder=`；画布 JSON 的 `format` 与 `sourceType`（含 `'libtv'` 这个枚举值）不得改名，改了旧画布全废 |
 | R5 | 依赖白名单：`fastapi` `uvicorn` `python-multipart` `pillow` `httpx` `mcp`（测试再加 `pytest`）。新增包必须：宽松许可（MIT/BSD/Apache-2.0/ISC）、写进 `requirements.txt`、在 `NOTICE` 与 `LICENSING.md` 第 3 节各补一行 |
-| R6 | 安全面不放宽：CORS 不许 `*`，默认只绑 `127.0.0.1`，不新增无鉴权的外部监听；`SIMPLE_ALLOW_REMOTE=1` 只允许用户自己打开 |
+| R6 | 安全面不放宽：CORS 不许 `*`，默认只绑 `127.0.0.1`，不新增无鉴权的外部监听；`SIMPLE_ALLOW_REMOTE=1` 只允许用户自己打开。访问鉴权（设置 → 常规 → 「访问鉴权」，HTTP Basic，`app/auth_guard.py`）**默认必须关闭**——保证 clone 即用、零配置能进来；开启由用户自己设账号密码，密码只存 PBKDF2 派生值。设置里的「服务监听」允许改 host/port，但**改非回环地址前必须先开鉴权**（`net_config.update` 硬拦，400），且默认值仍是回环 |
 | R7 | `async def` 里不许有同步 sqlite / httpx / 大文件读写 / Pillow / ffmpeg；放普通 `def` 或 `run_in_threadpool` |
 | R8 | 不整读大文件：上传、下载、打包、缩略图、产物回传必须流式（`copyfileobj` / `iter_bytes` / 流式 Range） |
 | R9 | 迁移/导入不改原数据：保留节点结构与 URL，只换 `id`、重置 `created_at` |
@@ -110,7 +110,7 @@ OpenAPI 标题、README / NOTICE 的产品名位置。
 | R17 | **临时文件不进工作区**：根目录只放白名单文件（见 2.7），一次性校验/调试脚本写到 `<SIMPLE_HOME>/tmp`，用完删掉；要长期保留就变成 `tests/` 里的用例。`.gitignore` 只是第二道防线，不是许可 |
 | R18 | 插件 v2 允许包内携带**纯前端** HTML/JS/CSS，但必须放进 `sandbox` iframe（不给 `allow-same-origin`），只能经 `postMessage` 桥通信；服务端逐接口校验 `appid` + 注册密钥 + `permissions` 白名单。包内不许有后端可执行代码、不许外联 CDN（见 §11.1） |
 | R19 | 插件的 `data_dir` / `config_dir` 在导入时配置，外部路径用 `sysenv.split_paths()` 解析并做越界校验；注册密钥由主程序生成，只存环境变量名与哈希，不回显、不入库（见 §11.1） |
-| R20 | 设置只有一份实现：`static/js/settings-modal.js` 是唯一界面，`static/settings.html` 只做落地壳（书签 / 深链 / 刷新不 404）；接入分类用 iframe 载入原页面（`?embed=1`），**不许在弹窗里再写一套表单**，也不许把整页形态复活成第二套（见 §9.3 / §9.4） |
+| R20 | 设置只有一份实现：`static/js/settings-modal.js` 是唯一界面，`static/settings.html` 只做落地壳（书签 / 深链 / 刷新不 404）；接入分类用 iframe 载入原页面（`?embed=1`），**不许在弹窗里再写一套表单**，也不许把整页形态复活成第二套。**唯一例外：AI 助手栏**（它管 `data/agents.json`，没有独立整页可嵌，见 §9.4） |
 
 ---
 
@@ -610,9 +610,25 @@ WCAG 相对亮度」算比值，<3:1 的列出来。覆盖 6 套主题 × 7 个�
 
 ### 9.4 分类表与顺序；ComfyUI 是「简洁模式」
 
-- 当前**六类，顺序锁死**：`appearance / general / comfy / models / interop / about`
-  （外观 / 常规 / ComfyUI / 模型接入 / 工作流互通 / 关于）。`TABS` 只有一处
+- 当前**七类，顺序锁死**：`appearance / general / comfy / models / pipelines / interop / about`
+  （外观 / 常规 / ComfyUI / 模型接入 / AI 助手 / 工作流互通 / 关于）。`TABS` 只有一处
   （`settings-modal.js`），`GROUPS` 只做左栏分段小标题，不改顺序与 `data-sm-tab` 值。
+- **AI 助手栏是弹窗内渲染，不再 iframe 载 `/pipelines`**（2026-11-28 用户口径
+  「助手配置放到配置 UI 里」）。它直接管 `data/agents.json`：列表 + 新建 / 编辑 /
+  删除 / 测连接，走 `/api/agents` 那套 REST；Key 留空不改，关联「模型接入」的
+  `provider_ref / model_ref` 原样带回（改名字不能把关联清掉）。`/pipelines` 那页
+  （步骤、技能、厂商）仍在，入口是本栏底部一个链接 —— 两件事不混。`TABS` 里这条
+  不带 `page`，`c163` 的七栏顺序与 `c254` 的静态/行为断言一起锁。
+- **「拉取模型」复用模型接入向导那条只读端口**（2026-11-28 用户口径「之前的拉模型
+  也需要」）：助手表单的「模型」一行右侧一颗按钮，打
+  `POST /api/provider-wizard/catalog`（`{base, key|agent_id, policy_id:'openai-compatible'}`），
+  **不新增后端路由、不落盘、只 GET /models**。编辑一条已存 Key 的助手时前端拿不到
+  明文，只传 `agent_id`，由 `routes_provider_wizard._with_saved_agent` 服务端补
+  （同样只在这一次请求里用，不回传、不写 `agents.json`）。清单默认只列 `uses`
+  含 `chat` 的型号，留「看全部」兜底；勾选结果直接写回输入框，不另存一份清单。
+  关联「模型接入」的助手（`provider_ref / model_ref`）不显示这颗按钮、输入框只读。
+  用例：`c254_agent_config_lives_in_settings_modal`、
+  `VendorWizardTests.test_catalog_reuses_saved_agent_key`。
 - **插件不占一栏**：插件是能力注册表，不是配置项 —— 页面 `/plugins` 保留（ZIP 导入、启停、
   检查连接、卸载都在那里），入口收进 `comfy-simple.html` 的「高级」抽屉。
   `comfy-simple.html` 里必须有 `href="/plugins"`，否则插件页成孤儿（`c163` 有反向断言）。
@@ -622,8 +638,38 @@ WCAG 相对亮度」算比值，<3:1 的列出来。覆盖 6 套主题 × 7 个�
     `GET /api/gen/workflows/imported`、`GET /api/comfy/memory`、`POST /api/comfy/free`。
   - 页面里不许出现 `<input>` / `<form>` / `localStorage.setItem`；地址不许写死（由接口下发）；
     不许改 `channels.json` 结构、不许新增后端业务路由。
+  - **唯一例外（2026-11-28 用户拍板）**：「新节点默认渠道」策略卡**嵌在「执行端」段内**，
+    紧挨「默认 / 地址」两行、在执行端列表上方（用户口径「默认渠道要放在执行端这里」，
+    不单独占一段）。这一块可用 radio + select + `localStorage.setItem`（只写
+    `libtvs.canvasNewNodeChannel.v1`），渠道清单复用执行端组件的 `onData` 回调，
+    不新增接口、不碰 `channels.json`。除此之外整页仍不许表单与落盘，c164 按这段白名单校验。
   - 释放显存只发 `mode:'unload'` 且必须先 `confirm`；`free`（连缓存一起清）不可逆，不进这页。
   - 用例：`c164_comfy_simple_is_a_summary_not_a_form`（接口集合**恰好五个**）。
+- **常规栏 = 服务监听 + MCP 服务 + 访问鉴权**（2026-11-28 用户口径「平台配置里面增加一个
+  鉴权开关，默认关闭，如需开启可以自定义」；同日追加「启动的监听和端口都可以在设置里面更改，
+  更改完重启生效」）。鉴权走 **HTTP Basic**（`app/auth_guard.py` +
+  `app/routes_auth.py` + `main.py` 中间件），不用自定义 token：只有浏览器凭据缓存能同时
+  覆盖页面 / 图片 / iframe 嵌入页 / 下载。四条约死：
+  ① **默认必须关闭**（没有 `auth.json` 就一律放行，零配置能进来；R6）；
+  ② 打开后除 `/api/mcp`（自带 Bearer 令牌，外部客户端弹不出 Basic 框）外全站 401 +
+     `WWW-Authenticate`（不带这个头浏览器不弹框，用户只看到一串 JSON）；
+  ③ 密码只存 PBKDF2-HMAC-SHA256 派生值（20 万轮 + 随机 salt），接口不回传；
+  ④ 开关 / 用户名 / 密码是同一张表单，点「保存」才落盘 —— 开启要求先有密码，
+     即时生效会留下「已打开但没密码」的中间态。自救：`SIMPLE_AUTH_DISABLED=1` 或删
+     `<数据目录>/auth.json`，两条都写在面板提示里。
+  用例：`c261_platform_auth_switch_defaults_off`、`AuthGuardTests`。
+- **服务监听**（`app/net_config.py` + `routes_net.py` + 前端 `#netPanel`）改 host/port，
+  存 `<数据目录>/network.json`，**重启才生效**（socket 在启动时绑定，运行期换不掉；
+  界面用 `pending` 说「待重启」，桌面版给「立即重启」按钮 = `bridge.restart()`）。三条约死：
+  ① 优先级 **`--port` > network.json > 环境变量/.env > 默认**。文件必须赢环境变量，
+     否则桌面壳每次注入的 `SIMPLE_PORT` 会把用户的选择永久盖掉（`backend.rs::user_port`
+     读同一个文件当 `pick_port` 的窗口起点）；`--port` 走进程内覆盖、不落盘；
+  ② 地址只收 IP（`ipaddress` 校验），不收域名——域名要靠 DNS，解析失败服务起不来；
+  ③ **host 非回环时保存前必须已开鉴权**（否则 400）。保存成功后 `main.py` 的 Host 闸
+     随之放行（`net_config.external_listen()`），不必再设 `SIMPLE_ALLOW_REMOTE`——
+     但只认**文件**里的 host，`SIMPLE_HOST=0.0.0.0` 仍要显式 `SIMPLE_ALLOW_REMOTE=1`，
+     保持既有语义。端口被占时先查后存（`_port_busy` 真 bind，不用 connect）。
+  用例：`c263_listen_host_and_port_live_in_settings`、`NetConfigTests`。
 
 ### 9.5 执行端：一份组件，两处挂载
 
@@ -1146,6 +1192,50 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
   pill 文本「⇄ 随机可用」，tooltip 带当前落点。
 - 用例：`ChannelTests.test_random_available_mode_spans_whole_pool`。
 
+#### 13.1.4 图片工具也能选渠道（2026-11-28）
+
+「AI 图像工具」的三条（局部重绘 / 元素移除 / 扩图画板）走 `builtin/qwen21-turbo-*`，
+以前提交不带 `channel_id`，只能落到全局默认渠道，本机执行端一忙就报 503。
+现在蒙版工作室提交区有「执行渠道」下拉，口径与画布节点完全一致：
+
+- 清单取 `GET /api/exec-channels?probe=1`，只留启用的 comfyui 行；跟随全局 / 随机可用 /
+  具体渠道三档，闲置→排队→离线排序，节点全停用的置灰（后端会回落本机，不能假装钉住）。
+- 默认取宿主节点 `channelId`；弹窗里改只覆盖本次提交，不写回节点（调试态覆盖，见 13.1）。
+- 提交 body 带 `channel_id`，空串 = 跟随全局；快捷放大（不开弹窗）取节点 `channelId`。
+- 选项表是纯函数 `channelOptions()`（挂在 `__maskstudio` 上），给用例直接验算。
+- 其它生成入口同口径：自定义节点（`/api/canvas-comfy-tasks`）把节点 `channelId`
+  写进 body；素材管理页「版本对比」弹窗补了执行渠道下拉（同样取
+  `/api/exec-channels?probe=1`），提交带 `channel_id`。
+- 用例：`c246_mask_studio_channel_picker`、`c247_other_gen_entries_carry_channel`。
+
+#### 13.1.5 新节点默认随机可用 + 可选在线节点（2026-11-28）
+
+全局默认渠道可能指向一台离线机器，新建节点沿用「跟随全局」会直接失败。
+现在画布上**新建的生成节点按全局策略设 `channelId`**：缺省 `any`（随机可用，
+池里谁闲用谁），也可在设置里改成「指定渠道」。用户仍可在节点渠道弹层改回
+跟随全局或钉具体渠道。
+
+- **策略在设置弹窗「ComfyUI」栏配**（2026-11-28 用户口径，见 §9.4 唯一例外）：
+  卡嵌在「执行端」段内、紧挨「默认 / 地址」两行且在列表上方，两档「随机可用 / 指定渠道」，
+  指定时下拉选一个 ComfyUI 渠道
+  （清单复用执行端组件回调，外部 API 走模型层不进这里）。值存同源
+  `localStorage['libtvs.canvasNewNodeChannel.v1']` = `{mode:'random'|'fixed',channel}`，
+  与主题同一口径，**不新增后端路由**；`comfy-simple.js` 与 `canvas-node-dock.js`
+  各有一份只读解码，坏值一律退回随机。
+- 策略只影响**之后新建**的节点；改策略不会回填已有节点，老画布缺字段仍是「跟随全局」。
+
+- 实现在补丁层 `canvas-node-dock.js`，**不改 R3 基线** `h3-canvas.js`：
+  `MutationObserver` 盯 `#nodeLayer` 的 childList 认新建卡片，画布加载完
+  `state.nodes` 首次非空时 seed 基线；`defaultChannelOnNew()` 只对**没有**
+  channelId 字段的节点写 `any`。老画布节点、用户手动改回「跟随全局」
+  （`delete n.channelId`）的节点都不回填。
+- 「随机可用」档把命中的在线节点摆出来：`channels.listing(probe)` 的 `any`
+  汇总新增 `available:[{key,name,load}]`（负载升序、优先报渠道名），前端
+  `anyNodesText()` 摘前三台 + 「等 N 台」，单独一行小字显示；无探测结果不编数据。
+- 用例：`c249_new_node_defaults_to_random_channel`（含指定策略分支）、
+  `c250_global_new_node_channel_policy`（设置项与读写）、
+  `ChannelTests.test_random_available_mode_spans_whole_pool`。
+
 ### 13.2 外部 API 服务商并入渠道
 
 渠道是**唯一的执行来源抽象**，只有 `protocol` 不同：
@@ -1207,6 +1297,12 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
   `"{{w}}x{{h}}"` 在 h 缺失时会拼出 `"1024x"` —— 规则是**任一占位取不到值就整个字段省略**。
 - 命令行 `scripts/provider_cli.py`（add / key / model / preview / run / balance / migrate）：
   `preview` 不联网、Key 显示 `********`，先看清楚要发什么再 `run`。
+- **`/api/provider-wizard/{test,catalog}` 是两个入口共用的一条只读探测**：模型接入的
+  「添加厂商」向导，和设置 →「AI 助手」的「拉取模型」（见 §9.4）。两处都不落盘、
+  只打 `GET /models`、失败不回显响应体。助手栏多带一个可选 `agent_id`：
+  `_with_saved_agent()` 在 `base` / `key` 空着时从 `agent_store.get_agent(raw=True)`
+  取一次明文 Key 补进**本次请求**的 payload（不回传、不写盘、不进日志），
+  否则编辑一条存过 Key 的助手永远 401。`commit` 不接受 `agent_id`（写盘路径只认表单）。
 - 用例：`tests/test_provider_platform.py`。
 
 ### 13.5 应用库标识：来源标厂商、计费分色
@@ -1831,6 +1927,12 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
   原生节点按 `\` 列、被某个自定义节点按 `/` 列。所以 `ensure_known` / `normalize_to_pool`
   都优先用「该节点该输入」的清单（`workflow_models._accepts`），拿不到节点表才退回并集。
   2026-11-28 的原始故障就是并集放行、`VAELoader` 拒单。
+- **同族的另一套权重 ≠ 改名**：`ensure_known` 比「最接近的候选」时会算 `_weights_key`
+  （去掉 int8/fp8/bf16/convrot 这类只影响精度的词）。两张名字归到同一个键 = 同一个权重的
+  另一种量化，教用户去 `model_maps.json` 配同义名是对的；归到不同键（`…_turbo_int8` 多了
+  `turbo`）就是**另一套权重**，蒸馏版的步数/CFG 与原版不同，硬指过去等于用错参数跑它 ——
+  这时报错改成「这台执行端没有对应版本」，让用户换配套工作流或上传权重，不再提配同义名
+  （2026-11-28 `ep-f466eb90c0` 云端只有 `qwen_image_2.1_turbo_int8_convrot` 实证）。
 - 端点表本身在 `data/model_maps.json`（用户资产，不入库），键可以是占位符也可以是本机
   真实文件名，值必须是**该端点** `object_info` 里列出来的那个写法。
 

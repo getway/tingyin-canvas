@@ -12,6 +12,7 @@ ComfyUI 的 input 目录，那一步用了插件默认地址，打到了空端�
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -21,6 +22,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from starlette.datastructures import UploadFile
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -28,7 +31,7 @@ if not os.environ.get("SIMPLE_HOME"):
     os.environ["SIMPLE_HOME"] = tempfile.mkdtemp(prefix="libtvs-upload-")
 
 from app import (app_exec, channels, comfy, config, diag, exec_pool, gen_api,  # noqa: E402
-                 routes_gen, routes_media)
+                 gen_catalog, routes_gen, routes_media)
 from tests import fixtures_catalog  # noqa: E402
 
 PID = "builtin.comfyui"
@@ -355,6 +358,147 @@ class ChannelUploadTargetTests(unittest.TestCase):
 
         self.assertEqual(captured[0]["exec_targets"], [f"{PID}:ep-cloud"])
         self.assertEqual(captured[0]["channel_id"], "")
+
+
+class CanvasExecSourcePinTests(unittest.TestCase):
+    """画布级执行源「只用一台（单发）」：钉子只在候选内收窄，失效就原样放行。
+
+    2026-11-28 用户口径：画布上统一设置执行源；渠道里有多台机器时可选
+    「自动分流（并发）」或「只用一台（单发）」—— 一条任务只发一台，不群发。
+    钉子是 ``<pid>:<endpoint_id>``，前端随提交带 ``channel_node``；后端三条链路
+    （旧契约 submit / 窄接口 resolve_run / 素材上传）都得认它，否则任务钉在 A 机器、
+    参考图却传到 B 机器，照样是「Invalid image file」。
+    """
+
+    CLOUD = "https://cloud.example"
+    OTHER = "https://other.example"
+    LOCAL_KEY = f"{PID}:ep-local"
+    CLOUD_KEY = f"{PID}:ep-cloud"
+    OTHER_KEY = f"{PID}:ep-other"
+
+    def setUp(self) -> None:
+        fixtures_catalog.bootstrap()
+        config.INPUT_DIR.mkdir(parents=True, exist_ok=True)
+        self.probe = config.INPUT_DIR / "probe-pin.png"
+        self.probe.write_bytes(PNG_1PX)
+        self.addCleanup(self.probe.unlink, missing_ok=True)
+        exec_pool.save(PID, {"enabled": True, "mode": "thread", "endpoints": [
+            {"id": "ep-local", "url": LIVE, "label": "本机", "enabled": True,
+             "weight": 1, "concurrency": 1},
+            {"id": "ep-cloud", "url": self.CLOUD, "label": "云机", "enabled": True,
+             "weight": 1, "concurrency": 1},
+            {"id": "ep-other", "url": self.OTHER, "label": "别家", "enabled": True,
+             "weight": 1, "concurrency": 1},
+        ]})
+        self.addCleanup(exec_pool.save, PID, {
+            "enabled": True, "endpoints": [
+                {"id": "ep-local", "url": LIVE, "enabled": True,
+                 "weight": 1, "concurrency": 1}]})
+
+    # ------------------------------------------------------------------ 夹具
+    @staticmethod
+    def _row(cid: str, name: str, keys: list[str]) -> dict:
+        return {"id": cid, "name": name, "protocol": "comfyui", "source": "comfyui",
+                "nodes": keys, "builtin": cid == channels.LOCAL_ID, "enabled": True,
+                "note": ""}
+
+    def _seed(self, default: str) -> None:
+        path = channels.path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"version": 2, "default": default, "updated_at": 0.0,
+                                    "channels": [
+                                        self._row(channels.LOCAL_ID, "本机 ComfyUI",
+                                                  [self.LOCAL_KEY]),
+                                        self._row("ch-multi", "两台",
+                                                  [self.LOCAL_KEY, self.CLOUD_KEY]),
+                                    ]}, ensure_ascii=False), encoding="utf-8")
+        self.addCleanup(path.unlink, missing_ok=True)
+
+    def _ensure_seen(self, **fields) -> list[list[str]]:
+        seen: list[list[str]] = []
+
+        def fake_upload(name: str, path, content_type: str = "") -> str:
+            seen.append([t.get("base") for t in comfy.current_targets()])
+            return name
+
+        with mock.patch.object(comfy, "has_input", return_value=False), \
+                mock.patch.object(comfy, "upload_path", side_effect=fake_upload):
+            routes_media.upload_ensure({"url": "/assets/input/probe-pin.png", **fields})
+        self.assertEqual(comfy.current_targets(), [], "多端绑定泄漏到调用线程")
+        return seen
+
+    # ------------------------------------------------------------------ 用例
+    def test_pin_narrows_multi_node_channel_to_one(self) -> None:
+        """多机渠道 + 钉了一台 → 候选收成一个 key，素材也只传这一台。"""
+        self._seed("ch-multi")
+        self.assertEqual(app_exec.channel_keys("ch-multi"), [self.LOCAL_KEY, self.CLOUD_KEY])
+        self.assertEqual(app_exec.channel_keys("ch-multi", self.CLOUD_KEY), [self.CLOUD_KEY])
+        # 跟随全局默认（= ch-multi）时钉子同样生效
+        self.assertEqual(app_exec.channel_keys("", self.CLOUD_KEY), [self.CLOUD_KEY])
+        self.assertEqual(self._ensure_seen(channel_id="ch-multi", channel_node=self.CLOUD_KEY),
+                         [[self.CLOUD]])
+
+    def test_stale_pin_never_breaks_submit(self) -> None:
+        """钉子不在渠道内（机器下线 / 被踢出渠道 / id 改了）→ 回到渠道原候选。"""
+        self._seed("ch-multi")
+        both = [self.LOCAL_KEY, self.CLOUD_KEY]
+        for stale in (self.OTHER_KEY, f"{PID}:ep-gone", f"{PID}:", "garbage"):
+            self.assertEqual(app_exec.channel_keys("ch-multi", stale), both, stale)
+        seen = self._ensure_seen(channel_id="ch-multi", channel_node=self.OTHER_KEY)
+        self.assertEqual(sorted(seen[0]), sorted([LIVE, self.CLOUD]))
+
+    def test_unrestricted_pool_honours_valid_pin_only(self) -> None:
+        """老配置的多机池（不限端点）：有效钉子收成一台，无效钉子仍交给池调度。"""
+        self._seed(channels.LOCAL_ID)
+        self.assertEqual(app_exec.channel_keys(""), [])
+        self.assertEqual(app_exec.channel_keys("", self.CLOUD_KEY), [self.CLOUD_KEY])
+        self.assertEqual(app_exec.channel_keys("", f"{PID}:ep-gone"), [])
+        self.assertEqual(self._ensure_seen(channel_node=self.CLOUD_KEY), [[self.CLOUD]])
+
+    def test_legacy_submit_carries_canvas_pin(self) -> None:
+        """画布旧契约：channel_node 收窄 exec_targets 并原样透传给任务。"""
+        self._seed("ch-multi")
+        captured: list[dict] = []
+        with mock.patch.object(gen_api.tasks, "submit",
+                               side_effect=lambda req: captured.append(req) or {"task_id": "t"}):
+            gen_api.submit({"type": "WF-x", "workflow_json": "{}",
+                            "channel_id": "ch-multi", "channel_node": self.CLOUD_KEY})
+            gen_api.submit({"type": "WF-x", "workflow_json": "{}",
+                            "channel_id": "ch-multi", "channel_node": self.OTHER_KEY})
+        self.assertEqual(captured[0]["exec_targets"], [self.CLOUD_KEY])
+        self.assertEqual(captured[0]["channel_node"], self.CLOUD_KEY)
+        self.assertEqual(captured[1]["exec_targets"], [self.LOCAL_KEY, self.CLOUD_KEY])
+
+    def test_resolve_run_pins_narrow_interface(self) -> None:
+        """窄接口（有 model_id）：resolve_run / upload_targets 认同一颗钉子。"""
+        self._seed("ch-multi")
+        model = gen_catalog.model(fixtures_catalog.FX_IMAGE)
+        self.assertEqual(app_exec.resolve_run(model, "ch-multi", self.CLOUD_KEY), [self.CLOUD_KEY])
+        self.assertEqual(app_exec.resolve_run(model, "", self.CLOUD_KEY), [self.CLOUD_KEY])
+        self.assertEqual(app_exec.resolve_run(model, "ch-multi", self.OTHER_KEY),
+                         [self.LOCAL_KEY, self.CLOUD_KEY])
+        targets = app_exec.upload_targets(model, "ch-multi", self.CLOUD_KEY)
+        self.assertEqual([t["base"] for t in targets], [self.CLOUD])
+
+    def test_upload_form_accepts_canvas_pin(self) -> None:
+        """/api/upload 的表单字段：带钉子时转投只打那一台。"""
+        self._seed("ch-multi")
+        seen: list[list[str]] = []
+
+        def fake_upload(name: str, path, content_type: str = "") -> str:
+            seen.append([t.get("base") for t in comfy.current_targets()])
+            return name
+
+        spool = tempfile.SpooledTemporaryFile(max_size=1024)
+        self.addCleanup(spool.close)
+        spool.write(PNG_1PX)
+        spool.seek(0)
+        item = UploadFile(file=spool, filename="probe-pin.png")
+        with mock.patch.object(comfy, "upload_path", side_effect=fake_upload):
+            out = asyncio.run(routes_media.upload(
+                files=[item], file=None, channel_id="ch-multi", channel_node=self.CLOUD_KEY))
+        self.assertTrue(out["files"][0]["comfy_ready"])
+        self.assertEqual(seen, [[self.CLOUD]])
 
 
 class ClientRedirectTests(unittest.TestCase):

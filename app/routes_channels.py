@@ -19,9 +19,14 @@ def _bad(exc: Exception) -> None:
 
 
 @router.get("/api/exec-channels")
-def list_channels():
-    """渠道列表 + 全部可用节点 + 全局默认；应用页与渠道页共用这一个接口。"""
-    return channels.listing()
+def list_channels(probe: bool = False):
+    """渠道列表 + 全部可用节点 + 全局默认；应用页与渠道页共用这一个接口。
+
+    ``probe=1`` 附带每个渠道的实时状态（在线 / 闲置 / 队列条数），画布的渠道
+    弹层用它挑「最闲的那台」。默认不探：渠道页只要配置，不需要为每次翻页付
+    一轮网络超时。
+    """
+    return channels.listing(probe=probe)
 
 
 @router.post("/api/exec-channels/test")

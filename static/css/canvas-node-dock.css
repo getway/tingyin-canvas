@@ -601,6 +601,26 @@
 }
 .ndpp-item:disabled { opacity: .4; cursor: not-allowed; }
 .ndpp-item:disabled b { color: var(--h3-text-3, #9a9aa2); }
+/* 渠道弹层：机器状态圆点（绿=闲置 / 橙=排队 / 红=离线） + 「实时探测」提示。
+   颜色只在圆点上，不去染整行文字——状态是附加信息，别抢名字的视觉优先级。 */
+.ndpp-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: 1px;
+  flex: none;
+  background: var(--h3-text-3, #9a9aa2);
+}
+.ndpp-dot.st-idle { background: #35a06a; }
+.ndpp-dot.st-busy { background: #d08b2c; }
+.ndpp-dot.st-off { background: #c2503c; }
+.ndpp-sec > label .ndpp-hint {
+  margin-left: 6px;
+  font-size: 9.5px;
+  opacity: .65;
+}
 /* 衔接候选的版本角标（vN）与最终版标记 */
 .ndpp-item b i { display: inline-flex; vertical-align: 1px; font-style: normal; }
 .ndpp-ver {

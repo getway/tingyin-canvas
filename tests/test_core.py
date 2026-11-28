@@ -6034,6 +6034,41 @@ class ChannelTests(Base):
         self.assertEqual(len(cfg["endpoints"]), 3)
         self.assertEqual(self.ch.expand(out["channel"]), out["nodes"])
 
+    def test_listing_probe_attaches_health(self):
+        """probe=1 才探活：health 给出 在线 / 闲置 / 队列，默认列表不探。
+
+        弹层靠 idle 把「不排队的机器」排到第一行；渠道页只要配置，不该为翻页
+        付一轮网络超时，所以默认 listing() 必须不带 health。
+        """
+        out = self._create()
+        cid, keys = out["channel"], out["nodes"]
+        rows = {r["id"]: r for r in self.ch.listing()["channels"]}
+        self.assertNotIn("health", rows[cid], "默认列表不该探活")
+
+        def status(queue, local, online=True):
+            key = keys[0]
+            return {key: {"key": key, "online": online, "running": queue,
+                          "pending": 0, "queue": queue, "local": local,
+                          "ms": 8, "detail": "HTTP 200"}}
+
+        with mock.patch.object(self.poolmod, "status_many", return_value=status(0, 0)):
+            health = {r["id"]: r for r in self.ch.listing(probe=True)["channels"]}[cid]["health"]
+        self.assertTrue(health["online"])
+        self.assertTrue(health["idle"], "队列空且没有本机在跑 = 闲置")
+        self.assertEqual(health["queue"], 0)
+
+        with mock.patch.object(self.poolmod, "status_many", return_value=status(2, 1)):
+            health = {r["id"]: r for r in self.ch.listing(probe=True)["channels"]}[cid]["health"]
+        self.assertTrue(health["online"])
+        self.assertFalse(health["idle"], "有排队就不是闲置")
+        self.assertEqual((health["queue"], health["local"]), (2, 1))
+
+        with mock.patch.object(self.poolmod, "status_many",
+                               return_value=status(0, 0, online=False)):
+            health = {r["id"]: r for r in self.ch.listing(probe=True)["channels"]}[cid]["health"]
+        self.assertFalse(health["online"])
+        self.assertFalse(health["idle"], "连不上的机器再空也不能算闲置")
+
     def test_resolve_run_overrides_for_this_call_only(self):
         """调试运行的「本次渠道」只临时展开目标，不写应用配置。"""
         out = self._create()

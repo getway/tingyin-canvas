@@ -23,8 +23,9 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 import httpx
 
@@ -237,6 +238,7 @@ def save(pid: str, raw: Any) -> dict:
     _atomic(path_of(pid), clean)
     with _POOL_LOCK:
         _POOLS.pop(pid, None)
+    clear_status_cache()          # 地址/启停改了，弹层不能还显示旧机器的状态
     return public(pid, clean)
 
 
@@ -246,6 +248,7 @@ def reset(pid: str) -> dict:
     _atomic(path_of(pid), clean)
     with _POOL_LOCK:
         _POOLS.pop(pid, None)
+    clear_status_cache()          # 地址/启停改了，弹层不能还显示旧机器的状态
     return public(pid, clean)
 
 
@@ -514,3 +517,92 @@ def check_endpoints(pid: str) -> dict:
                      "ok": ok, "detail": detail})
     return {"pid": pid, "ok": bool(rows) and all(r["ok"] for r in rows),
             "endpoints": rows}
+
+
+# --------------------------------------------------------------------------
+# 实时状态（渠道弹层「这台机器闲不闲」）
+# --------------------------------------------------------------------------
+# 为什么单独一套而不是复用 Pool._probe：那个是调度热路径（0.4 秒超时、无缓存、
+# 失败记 DEAD_PENALTY 影响选机），口径是「别把任务派给死机器」。这里口径是
+# 「给用户看」，要拿到 running/pending 分项和延迟，并且要能并发问多台 ——
+# 串行问 3 台、每台等 1.2 秒，开一次弹层就是 3.6 秒，体感等于卡死。
+STATUS_TTL = 5.0
+STATUS_TIMEOUT = 1.2
+
+_STATUS_LOCK = threading.Lock()
+_STATUS_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def status_of(key: str, timeout: float = STATUS_TIMEOUT,
+              ttl: float = STATUS_TTL, fresh: bool = False) -> dict:
+    """单个执行端（``"<pid>:<endpoint_id>"``）的在线状态与队列深度。
+
+    ComfyUI 的 ``/queue`` 一次给全：``queue_running``（正在跑）+
+    ``queue_pending``（排队中）。只探 ``/queue`` 不探 ``/system_stats``：
+    多打一次接口就多一倍超时风险，而队列接口本身就能证明「在线」。
+
+    结果缓存 ``ttl`` 秒（失败也缓存）：弹层开一次会问全部节点，云端离线时
+    每台都要等到超时，不缓存会把「点开渠道」拖成秒级。
+    """
+    key = str(key or "")
+    now = time.time()
+    if not fresh:
+        with _STATUS_LOCK:
+            hit = _STATUS_CACHE.get(key)
+            if hit and now - hit[0] < ttl:
+                return dict(hit[1])
+
+    pid, _, eid = key.partition(":")
+    out = {"key": key, "online": False, "running": 0, "pending": 0, "queue": 0,
+           "local": 0, "ms": 0, "detail": "", "at": now}
+    cfg = load(pid) if pid else None
+    ep = next((e for e in (cfg or {}).get("endpoints", []) if e.get("id") == eid), None)
+    if not ep or not ep.get("enabled"):
+        out["detail"] = "节点未启用"
+    else:
+        target = target_of(ep, cfg, pid)
+        started = time.time()
+        try:
+            with httpx.Client(base_url=target["base"], timeout=timeout,
+                              trust_env=False,
+                              headers=target["headers"] or None) as client:
+                res = client.get("/queue")
+            if res.status_code == 200:
+                data = res.json() or {}
+                run = len(data.get("queue_running") or [])
+                pend = len(data.get("queue_pending") or [])
+                out.update(online=True, running=run, pending=pend, queue=run + pend,
+                           detail="HTTP 200")
+            else:
+                out["detail"] = f"HTTP {res.status_code}"
+        except Exception as exc:  # noqa: BLE001 - 探测失败只是一种状态，不是错误
+            out["detail"] = str(exc)[:80] or exc.__class__.__name__
+        out["ms"] = int((time.time() - started) * 1000)
+        # 本进程内已经占着执行位的（网关侧计数）：云端刚提交、/queue 还没列出来的
+        # 那一小段空档，只看远端会显示「闲置」。
+        try:
+            pool = pool_for(pid)
+            state = (pool.state.get(eid) if pool else None) or {}
+            out["local"] = int(state.get("running") or 0)
+        except Exception:  # noqa: BLE001 - 计数拿不到不影响在线判定
+            pass
+
+    with _STATUS_LOCK:
+        _STATUS_CACHE[key] = (now, dict(out))
+    return out
+
+
+def status_many(keys: Iterable[str], timeout: float = STATUS_TIMEOUT) -> dict[str, dict]:
+    """并发探多个执行端，返回 ``{key: status}``。顺序与去重都在这里做。"""
+    uniq = [k for k in dict.fromkeys(str(k) for k in (keys or []) if k)]
+    if not uniq:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, len(uniq))) as pool:
+        rows = list(pool.map(lambda k: status_of(k, timeout=timeout), uniq))
+    return {r["key"]: r for r in rows}
+
+
+def clear_status_cache() -> None:
+    """改完端点配置要清缓存——否则弹层还会拿旧地址的状态显示 5 秒。"""
+    with _STATUS_LOCK:
+        _STATUS_CACHE.clear()

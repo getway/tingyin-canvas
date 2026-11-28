@@ -12768,8 +12768,10 @@ class UpscaleDefaultOffTests(unittest.TestCase):
 
     以前文生图隐式默认开 SeedVR2 极清放大：选了外部 API 模型，远端那几张图也会被
     拉回本地 ComfyUI 再跑一遍，任务中心凭空多一条「本地」任务；没装本地 ComfyUI 的
-    节点还要白等一轮失败。现在只有节点上显式写了 `n.upscale === true` 才跑，
-    开关是参数条那颗「⇗ 极清」，三档（不放大 / ×2 / ×4），默认档就是不放大。
+    节点还要白等一轮失败。现在只有节点上显式写了 `n.upscale === true` 才跑。
+    开关不进参数条（参数条只放比例 / 清晰度 / 张数），按用户 2026-11-28 的第二次要求
+    收进右键「图片基础操作」，紧挨着「放大图片…」—— 两者本来就是同一条
+    `builtin/upscale-vosr2-seedvr2` 链路，只是「出图后自动跑」与「现在手动跑」的区别。
     """
 
     def test_generation_path_needs_explicit_node_switch(self):
@@ -12781,20 +12783,25 @@ class UpscaleDefaultOffTests(unittest.TestCase):
         self.assertGreaterEqual(js.count("n.upscale === true"), 2,
                                 "生成链路与跑片快照都要按节点显式开关判")
 
-    def test_dock_pill_defaults_to_off_and_offers_three_levels(self):
+    def test_switch_lives_in_right_click_image_tools(self):
+        js = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+        self.assertIn("出图后极清", js, "右键图片工具里要有这条开关")
+        self.assertIn("function cycleUpscale", js, "开关是三档循环：关 → ×2 → ×4 → 关")
+        body = js.split("function cycleUpscale")[1].split("function upscalePick")[0]
+        self.assertIn("n.upscale !== true) return 0", js, "默认关：没写就是不做")
+        self.assertIn("cur === 0 ? 2 : (cur === 2 ? 4 : 0)", body)
+        self.assertIn("delete n.upscale", body, "关掉要删键，别在画布里留个 false")
+        # 必须挨着「放大图片…」，且在同一组（图片基础操作）里：同一条链路的两入口
+        basic = js.split("label: '图片基础操作'")[1].split("label: 'AI 图像工具'")[0]
+        self.assertIn("放大图片…", basic)
+        self.assertIn("upscaleItemLabel(target.card)", basic, "要在图片基础操作组里")
+        self.assertIn("cycleUpscale(target.card)", basic)
+        self.assertLess(basic.index("放大图片…"), basic.index("upscaleItemLabel"),
+                        "排在放大入口之后")
+        # 参数条上不许再有这颗：那是比例/清晰度/张数的位置
         dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
-        self.assertIn('data-act="upx"', dock, "参数条要有极清放大开关")
-        pill = dock.split("function ndUpscalePill")[1].split("function paintParams")[0]
-        self.assertIn("n.upscale === true", pill, "默认关：没写就是不做")
-        pop = dock.split("if (act === 'upx')")[1].split("const p = imageParamsOf")[0]
-        for label in ("'不放大'", "'极清 ×2'", "'极清 ×4'"):
-            self.assertIn(label, pop, f"三档里缺 {label}")
-        self.assertIn("!on", pop, "三档必须有一档是「不放大」并默认选中")
-        # 图片两条分支（接模型 / 内置模板）都要挂；视频分支不挂
-        self.assertGreaterEqual(dock.count("ndUpscalePill(n)"), 2,
-                                "接模型的图片节点与内置模板节点都要有这颗开关")
-        video = dock.split("} else if (n.type === 'minimax') {")[1].split("} else {")[0]
-        self.assertNotIn("ndUpscalePill", video, "视频没有本地放大，别给假入口")
+        self.assertNotIn("极清", dock, "参数条不放后处理开关")
+        self.assertNotIn('data-act="upx"', dock)
 
 
 class DistributionConfigTests(unittest.TestCase):

@@ -2072,20 +2072,6 @@ non_diegetic_music:
     const body = parts.map(p => p[0] + ' ' + esc(p[1])).join('<i class="nd-sep">·</i>');
     return '<span class="nd-nd nd-main" data-act="all" title="' + esc(tip) + '">' + body + '</span>';
   }
-
-  /* 出图后处理「极清放大」：默认关（2026-11-28 用户：「超分是默认的吗，可以默认不加吗」）。
-     以前文生图隐式默认开，选了外部 API 模型也会把远端出的图拉回本地 ComfyUI 再跑一遍
-     SeedVR2 —— 任务中心凭空多一条本地任务，没装本地 ComfyUI 的还要白等一轮失败。
-     现在开不开写在节点上（n.upscale / n.upscaleScale），不写就是不做；开关就是这颗
-     pill，点开三档（不放大 / ×2 / ×4）。 */
-  function ndUpscalePill(n) {
-    const on = n.upscale === true;
-    const sc = Number(n.upscaleScale) === 4 ? 4 : 2;
-    return '<span class="nd-nd' + (on ? ' on' : '') + '" data-act="upx" title="'
-      + (on ? '极清放大已开（×' + sc + '）：出图后在本地跑一遍 SeedVR2，点开换档或关掉'
-            : '极清放大：出图后再在本地放一遍（×2 / ×4），默认不做。点开可开')
-      + '">' + (on ? '⇗ 极清 ×' + sc : '⇗ 极清') + '</span>';
-  }
   function ndAspectGrid(cur) {
     /* 「保持原图比例」是前端专用档，不进服务端的数值画幅白名单：出图时量底图
        真实宽高按清晰度档等比换算，仍走 445 latent。图标用虚线框示意「同上」。 */
@@ -2722,15 +2708,13 @@ non_diegetic_music:
             + (isVideo && !vis.duration ? ' · 时长由模板固定' : ''))
           : '';
       sig = ['cm', cm.id, count, isVideo ? 'v' : 'i',
-             parts.map(x => x[1]).join(','), fixedNote,
-             isVideo ? '' : (n.upscale === true ? 'u' + (Number(n.upscaleScale) === 4 ? 4 : 2) : 'u0')].join('|');
+             parts.map(x => x[1]).join(','), fixedNote].join('|');
       html = '<span class="nd-nd on" data-act="model" title="模型（内置模板与已接入模型同一个列表，点开切换）'
         + esc(fixedNote) + '">⚒ ' + esc(label) + '</span>'
         + (parts.length ? ndAllPill(parts, vs
             ? '比例 · 清晰度 · 画质 · 张数：点开一张卡里连着调（档位以模型声明为准）'
             : '比例 · 清晰度 · ' + (isVideo ? '时长' : '数量')
               + '：点开一张卡里连着调（模板没有的档位不摆）') : '')
-        + (isVideo ? '' : ndUpscalePill(n))
         + (count ? '<span class="nd-nd" data-act="params" title="模型参数（通用 + 自定义），点开调参">参数 (' + count + ')</span>' : '');
     } else if (n.type === 'minimax') {
       const p = videoParamsOf(n);
@@ -2774,8 +2758,7 @@ non_diegetic_music:
       const can = tplHasWriter(row);
       const modelT = (ndImageModels().find(m => m.key === p.model) || {}).label || p.model;
       sig = ['image', p.model, p.aspect, p.long, p.count,
-             row ? (row.writes || []).join(',') : '-',
-             n.upscale === true ? 'u' + (Number(n.upscaleScale) === 4 ? 4 : 2) : 'u0'].join('|');
+             row ? (row.writes || []).join(',') : '-'].join('|');
       /* 尺寸写的是 width/height，或由服务端展开成 aspect_ratio + megapixels：
          两种落点都算「画布能调」，只认其中一种会让另一类模板少一颗能用的 pill */
       const parts = [];
@@ -2783,8 +2766,7 @@ non_diegetic_music:
       if (can('megapixels') || can('height')) parts.push(['▣', ndLongLabel(p.long)]);
       parts.push(['×', String(p.count)]);
       html = '<span class="nd-nd" data-act="model" title="图片模型（点开切换）">⚒ ' + esc(modelT) + '</span>'
-        + ndAllPill(parts, '比例 · 清晰度 · 数量：点开一张卡里连着调')
-        + ndUpscalePill(n);
+        + ndAllPill(parts, '比例 · 清晰度 · 数量：点开一张卡里连着调');
     }
     /* 画面风格 pill：和「模型 / 参数」并排。词表与作用域都在 canvas-style.js，
        这里只借它的 HTML；组件没加载（离线包 / 老页面）就少这一颗，不报错。 */
@@ -2827,7 +2809,7 @@ non_diegetic_music:
     /* 渠道是节点级的独立选择，与模型/参数无关，先按它分流 */
     if (act === 'channel') return openChannelPop(anchorEl, n);
     if (n.type === 'minimax') openVideoParamPop(anchorEl, n, act);
-    else openImageParamPop(anchorEl, n, act);
+    else openImageParamPop(anchorEl, n);
   }
 
   function popFrame(anchorEl) {
@@ -2984,37 +2966,7 @@ non_diegetic_music:
   }
 
   /* 图片节点只剩「模型」单项弹层：比例 / 清晰度 / 数量都在合并卡里 */
-  function openImageParamPop(anchorEl, n, act) {
-    /* 极清放大：三档，选完就写回节点。默认「不放大」——出图链路里不再夹带一步
-       本地放大，要极清就自己开（2026-11-28 用户口径）。 */
-    if (act === 'upx') {
-      const on = n.upscale === true;
-      const sc = Number(n.upscaleScale) === 4 ? 4 : 2;
-      const opt = (k, on, label, note) => '<button class="ndpp-item' + (on ? ' on' : '')
-        + '" data-upx="' + k + '"><b>' + label + '</b><span>' + note + '</span></button>';
-      paramPop.innerHTML = '<div class="ndpp-sec"><label>出图后处理</label>'
-        + opt('0', !on, '不放大', '出图即成品（默认）')
-        + opt('2', on && sc === 2, '极清 ×2', '本地 SeedVR2 放一倍长边')
-        + opt('4', on && sc === 4, '极清 ×4', '本地 SeedVR2 放四倍长边，慢')
-        + '<div class="ndpp-note">放大在本地 ComfyUI 上跑，会多一条任务；外部 API 模型'
-        + '出的图也会被拉回本地，没有本地渠道就会放大失败（原图照常保留）。</div>'
-        + '</div>';
-      popFrame(anchorEl);
-      paramPop.querySelectorAll('[data-upx]').forEach(b => {
-        b.onclick = e => {
-          e.stopPropagation();
-          const k = Number(b.dataset.upx);
-          n.upscale = k > 0;
-          if (k > 0) n.upscaleScale = k;
-          scheduleSaveSafe();
-          paintParams(liveNode(n));
-          closeParamPop();
-          toast(k > 0 ? `极清放大已开（×${k}）：出图后在本地再放一遍`
-                      : '极清放大已关：出图就是成品，不再跑本地放大');
-        };
-      });
-      return;
-    }
+  function openImageParamPop(anchorEl, n) {
     const p = imageParamsOf(n);
     paramPop.innerHTML = '<div class="ndpp-sec"><label>图片模型</label>'
       + ndImageModels().map(m => '<button class="ndpp-item' + (m.key === p.model ? ' on' : '')

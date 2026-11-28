@@ -2072,6 +2072,20 @@ non_diegetic_music:
     const body = parts.map(p => p[0] + ' ' + esc(p[1])).join('<i class="nd-sep">·</i>');
     return '<span class="nd-nd nd-main" data-act="all" title="' + esc(tip) + '">' + body + '</span>';
   }
+
+  /* 出图后处理「极清放大」：默认关（2026-11-28 用户：「超分是默认的吗，可以默认不加吗」）。
+     以前文生图隐式默认开，选了外部 API 模型也会把远端出的图拉回本地 ComfyUI 再跑一遍
+     SeedVR2 —— 任务中心凭空多一条本地任务，没装本地 ComfyUI 的还要白等一轮失败。
+     现在开不开写在节点上（n.upscale / n.upscaleScale），不写就是不做；开关就是这颗
+     pill，点开三档（不放大 / ×2 / ×4）。 */
+  function ndUpscalePill(n) {
+    const on = n.upscale === true;
+    const sc = Number(n.upscaleScale) === 4 ? 4 : 2;
+    return '<span class="nd-nd' + (on ? ' on' : '') + '" data-act="upx" title="'
+      + (on ? '极清放大已开（×' + sc + '）：出图后在本地跑一遍 SeedVR2，点开换档或关掉'
+            : '极清放大：出图后再在本地放一遍（×2 / ×4），默认不做。点开可开')
+      + '">' + (on ? '⇗ 极清 ×' + sc : '⇗ 极清') + '</span>';
+  }
   function ndAspectGrid(cur) {
     /* 「保持原图比例」是前端专用档，不进服务端的数值画幅白名单：出图时量底图
        真实宽高按清晰度档等比换算，仍走 445 latent。图标用虚线框示意「同上」。 */
@@ -2104,7 +2118,66 @@ non_diegetic_music:
     const b = ndDurBounds();
     return rows.map(Number).filter(v => Number.isFinite(v) && v >= b.lo && v <= b.hi);
   }
+  /* 外部 API 的那张卡：比例 / 清晰度 / 画质 / 张数。四块都写 customParams
+     （resolution 仍然是 "1024x1024" 这种上游要的值），所以卡上给的是人话，
+     存下去的仍是契约字段。档位清单全部来自模型声明，不另存一份白名单 ——
+     Image 2 只有 high/max，摆出 auto 就是假档。 */
+  function virtualAllPopHtml(vs) {
+    const cur = vs.groups.find(g => g.value === vs.aspect) || vs.groups[0];
+    const tiers = (cur && cur.tiers) || [];
+    return '<div class="ndpp-all">'
+      + (vs.groups.length
+        ? '<div class="ndpp-sec"><div class="ndpp-h">比例</div><div class="ndpp-grid g4">'
+          + vs.groups.map(g => {
+            /* 比例图标按数字现算：uiSpec.aspectIcon 只有内置模板那几种比例，
+               外部 API 还有 21:9 / 3:2，查不到会一律退成横条，看不出差别 */
+            const m = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(g.value);
+            const rw = m ? Number(m[1]) : 28;
+            const rh = m ? Number(m[2]) : 16;
+            const k = Math.min(18 / (rw || 28), 18 / (rh || 16), 1);
+            const iw = Math.max(6, (rw || 28) * k);
+            const ih = Math.max(6, (rh || 16) * k);
+            return '<button class="ndpp-opt' + (g.value === vs.aspect ? ' on' : '')
+              + '" data-vaspect="' + esc(g.value) + '" title="' + esc(g.label) + '">'
+              + '<i style="width:' + iw.toFixed(1) + 'px;height:' + ih.toFixed(1) + 'px"></i>'
+              + '<span>' + esc(g.value) + '</span></button>';
+          }).join('')
+          + '</div></div>' : '')
+      + (tiers.length
+        ? '<div class="ndpp-sec"><div class="ndpp-h">清晰度 <small>上游计费档 · 实际像素</small></div>'
+          + '<div class="ndpp-grid g3">'
+          + tiers.map(t => '<button class="ndpp-opt' + (t.value === vs.value ? ' on' : '')
+            + '" data-vtier="' + esc(t.tier || t.value) + '"'
+            + ' title="' + esc((t.mp_label ? t.mp_label + ' · ' : '') + t.pixels) + '">'
+            + '<b>' + esc(t.tier || t.pixels) + '</b>'
+            + '<em>' + esc(t.pixels) + '</em></button>').join('')
+          + '</div></div>' : '')
+      + (vs.qualityOptions.length
+        ? '<div class="ndpp-sec"><div class="ndpp-h">' + esc(vs.qualityLabel) + '</div>'
+          + '<div class="ndpp-grid g3">'
+          + vs.qualityOptions.map(q => '<button class="ndpp-opt' + (String(q) === vs.quality ? ' on' : '')
+            + '" data-vquality="' + esc(String(q)) + '"><span>' + esc(String(q)) + '</span></button>').join('')
+          + '</div></div>' : '')
+      + (vs.countOptions.length
+        ? '<div class="ndpp-sec"><div class="ndpp-h">生成数量 <small>按张数计费</small></div>'
+          + '<div class="ndpp-grid g3">'
+          + vs.countOptions.map(c => '<button class="ndpp-opt' + (Number(c) === Number(vs.count) ? ' on' : '')
+            + '" data-vcount="' + esc(String(c)) + '"><span>' + esc(String(c)) + ' 张</span></button>').join('')
+          + '</div></div>' : '')
+      /* 参数区被这三件占满之后，「恢复默认」不能没有落点：清掉三个显式值，
+         回到契约声明的默认档（不是把默认值写进节点，那样再也分不出改没改过） */
+      + '<div class="ndpp-sec"><button class="ndpp-opt wide" data-vreset="1"'
+      + ' title="清掉显式值，比例/清晰度/画质/张数都回到模型声明默认">恢复默认</button></div>'
+      + '</div>';
+  }
+
   function allPopHtml(n) {
+    /* 外部 API 模型（声明了虚拟 resolution）：一张卡管四件，参数区不再重复摆。
+       视频节点不走这张卡 —— 它那几颗档位由 H3 模板的 writes 决定（时长/分辨率
+       不是同一套语义），混进来会把视频参数按图片的口径写。 */
+    const vsize = (n.type === 'minimax' || !window.__cmm || !window.__cmm.size)
+      ? null : window.__cmm.size(n);
+    if (vsize) return virtualAllPopHtml(vsize);
     if (n.type === 'minimax') {
       const p = videoParamsOf(n);
       /* 视频也走同一份能力面（参数条摆哪颗，卡里就铺哪个区）：接了云端视频模型时
@@ -2189,8 +2262,39 @@ non_diegetic_music:
     popFrameAll(anchorEl);
     bindAllPop(n);
   }
+  function bindVirtualPop(n) {
+    /* 换比例会改三档各自的真实像素（1K 在 1:1 是 1024²、在 16:9 是 1536×864），
+       所以每次改完整张重画，比逐个改文案可靠；重画后重新绑一次。 */
+    const apply = patch => {
+      if (!window.__cmm || !window.__cmm.setSize) return;
+      window.__cmm.setSize(n, patch);
+      paramPop.innerHTML = allPopHtml(n);
+      bindVirtualPop(n);
+      paintParams(liveNode(n));
+      const anchor = dock.querySelector('.nd-nd[data-act="all"]');
+      if (anchor && !paramPop.hidden) popFrameAll(anchor);
+    };
+    paramPop.querySelectorAll('[data-vaspect]').forEach(b => {
+      b.onclick = e => { e.stopPropagation(); apply({ aspect: b.dataset.vaspect }); };
+    });
+    paramPop.querySelectorAll('[data-vtier]').forEach(b => {
+      b.onclick = e => { e.stopPropagation(); apply({ tier: b.dataset.vtier }); };
+    });
+    paramPop.querySelectorAll('[data-vquality]').forEach(b => {
+      b.onclick = e => { e.stopPropagation(); apply({ quality: b.dataset.vquality }); };
+    });
+    paramPop.querySelectorAll('[data-vcount]').forEach(b => {
+      b.onclick = e => { e.stopPropagation(); apply({ n: Number(b.dataset.vcount) }); };
+    });
+    const reset = paramPop.querySelector('[data-vreset]');
+    if (reset) reset.onclick = e => { e.stopPropagation(); apply({ reset: true }); };
+  }
+
   /* 选完不关面板：就地刷新选中态 / 滑块读数 / 底部 pill，再按新 pill 校一次位置 */
   function bindAllPop(n) {
+    const vsize = (n.type === 'minimax' || !window.__cmm || !window.__cmm.size)
+      ? null : window.__cmm.size(n);
+    if (vsize) { bindVirtualPop(n); return; }
     const isVideo = n.type === 'minimax';
     const sync = () => {
       const p = isVideo ? videoParamsOf(n) : imageParamsOf(n);
@@ -2591,8 +2695,17 @@ non_diegetic_music:
       const vis = (info && info.pills) || null;
       const isVideo = n.type === 'minimax';
       const vp = isVideo ? videoParamsOf(n) : imageParamsOf(n);
+      /* 外部 API 的尺寸是一个值（resolution）装「比例 + 清晰度」，画质与张数也是
+         契约里的独立字段 —— 这三件都摆在参数条上，不再塞进「参数 (N)」点开才调。
+         值必须从 customParams 读（提交链路只认它）：早先这里读的是画布的
+         imgLong/imgCount，接外部模型时那颗 ×N 改了根本不发出去（假旋钮）。 */
+      const vs = !isVideo && info && info.size ? info.size : null;
       const parts = [];
-      if (vis) {
+      if (vs) {
+        if (vs.aspect) parts.push(['▭', vs.aspect]);
+        if (vs.tier) parts.push(['▣', vs.tier + (vs.quality ? ' · ' + vs.quality : '')]);
+        parts.push(['×', String(vs.count)]);
+      } else if (vis) {
         if (vis.aspect) parts.push(['▭', vp.aspect]);
         if (vis.size) parts.push(['▣', isVideo ? ndMpLabel(vp.mp) : ndLongLabel(vp.long)]);
         if (isVideo) {
@@ -2602,17 +2715,22 @@ non_diegetic_music:
         }
       }
       /* 少了哪颗要说清楚：模板把画幅/清晰度/时长写死在图里，不是画布漏画了控件 */
-      const fixedNote = vis
-        ? ((vis.aspect ? '' : ' · 画幅由模板固定')
-          + (vis.size ? '' : (isVideo ? ' · 分辨率由模板固定' : ' · 清晰度由模板固定'))
-          + (isVideo && !vis.duration ? ' · 时长由模板固定' : ''))
-        : '';
+      const fixedNote = vs ? ''
+        : vis
+          ? ((vis.aspect ? '' : ' · 画幅由模板固定')
+            + (vis.size ? '' : (isVideo ? ' · 分辨率由模板固定' : ' · 清晰度由模板固定'))
+            + (isVideo && !vis.duration ? ' · 时长由模板固定' : ''))
+          : '';
       sig = ['cm', cm.id, count, isVideo ? 'v' : 'i',
-             parts.map(x => x[1]).join(','), fixedNote].join('|');
+             parts.map(x => x[1]).join(','), fixedNote,
+             isVideo ? '' : (n.upscale === true ? 'u' + (Number(n.upscaleScale) === 4 ? 4 : 2) : 'u0')].join('|');
       html = '<span class="nd-nd on" data-act="model" title="模型（内置模板与已接入模型同一个列表，点开切换）'
         + esc(fixedNote) + '">⚒ ' + esc(label) + '</span>'
-        + (parts.length ? ndAllPill(parts, '比例 · 清晰度 · ' + (isVideo ? '时长' : '数量')
-          + '：点开一张卡里连着调（模板没有的档位不摆）') : '')
+        + (parts.length ? ndAllPill(parts, vs
+            ? '比例 · 清晰度 · 画质 · 张数：点开一张卡里连着调（档位以模型声明为准）'
+            : '比例 · 清晰度 · ' + (isVideo ? '时长' : '数量')
+              + '：点开一张卡里连着调（模板没有的档位不摆）') : '')
+        + (isVideo ? '' : ndUpscalePill(n))
         + (count ? '<span class="nd-nd" data-act="params" title="模型参数（通用 + 自定义），点开调参">参数 (' + count + ')</span>' : '');
     } else if (n.type === 'minimax') {
       const p = videoParamsOf(n);
@@ -2656,7 +2774,8 @@ non_diegetic_music:
       const can = tplHasWriter(row);
       const modelT = (ndImageModels().find(m => m.key === p.model) || {}).label || p.model;
       sig = ['image', p.model, p.aspect, p.long, p.count,
-             row ? (row.writes || []).join(',') : '-'].join('|');
+             row ? (row.writes || []).join(',') : '-',
+             n.upscale === true ? 'u' + (Number(n.upscaleScale) === 4 ? 4 : 2) : 'u0'].join('|');
       /* 尺寸写的是 width/height，或由服务端展开成 aspect_ratio + megapixels：
          两种落点都算「画布能调」，只认其中一种会让另一类模板少一颗能用的 pill */
       const parts = [];
@@ -2664,7 +2783,8 @@ non_diegetic_music:
       if (can('megapixels') || can('height')) parts.push(['▣', ndLongLabel(p.long)]);
       parts.push(['×', String(p.count)]);
       html = '<span class="nd-nd" data-act="model" title="图片模型（点开切换）">⚒ ' + esc(modelT) + '</span>'
-        + ndAllPill(parts, '比例 · 清晰度 · 数量：点开一张卡里连着调');
+        + ndAllPill(parts, '比例 · 清晰度 · 数量：点开一张卡里连着调')
+        + ndUpscalePill(n);
     }
     /* 画面风格 pill：和「模型 / 参数」并排。词表与作用域都在 canvas-style.js，
        这里只借它的 HTML；组件没加载（离线包 / 老页面）就少这一颗，不报错。 */
@@ -2707,7 +2827,7 @@ non_diegetic_music:
     /* 渠道是节点级的独立选择，与模型/参数无关，先按它分流 */
     if (act === 'channel') return openChannelPop(anchorEl, n);
     if (n.type === 'minimax') openVideoParamPop(anchorEl, n, act);
-    else openImageParamPop(anchorEl, n);
+    else openImageParamPop(anchorEl, n, act);
   }
 
   function popFrame(anchorEl) {
@@ -2864,7 +2984,37 @@ non_diegetic_music:
   }
 
   /* 图片节点只剩「模型」单项弹层：比例 / 清晰度 / 数量都在合并卡里 */
-  function openImageParamPop(anchorEl, n) {
+  function openImageParamPop(anchorEl, n, act) {
+    /* 极清放大：三档，选完就写回节点。默认「不放大」——出图链路里不再夹带一步
+       本地放大，要极清就自己开（2026-11-28 用户口径）。 */
+    if (act === 'upx') {
+      const on = n.upscale === true;
+      const sc = Number(n.upscaleScale) === 4 ? 4 : 2;
+      const opt = (k, on, label, note) => '<button class="ndpp-item' + (on ? ' on' : '')
+        + '" data-upx="' + k + '"><b>' + label + '</b><span>' + note + '</span></button>';
+      paramPop.innerHTML = '<div class="ndpp-sec"><label>出图后处理</label>'
+        + opt('0', !on, '不放大', '出图即成品（默认）')
+        + opt('2', on && sc === 2, '极清 ×2', '本地 SeedVR2 放一倍长边')
+        + opt('4', on && sc === 4, '极清 ×4', '本地 SeedVR2 放四倍长边，慢')
+        + '<div class="ndpp-note">放大在本地 ComfyUI 上跑，会多一条任务；外部 API 模型'
+        + '出的图也会被拉回本地，没有本地渠道就会放大失败（原图照常保留）。</div>'
+        + '</div>';
+      popFrame(anchorEl);
+      paramPop.querySelectorAll('[data-upx]').forEach(b => {
+        b.onclick = e => {
+          e.stopPropagation();
+          const k = Number(b.dataset.upx);
+          n.upscale = k > 0;
+          if (k > 0) n.upscaleScale = k;
+          scheduleSaveSafe();
+          paintParams(liveNode(n));
+          closeParamPop();
+          toast(k > 0 ? `极清放大已开（×${k}）：出图后在本地再放一遍`
+                      : '极清放大已关：出图就是成品，不再跑本地放大');
+        };
+      });
+      return;
+    }
     const p = imageParamsOf(n);
     paramPop.innerHTML = '<div class="ndpp-sec"><label>图片模型</label>'
       + ndImageModels().map(m => '<button class="ndpp-item' + (m.key === p.model ? ' on' : '')

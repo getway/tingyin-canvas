@@ -4175,8 +4175,8 @@ function genParamsOf(n, media) {
       count: clamp(Number(n.imgCount || 1), 1, 4),
       seed
     });
-    // SeedVR2 放大是出图链路的一部分：存下来的地址是放大后的，参数要跟着说明
-    const upOn = n.upscale === undefined ? !isEditModel(model) : Boolean(n.upscale);
+    // 放大是节点上显式开的后处理：默认没有，开了才在快照里标注倍数
+    const upOn = n.upscale === true;
     if (upOn) gen.upscale = Number(n.upscaleScale || 2) === 4 ? 4 : 2;
   }
   Object.keys(gen).forEach(k => {
@@ -6185,8 +6185,12 @@ async function runImage(n) {
       if (!imgs.length) throw new Error('没有返回图片');
       // 一次批量只收用户要的张数：工作流多挂了并行保存路也不该把版本池撑爆
       if (batchInWorkflow) imgs = imgs.slice(0, count);
-      // SeedVR2 int8 极清放大：文生图默认开启，图片编辑默认关闭（n.upscale 可覆盖）
-      const upOn = n.upscale === undefined ? !isEditModel(model) : Boolean(n.upscale);
+      /* 极清放大（本地 SeedVR2/VOSR2）默认不做，只有节点上显式开了才跑。
+         以前是「文生图默认开、编辑默认关」——选了外部 API 模型也会把远端出的图
+         拉回本地 ComfyUI 再跑一遍，任务中心凭空多一条本地任务（2026-11-28 用户
+         实测：「选了外部模型被本地执行了」），没装本地 ComfyUI 的还要白等一轮失败。
+         开关在参数条那颗「⇗ 极清」上，写节点字段 n.upscale / n.upscaleScale。 */
+      const upOn = n.upscale === true;
       const upScale = Number(n.upscaleScale || 2) === 4 ? 4 : 2;
       if (upOn) {
         const upscaled = [];

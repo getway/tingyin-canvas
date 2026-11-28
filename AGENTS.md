@@ -2000,6 +2000,11 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 - **放大只有一个活条目** `builtin/upscale-vosr2-seedvr2`：目标长边 = 原长边 × 倍数
   （`fetchImageSize` 量原图），64 步长取整夹 1024–8192。`up/vosr2-*` / `up/seedvr2-image` 已随模板
   占位化删除，不许再被引用。
+- **出图链路不默认放大**（2026-11-28 用户：「超分是默认的吗，可以默认不加吗」）：`runImage` 与跑片
+  快照只认节点上显式写的 `n.upscale === true`，不写就是不做。以前是「文生图默认开、编辑默认关」的
+  隐式默认 —— 选了外部 API 模型也会把远端出的图拉回本地 ComfyUI 再跑一遍 SeedVR2，任务中心凭空多
+  一条「本地」任务，没装本地 ComfyUI 的节点还要白等一轮失败。开关是 dock 参数条那颗「⇗ 极清」
+  （三档：不放大 / ×2 / ×4，默认档不放大），`UpscaleDefaultOffTests` 锁住两条判据与这颗 pill。
 - **视频放大没有工具**：菜单不给假入口，`media.upscale` 对视频节点如实报错。
 - 提交后必须后台启动 `finishVosr2` 收尾（等任务 → 落新节点 → 清 pending，`localStorage` 兜底、
   刷新由 `resumeVosr2Pending` 接回）—— 没有这一步，agent 提交的任务 succeeded 后产物永远不落画布。

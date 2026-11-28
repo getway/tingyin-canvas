@@ -297,6 +297,19 @@
      只有这一个例外，其余同名；写在映射表里比散落各处的字符串判断好查。 */
   var VAR_TO_VALUE = { duration_seconds: 'duration' };
 
+  /* 虚拟尺寸：外部 API 的 `resolution` 是**一个值装两件事**（比例 + 清晰度档），
+     options 里每项带 aspect_value / tier / pixels，例如 a2afans 的 "1024x1024"。
+     这类模型没有 aspect_ratio / megapixels 两个独立变量，按名字判 pill 会得出
+     「这颗也没有那颗也没有」——于是 24 个 WxH 全塞进「参数 (N)」，必须点开才调得到
+     （2026-11-28 用户：「第三方API这个参数怎么这么乱，还要单独打开一个参数？」）。
+     识别出这种声明，参数条才摆得出「比例 / 清晰度」两颗，和平板模板一致。 */
+  function virtualSizeOf(model) {
+    var decl = ((model && model.params) || {}).resolution;
+    if (!decl || typeof decl !== 'object') return null;
+    var groups = sizeGroupsOfDecl(decl);
+    return groups.length ? { decl: decl, groups: groups } : null;
+  }
+
   /* 参数条那几颗档位到底能不能生效。旧版按节点类型写死「视频三颗 / 图片三颗」，
      结果模板把画幅焊死时那颗 pill 改了不生效（用户以为调过了）。现在的口径：
        · 有 writes（request.params 的真实落点）就只认它；
@@ -318,6 +331,10 @@
       return false;
     }
     if (kind === 'image') {
+      /* 虚拟 resolution：比例与清晰度都在这个值里，两颗 pill 都该摆 */
+      if (virtualSizeOf(model)) {
+        return { aspect: true, size: true, count: true, duration: false, vsize: true };
+      }
       return { aspect: landed(['aspect_ratio', 'width']),
                size: landed(['megapixels', 'height']),
                count: true, duration: false };
@@ -337,6 +354,10 @@
     if (kind === 'image') {
       if (v.aspect) owned.push('aspect_ratio', 'width');
       if (v.size) owned.push('megapixels', 'height');
+      /* 虚拟尺寸三件套全在参数条那张卡里：比例/清晰度写 resolution，画质写
+         quality，张数写 n。不在这里收走的话，参数区会再摆一套同名控件，
+         一份值两个入口，改错那个静默不生效（跟当初 megapixels 重复一个道理）。 */
+      if (v.vsize) owned.push('resolution', 'quality', 'n');
     } else if (kind !== 'audio') {
       if (v.aspect) owned.push('aspect_ratio');
       if (v.size) owned.push('megapixels');
@@ -373,6 +394,22 @@
       if (MEDIA_NAMES.indexOf(row.name) >= 0) return false;
       return true;
     });
+  }
+
+  /* 目录里写「可调 N 项」的那个 N。口径必须和参数区/参数条一致：
+     声明总数里含 prompt（永远归画布提示词框）和素材槽，一律不算 —— 以前菜单数
+     `Object.keys(params).length`、底部数「参数 (N)」，同一条模型两个数（4 vs 3），
+     用户看到的就是「怎么说开放 4 个，点开只有 3 个」。 */
+  function adjustableOf(model, kind) {
+    var slots = slotNames(model);
+    return writableDecls(model).filter(function (row) {
+      if (row.name === 'prompt') return false;
+      if (slots.indexOf(row.name) >= 0) return false;
+      var type = String((row.decl || {}).type || '').toLowerCase();
+      if (MEDIA_TYPES.indexOf(type) >= 0) return false;
+      if (MEDIA_NAMES.indexOf(row.name) >= 0) return false;
+      return true;
+    }).length;
   }
 
   /* ------------------------- 模型目录 ------------------------- */
@@ -646,7 +683,7 @@
     var accepts = acceptsOf(model);
     var score = fitScore(model, up);
     var tags = compact ? '' : (model.tags || []).slice(0, 3).map(function (t) { return '#' + t; }).join(' ');
-    var open = Object.keys(model.params || {}).length;
+    var open = adjustableOf(model, nodeKind);
     // 能吃什么素材写清楚：连了图的节点一眼知道这个模型吃不吃图
     var eats = accepts.map(function (row) {
       return row.kind === 'image' ? '图' : row.kind === 'video' ? '视频' : '音频';
@@ -663,7 +700,7 @@
        「可带 图/视频/音频开放 19 个参数」这种读不断句的一串。 */
     meta.push(eats ? '<span class="cmm-meta-t">可带 ' + esc(eats) + '</span>'
                    : '<span class="cmm-meta-t">纯文本</span>');
-    if (open) meta.push('<span class="cmm-meta-t">开放 ' + open + ' 个参数</span>');
+    if (open) meta.push('<span class="cmm-meta-t">可调 ' + open + ' 项</span>');
     var cls = 'cmm-item' + (model.id === current ? ' on' : '')
       + (av.ok ? '' : ' cmm-off') + (score > 0 ? ' cmm-fit' : '');
     var noUp = !up.image && !up.video && !up.audio;
@@ -2377,6 +2414,121 @@
     }
   }
 
+  /* 参数条渲染虚拟尺寸要的全套：当前落在「哪个比例 / 哪档清晰度」+ 可选项。
+     值一律从 customParams 读（提交链路只认它），没显式设过就回落到契约默认值，
+     所以「没动过」和「动过但等于默认」在参数条上看不出差别 —— 这里只做显示，
+     不替用户把默认值写进节点，否则「恢复默认」就没法区分了。 */
+  function virtualSizeInfo(node, model) {
+    var vs = virtualSizeOf(model);
+    if (!vs) return null;
+    var params = model.params || {};
+    var custom = (node && node.customParams) || {};
+    var decl = vs.decl;
+    var cur = String(custom.resolution || decl.default || '');
+    var group = cur ? sizeGroupOfTier(vs.groups, cur) : null;
+    var tier = null;
+    if (group) {
+      (group.tiers || []).forEach(function (row) {
+        if (String(row.value) === cur) tier = row;
+      });
+    }
+    if (!tier) {
+      /* 没显式值：契约默认值多半是第一组的推荐档，摆出来让用户知道「现在会出什么」 */
+      group = group || vs.groups[0];
+      tier = (group && (sizeRecommendedTier(group) || (group.tiers || [])[0])) || null;
+    }
+    function optionsOf(name) {
+      var d = params[name];
+      if (!d) return [];
+      return (d.options || []).map(function (opt) {
+        return (opt && typeof opt === 'object') ? opt.value : opt;
+      });
+    }
+    var qOpts = optionsOf('quality');
+    var nOpts = optionsOf('n');
+    var qCur = custom.quality !== undefined ? String(custom.quality)
+      : (params.quality && params.quality.default !== undefined ? String(params.quality.default) : '');
+    var nCur = custom.n !== undefined ? Number(custom.n)
+      : Number((params.n && params.n.default) || 1);
+    return {
+      virtual: true,
+      value: tier ? String(tier.value) : cur,
+      aspect: group ? String(group.value) : '',
+      aspectLabel: group ? String(group.label || group.value) : '',
+      tier: tier ? String(tier.tier || tier.mp_label || '') : '',
+      pixels: tier ? String(tier.pixels || tier.value) : '',
+      groups: vs.groups.map(function (g) {
+        return { value: String(g.value), label: String(g.label || g.value),
+                 tiers: (g.tiers || []).map(function (t) {
+                   return { value: String(t.value), tier: String(t.tier || ''),
+                            pixels: String(t.pixels || t.value),
+                            mp_label: String(t.mp_label || ''), standard: !!t.standard };
+                 }) };
+      }),
+      quality: qCur,
+      qualityOptions: qOpts,
+      qualityLabel: String((params.quality || {}).label || '画质'),
+      count: isFinite(nCur) ? nCur : 1,
+      countOptions: nOpts.length ? nOpts : [1, 2, 3, 4]
+    };
+  }
+
+  /* 参数条那张卡改虚拟尺寸的唯一入口。比例与清晰度是同一个值的两个切面：
+     换比例要尽量保住当前档（1K → 1K），保不住才退推荐档；换档则留在当前比例里。
+     以前参数区换比例走 pickAspect，一律重挑推荐档，在 4K 上调比例会静默掉回 1K。 */
+  function setVirtualSize(node, patch) {
+    var model = modelForNode(node);
+    var vs = virtualSizeOf(model);
+    if (!vs) return null;
+    var custom = node.customParams || {};
+    if (patch && patch.reset) {
+      /* 「恢复默认」= 删掉显式值，不是把默认值写进去：写进去之后所有档位都变成
+         「用户选过」，面板再也分不出哪些是原始状态，换模型也带不过去。 */
+      node.customParams = custom;
+      delete custom.resolution;
+      delete custom.quality;
+      delete custom.n;
+      try {
+        if (window.__h3 && window.__h3.scheduleSave) window.__h3.scheduleSave();
+      } catch (err) { /* 落盘失败不打断调参 */ }
+      return virtualSizeInfo(node, model);
+    }
+    var cur = String(custom.resolution || vs.decl.default || '');
+    var curGroup = sizeGroupOfTier(vs.groups, cur) || vs.groups[0];
+    var curTier = '';
+    if (curGroup) {
+      (curGroup.tiers || []).forEach(function (t) {
+        if (String(t.value) === cur) curTier = String(t.tier || '');
+      });
+    }
+    var next = '';
+    if (patch && patch.value) {
+      next = String(patch.value);
+    } else if (patch && (patch.aspect || patch.tier)) {
+      var group = curGroup;
+      if (patch.aspect) {
+        vs.groups.forEach(function (g) {
+          if (String(g.value) === String(patch.aspect)) group = g;
+        });
+      }
+      var want = patch.tier ? String(patch.tier) : curTier;
+      var pick = null;
+      (group.tiers || []).forEach(function (t) {
+        if (!pick && want && String(t.tier) === want) pick = t;
+      });
+      if (!pick) pick = sizeRecommendedTier(group) || (group.tiers || [])[0];
+      next = pick ? String(pick.value) : '';
+    }
+    /* 三格都走 applyParam 这一条通道（类型归一、清空即删、分辨率联动、落盘都在里面）。
+       参数条那张卡只是把「比例/清晰度合成的值 + 画质 + 张数」一次提交，不开新路。 */
+    var writes = [];
+    if (next) writes.push(['resolution', next, false]);
+    if (patch && patch.quality !== undefined) writes.push(['quality', String(patch.quality), false]);
+    if (patch && patch.n !== undefined) writes.push(['n', Number(patch.n), true]);
+    writes.forEach(function (row) { applyParam(node, row[0], row[1], row[2]); });
+    return virtualSizeInfo(node, model);
+  }
+
   /* 给 dock 用的统一入口：模型菜单只有一个（内置模板 + 已接入模型同一列表），
      dock 的模型 pill 直接开它，不再自己维护一份只列内置几项的下拉。 */
   function modelInfo(node) {
@@ -2396,6 +2548,9 @@
       /* 参数条摆哪几颗：图片「比例 / 清晰度 / 数量」、视频「比例 / 清晰度 / 时长」，
          但不是每颗都摆 —— 模板把画幅/时长焊死时就该空着（dock 只读这个，不再自己判） */
       pills: pillVisible(model, kind),
+      /* 虚拟尺寸（外部 API 的 resolution + quality + n）：非空时参数条自己摆
+         比例/清晰度/画质/张数，参数区不再重复这三项 */
+      size: virtualSizeInfo(node, model),
       extraNames: rows.map(function (row) { return row.name; }),
       loaded: true
     };
@@ -2426,6 +2581,13 @@
     /* 单测用：喂假的 node/目录，直接看没连素材时菜单真渲染出什么分组 */
     paint: paintMenuBody,
     info: modelInfo,
+    /* 参数条上「比例 / 清晰度 / 画质 / 张数」那张卡：读当前值、按一次写一格。
+       写入口只有这一个 —— dock 不直接碰 customParams，免得两处拼值拼出两种格式。 */
+    size: function (node) {
+      var model = modelForNode(node);
+      return model ? virtualSizeInfo(node, model) : null;
+    },
+    setSize: setVirtualSize,
     spec: specOf,
     /* 模板真正能写的画布值名（没有落点的不出现） */
     writes: function (key) {

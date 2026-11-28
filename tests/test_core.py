@@ -7586,7 +7586,9 @@ class CustomParamControlsTests(unittest.TestCase):
         # 网格 / 滑块 / 数字框 / 随机 / 选比例 / 自定义宽高：六个入口，一条写入通道。
         # 比例是 2026-11-16 从 resolution 里拆出来的第二维，自定义宽高是 11-23 加的
         # 档位之外口子，两者多一个调用点但都没开新路。
-        self.assertEqual(js.count("applyParam(node,"), 8,
+        # 2026-11-28 第七个入口：外部 API 的参数条卡（比例/清晰度合值 + 画质 + 张数），
+        # 三格在 setVirtualSize 里合成一次调用，仍然只走 applyParam。
+        self.assertEqual(js.count("applyParam(node,"), 9,
                          "网格 / 滑块 / 数字框 / 随机 / 比例 / 自定义宽高 应共用同一条写入通道")
 
     def test_grid_click_repaints_without_rebuild(self):
@@ -7608,6 +7610,77 @@ class CustomParamControlsTests(unittest.TestCase):
         css = self._css()
         self.assertIn("max-height: min(52vh, 520px)", css, "参数区没有上限，长参数会把面板顶爆")
         self.assertIn("overflow-y: auto", css)
+
+
+class VirtualSizePillTests(unittest.TestCase):
+    """外部 API 的尺寸参数要摆上参数条，不能藏在「参数 (N)」里点开才调。
+
+    用户 2026-11-28 截图：选了 a2afans 的 Image 2，菜单写「开放 4 个参数」，
+    参数条只有一颗 ×1，要调清晰度得点开「参数 (3)」；而且那颗 ×1 写的是画布的
+    imgCount，提交链路只认 customParams，改它根本不发出去（假旋钮）。
+
+    三条约死：① 虚拟 resolution（options 带 aspect_value/tier）识别成「比例 +
+    清晰度」两颗 pill；② resolution/quality/n 由参数条那张卡独占，参数区不再
+    重复；③ 菜单的项数口径与底部一致（不再数 prompt）。
+    """
+
+    def _js(self):
+        return (ROOT / "static/js/canvas-model-menu.js").read_text(encoding="utf-8")
+
+    def _dock(self):
+        return (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+
+    def _block(self, head, tail, src=None):
+        text = src if src is not None else self._js()
+        start = text.index(head)
+        return text[start:text.index(tail, start)]
+
+    def test_virtual_resolution_is_detected_from_options(self):
+        blk = self._block("function virtualSizeOf(", "/* 参数条那几颗档位")
+        self.assertIn("sizeGroupsOfDecl", blk,
+                      "没有复用比例/清晰度分组，等于另抄一份规则")
+        self.assertIn("resolution", blk, "没从 resolution 参数里取分组")
+        # 识别依据：分组来自 options 的 aspect_value（不是按参数名硬编码厂商）
+        groups = self._block("function sizeGroupsOfDecl(", "function sizeGroupOfTier(")
+        self.assertIn("aspect_value", groups, "分组没看 aspect_value，虚拟尺寸识别不出来")
+
+    def test_pills_and_owned_names_cover_resolution_quality_n(self):
+        vis = self._block("function pillVisible(", "function pillOwnedNames(")
+        self.assertIn("vsize: true", vis, "虚拟尺寸没有标记，比例/清晰度两颗摆不出来")
+        owned = self._block("function pillOwnedNames(", "function writableDecls(")
+        for name in ("'resolution'", "'quality'", "'n'"):
+            self.assertIn(name, owned, "参数条独占的 %s 没被收走，参数区会再摆一套" % name)
+        self.assertIn("v.vsize", owned, "收走这三项的条件没用 vsize 判定，普通模型会被误伤")
+
+    def test_menu_count_matches_dock(self):
+        js = self._js()
+        self.assertIn("function adjustableOf(", js, "没有和参数区同口径的项数计算")
+        blk = self._block("function adjustableOf(", "/* ------------------------- 模型目录")
+        self.assertIn("row.name === 'prompt'", blk, "prompt 又被算进可调项了（菜单 4、底部 3）")
+        self.assertNotIn("Object.keys(model.params || {}).length", js,
+                         "菜单还在数声明总数，和底部「参数 (N)」两个口径")
+
+    def test_dock_renders_four_sections_from_declaration(self):
+        dock = self._dock()
+        blk = self._block("function virtualAllPopHtml(", "function allPopHtml(", src=dock)
+        for attr in ("data-vaspect", "data-vtier", "data-vquality", "data-vcount"):
+            self.assertIn(attr, blk, "参数卡缺 %s 这一块" % attr)
+        self.assertIn("vs.groups", blk, "比例档没取自模型声明（会摆出模型不支持的画幅）")
+        self.assertIn("vs.qualityOptions", blk, "画质档没取自模型声明（Image 2 只有 high/max）")
+        # 参数条上的值必须来自 customParams（info.size），不能再读画布的 imgLong/imgCount
+        pa = self._block("function paintParams(", "} else if (n.type === 'minimax')", src=dock)
+        self.assertIn("info.size", pa, "参数条没读虚拟尺寸，接外部模型时显示的是画布旧值")
+        self.assertIn("vs.count", pa, "张数没读 customParams.n，那颗 ×N 又成了假旋钮")
+
+    def test_write_path_and_reset(self):
+        blk = self._block("function setVirtualSize(", "/* 给 dock 用的统一入口")
+        self.assertIn("applyParam(node, row[0]", blk, "虚拟尺寸没走统一写入通道")
+        self.assertIn("delete custom.resolution", blk, "「恢复默认」没清掉显式值")
+        for name in ("quality", "n"):
+            self.assertIn("delete custom." + name, blk, "恢复默认漏了 %s" % name)
+        # 换比例要保住当前档：4K 上调比例不该静默掉回 1K
+        self.assertIn("patch.tier ? String(patch.tier) : curTier", blk,
+                      "换比例没沿用当前清晰度档，会静默改档位（等于悄悄涨价/降画质）")
 
 
 class ModelAppResolutionSubmitTests(unittest.TestCase):
@@ -12688,6 +12761,40 @@ class VOSR2SeedVR2UpscaleTests(unittest.TestCase):
         agent_js = (ROOT / "static/js/canvas-agent.js").read_text(encoding="utf-8")
         self.assertIn("视频放大暂无工具", agent_js,
                       "media.upscale 对视频节点要如实拒绝")
+
+
+class UpscaleDefaultOffTests(unittest.TestCase):
+    """出图链路默认不做本地放大（2026-11-28 用户：「超分是默认的吗，可以默认不加吗」）。
+
+    以前文生图隐式默认开 SeedVR2 极清放大：选了外部 API 模型，远端那几张图也会被
+    拉回本地 ComfyUI 再跑一遍，任务中心凭空多一条「本地」任务；没装本地 ComfyUI 的
+    节点还要白等一轮失败。现在只有节点上显式写了 `n.upscale === true` 才跑，
+    开关是参数条那颗「⇗ 极清」，三档（不放大 / ×2 / ×4），默认档就是不放大。
+    """
+
+    def test_generation_path_needs_explicit_node_switch(self):
+        js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        self.assertNotIn("!isEditModel(model)", js,
+                         "不许再按「是不是编辑模型」推出放大开关，那等于默认开")
+        self.assertNotIn("n.upscale === undefined", js,
+                         "没写 upscale 的节点必须当成「不放大」")
+        self.assertGreaterEqual(js.count("n.upscale === true"), 2,
+                                "生成链路与跑片快照都要按节点显式开关判")
+
+    def test_dock_pill_defaults_to_off_and_offers_three_levels(self):
+        dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+        self.assertIn('data-act="upx"', dock, "参数条要有极清放大开关")
+        pill = dock.split("function ndUpscalePill")[1].split("function paintParams")[0]
+        self.assertIn("n.upscale === true", pill, "默认关：没写就是不做")
+        pop = dock.split("if (act === 'upx')")[1].split("const p = imageParamsOf")[0]
+        for label in ("'不放大'", "'极清 ×2'", "'极清 ×4'"):
+            self.assertIn(label, pop, f"三档里缺 {label}")
+        self.assertIn("!on", pop, "三档必须有一档是「不放大」并默认选中")
+        # 图片两条分支（接模型 / 内置模板）都要挂；视频分支不挂
+        self.assertGreaterEqual(dock.count("ndUpscalePill(n)"), 2,
+                                "接模型的图片节点与内置模板节点都要有这颗开关")
+        video = dock.split("} else if (n.type === 'minimax') {")[1].split("} else {")[0]
+        self.assertNotIn("ndUpscalePill", video, "视频没有本地放大，别给假入口")
 
 
 class DistributionConfigTests(unittest.TestCase):

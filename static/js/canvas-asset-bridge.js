@@ -276,7 +276,12 @@
   /* ----------------------------- 建节点 ----------------------------- */
 
   /* 新节点的默认值全部来自 __h3（目录 + canvas_ui 规格）：图片工具按 mode 选
-   * 默认项，视频模板取目录的默认工作流。这里不再抄一份模型短名。 */
+   * 默认项，视频模板取目录的默认工作流。这里不再抄一份模型短名。
+   *
+   * 画幅/清晰度分两套：文生图吃目录第一档（16:9 / 1024），**图片编辑一律
+   * 跟随底图**（比例 '原图'、长边 0）——编辑是按底图改，锁死画幅会裁切、
+   * 压清晰度会降质（2026-11-28 用户口径）。'原图' 是前端专用档，不进
+   * 服务端画幅白名单，出图时由 runImage 量底图现算（见 h3-canvas sourceDims）。 */
   function bridgeDefaults() {
     const h = window.__h3 || {};
     const models = (h.imageModels && h.imageModels) || [];
@@ -289,7 +294,9 @@
       edit: pick(models.filter(m => m.mode === 'edit')).key || '',
       video: ((h.defaults && h.defaults()) || {}).video || '',
       aspect: first || '',
-      long: Number(longEdge) || 0
+      long: Number(longEdge) || 0,
+      editAspect: '原图',
+      editLong: 0
     };
   }
 
@@ -329,7 +336,7 @@
       id: uid('edit'), type: 'image',
       x: Math.round((at ? at.x : 0) - 166), y: Math.round((at ? at.y : 0) - 122),
       w: 332, h: 244, nodeKind: 'gen', images: [], prompt: '',
-      imageModel: d.edit, aspectRatio: d.aspect, imgLong: d.long, imgCount: 1
+      imageModel: d.edit, aspectRatio: d.editAspect, imgLong: d.editLong, imgCount: 1
     };
     s.nodes.push(node);
     return node;

@@ -14986,5 +14986,85 @@ def c259_settings_close_never_focuses_a_text_field():
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
+@case
+def c260_search_box_never_inherits_restored_value():
+    """搜索框默认必须是空的（2026-11-28 用户：「搜索框默认全是自动搜索：新助手了」）。
+
+    浏览器 / 宿主壳会把上一次的表单值直接写回 input，**不派发 input 事件**，
+    于是 state.search 还是空的、框里却带着旧词；autocomplete="off" 只挡后退
+    导航，刷新照样还原（Chromium 长期行为）。所以：
+    ① 启动 / DOMContentLoaded / load / bfcache + 切回标签页 各清一次；
+    ② renderGrid 把 state.search 当唯一真相，框里多出来的字回写成 state；
+    ③ 用户真敲过的（searchTouched）一律不动。
+    """
+    js = (ROOT / "static/js/canvas-list.js").read_text(encoding="utf-8")
+    assert "function resetRestoredSearch()" in js and "if (!q || searchTouched || !q.value)" in js, \
+        "画布列表没有「清掉还原值」的守卫"
+    assert "searchTouched = true;" in js, "oninput 没标记用户真的敲过字"
+    assert "if (q && q.value !== state.search) q.value = state.search;" in js, \
+        "renderGrid 没把 state.search 当唯一真相"
+    for hook in ("document.addEventListener('DOMContentLoaded', resetRestoredSearch)",
+                 "window.addEventListener('load'",
+                 "setTimeout(resetRestoredSearch, 0)",
+                 "window.addEventListener('pageshow'",
+                 "document.addEventListener('visibilitychange'"):
+        assert hook in js, "缺还原守卫挂载点：" + hook
+
+    am = (ROOT / "static/js/asset-manager.js").read_text(encoding="utf-8")
+    assert "if (qBox && qBox.value !== state.query) qBox.value = state.query;" in am, \
+        "资产库启动时没把搜索框对齐到 state.query"
+
+    if not shutil.which("node"):
+        print("       skip（本机没有 node，静态断言已过）")
+        return
+    helper = r"""
+    const path = require('path');
+    const assert = require('assert');
+    let pw = null;
+    try { pw = require('playwright'); } catch (e) {}
+    if (!pw) {
+      const cand = path.join(process.env.APPDATA || '', 'npm', 'node_modules',
+                             '@playwright', 'cli', 'node_modules', 'playwright-core');
+      try { pw = require(cand); } catch (e) {}
+    }
+    if (!pw || !pw.chromium) { console.log('SKIP: playwright 不可用'); process.exit(0); }
+    (async () => {
+      const b = await pw.chromium.launch({headless:true});
+      const p = await b.newPage();
+      await p.goto('http://127.0.0.1:3200/canvas-list.html', {waitUntil:'load'});
+      await p.waitForTimeout(900);
+
+      /* ① 模拟浏览器还原：直接写 value，不派发 input —— 必须被清掉 */
+      const restored = await p.evaluate(() => {
+        const q = document.getElementById('searchInput');
+        q.value = '新助手';
+        return window.__canvasList.resetRestoredSearch();
+      });
+      assert.strictEqual(restored, true, '还原出来的旧词没被清掉');
+      assert.strictEqual(await p.inputValue('#searchInput'), '', '搜索框还留着旧词');
+
+      /* ② 再模拟一次，这次不调守卫，靠 renderGrid 的唯一真相把框掰回来 */
+      await p.evaluate(() => { document.getElementById('searchInput').value = '新助手'; });
+      await p.evaluate(() => window.__canvasList.load());
+      await p.waitForTimeout(400);
+      assert.strictEqual(await p.inputValue('#searchInput'), '', 'renderGrid 没把旧词掰回去');
+
+      /* ③ 用户真敲的字不许被守卫清掉 */
+      await p.click('#searchInput');
+      await p.keyboard.type('新助手');
+      const kept = await p.evaluate(() => ({
+        reset: window.__canvasList.resetRestoredSearch(),
+        val: document.getElementById('searchInput').value
+      }));
+      assert.strictEqual(kept.reset, false, '守卫把用户敲的字也清了');
+      assert.strictEqual(kept.val, '新助手', '用户敲的字被清掉了');
+      await b.close();
+      console.log('c260 browser PASS');
+    })().catch(e => { console.error(e); process.exit(1); });
+    """
+    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
 if __name__ == "__main__":
     sys.exit(main())

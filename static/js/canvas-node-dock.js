@@ -1953,7 +1953,8 @@ non_diegetic_music:
     return {
       model: n.imageModel || 'krea2',
       aspect: n.aspectRatio || '16:9',
-      long: Number(n.imgLong || 1024),
+      /* 0 = 清晰度也跟随底图（原图档）；不能用 `|| 1024`，0 会被吞成 1024 */
+      long: (n.imgLong === 0 || n.imgLong === '0') ? 0 : Number(n.imgLong || 1024),
       count: Number(n.imgCount || 1)
     };
   }
@@ -2016,7 +2017,10 @@ non_diegetic_music:
   }
   function ndSetImage(n, patch) {
     if (patch.model !== undefined) {
-      if (n.imageModel !== patch.model) { delete n.baseModel; delete n.loraName; delete n.loraStrength; }
+      if (n.imageModel !== patch.model) {
+        delete n.baseModel; delete n.loraName; delete n.loraStrength;
+        alignAspectToModelFamily(n, patch.model);
+      }
       n.imageModel = patch.model;
       /* 这一列只有画布工具（IMAGE_MODELS）：选了它就代表「这个节点用这套模板跑」。
          留着旧的 customModel 会让补丁层继续把请求改写成接入模型，参数按另一套
@@ -2028,6 +2032,20 @@ non_diegetic_music:
     if (patch.long !== undefined) n.imgLong = patch.long;
     if (patch.count !== undefined) n.imgCount = patch.count;
     scheduleSaveSafe();
+  }
+  /* 切模型族时把画幅/清晰度重置成该族默认：编辑保持底图比例 + 原图分辨率，
+     文生图回到 16:9 / 1024。同族内切换不动用户已选的
+     （2026-11-28 用户：「比例和清晰度默认都是原图」）。 */
+  function alignAspectToModelFamily(n, toKey) {
+    const h = window.__h3 || {};
+    const list = h.imageModels || [];
+    const ns = typeof h.needsSourceOf === 'function' ? h.needsSourceOf : null;
+    if (!ns) return;
+    const fromEdit = !!ns(list.find(x => x.key === n.imageModel));
+    const toEdit = !!ns(list.find(x => x.key === toKey));
+    if (fromEdit === toEdit) return;
+    n.aspectRatio = toEdit ? '原图' : '16:9';
+    n.imgLong = toEdit ? 0 : 1024;
   }
 
   /* ---------------- 参数：一张卡里连着调（2026-11-15） ----------------
@@ -2042,6 +2060,8 @@ non_diegetic_music:
     return (tier && tier.label) || Math.round(Number(mp) * 1000) + 'P';
   }
   function ndLongLabel(v) {
+    /* 0 是「清晰度原图」：出图时按底图真实长边现算，不是固定档位 */
+    if (Number(v) === 0) return '原图';
     const hit = ndSpec().longEdges.find(o => Math.abs(Number(o.v) - Number(v)) < 1);
     if (hit) return hit.t;
     const n = Number(v) || 1024;
@@ -2127,6 +2147,8 @@ non_diegetic_music:
         ? '<div class="ndpp-sec"><div class="ndpp-h">比例</div>' + ndAspectGrid(p.aspect) + '</div>' : '')
       + (vis.size
         ? '<div class="ndpp-sec"><div class="ndpp-h">清晰度</div><div class="ndpp-grid g4">'
+          + '<button class="ndpp-opt' + (Number(p.long) === 0 ? ' on' : '') + '" data-long="0"'
+          + ' title="按底图原始分辨率出图（长边跟随底图，最多 4096）"><span>原图</span></button>'
           + ndSpec().longEdges.map(o => {
             const over = longOver(o.v);
             return '<button class="ndpp-opt' + (Math.abs(Number(o.v) - p.long) < 1 ? ' on' : '')

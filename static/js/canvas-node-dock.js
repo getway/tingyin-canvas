@@ -2258,28 +2258,46 @@ non_diegetic_music:
      去改全局默认再把别的节点带歪。这里补一颗 pill：写 node.channelId，
      空 = 跟随全局默认渠道（与后端 app_exec.channel_keys 同一口径）。
      渠道清单走 /api/exec-channels（渠道页那份），异步拉一次就缓存。 */
-  const chState = { rows: null, defaultName: '', loading: false };
+  const chState = { rows: null, defaultName: '', loading: false, failed: false, waiters: [] };
+
+  /* 拉渠道名单。waiters 是「等名单回来再重画」的回调队列 —— 弹层首帧点开时
+     名单往往还没到（异步），早先只重画参数条 pill，已经打开的那份弹层就永远
+     空着，界面上等于「执行渠道」下面只有「跟随全局」一项，看着像没有渠道。 */
+  function channelRefresh() {
+    if (chState.loading) return;
+    chState.loading = true;
+    fetch('/api/exec-channels', { headers: { 'Accept': 'application/json' } })
+      .then(r => r.json())
+      .then(d => {
+        chState.rows = ((d && d.channels) || []).filter(
+          c => c && c.enabled !== false && c.protocol === 'comfyui');
+        chState.defaultName = String((d && d.default_name) || '');
+        chState.failed = false;
+      })
+      .catch(() => { chState.rows = []; chState.failed = true; })
+      .then(() => {
+        chState.loading = false;
+        /* 名单回来了重画一次参数条：首帧可能只写着裸 id（或「跟随」） */
+        const s = st();
+        const n = s && (s.nodes || []).find(x => x.id === ndState.host);
+        if (n) paintParams(n);
+        chState.waiters.splice(0).forEach(fn => {
+          try { fn(); } catch (err) { /* 重画失败不影响主流程 */ }
+        });
+      });
+  }
 
   function channelRows() {
-    if (!chState.rows && !chState.loading) {
-      chState.loading = true;
-      fetch('/api/exec-channels', { headers: { 'Accept': 'application/json' } })
-        .then(r => r.json())
-        .then(d => {
-          chState.rows = ((d && d.channels) || []).filter(
-            c => c && c.enabled !== false && c.protocol === 'comfyui');
-          chState.defaultName = String((d && d.default_name) || '');
-        })
-        .catch(() => { chState.rows = []; })
-        .then(() => {
-          chState.loading = false;
-          /* 名单回来了重画一次：首帧可能只写着裸 id（或「跟随」） */
-          const s = st();
-          const n = s && (s.nodes || []).find(x => x.id === ndState.host);
-          if (n) paintParams(n);
-        });
-    }
+    if (!chState.rows && !chState.loading) channelRefresh();
     return chState.rows || [];
+  }
+
+  /* 名单没到、或上次拉失败：拉一次，回来再重画。失败过的 [] 在这里会重试
+     （`[]` 在 JS 里是真值，靠 `!chState.rows` 判会把失败缓存成「已加载」）。 */
+  function channelWhenReady(fn) {
+    if (!chState.loading && chState.rows && chState.rows.length) return fn();
+    chState.waiters.push(fn);
+    channelRefresh();
   }
 
   function channelLabel(n) {
@@ -2309,45 +2327,71 @@ non_diegetic_music:
   }
 
   function openChannelPop(anchorEl, n) {
-    const rows = channelRows();
     const cur = String(n.channelId || '');
     const item = (id, name, extra, on) => '<button class="ndpp-item' + (on ? ' on' : '')
       + '" data-ch="' + esc(id) + '"><b>' + esc(name) + '</b>'
       + (extra ? '<span>' + esc(extra) + '</span>' : '') + '</button>';
-    let html = '<div class="ndpp-sec"><label>执行渠道</label>'
-      + item('', '跟随全局', chState.defaultName
-        ? '全局默认：' + chState.defaultName : '用渠道页设的全局默认渠道', !cur);
-    html += rows.map(c => {
-      const live = Array.isArray(c.live_nodes) ? c.live_nodes.length : -1;
-      const dead = live === 0;
-      const extra = (Number(c.node_count) || 0) + ' 台'
-        + (dead ? ' · 节点全部停用' : (c.stale ? ' · 有节点已停用' : ''))
-        + (c.is_default ? ' · 全局默认' : '');
-      /* 全失效的渠道不给选：后端 expand() 会回落本机，选中后任务静默跑在另一台
-         机器上，界面上没有任何迹象。宁可置灰，让人先去渠道页启用节点。 */
-      if (dead) {
-        return '<button class="ndpp-item" disabled><b>' + esc(c.name) + '</b>'
-          + '<span>' + esc(extra) + '</span></button>';
+    const draw = () => {
+      const rows = channelRows();
+      let html = '<div class="ndpp-sec"><label>执行渠道</label>'
+        + item('', '跟随全局', chState.defaultName
+          ? '全局默认：' + chState.defaultName : '用渠道页设的全局默认渠道', !cur);
+      html += rows.map(c => {
+        const live = Array.isArray(c.live_nodes) ? c.live_nodes.length : -1;
+        const dead = live === 0;
+        const extra = (Number(c.node_count) || 0) + ' 台'
+          + (dead ? ' · 节点全部停用' : (c.stale ? ' · 有节点已停用' : ''))
+          + (c.is_default ? ' · 全局默认' : '');
+        /* 全失效的渠道不给选：后端 expand() 会回落本机，选中后任务静默跑在另一台
+           机器上，界面上没有任何迹象。宁可置灰，让人先去渠道页启用节点。 */
+        if (dead) {
+          return '<button class="ndpp-item" disabled><b>' + esc(c.name) + '</b>'
+            + '<span>' + esc(extra) + '</span></button>';
+        }
+        return item(c.id, c.name, extra, c.id === cur);
+      }).join('');
+      /* 一项都没有时要说清是「还在读」还是「读失败/真没有」——
+         只留一个「跟随全局」会让人以为渠道列表坏了。 */
+      if (!rows.length) {
+        html += chState.failed
+          ? '<button class="ndpp-item" data-retry="1"><b>渠道列表读取失败</b>'
+            + '<span>点这里重试</span></button>'
+          : (chState.loading
+            ? '<button class="ndpp-item" disabled><b>正在读取渠道…</b></button>'
+            : '<button class="ndpp-item" disabled><b>没有可用的 ComfyUI 渠道</b>'
+              + '<span>去「渠道」页建一个</span></button>');
       }
-      return item(c.id, c.name, extra, c.id === cur);
-    }).join('');
-    html += '</div>';
-    paramPop.innerHTML = html;
-    popFrame(anchorEl);
-    paramPop.querySelectorAll('[data-ch]').forEach(b => {
-      b.onclick = e => {
+      html += '</div>';
+      paramPop.innerHTML = html;
+      popFrame(anchorEl);
+      paramPop.querySelectorAll('[data-ch]').forEach(b => {
+        b.onclick = e => {
+          e.stopPropagation();
+          const id = b.dataset.ch || '';
+          /* 空 = 删除字段：跟随全局靠「没有这个键」表达，写空串会让老画布
+             多一个无意义字段（读的时候两者等价，但存盘要保持干净）。 */
+          if (id) n.channelId = id; else delete n.channelId;
+          scheduleSaveSafe();
+          paintParams(nodeById(n.id) || n);
+          closeParamPop();
+          const hit = rows.find(c => c.id === id);
+          toast(id ? '执行渠道：' + ((hit && hit.name) || id) : '执行渠道：跟随全局默认');
+        };
+      });
+      const retry = paramPop.querySelector('[data-retry]');
+      if (retry) retry.onclick = e => {
         e.stopPropagation();
-        const id = b.dataset.ch || '';
-        /* 空 = 删除字段：跟随全局靠「没有这个键」表达，写空串会让老画布
-           多一个无意义字段（读的时候两者等价，但存盘要保持干净）。 */
-        if (id) n.channelId = id; else delete n.channelId;
-        scheduleSaveSafe();
-        paintParams(nodeById(n.id) || n);
-        closeParamPop();
-        const hit = rows.find(c => c.id === id);
-        toast(id ? '执行渠道：' + ((hit && hit.name) || id) : '执行渠道：跟随全局默认');
+        channelRefresh();     /* 强制重拉（失败过的 [] 靠 channelRows 不会自己重试） */
+        draw();               /* 先把「正在读取渠道…」摆上 */
+        awaitList();
       };
+    };
+    /* 名单回来、弹层还在（且没被别的 pill 顶掉）就重画一份 */
+    const awaitList = () => channelWhenReady(() => {
+      if (!paramPop.hidden && paramPop.dataset.act === 'channel') draw();
     });
+    draw();
+    awaitList();
   }
 
   function paintParams(n) {

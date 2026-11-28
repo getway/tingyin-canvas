@@ -14911,5 +14911,80 @@ def c253_image_edit_defaults_to_source_ratio():
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
+@case
+def c259_settings_close_never_focuses_a_text_field():
+    """关设置弹窗不能把焦点还进输入框（2026-11-28 用户：新建助手后「新助手」
+    自己出现在画布搜索框里）。
+
+    画布搜索框没有 name，全站也没有任何代码给它写 value（只有 oninput 读它），
+    能落进去的路径只有一条：弹窗关闭时 state.lastFocus 正好是那个搜索框，
+    输入法 / 宿主壳的残留字符在焦点回来的那一瞬写进了框里。所以：
+    ① close() 只把焦点还给按钮/链接，目标若是 INPUT/TEXTAREA/SELECT 一律 blur；
+    ② open() 兜一道：焦点没落进弹窗时把背后的输入框 blur 掉，键盘不再串到页面上；
+    ③ 搜索框与助手表单的文本框挂 autocomplete=off，浏览器别记值回填。
+    """
+    modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    close_body = modal[modal.index("  function close() {"):
+                       modal.index("  function close() {") + 1200]
+    assert "/^(INPUT|TEXTAREA|SELECT)$/.test(String(t.tagName || ''))" in close_body, \
+        "close() 还会把焦点还给输入框"
+    assert "t.blur()" in close_body and "state.lastFocus = null" in close_body, \
+        "close() 没在还给输入框时改成 blur"
+    open_body = modal[modal.index("  function open(tab) {"):
+                      modal.index("  function open(tab) {") + 1600]
+    assert "!root.contains(ae)" in open_body and "ae.blur()" in open_body, \
+        "open() 没把弹窗背后的输入框失焦"
+
+    for page, needle in (("static/canvas-list.html", 'id="searchInput"'),
+                         ("static/asset-manager.html", 'id="searchInput"')):
+        html = (ROOT / page).read_text(encoding="utf-8")
+        line = [ln for ln in html.splitlines() if needle in ln][0]
+        assert 'autocomplete="off"' in line, page + " 的搜索框没关掉自动填充"
+
+    # 真浏览器走一遍：先把焦点放进搜索框再开弹窗，关掉后焦点不许回去，键盘也不许串过去
+    if not shutil.which("node"):
+        print("       skip（本机没有 node，静态断言已过）")
+        return
+    helper = r"""
+    const path = require('path');
+    const assert = require('assert');
+    let pw = null;
+    try { pw = require('playwright'); } catch (e) {}
+    if (!pw) {
+      const cand = path.join(process.env.APPDATA || '', 'npm', 'node_modules',
+                             '@playwright', 'cli', 'node_modules', 'playwright-core');
+      try { pw = require(cand); } catch (e) {}
+    }
+    if (!pw || !pw.chromium) { console.log('SKIP: playwright 不可用'); process.exit(0); }
+    (async () => {
+      const b = await pw.chromium.launch({headless:true});
+      const p = await b.newPage();
+      await p.goto('http://127.0.0.1:3200/canvas-list.html', {waitUntil:'domcontentloaded'});
+      await p.waitForTimeout(1000);
+      await p.click('#searchInput');
+      await p.keyboard.press('Control+,');   /* 键盘开弹窗：lastFocus 就是搜索框 */
+      await p.waitForTimeout(400);
+      const inside = await p.evaluate(() => {
+        const root = document.getElementById('smRoot');
+        return !!root && !root.hidden && !!root.contains(document.activeElement);
+      });
+      await p.keyboard.press('Escape');
+      await p.waitForTimeout(300);
+      const after = await p.evaluate(() => ({
+        id: document.activeElement ? (document.activeElement.id || '') : '',
+        tag: document.activeElement ? document.activeElement.tagName : '',
+        val: document.getElementById('searchInput').value
+      }));
+      assert.ok(inside, '打开设置后焦点没落进弹窗');
+      assert.notStrictEqual(after.id, 'searchInput', '关掉弹窗后焦点又回到搜索框了');
+      assert.strictEqual(after.val, '', '键盘串进了搜索框');
+      await b.close();
+      console.log('c259 browser PASS');
+    })().catch(e => { console.error(e); process.exit(1); });
+    """
+    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -462,6 +462,13 @@
     loadCounts();
     var btn = document.querySelector('[data-sm-tab="' + state.tab + '"]');
     if (btn && btn.focus) btn.focus({ preventScroll: true });
+    /* 弹窗铺满整屏后，背后那个输入框不该再吃键盘：焦点没落进弹窗时（宿主壳/输入法
+       抢焦点），用户敲的字会写进页面上的搜索框，看着像「自己冒出来的」。 */
+    var ae = document.activeElement;
+    if (ae && ae !== root && !root.contains(ae)
+        && /^(INPUT|TEXTAREA|SELECT)$/.test(String(ae.tagName || ''))) {
+      try { ae.blur(); } catch (e) { /* 已不在 */ }
+    }
   }
 
   function close() {
@@ -470,9 +477,18 @@
     root.hidden = true;
     document.documentElement.removeAttribute('data-sm-open');
     document.body.style.overflow = '';
-    if (state.lastFocus && state.lastFocus.focus) {
-      try { state.lastFocus.focus({ preventScroll: true }); } catch (e) { /* 元素已不在 */ }
+    /* 焦点还回去，但**不还给输入框**：用户 2026-11-28 截图「新建助手后
+       『新助手』自己出现在画布搜索框里」——画布搜索框没有 name、也没有任何
+       代码给它写值，唯一能落进去的路径就是关闭弹窗时焦点还给了它，
+       输入法/宿主壳的残留字符在焦点回来的那一瞬写进了框里。文本框只 blur。 */
+    var t = state.lastFocus;
+    state.lastFocus = null;
+    if (!t || !t.focus) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(String(t.tagName || ''))) {
+      try { t.blur(); } catch (e) { /* 元素已不在 */ }
+      return;
     }
+    try { t.focus({ preventScroll: true }); } catch (e) { /* 元素已不在 */ }
   }
 
   /* --------------------------------------------------------- 计数与版本 */

@@ -2454,10 +2454,13 @@ non_diegetic_music:
       if (sp) { html += sp; sig += '|st:' + window.__styleKit.pillSig(n); }
     }
     /* 执行渠道 pill：三个分支共用一处，不各写一份（图片 / 视频 / 接入模型）。
+       **排在最前**（用户 2026-11-28：渠道要放前面）——dock 固定 640px，
+       拼在末尾时一排 pill 塞不下，「⇄ 跟随」会被挤到面板右边缘甚至看不见。
+       渠道是「在哪儿跑」，比比例/时长更上游，靠左也更符合阅读顺序。
        sig 用显示名而不是 id —— 渠道名是异步拉的，用 id 的话首帧写完就再也不刷，
        pill 会一直停在裸 id 上。 */
-    html += channelPill(n);
-    sig += '|ch:' + channelLabel(n);
+    html = channelPill(n) + html;
+    sig = 'ch:' + channelLabel(n) + '|' + sig;
     if (holder.dataset.sig === sig && holder.innerHTML) return;
     holder.dataset.sig = sig;
     holder.innerHTML = html;

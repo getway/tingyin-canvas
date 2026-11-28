@@ -43,6 +43,56 @@ class UIError(ValueError):
     """UI 格式无法转换（缺控件顺序、连线断裂、节点被禁用等）。路由层统一转 400。"""
 
 
+def subgraph_ids(data: Any) -> list[str]:
+    """工作流里声明的子图 id（新版前端的 `definitions.subgraphs[]`）。"""
+    defs = (data or {}).get("definitions") if isinstance(data, dict) else None
+    rows = (defs or {}).get("subgraphs") if isinstance(defs, dict) else None
+    out: list[str] = []
+    for item in rows or []:
+        if isinstance(item, dict):
+            name = str(item.get("id") or item.get("name") or "")
+            if name:
+                out.append(name)
+    return out
+
+
+def subgraph_uses(data: Any) -> list[str]:
+    """图里引用了子图的节点标识（UI 格式取节点号，API 格式取 class_type）。"""
+    ids = set(subgraph_ids(data))
+    if not ids:
+        return []
+    found: list[str] = []
+    if is_ui_format(data):
+        for node in data.get("nodes") or []:
+            if isinstance(node, dict) and str(node.get("type") or "") in ids:
+                found.append(str(node.get("id")))
+        return found
+    for node_id, node in (data or {}).items():
+        if isinstance(node, dict) and str(node.get("class_type") or "") in ids:
+            found.append(str(node_id))
+    return found
+
+
+def reject_subgraphs(data: Any) -> None:
+    """用到子图就明确拒绝，别让一张「孩子图」的图一路走到 ComfyUI。
+
+    新版前端（1.5x）会把一组节点收成子图，导出 JSON 里是一个 `definitions.subgraphs`
+    定义 + 一串 `type` 等于子图 id 的节点。提交给 ComfyUI 的必须是展开后的普通节点，
+    我们这层没做展开；以前是静默转出一张 class_type 是 UUID 的图，等到点生成才报
+    `missing node type`（2026-11-29 审计）。这里的出路只有两条：API 格式（前端导出
+    时自己展开）或先解组。
+    """
+    used = subgraph_uses(data)
+    if not used:
+        return
+    raise UIError(
+        f"这份工作流用了 ComfyUI 的「子图」（subgraph）：节点 {'、'.join(used[:5])} "
+        "是子图实例，导入器还不支持展开。"
+        "在 ComfyUI 里用「导出（API 格式）」重新导出一次（API 格式会把子图展开成普通节点），"
+        "或者把子图解开（Ungroup）后再导出"
+    )
+
+
 def is_ui_format(data: Any) -> bool:
     return isinstance(data, dict) and isinstance(data.get("nodes"), list) and bool(data.get("nodes"))
 
@@ -157,9 +207,22 @@ def _widget_values(node: dict, info: dict) -> dict:
         return {}
     if not slots:
         if values:
+            # 两种完全不同的原因，给出的出路也不同：节点表是空的 → 根本没连上
+            # ComfyUI；表在、但没有这个类 → 本机没装那个自定义节点。
+            # 以前一律写「离线时无法对齐，请联网后重试」，本机明明在线、只是缺
+            # 节点包的用户会照着提示反复重试（2026-11-29 审计）。
+            klass = str(node.get("type") or "")
+            if not info:
+                raise UIError(
+                    f"节点 {node.get('id')}（{klass}）缺控件名，而本机还没连上 ComfyUI："
+                    "导入器要按节点定义对齐参数值。先启动一次 ComfyUI 再导入，"
+                    "或用 ComfyUI 的「Save (API Format)」导出后重试"
+                )
             raise UIError(
-                f"节点 {node.get('id')}（{klass}）缺少控件名：ComfyUI 离线时无法对齐 "
-                "widgets_values，请联网后重试，或用 ComfyUI 的「Save (API Format)」导出"
+                f"本机 ComfyUI 没有 {klass} 这个节点类（节点 {node.get('id')}），"
+                f"而这份导出的 JSON 里没带控件名，无法确定 widgets_values 对哪个参数。"
+                "装上对应自定义节点后重启 ComfyUI 再导入，"
+                "或用「Save (API Format)」导出后重试"
             )
         return {}
     out = {}
@@ -433,9 +496,17 @@ def to_api(data: dict, info: Optional[dict] = None) -> tuple[dict, list[str]]:
         inputs = _widget_values(node, info)
         inputs.update(_linked_inputs(node, ctx))
         _check_widget_types(node, klass, inputs, info)
-        if declared_slots(node):
+        # 控件名自带（`inputs[].widget` / `widgets_values_named` / 具名 `widgets_values`）
+        # 就不需要本机节点表，不能因为「类名不在 info 里」判成缺定义——新版前端
+        # 导出的图在 ComfyUI 没开、或那台机器没装该节点时照样能导（2026-11-29）。
+        named = node.get("widgets_values_named")
+        values = node.get("widgets_values")
+        self_describing = (bool(declared_slots(node))
+                           or (isinstance(named, dict) and bool(named))
+                           or (isinstance(values, dict) and bool(values)))
+        if self_describing:
             derived.add(klass)
-        elif node.get("widgets_values") and klass not in (info or {}):
+        elif values and klass not in (info or {}):
             unresolved.add(klass)
         meta = {"title": str((node.get("title") or klass))}
         # 未接线的 autogrow 槽在这里没有连线可写进 inputs，但它的「数量」必须留给

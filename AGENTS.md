@@ -2092,6 +2092,36 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 - 排查对齐逻辑：`SIMPLE_MODEL_GUARD=1` 临时打开，测完关掉。
 - 用例：`AlignModelsTests`（关＝原样；开＝仍能对齐）。
 
+### 17.14 第三方工作流走通用面，不按内置模板的名字办事（2026-11-29 审计）
+
+用户导入的是**别人的工作流**：节点类、保存节点、提示词输入名、导出格式都可能不是我们
+内置模板那一套。这一轮把「只有自家模板才成立」的写法逐条改成按节点表/名字关键词判定：
+
+- **保存节点名单只有一份**（`workflow_probe.SAVE_NODE_TYPES`，`comfy.save_nodes` 引用它）。
+  以前两处各写一份：`SaveWEBM` / `SaveAnimatedWEBP` / `DecodeAndSaveVideo` /
+  `easy imageSave` 在保存名单里、却不在产物映射里 —— 导入这类模板后 `outputs` 判空，
+  目录把视频模型标成图片（画布视频节点上选不到）。`output_kind_of` 现在按
+  「名单 + 名字关键词」定类型（动图 webp/png 仍归图片），名单外保留前缀兜底。
+- **提示词别名补全**：`positive_prompt` / `negative_prompt`（WanVideo 系）。`negative_prompt`
+  早就在 `strong_aliases` 里、却不在 `aliases` 里 —— `match_var` 先查 aliases，等于永不命中。
+  另外正负提示词接到**同一个文本节点**时（Flux / 单文本模板），`decide_fields` 合并
+  `scan_nodes` 的字典推导会让 `negative_prompt` 覆盖 `prompt`，正向槽整条消失；现在
+  正向优先占键、负向退让。
+- **UI 格式自带控件名就不看节点表**：`widgets_values_named` / 具名 `widgets_values` /
+  `inputs[].widget` 任一存在即视为可解析。以前这三个都不算，`class_type` 不在
+  `object_info` 就判「缺定义」—— 新版前端导出的图在 ComfyUI 没开时也导不进来。
+- **缺控件名的两种原因分开说**：节点表是空 → 没连上 ComfyUI；表在但没这个类 →
+  本机没装该自定义节点。以前一律「离线时无法对齐，请联网后重试」，在线缺节点的用户
+  会照着反复重试。
+- **子图（`definitions.subgraphs`）明确拒绝**，不静默转成 `class_type=UUID` 的坏图；
+  话术给出两条出路（API 格式导出 / 先解组）。API 导出夹带 `definitions`/`extra` 等
+  顶层元数据时仍按 API 格式认，并 `strip_meta` 后再走后续流程（无元数据时返回原对象，
+  保持「干净 API 图原样透传」）。
+
+已知限制（未做，遇到时按这个口径回答）：子图不展开；老版 UI 导出（无控件名）首次导入
+需要 ComfyUI 在线一次；`custom_quota` 仍是 2、`steps/cfg/denoise` 仍默认固定（要放开走
+「参数映射」）；画布参考视频通道写死 `LoadVideo` + `GetVideoComponents`；单文件 8 MB。
+
 ## 18. 任务、并发与流水线
 
 ### 18.1 生成并发：模式与数量都能在运行期改

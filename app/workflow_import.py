@@ -63,7 +63,9 @@ def parse_document(data: Any) -> tuple[dict, list[str]]:
     那时节点表一定在手里。
     """
     try:
+        workflow_ui.reject_subgraphs(data)
         if workflow_probe.is_api_format(data):
+            data = workflow_probe.strip_meta(data)
             workflow_ui.check_api_widgets(data)
             return data, []
         return workflow_ui.to_api(data)
@@ -470,6 +472,16 @@ def build_contract(workflow: dict, slug: str, title: str, profile: str = "") -> 
         raise ImportFailure("这个工作流没有可暴露的参数（提示词/尺寸都没有），无法作为模型调用")
     if not (contract.get("outputs") or {}).get("primary"):
         notes.append("没找到 SaveImage / SaveVideo / SaveAudio 输出节点：产物可能落不到 assets/output")
+        # 名字像落盘节点却没被认出来（`ImageSaver` 这类第三方写法）：把类名直接
+        # 报给用户，比一句「没找到输出节点」好查——他能确定到底该补哪个进名单。
+        odd = sorted({str((node or {}).get("class_type") or "")
+                      for node in (workflow or {}).values()
+                      if isinstance(node, dict)
+                      and workflow_probe.looks_like_save_node(node.get("class_type"))})
+        if odd:
+            notes.append("这些节点像落盘节点但没被识别（产物可能收不到）："
+                         + "、".join(odd[:5])
+                         + "。要支持它请把类名反馈给维护者加进识别名单")
     # 落盘前先按真实契约解析一遍：反推的条目可能还有 locked 与 standard 撞车这类
     # 结构问题，这里挡住比等用户点开模型再 500 好查得多。
     try:

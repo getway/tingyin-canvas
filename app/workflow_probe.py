@@ -64,13 +64,34 @@ DEFAULT_IMPORTANCE = 40
 GROUP_ORDER = ["text", "media", "size", "time", "sampling", "post"]
 
 
+# API 导出里除了节点还可能夹着这些顶层元数据（新版前端的 definitions 带子图定义）。
+# 判格式时要跳过它们，否则一份「节点图 + 元数据」会被当成 UI 格式，报一句
+# 「不是 ComfyUI UI 格式（缺 nodes 数组）」——两个格式都不认（2026-11-29 审计）。
+META_KEYS = frozenset({"definitions", "extra", "groups", "reroutes", "config",
+                       "version", "state", "models", "last_node_id", "last_link_id",
+                       "name", "id"})
+
+
 def is_api_format(data) -> bool:
     if not isinstance(data, dict) or not data:
         return False
-    for node in data.values():
+    nodes = [(key, value) for key, value in data.items() if key not in META_KEYS]
+    if not nodes:
+        return False
+    for _key, node in nodes:
         if not isinstance(node, dict) or "class_type" not in node:
             return False
     return True
+
+
+def strip_meta(data: dict) -> dict:
+    """去掉 API 导出的顶层元数据，只留节点图（后续一律按「节点号 → 节点」处理）。
+
+    没有元数据时**返回原对象**：调用方（以及用例）依赖「干净的 API 图原样透传」。
+    """
+    if not any(key in (data or {}) for key in META_KEYS):
+        return data
+    return {key: value for key, value in (data or {}).items() if key not in META_KEYS}
 
 
 def is_model_file(value) -> bool:
@@ -155,18 +176,71 @@ def pick_outputs(workflow: dict) -> dict:
 OUTPUT_KIND = {"SaveVideo": "video", "VHS_VideoCombine": "video",
                "SaveImage": "image", "SaveAudio": "audio"}
 
+# 真正会把文件写进 output/ 的节点。提交时用它钉住「这条任务要交付什么」。
+# 为什么必须显式钉：ComfyUI 的 validate_prompt 把 object_info 里所有
+# `output_node: true` 的节点都当成输出，而 ComfyUI-Easy-Use 这类包把
+# `easy imageSizeByLongerSide` / `easy globalSeed` 也标成了 OUTPUT_NODE。
+# 08 号放大模板（VOSR2+SeedVR2）就踩了这个：图里 2 号是尺寸计算节点、17 号才是
+# SaveImage，服务端却只把 2 号当输出 —— 3 秒「成功」、零产物，采样器压根没跑。
+# 实测 2026-11-28：带 partial_execution_targets=["17"] 后 356 秒正常出 4096 图。
+#
+# 这份名单是**唯一真相源**（comfy.save_nodes 与 output_kind_of 都读它）。以前
+# 两处各写一份：`SaveWEBM` / `SaveAnimatedWEBP` / `DecodeAndSaveVideo` /
+# `easy imageSave` 在保存名单里、却不在产物映射里，导入这类模板后 `outputs` 判空、
+# 目录把视频模型标成图片（2026-11-29 审计）。
+SAVE_NODE_TYPES = frozenset({
+    "SaveImage", "SaveImageAdvanced", "SaveImageWithAlpha", "SaveImageKJ",
+    "SaveImageJPG_GH", "SaveAnimatedPNG", "SaveAnimatedWEBP",
+    "SaveAudio", "SaveAudioMP3", "SaveAudioOpus", "SaveAudioAdvanced",
+    "SaveVideo", "SaveWEBM", "VHS_VideoCombine", "DecodeAndSaveVideo",
+    "easy imageSave",
+})
+# 判产物类型的关键词：名单内的节点**按名字**定类型，不再给每个变体单写一行
+# （`SaveAudioMP3` 当年就是漏在精确匹配上，整条模板在目录里没有产物）。
+_AUDIO_HINTS = ("audio", "mp3", "opus", "wav", "flac", "ogg")
+_VIDEO_HINTS = ("video", "webm", "mp4", "mkv", "mov", "vp9")
+# 动图（webp / animated png）在 ComfyUI 的 history 里仍落在 `images` 键下，
+# 本项目也按图片收，所以 webp/png 不算视频。
+_STILL_HINTS = ("webp", "png", "jpg", "jpeg")
+
 
 def output_kind_of(class_type: str) -> str:
-    """输出节点 → 产物类型。**按前缀认**，不给同族变体各写一遍映射。
+    """输出节点 → 产物类型（image / video / audio），不是输出节点返回空串。
 
-    `SaveAudioMP3`（LongCat 语音克隆）就是漏在精确匹配上的：契约里 standard 一切正常，
-    但 `outputs` 判成空，整条模板在目录里没有产物、跑完也不知道结果往哪放。
+    判定顺序：
+      1. 在 `SAVE_NODE_TYPES` 里 → 按名字关键词定类型（动图归图片）；
+      2. 名单外但前缀像（`SaveImageToPath` / `SaveVideoToPath` 这类变体）→ 按前缀；
+      3. 都不认 → 空串（调用方只把它当普通节点，不猜它是输出）。
     """
     name = str(class_type or "")
+    if not name:
+        return ""
+    low = name.lower()
+    if name in SAVE_NODE_TYPES:
+        if any(hint in low for hint in _AUDIO_HINTS):
+            return "audio"
+        if any(hint in low for hint in _STILL_HINTS):
+            return "image"
+        if any(hint in low for hint in _VIDEO_HINTS):
+            return "video"
+        return "image"
     for prefix, kind in OUTPUT_KIND.items():
         if name.startswith(prefix):
             return kind
     return ""
+
+
+def looks_like_save_node(class_type: str) -> bool:
+    """名字像「落盘节点」但不在名单里（`ImageSaver` 这种第三方写法）。
+
+    只用来在导入报告里提醒一句，不参与产物判定——猜错会把普通节点当输出，
+    整条模板的 primary 就选歪了。
+    """
+    low = str(class_type or "").lower()
+    if not low or output_kind_of(class_type):
+        return False
+    return low.startswith("save") or "saveimage" in low or "savevideo" in low \
+        or "saveaudio" in low or low.endswith("saver")
 
 # 二采精修（多一个采样器）与二次放大（只多放大/细节节点）是不同的算力开销
 SECOND_SAMPLE_HINTS = ("KSampler", "SamplerCustom", "Sampler", "BasicScheduler")
@@ -556,8 +630,18 @@ def decide_fields(workflow: dict, profile_name: str = "libtv") -> dict:
     derived = derived_size_vars(kind, size_family(workflow))
     # 正/负向提示词只靠输入名（都叫 text）分不出来，得看采样器的正负连线 —— 这一步
     # gen_semantic 已经在做，直接复用它的结论，别再让分类器和设计器各猜一次。
-    semantic = {(node, name): var
-                for var, (node, name) in gen_semantic.scan_nodes(workflow).items()}
+    # 同一对 (节点, 输入) 只能占一个变量：模板把正负提示词接到同一个文本节点时
+    # （Flux / 单文本模板常见），`scan_nodes` 会同时给出 prompt 与 negative_prompt，
+    # 字典推导后留哪个取决于遍历顺序 —— 实测留下的是 negative_prompt，正向槽整条
+    # 消失，用户导入后根本改不了提示词。正向优先占位，负向在同一个键上退让。
+    semantic: dict[tuple[str, str], str] = {}
+    raw = gen_semantic.scan_nodes(workflow)
+    for _var in ("prompt", "negative_prompt"):
+        hit = raw.get(_var)
+        if hit and hit not in semantic:
+            semantic[hit] = _var
+    for _var, hit in raw.items():
+        semantic.setdefault(hit, _var)
     semantic.update(text_roles(workflow))
     # 同一个「提示词」可能有两个候选节点：一个接在采样器上，一个孤零零留在模板里
     # （mj-krea 就是这种：1064 没人引用，1073 才是正向）。谁先被遍历到就谁赢，

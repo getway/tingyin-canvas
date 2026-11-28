@@ -885,20 +885,9 @@ def _error_text(response: httpx.Response) -> str:
     return f"ComfyUI 返回 {response.status_code}：{str(body)[:600]}"
 
 
-# 真正会把文件写进 output/ 的节点。提交时用它钉住「这张图要交付什么」。
-# 为什么必须显式钉：ComfyUI 的 validate_prompt 把 object_info 里所有
-# `output_node: true` 的节点都当成输出，而 ComfyUI-Easy-Use 这类包把
-# `easy imageSizeByLongerSide` / `easy globalSeed` 也标成了 OUTPUT_NODE。
-# 08 号放大模板（VOSR2+SeedVR2）就踩了这个：图里 2 号是尺寸计算节点、17 号才是
-# SaveImage，服务端却只把 2 号当输出 —— 3 秒「成功」、零产物，采样器压根没跑。
-# 实测 2026-11-28：带 partial_execution_targets=["17"] 后 356 秒正常出 4096 图。
-SAVE_NODE_TYPES = frozenset({
-    "SaveImage", "SaveImageAdvanced", "SaveImageWithAlpha", "SaveImageKJ",
-    "SaveImageJPG_GH", "SaveAnimatedPNG", "SaveAnimatedWEBP",
-    "SaveAudio", "SaveAudioMP3", "SaveAudioOpus", "SaveAudioAdvanced",
-    "SaveVideo", "SaveWEBM", "VHS_VideoCombine", "DecodeAndSaveVideo",
-    "easy imageSave",
-})
+# 真正会把文件写进 output/ 的节点（名单本体在 `workflow_probe`：产物类型判定与
+# 提交时的输出钉住必须同源，两份名单各自维护就会漏 `SaveWEBM` 那批）。
+SAVE_NODE_TYPES = workflow_probe.SAVE_NODE_TYPES
 
 
 def save_nodes(workflow: dict) -> list[str]:

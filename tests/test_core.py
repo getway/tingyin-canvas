@@ -15105,6 +15105,151 @@ class DocsContractTests(unittest.TestCase):
         self.assertIn('→26#4.4', text, '§26 没标出已归档的旧 §4.4')
 
 
+class ThirdPartyWorkflowTests(unittest.TestCase):
+    """第三方（不是本项目内置模板）工作流导入：名单同源、提示词别名、子图与离线话术。
+
+    2026-11-29 审计：这几处以前各自写死一份名单/一句提示，第三方模板导进来会出现
+    「视频模型被标成图片」「提示词槽消失」「在线却说离线」「子图静默转出坏图」。
+    """
+
+    def test_save_node_types_single_source(self):
+        """保存节点名单只有一份：comfy.save_nodes 与 output_kind_of 读同一个集合。"""
+        from app import comfy, workflow_probe
+        for name in ("SaveWEBM", "DecodeAndSaveVideo", "easy imageSave",
+                     "SaveAnimatedWEBP", "VHS_VideoCombine", "SaveImageKJ"):
+            self.assertIn(name, comfy.SAVE_NODE_TYPES)
+            self.assertIs(comfy.SAVE_NODE_TYPES, workflow_probe.SAVE_NODE_TYPES)
+        self.assertEqual("video", workflow_probe.output_kind_of("SaveWEBM"))
+        self.assertEqual("video", workflow_probe.output_kind_of("DecodeAndSaveVideo"))
+        self.assertEqual("video", workflow_probe.output_kind_of("VHS_VideoCombine"))
+        self.assertEqual("image", workflow_probe.output_kind_of("SaveAnimatedWEBP"))
+        self.assertEqual("image", workflow_probe.output_kind_of("easy imageSave"))
+        # 名单外的变体仍按前缀兜底；普通节点不能当输出
+        self.assertEqual("image", workflow_probe.output_kind_of("SaveImageToPath"))
+        self.assertEqual("", workflow_probe.output_kind_of("VAEDecode"))
+
+    def test_video_save_node_makes_video_contract(self):
+        """SaveWEBM 的模板要判成视频：以前 outputs 为空、目录按图片登记。"""
+        from app import comfy, workflow_import
+        wf = {
+            "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "一段视频", "clip": ["2", 1]}},
+            "2": {"class_type": "CheckpointLoaderSimple",
+                  "inputs": {"ckpt_name": "wan.safetensors"}},
+            "3": {"class_type": "KSampler", "inputs": {
+                "model": ["2", 0], "seed": 1, "steps": 20, "cfg": 6.0,
+                "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0,
+                "positive": ["1", 0], "negative": ["1", 0], "latent_image": ["4", 0]}},
+            "4": {"class_type": "EmptyLatentImage",
+                  "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
+            "5": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["2", 2]}},
+            "6": {"class_type": "SaveWEBM",
+                  "inputs": {"images": ["5", 0], "filename_prefix": "out"}},
+        }
+        with mock.patch.object(comfy, "object_info", lambda force=False: {}):
+            out = workflow_import.preview(wf, title="第三方视频")
+        primary = (out.get("contract") or {}).get("outputs", {}).get("primary") or {}
+        self.assertEqual("video", primary.get("kind"))
+        self.assertEqual("video-generic",
+                         workflow_import.catalog_entry("custom/x", "x", "x",
+                                                       out["contract"], wf)["kind"])
+
+    def test_wan_video_prompts_are_recognised(self):
+        """`positive_prompt` / `negative_prompt` 也要认：WanVideo 系模板只改不了词等于废。"""
+        from app import comfy, workflow_import
+        wf = {
+            "1": {"class_type": "WanVideoModelLoader",
+                  "inputs": {"model": "wan.safetensors", "base_precision": "bf16"}},
+            "2": {"class_type": "WanVideoTextEncode",
+                  "inputs": {"positive_prompt": "一只猫", "negative_prompt": "模糊"}},
+            "3": {"class_type": "WanVideoSampler",
+                  "inputs": {"model": ["1", 0], "image_embeds": ["2", 0],
+                             "steps": 30, "cfg": 6.0, "seed": 7}},
+            "4": {"class_type": "SaveVideo",
+                  "inputs": {"video": ["3", 0], "filename_prefix": "wan"}},
+        }
+        with mock.patch.object(comfy, "object_info", lambda force=False: {}):
+            out = workflow_import.preview(wf, title="wan")
+        self.assertIn("prompt", out["params"])
+        self.assertIn("negative_prompt", out["params"])
+        self.assertEqual("一只猫", out["params"]["prompt"]["default"])
+        self.assertEqual("模糊", out["params"]["negative_prompt"]["default"])
+
+    def test_shared_text_node_keeps_prompt(self):
+        """正负提示词接同一个文本节点时，正向槽不能消失（否则用户改不了词）。"""
+        from app import comfy, workflow_import
+        wf = {
+            "1": {"class_type": "CLIPTextEncode",
+                  "inputs": {"text": "一只猫", "clip": ["2", 1]}},
+            "2": {"class_type": "CheckpointLoaderSimple",
+                  "inputs": {"ckpt_name": "m.safetensors"}},
+            "3": {"class_type": "KSampler", "inputs": {
+                "model": ["2", 0], "seed": 1, "steps": 20, "cfg": 6.0,
+                "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0,
+                "positive": ["1", 0], "negative": ["1", 0], "latent_image": ["4", 0]}},
+            "4": {"class_type": "EmptyLatentImage",
+                  "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
+            "5": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["2", 2]}},
+            "6": {"class_type": "SaveImage",
+                  "inputs": {"images": ["5", 0], "filename_prefix": "o"}},
+        }
+        with mock.patch.object(comfy, "object_info", lambda force=False: {}):
+            out = workflow_import.preview(wf, title="同节点正负")
+        self.assertIn("prompt", out["params"])
+        self.assertEqual("一只猫", out["params"]["prompt"]["default"])
+
+    def test_ui_missing_widget_names_two_causes(self):
+        """缺控件名有两种原因：没连上 ComfyUI ≠ 本机没装那个节点，话术必须分开。"""
+        from app import workflow_ui
+        node = {"id": 7, "type": "VendorFilterNode", "widgets_values": [0.5, True]}
+        with self.assertRaises(workflow_ui.UIError) as offline:
+            workflow_ui._widget_values(node, {})
+        self.assertIn("还没连上 ComfyUI", str(offline.exception))
+        with self.assertRaises(workflow_ui.UIError) as missing:
+            workflow_ui._widget_values(node, {"SaveImage": {"input": {}}})
+        self.assertIn("没有 VendorFilterNode 这个节点类", str(missing.exception))
+        self.assertNotIn("联网", str(missing.exception))
+
+    def test_subgraph_is_rejected_with_way_out(self):
+        """子图（definitions.subgraphs）不能静默转成一张 class_type=UUID 的图。"""
+        from app import workflow_import
+        ui = {"nodes": [{"id": 3, "type": "a1b2-uuid", "inputs": []}],
+              "links": [],
+              "definitions": {"subgraphs": [{"id": "a1b2-uuid", "nodes": [], "links": []}]}}
+        with self.assertRaises(workflow_import.ImportFailure) as ctx:
+            workflow_import.preview(ui, title="子图模板")
+        self.assertIn("子图", str(ctx.exception))
+        self.assertIn("API 格式", str(ctx.exception))
+
+    def test_ui_with_widget_names_survives_offline(self):
+        """新版前端导出自带控件名：ComfyUI 没开也能导，别按「类名不在节点表」拦。"""
+        from app import workflow_import, workflow_ui
+        ui = {
+            "nodes": [
+                {"id": 1, "type": "CheckpointLoaderSimple",
+                 "widgets_values_named": {"ckpt_name": "m.safetensors"}, "inputs": []},
+                {"id": 2, "type": "CLIPTextEncode",
+                 "widgets_values_named": {"text": "a cat"},
+                 "inputs": [{"name": "clip", "type": "CLIP", "link": 1}]},
+                {"id": 3, "type": "SaveImage",
+                 "widgets_values_named": {"filename_prefix": "x"},
+                 "inputs": [{"name": "images", "type": "IMAGE", "link": 2}]},
+            ],
+            "links": [[1, 1, 1, 2, 0, "CLIP"], [2, 2, 0, 3, 0, "IMAGE"]],
+        }
+        with mock.patch.object(workflow_ui, "_safe_info", lambda: {}):
+            out = workflow_import.preview(ui, title="离线导入")
+        self.assertEqual(["prompt"], list(out["params"]))
+
+    def test_api_export_with_metadata_still_detected(self):
+        """API 导出夹了 definitions/extra 也算 API 格式，别判成「缺 nodes 数组」。"""
+        from app import workflow_probe
+        data = {"1": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+                "2": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+                "definitions": {"subgraphs": []}, "extra": {"ds": {}}, "version": 0.4}
+        self.assertTrue(workflow_probe.is_api_format(data))
+        self.assertEqual({"1", "2"}, set(workflow_probe.strip_meta(data)))
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

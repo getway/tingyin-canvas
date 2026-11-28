@@ -35,7 +35,8 @@
         "prompt",
         "global_prompt",
         "instruction",
-        "positive"
+        "positive",
+        "positive_prompt"
       ],
       "classes": [
         "PrimitiveStringMultiline",
@@ -59,7 +60,8 @@
         "prompt",
         "global_prompt",
         "instruction",
-        "positive"
+        "positive",
+        "positive_prompt"
       ]
     },
     {
@@ -76,7 +78,8 @@
       "aliases": [
         "text",
         "value",
-        "negative"
+        "negative",
+        "negative_prompt"
       ],
       "classes": [
         "CLIPTextEncode"

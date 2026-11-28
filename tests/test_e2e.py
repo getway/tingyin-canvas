@@ -14772,17 +14772,130 @@ def c252_keep_source_image_ratio():
         "dock 比例区缺「原图」按钮"
     assert 'ar === \'原图\'' in canvas_js and 'data-ar="原图"' in canvas_js, \
         "画布 popover 比例区缺「原图」按钮"
-    # runImage 量底图：aspect 为「原图」时 fetchImageSize + sourceDims
+    # runImage 量底图：比例或清晰度为「原图」时 fetchImageSize + fitDims
     run = canvas_js[canvas_js.index("async function runImage(n)"):
                     canvas_js.index("async function runImage(n)") + 3600]
-    assert "aspectOf(n) === '原图'" in run and "fetchImageSize(editSource)" in run, \
+    assert "const arNow = aspectOf(n), longNow = imgLongOf(n);" in run \
+        and "fetchImageSize(editSource)" in run, \
         "runImage 没在「原图」档量底图尺寸"
-    assert "sourceDims(size.w, size.h, imgLongOf(n))" in run, \
+    assert "if (arNow === '原图' || !longNow) {" in run, \
+        "runImage 没在比例或清晰度为原图时都走量底图分支"
+    assert "d = fitDims(r, L);" in run, \
         "量到的底图尺寸没换算成长边约束的 latent 宽高"
     # 契约 hint 同步（仍是 445 latent，只改了尺寸来源说明）
     spec = (ROOT / "workflows/_spec/builtin_apps.json").read_text(encoding="utf-8")
-    assert "选「保持原图比例」时改由底图真实宽高比决定" in spec, \
-        "目录声明没同步「保持原图比例」来源"
+    assert "比例和清晰度都选「原图」时分别由底图真实宽高比/原始长边决定" in spec, \
+        "目录声明没同步「保持原图比例 / 原图清晰度」来源"
+
+
+@case
+def c253_image_edit_defaults_to_source_ratio():
+    """图片编辑默认就保持底图比例 + 原图分辨率（2026-11-28 用户「要默认自动保持」
+    →「比例和清晰度默认都是原图」）。
+
+    用户不想每次手动点「原图」：新建编辑节点默认 aspectRatio='原图'、imgLong=0；
+    从文生图切到编辑模型（或反过来）时按模型族自动切，同族内切换不动用户已选的。
+    选「原图」时顶部 paramPill 不能显示 imgDims 的兜底 1024×1024（看着像没生效），
+    要异步量底图后回填真实换算尺寸（竖图 1728×3072 → 长边跟随底图）。
+    清晰度 0 = 跟随底图：sourceDims 用底图长边（夹 4096 上限），不进契约白名单。
+    """
+    canvas_js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+    dock_js = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+
+    # 1) 新建节点工厂：编辑模型默认原图，文生图仍 16:9
+    factory = canvas_js[canvas_js.index("function addImageGenNodeAt"):
+                        canvas_js.index("function addImageGenNodeAt") + 900]
+    assert "isEditModel(model) ? '原图' : '16:9'" in factory, \
+        "新建编辑节点没默认保持原图比例"
+
+    # 2) 两处模型切换：切模型族时画幅 + 清晰度跟着走（同族不动）
+    assert "const fromEdit = isEditModel(IMAGE_MODELS.find(x => x.key === n.imageModel));" in canvas_js, \
+        "画布模型菜单切换没按模型族改画幅"
+    assert "alignAspectToModelFamily(n, patch.model)" in dock_js \
+        and "function alignAspectToModelFamily(n, toKey)" in dock_js, \
+        "dock 模型切换没按模型族改画幅"
+    # 两处都要有「画幅 + 清晰度」一起设的两行
+    pair = "n.aspectRatio = toEdit ? '原图' : '16:9';"
+    long_pair = "n.imgLong = toEdit ? 0 : 1024;"
+    assert canvas_js.count(pair) >= 1 and canvas_js.count(long_pair) >= 1, \
+        "画布模型菜单切换没把画幅/清晰度设成编辑=原图·原图分辨率/文生图=16:9·1024"
+    assert dock_js.count(pair) >= 1 and dock_js.count(long_pair) >= 1, \
+        "dock 模型切换没把画幅/清晰度设成编辑=原图·原图分辨率/文生图=16:9·1024"
+
+    # 3) 顶部 paramPill：原图档先标「随底图 / 长边 N」，异步量到后回填真实 WxH
+    panel = canvas_js[canvas_js.index("function renderPanel"):
+                      canvas_js.index("function renderPanel") + 7600]
+    assert "原图 · 随底图" in panel, \
+        "原图档 pill 不能显示方形兜底，要先标「随底图」"
+    assert "fetchImageSize(src).then(size" in panel and "const real = fitDims(r, L);" in panel, \
+        "原图档 pill 没异步量底图回填真实尺寸"
+
+    # 4) 清晰度也有「原图」档（用户 2026-11-28「比例和清晰度默认都是原图」）：
+    #    值 0 = 跟随底图，出图时按底图真实长边（夹 4096 上限）
+    assert "function imgLongOf(n)" in canvas_js and "if (v === 0 || v === '0' || v === '原图') return 0;" in canvas_js, \
+        "imgLongOf 没把 0/原图 识别成「跟随底图」"
+    assert "const L = Number(longSide) > 0 ? Number(longSide) : Math.max(sw, sh);" in canvas_js, \
+        "sourceDims 没在长边为 0 时用底图自己的长边"
+    assert "Math.min(L, 4096)" in canvas_js, "sourceDims 没把原图长边夹到 4096 上限"
+    assert 'data-long="0"' in canvas_js, "画布 popover 清晰度区缺「原图」档"
+    assert 'data-long="0"' in dock_js, "dock 清晰度区缺「原图」档"
+    assert "if (Number(v) === 0) return '原图';" in dock_js, "清晰度 pill 没把 0 显示成「原图」"
+    assert "long: (n.imgLong === 0 || n.imgLong === '0') ? 0 : Number(n.imgLong || 1024)" in dock_js, \
+        "imageParamsOf 会把 0 吞成 1024"
+    assert "imgLong: isEditModel(model) ? 0 : 1024" in factory, "新建编辑节点没默认原图分辨率"
+    assert "n.imgLong = toEdit ? 0 : 1024" in canvas_js and "n.imgLong = toEdit ? 0 : 1024" in dock_js, \
+        "模型族切换没同步清晰度默认（编辑=原图 / 文生图=1024）"
+
+    # 5) 用浏览器真实新建两类节点，断言默认值（环境没 playwright 就跳过）
+    helper = r"""
+    const path = require('path');
+    const assert = require('assert');
+    let pw = null;
+    try { pw = require('playwright'); } catch (e) {}
+    if (!pw) {
+      const cand = path.join(process.env.APPDATA || '', 'npm', 'node_modules',
+                             '@playwright', 'cli', 'node_modules', 'playwright-core');
+      try { pw = require(cand); } catch (e) {}
+    }
+    if (!pw || !pw.chromium) { console.log('SKIP: playwright 不可用'); process.exit(0); }
+    (async () => {
+      const b = await pw.chromium.launch({headless:true});
+      const p = await b.newPage();
+      await p.goto('http://127.0.0.1:3200/static/h3.html', {waitUntil:'domcontentloaded'});
+      await p.waitForTimeout(1200);
+      const r = await p.evaluate(() => {
+        const h = window.__h3;
+        const em = h.imageModels.find(m => h.needsSourceOf(m));
+        const gm = h.imageModels.find(m => !h.needsSourceOf(m));
+        const e = h.addImageGenNodeAt(500,400,em.key);
+        const g = h.addImageGenNodeAt(800,400,gm.key);
+        // 打开 popover 点档位，验证 long 能写 0/4096
+        h.state.panelId = e.id; h.renderPanel();
+        document.getElementById('paramPill').dispatchEvent(new MouseEvent('click',{bubbles:true}));
+        const pop = document.getElementById('popover');
+        const pick = v => {
+          const btn = [...pop.querySelectorAll('[data-long]')].find(x => String(x.dataset.long) === String(v));
+          if (btn) btn.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+          return e.imgLong;
+        };
+        return { editAR: e.aspectRatio, editLong: e.imgLong,
+                 genAR: g.aspectRatio, genLong: g.imgLong,
+                 to4k: pick(4096), backToSrc: pick(0),
+                 hasSrcLong: !!pop.querySelector('[data-long="0"]') };
+      });
+      assert.strictEqual(r.editAR, '原图', '新建编辑节点默认比例不是原图');
+      assert.strictEqual(r.editLong, 0, '新建编辑节点默认清晰度不是原图');
+      assert.strictEqual(r.genAR, '16:9', '新建文生图节点默认比例被改了');
+      assert.strictEqual(r.genLong, 1024, '新建文生图节点默认清晰度被改了');
+      assert.ok(r.hasSrcLong, 'popover 清晰度区缺原图档');
+      assert.strictEqual(r.to4k, 4096, '清晰度切 4K 没写进节点');
+      assert.strictEqual(r.backToSrc, 0, '清晰度切回原图没写 0');
+      await b.close();
+      console.log('c253 browser PASS');
+    })().catch(e => { console.error(e); process.exit(1); });
+    """
+    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
 if __name__ == "__main__":

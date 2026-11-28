@@ -1032,11 +1032,14 @@ function imgDims(ratio, longSide) {
   return fitDims(rw / rh, L);
 }
 /* 保持原图比例：用底图真实像素宽高比 + 当前清晰度档（长边）算 latent 宽高。
-   与 imgDims 同一套短边对齐规则，-only 比例来源不同（实测像素 vs 枚举字符串）。 */
+   与 imgDims 同一套短边对齐规则，-only 比例来源不同（实测像素 vs 枚举字符串）。
+   longSide 传 0 表示清晰度也是「原图」：直接用底图自己的长边（不缩放），
+   只夹到目录声明的 4096 上限，避免 8K 原图把显存撑爆。 */
 function sourceDims(w, h, longSide) {
   const sw = Number(w), sh = Number(h);
   if (!sw || !sh) return null;
-  return fitDims(sw / sh, Number(longSide) || 1024);
+  const L = Number(longSide) > 0 ? Number(longSide) : Math.max(sw, sh);
+  return fitDims(sw / sh, Math.min(L, 4096));
 }
 function rectOf(n) {
   return { x: Number(n.x || 0), y: Number(n.y || 0), w: cardSize(n).w, h: cardSize(n).h + 24 };
@@ -2070,8 +2073,34 @@ function renderPanel() {
     const editing = isEditModel(im);
     modelPill.innerHTML = `<b>${esc(im.label)}</b><span class="h3-caret">▾</span>`;
     modelPill.title = `${im.workflow} · ${editing ? '图生图（需要一张底图）' : '文生图'} · ComfyUI 工作流（执行端在提交时选，可能是本机或云端）`;
-    const d = imgDims(aspectOf(n), imgLongOf(n));
-    paramPill.textContent = `${aspectOf(n)} · ${d.w}×${d.h}`;
+    const ar = aspectOf(n);
+    const longNow = imgLongOf(n);
+    const d = imgDims(ar, longNow);
+    paramPill.textContent = `${ar} · ${d.w}×${d.h}`;
+    if (editing && (ar === '原图' || !longNow)) {
+      /* 「保持原图比例」/「清晰度原图」的 d 要量底图真实像素才算得出（见 runImage），
+         这里先把 pill 标成「随底图」，异步量到后回填真实换算尺寸——不能显示
+         imgDims 的兜底 1024×1024，否则用户以为原图档没生效（2026-11-28 用户截图）。 */
+      const target = paramPill;
+      target.textContent = ar === '原图'
+        ? (longNow > 0 ? `原图 · 长边 ${longNow}` : '原图 · 随底图')
+        : `${ar} · 随底图`;
+      const upSrc = upstreamMedia(n.id);
+      const src = (upSrc.images[0] && upSrc.images[0].url) || finalImageUrl(n) || '';
+      fetchImageSize(src).then(size => {
+        if (!size || !size.w || !size.h || !target.isConnected) return;
+        // 用户可能已经又改了比例/清晰度，别拿旧值覆盖
+        if (aspectOf(n) !== ar || imgLongOf(n) !== longNow) return;
+        let r = size.w / size.h;
+        if (ar !== '原图') {
+          const [rw, rh] = String(ar).split(':').map(Number);
+          if (rw && rh) r = rw / rh;
+        }
+        const L = longNow > 0 ? longNow : Math.min(Math.max(size.w, size.h), 4096);
+        const real = fitDims(r, L);
+        if (real) target.textContent = `${ar} · ${real.w}×${real.h}`;
+      });
+    }
     renderRefPill(n, up);
   } else {
     modelPill.innerHTML = `<b>提示词节点</b>`;
@@ -5020,6 +5049,10 @@ function renderPopover(n) {
        ASPECT_ICON 里没有它，图标用等号示意「跟原图一样」。 */
     const sourceRatioOpt = `<button class="h3-opt h3-ratio${ar === '原图' ? ' on' : ''}" data-ar="原图"
       title="保持底图的宽高比（只改长边，不裁切）"><i style="width:18px;height:14px;border:1px dashed currentColor;background:none"></i><span>原图</span></button>`;
+    /* 清晰度也有一档「原图」：按底图原始分辨率出图（长边跟随底图，夹 4096 上限）。
+       同样不进契约白名单，值用 0 表示「跟随底图」，出图时量底图现算。 */
+    const sourceLongOpt = `<button class="h3-opt${long === 0 ? ' on' : ''}" data-long="0"
+      title="按底图原始分辨率出图（长边跟随底图，最多 4096）">原图</button>`;
     pop.innerHTML = `
       <div class="h3-pop-sec"><label>比例</label>
         <div class="h3-pop-grid" style="grid-template-columns:repeat(3,1fr)">
@@ -5034,6 +5067,7 @@ function renderPopover(n) {
       </div>
       <div class="h3-pop-sec"><label>清晰度</label>
         <div class="h3-pop-grid" style="grid-template-columns:repeat(4,1fr)">
+          ${sourceLongOpt}
           ${IMG_OPTIONS.map(o => {
       const over = longOver(o.v);
       return `<button class="h3-opt${String(long) === o.v ? ' on' : ''}${over ? ' h3-opt-over' : ''}" data-long="${o.v}"${over ? ' title="超出这个模型声明的档位：更吃显存，可能失败或画质下降"' : ''}>${o.t}</button>`;
@@ -5124,7 +5158,13 @@ function renderPopover(n) {
   });
 }
 
-function imgLongOf(n) { return Number(n.imgLong || 1024); }
+/* 长边档位。0 / '原图' 是前端专用值：清晰度也跟随底图，出图时量底图真实长边
+   （见 sourceDims），不是这里能算的数值——调用方要按 0 单独处理。 */
+function imgLongOf(n) {
+  const v = n.imgLong;
+  if (v === 0 || v === '0' || v === '原图') return 0;
+  return Number(v || 1024);
+}
 
 /* ---------------------------- 参考素材增删改 ------------------------------ */
 /* 移除一条参考：素材节点里只有这一张就断连线；一个节点挂多张时只摘这一张。
@@ -6100,14 +6140,24 @@ async function runImage(n) {
       const own = finalImageUrl(n);
       editSource = (up.images[0] && up.images[0].url) || own || '';
       if (!editSource) throw new Error(`${model.label} 需要一张底图（先连线或上传）`);
-      /* 「保持原图比例」：量底图真实像素宽高，按当前清晰度档（长边）等比换算。
+      /* 「保持原图比例」/「清晰度原图」：量底图真实像素，比例取底图宽高比
+         （比例选了具体画幅就按那个画幅），长边取底图本身（清晰度选了档位就按档位）。
          仍走 445 latent 那条通道（426 on_true），契约/工作流不动；量不到尺寸
-         就回退到 imgDims 的方形兜底并提示，不让 NaN 传下去。 */
-      if (aspectOf(n) === '原图') {
+         就回退到 imgDims 的兜底并提示，不让 NaN 传下去。 */
+      const arNow = aspectOf(n), longNow = imgLongOf(n);
+      if (arNow === '原图' || !longNow) {
         const size = await fetchImageSize(editSource);
-        const measured = size && sourceDims(size.w, size.h, imgLongOf(n));
-        if (measured) d = measured;
-        else toast('量不到底图尺寸，已按默认方形出图', true);
+        if (size && size.w && size.h) {
+          let r = size.w / size.h;
+          if (arNow !== '原图') {
+            const [rw, rh] = String(arNow).split(':').map(Number);
+            if (rw && rh) r = rw / rh;
+          }
+          const L = longNow > 0 ? longNow : Math.min(Math.max(size.w, size.h), 4096);
+          d = fitDims(r, L);
+        } else {
+          toast('量不到底图尺寸，已按默认尺寸出图', true);
+        }
       }
     }
     for (let i = 0; i < runs; i++) {
@@ -6292,7 +6342,11 @@ function addImageGenNodeAt(wx, wy, modelKey) {
     nodeKind: 'gen',
     images: [], prompt: '',
     imageModel: model.key,
-    aspectRatio: '16:9', imgLong: 1024, imgCount: 1
+    /* 图片编辑默认「保持原图比例 + 原图分辨率」：编辑是按底图改，画幅和清晰度
+       都跟着底图走才不裁切、不降质（2026-11-28 用户口径）。文生图没有底图，
+       仍用 16:9 / 1024。用户显式选过的节点不受影响。 */
+    aspectRatio: isEditModel(model) ? '原图' : '16:9',
+    imgLong: isEditModel(model) ? 0 : 1024, imgCount: 1
   };
   state.nodes.push(n);
   state.selId = n.id;
@@ -6827,6 +6881,14 @@ async function boot() {
         if (n.imageModel !== m.key) {
           // 换模型族后旧的基座 / LoRA 可能不属于新工作流，直接清掉
           delete n.baseModel; delete n.loraName; delete n.loraStrength;
+          /* 画幅 + 清晰度都跟着模型族走：编辑默认保持底图比例与原图分辨率，
+             文生图默认 16:9 / 1024（2026-11-28 用户口径）。同族内切换不动用户已选的。 */
+          const fromEdit = isEditModel(IMAGE_MODELS.find(x => x.key === n.imageModel));
+          const toEdit = isEditModel(m);
+          if (fromEdit !== toEdit) {
+            n.aspectRatio = toEdit ? '原图' : '16:9';
+            n.imgLong = toEdit ? 0 : 1024;
+          }
         }
         n.imageModel = m.key;
         renderPanel();

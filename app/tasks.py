@@ -1056,6 +1056,15 @@ def _execute(task_id: str, request: dict, attempt: int = 1) -> None:
     snapshot_id = ""
     try:
         workflow, meta = workflows.build_workflow(request)
+        # 导入的图不裁节点，本次没填的素材槽会沿用模板原值 —— 这条必须说出来，
+        # 否则用户只会看到「我只传了一张图，出片却是模板里那个人」。见 AGENTS §17.14。
+        spec_meta = meta.get("spec") or {}
+        kept = spec_meta.get("kept_default_slots") or []
+        if kept:
+            _update(task_id, event="导入的工作流按原图直提：%d 个素材槽本次没填，"
+                                  "沿用模板里的原值（%s）"
+                    % (int(spec_meta.get("kept_default_count") or len(kept)),
+                       "、".join(str(name) for name in kept[:6])))
         # 视频工作流补一个预览出口（解码完就出一帧，不等编码）：见 app/preview_inject.py。
         # 任何意外都原样返回，绝不因为挂预览让生成挂掉。
         workflow = preview_inject.attach_quietly(workflow)

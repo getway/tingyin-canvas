@@ -152,8 +152,39 @@ def _detach_slot_chain(workflow: dict, start_id: str) -> bool:
     return touched
 
 
+def _upstream_loader(workflow: dict, start_id: str, want_class: str,
+                     keys: tuple, depth: int = 4) -> str:
+    """沿「唯一使用者」往回找素材 loader，找不到返回空串。
+
+    第三方图里的素材槽很少直连 `LoadImage`：中间常夹着 resize / crop / mask
+    （`LoadImage → ImageScaleToTotalPixels → TextEncode.images.image_3`）。
+    不复用只能另插一个 loader 把中间那几层整个绕过去 —— 原链变孤儿被删，
+    作者设定的缩放 / 裁切也跟着失效。只在每层「唯一被引用」时继续，碰到汇聚点就停，
+    与 `_detach_slot_chain` 同一条规矩：只认能确定是自己这一路的节点。
+    """
+    current = str(start_id)
+    seen: set[str] = set()
+    for _ in range(max(1, depth)):
+        if not current or current in seen:
+            return ""
+        seen.add(current)
+        node = workflow.get(current) or {}
+        if str(node.get("class_type") or "") == want_class:
+            return current
+        if _ref_count(workflow, current) > 1:
+            return ""                    # 汇聚点：改它等于改别人的支路
+        upstream = ""
+        for name, value in (node.get("inputs") or {}).items():
+            if isinstance(value, list) and len(value) == 2 and name in keys:
+                upstream = str(value[0])
+                break
+        current = upstream
+    return ""
+
+
 def _reuse_loader(workflow: dict, set_map: dict, node: str, key: str,
-                  kind: str, value: str, loader: str = "") -> bool:
+                  kind: str, value: str, loader: str = "",
+                  follow: bool = False) -> bool:
     """槽位原本就接在同类素材节点上时，改那个节点的文件，不要再插一个。
 
     这不是省节点：被替换掉连线的原节点会变成"指向不存在文件的孤儿"，而 ComfyUI 校验的是
@@ -185,7 +216,12 @@ def _reuse_loader(workflow: dict, set_map: dict, node: str, key: str,
     source = sources(workflow, str(target[0]))[-1]
     source_node = workflow.get(source) or {}
     if str(source_node.get("class_type") or "") != want_class:
-        return False
+        # 导入的第三方图：槽位多半挂在预处理链末端，往里找真正的 loader。
+        source = _upstream_loader(workflow, str(target[0]), want_class,
+                                  (field, "image", "audio", "file", "mask")) if follow else ""
+        if not source:
+            return False
+        source_node = workflow.get(source) or {}
     # LoadImageGoohai 的 IMAGE 与 MASK 都来自同一张图（alpha=重绘区），改文件名
     # 正好两路一起更新；老规则「被多处引用就不复用」在这里会留下旧占位图当蒙版源。
     same_image_mask = str(want_class) == "LoadImageGoohai"
@@ -212,7 +248,8 @@ def expand(workflow: dict, set_map: dict, spec: dict) -> None:
         kind = str(slot_def.get("kind") or "image")
         kind = {"ref_image": "image", "ref_video": "video", "ref_audio": "audio"}.get(kind, kind)
         if _reuse_loader(workflow, set_map, node, key, kind, value,
-                         str(slot_def.get("loader") or "")):
+                         str(slot_def.get("loader") or ""),
+                         follow=bool(spec.get("_imported"))):
             continue
         # 按槽位序号编址（9000+i / 9040+i / 9060+i），与 h3-canvas.js 一致；
         # 同一个请求两种通道产出的图应该长得一样，出问题才好对照。

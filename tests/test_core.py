@@ -15383,6 +15383,70 @@ class WorkflowHealthTests(unittest.TestCase):
         self.assertEqual(report["items"][0]["code"], "unknown_model")
 
 
+class ImportedPassthroughTests(unittest.TestCase):
+    """第三方导入的图原样直通：不裁节点，素材改在原链上（AGENTS §17.14）。
+
+    背景：`prune_unprovided` 是给自家模板准备的（模板里塞的示例素材对用户不可见，
+    留着会混进结果）。导入的图正相反——里面的默认素材是原作者的设计，
+    而且槽位往往挂在 `LoadImage → ImageScaleToTotalPixels → TextEncode` 这种
+    预处理链末端，直接另插一个 loader 会把作者的缩放/裁切绕过去。
+    """
+
+    WF = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "m.safetensors"}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": "orig_a.png"}},
+        "11": {"class_type": "LoadImage", "inputs": {"image": "orig_b.png"}},
+        "20": {"class_type": "ImageScaleToTotalPixels",
+               "inputs": {"image": ["10", 0], "upscale_method": "nearest-exact",
+                          "megapixels": 1.0}},
+        "30": {"class_type": "TextEncodeQwenImageEdit",
+               "inputs": {"image_1": ["20", 0], "image_2": ["11", 0],
+                          "clip": ["1", 1], "prompt": "x"}},
+        "40": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+    }
+
+    def _spec(self):
+        def slot(name, node, inp):
+            return {"name": name, "kind": "slot", "node": node, "input": inp,
+                    "scale": None, "def": {"id": name, "slot": {"kind": "image"}}}
+        return {"version": 1, "locked": [],
+                "entries": {"ref_image_1": slot("ref_image_1", "30", "image_1"),
+                            "ref_image_2": slot("ref_image_2", "30", "image_2")}}
+
+    def _build(self, name):
+        import copy
+        from unittest import mock
+        from app import workflows
+        with mock.patch.object(workflows, "load", lambda _n: copy.deepcopy(self.WF)), \
+                mock.patch.object(workflows, "_load_spec",
+                                  lambda _n, _w, _s: (self._spec(), "")), \
+                mock.patch.object(workflows.workflow_slots, "repair_media_loaders",
+                                  lambda _w: []):
+            return workflows.build_workflow(
+                {"workflow": name, "vars": {"ref_image_1": "new.png"}})
+
+    def test_imported_workflow_keeps_every_node(self):
+        """传了一张图，模板里另外那条素材支路必须还在。"""
+        out, meta = self._build("imported/t.json")
+        self.assertIn("11", out, "导入的图被摘了节点：模板自带的素材支路不该删")
+        self.assertTrue((meta.get("spec") or {}).get("passthrough"))
+        self.assertEqual(["ref_image_2"], (meta.get("spec") or {}).get("kept_default_slots"))
+
+    def test_imported_workflow_rewrites_loader_on_original_chain(self):
+        """素材要改在原链的 LoadImage 上，别另插节点把作者的缩放绕过去。"""
+        out, _meta = self._build("imported/t.json")
+        self.assertEqual("new.png", (out["10"]["inputs"] or {}).get("image"))
+        self.assertEqual(["20", 0], out["30"]["inputs"]["image_1"])
+        self.assertNotIn("9000", out)
+
+    def test_builtin_workflow_still_prunes(self):
+        """内置模板的既有行为不变：没传的槽照样摘、素材照样另插节点。"""
+        out, meta = self._build("canvas/t.json")
+        self.assertNotIn("11", out)
+        self.assertNotIn("passthrough", meta.get("spec") or {})
+        self.assertEqual(["9000", 0], out["30"]["inputs"]["image_1"])
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

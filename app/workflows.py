@@ -173,6 +173,9 @@ def build_workflow(request: dict) -> tuple[dict, dict]:
         meta = {"workflow_name": _safe_rel(name), "inline": False}
 
     strict = bool(request.get("strict_spec"))
+    # 「第三方导入的图」按目录认：import_workflow 只往 imported/ 写，内置模板在 canvas/。
+    # 两类图对「能不能动它的节点」的答案相反，所以这里判一次，往下各处置办。
+    imported = str(meta.get("workflow_name") or "").startswith("imported/")
     spec, spec_note = _load_spec(meta.get("workflow_name") or "", workflow, strict)
     raw_params = request.get("params") if isinstance(request.get("params"), dict) else {}
     # output_route 是虚拟参数（画布旧格式会把它塞在 params 里）：不是节点补丁，别写进图
@@ -182,6 +185,10 @@ def build_workflow(request: dict) -> tuple[dict, dict]:
     # ComfyUI 校验 min=0 直接拒单（2026-11-28 06 号 MOSS 实测：Value -1 smaller than min of 0）。
     explicit_seed = _fixed_seed((request.get("vars") or {}).get("seed")) or _touches_seed(params)
     if spec:
+        # 让素材展开知道「这是别人画的图」：槽位挂在预处理链末端时应当改原链上的
+        # loader 文件名，而不是另插一个节点把作者的缩放/裁切绕过去。见 §17.14。
+        if imported:
+            spec["_imported"] = True
         # 契约落点体检（必须在摘链之前：摘链会删掉没传的槽，之后就看不出「契约说
         # 有、模板里没有」）。节点号对不上时 apply_params 会静默丢弃素材与参数，
         # 组装仍返回 200，用户只看到「参考图没生效」，日志里零线索。
@@ -200,7 +207,13 @@ def build_workflow(request: dict) -> tuple[dict, dict]:
         provided = {str(key) for key in (request.get("vars") or {})}
         provided |= {str(name) for name in (request.get("provided_slots") or [])}
         early: list[str] = []
-        if any(key.startswith(workflow_slots.REF_VAR_PREFIX) for key in provided):
+        # 第三方导入的图（imported/）走「原样直通」：只把用户填的值写回它原来的位置，
+        # **不摘链、不删节点**。`prune_unprovided` 是给自家模板准备的（模板里塞的示例素材
+        # 对用户不可见，留着会混进结果）；导入的图正相反 —— 里面的默认素材是原作者的设计，
+        # 删掉等于替他改图，而且 `_detach_slot_chain` 会沿着「唯一使用者」一路往上拆，
+        # 拆到哪一层只有拆的人知道。见 AGENTS §17.14。
+        if not imported and any(key.startswith(workflow_slots.REF_VAR_PREFIX)
+                                for key in provided):
             early = workflow_slots.prune_unprovided(workflow, spec, provided)
             if early:
                 meta.setdefault("spec", {})["pruned_unprovided"] = early
@@ -213,9 +226,27 @@ def build_workflow(request: dict) -> tuple[dict, dict]:
         meta["spec"] = {key: value for key, value in report.items() if key != "set"}
         if early:
             meta["spec"]["pruned_unprovided"] = early
+        if imported:
+            # 不裁剪的代价：本次没传的素材槽仍按模板原值提交。如实报出来，
+            # 别让用户看到「我明明只传了一张图，怎么还是别人那张」。
+            kept = []
+            for name, entry in (spec.get("entries") or {}).items():
+                if entry.get("kind") != "slot" or name in provided:
+                    continue
+                if not str(name).startswith(workflow_slots.REF_VAR_PREFIX):
+                    continue
+                node = workflow.get(str(entry.get("node"))) or {}
+                target = (node.get("inputs") or {}).get(str(entry.get("input")))
+                if target:                      # 还接着东西（连线或文件名）才算「保留了原值」
+                    kept.append(name)
+            meta["spec"]["passthrough"] = True
+            if kept:
+                meta["spec"]["kept_default_slots"] = kept[:12]
+                meta["spec"]["kept_default_count"] = len(kept)
         # 没传的槽位若还指着契约里的占位素材，整张图会被 ComfyUI 判"文件不存在"；
         # 只摘仍等于 default 的那些，模板自带的真实素材不动。
-        pruned = workflow_slots.prune_defaults(workflow, spec)
+        # 第三方导入的图不摘：那里的「默认素材」是原作者的设计，不是占位符。
+        pruned = [] if imported else workflow_slots.prune_defaults(workflow, spec)
         if pruned:
             meta["spec"]["pruned"] = pruned
         meta["spec_locked"] = len(spec.get("locked") or [])

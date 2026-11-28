@@ -2161,6 +2161,31 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 需要 ComfyUI 在线一次；`custom_quota` 仍是 2、`steps/cfg/denoise` 仍默认固定（要放开走
 「参数映射」）；画布参考视频通道写死 `LoadVideo` + `GetVideoComponents`；单文件 8 MB。
 
+### 17.14 第三方导入的图原样直通：不裁节点，素材改在原链上（2026-11-29 拍板）
+
+「直接用 ComfyUI 工作流 API」这件事**协议层早就做了**：提交就是 ComfyUI 原生的
+`POST /prompt {prompt: <api 图>, client_id, partial_execution_targets}`，没有任何私有封装；
+导入侧也早就认 API 格式（`is_api_format` 命中即原样透传，不做 UI→API 转换）。所以
+「兼容性差」的根因不在格式，在**组图层动过别人的图**。
+
+按目录分流（`workflows.build_workflow` 里 `imported = workflow_name.startswith("imported/")`；
+`import_workflow` 只往 `imported/` 写，内置模板在 `canvas/`）：
+
+| 步骤 | 自家模板（`canvas/`） | 第三方导入（`imported/`） |
+|---|---|---|
+| `prune_unprovided`（摘没传的素材槽；`_detach_slot_chain` 沿唯一使用者一路删节点） | 做 | **不做** |
+| `prune_defaults`（摘仍等于契约占位值的槽） | 做 | **不做** —— 那里的默认素材是作者的设计，不是占位符 |
+| `_reuse_loader` 找不到直连 loader 时 | 另插 9000 号 loader，原链变孤儿 | **沿唯一上游回溯 ≤4 层**，改原链 `LoadImage` 的文件名 |
+| 值写回 / `enforce_locked` / `repair_media_loaders` | 做 | 做（只改值，属修复不属裁剪） |
+
+代价与配套：不裁剪意味着「本次没填的素材槽会按模板原值一起提交」。这在自家模板里是
+事故（H3-02 大圣事件），在别人的图里是原意。所以 `meta["spec"]` 记
+`passthrough` / `kept_default_slots` / `kept_default_count`，`tasks._execute` 提交前发一条
+任务事件把槽名念出来，不让用户对着结果猜。
+
+回溯只认「每层唯一被引用」，碰到汇聚点立刻停，与 `_detach_slot_chain` 同一条规矩。
+用例：`ImportedPassthroughTests`（导入不删节点 / 改原链 loader / 内置模板行为不变）。
+
 ## 18. 任务、并发与流水线
 
 ### 18.1 生成并发：模式与数量都能在运行期改

@@ -14623,15 +14623,12 @@ def c245_system_image_paste_not_stolen_by_node_clipboard():
 
 
 @case
-def c248_image_context_menu_offers_copy_node():
-    """图片节点右键菜单要有「复制节点」（2026-11-28 用户「再增加一个节点复制」）。
+def c248_image_context_menu_copy_merges_pixel_and_node():
+    """图片右键菜单「复制」「复制图片」「复制节点」三选二 → 一条「复制」（2026-11-28）。
 
-    图片卡右键菜单被 canvas-img-context.js 整体接管，上游 nodeContextMenu 的
-    「复制节点」和 Ctrl+C 都到不了它：菜单里只剩「复制图片」（像素进系统剪贴板），
-    整卡复制（提示词/参数/上游素材，可粘到其他画布窗口）没有入口。
-
-    修法复用与「保存到我的资产」「重命名」相同的补丁层通道：__h3 暴露 copyNode，
-    菜单项 onClick 调它。必须用同一份实现，不能在补丁层重写一份复制逻辑。
+    用户先要「再增加一个节点复制」，随后改口「复制节点和复制图片合并，默认就是复制」。
+    终态：只有一条「复制」，点一下同时把图片像素写系统剪贴板、整卡写节点剪贴板。
+    toast 只由 copyNode 那条报，copyImage 成功静默，否则两个剪贴板各弹一次会打架。
     """
     canvas_js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
     h3_exposed = canvas_js.split("window.__h3 = {")[1]
@@ -14639,19 +14636,38 @@ def c248_image_context_menu_offers_copy_node():
         "copyNode 要挂到 __h3，图片右键菜单才能复用上游同一份复制实现"
 
     ctx_js = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
-    # 菜单项必须存在，且调用的是补丁层的 copyNode(card)：它与「复制图片」语义不同
-    assert "label: '复制节点'" in ctx_js, "图片右键菜单缺「复制节点」"
-    assert "onClick: function () { copyNode(target.card); }" in ctx_js, \
-        "「复制节点」要调用 copyNode(target.card)，复用整卡复制"
-    # 辅助函数必须走 __h3.copyNode，不能在补丁层另起一份复制逻辑
+    # 只留一条「复制」：旧的「复制图片」/「复制节点」两条不能再出现
+    assert "label: '复制'" in ctx_js, "图片右键菜单缺合并后的「复制」"
+    assert "label: '复制图片'" not in ctx_js, "「复制图片」该并入「复制」了"
+    assert "label: '复制节点'" not in ctx_js, "「复制节点」该并入「复制」了"
+    assert "onClick: function () { copyBoth(target.card, abs); }" in ctx_js, \
+        "「复制」要调用 copyBoth(card, abs)，同时复制像素与整卡"
+
+    # copyBoth 必须调两边：copyNode（节点剪贴板）+ copyImage（系统剪贴板，quiet）
+    both = re.search(r"function copyBoth\(card, abs\) \{(.{0,400}?)\n  \}", ctx_js, re.S)
+    assert both, "补丁层缺 copyBoth(card, abs)"
+    assert "copyNode(card)" in both.group(1) and "copyImage(abs, true)" in both.group(1), \
+        "「复制」要同时写节点剪贴板与系统剪贴板（后者 quiet）"
+
+    # 整卡那半必须走 __h3.copyNode，不能在补丁层重写复制逻辑
     helper = re.search(r"function copyNode\(card\) \{(.{0,600}?)\n  \}", ctx_js, re.S)
     assert helper, "补丁层缺 copyNode(card) 辅助函数"
     assert "window.__h3 && window.__h3.copyNode" in helper.group(1), \
         "copyNode 辅助函数必须转发给 __h3.copyNode，不能在补丁层重写复制逻辑"
     assert "getAttribute('data-id')" in helper.group(1), "copyNode 要拿到节点 id"
-    # 菜单顺序：复制节点放在「复制图片链接」之后，与复制类操作聚在一起
-    seg = ctx_js.index("label: '复制图片链接'")
-    assert ctx_js.index("label: '复制节点'") > seg, "「复制节点」要跟在复制类操作后面"
+
+    # 像素那半成功静默、失败仍报：否则两个剪贴板各弹一条 toast
+    img = re.search(r"function copyImage\(url, quiet\) \{(.{0,1800}?)\n  \}", ctx_js, re.S)
+    assert img, "copyImage 要接收 quiet 参数"
+    assert "if (!quiet) toast('图片已复制到剪贴板')" in img.group(1), \
+        "合并后 copyImage 成功要静默，交给 copyNode 报一条 toast"
+    assert "toast('复制图片失败（可改用下载）', true)" in img.group(1), \
+        "copyImage 失败仍要明确报错"
+
+    # CDP 探针的菜单期望同步（它是独立的真实浏览器验收入口）
+    cdp = (ROOT / "scripts/cdp_img_menu_check.py").read_text(encoding="utf-8")
+    assert '"复制", "复制图片链接"' in cdp and '"复制图片"' not in cdp, \
+        "CDP 菜单探针的 MAIN_WANT 没同步成合并后的「复制」"
 
 
 if __name__ == "__main__":

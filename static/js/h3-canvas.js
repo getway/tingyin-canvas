@@ -6936,6 +6936,9 @@ window.__h3 = {
   saveNodeToAssets,
   // 重命名 / 分类：图片节点的右键菜单被补丁层接管，那条入口要能回到同一个弹窗
   openNodeMetaDialog,
+  // 复制节点：图片节点右键菜单被补丁层接管，上游 Ctrl+C /「复制节点」到不了那儿；
+  // 菜单里补的那条复用这同一份实现（含上游素材、写 localStorage + 服务端）
+  copyNode,
   // 视图/连线：自动化验收要把镜头对准某个节点看流光
   fitTo, focusNode, applyView, renderWires,
   // 应用页「去画布使用」落点引导：无生成节点时一键新建并绑定模型

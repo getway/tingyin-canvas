@@ -220,6 +220,10 @@ function visibleCanvases() {
 }
 
 function renderGrid() {
+  /* state.search 是唯一真相：框里出现的任何不是它写进去的字（浏览器还原、宿主壳
+     补写、输入法残留）都在这里被抹掉，不至于「默认就在搜上一次的词」。 */
+  const q = $('#searchInput');
+  if (q && q.value !== state.search) q.value = state.search;
   const list = visibleCanvases();
   $('#boardCount').textContent = `${list.length} 台`;
   $('#emptyState').hidden = list.length > 0;
@@ -400,10 +404,30 @@ function renderTrash() {
   });
 }
 
+/* 搜索框只认「用户当场敲的字」：浏览器的表单状态还原（刷新 / 后退 / 宿主壳恢复
+   标签页）会把上次的值直接写回 input，而且**不派发 input 事件** —— oninput 读不到、
+   state.search 也就没动，屏幕上于是变成「默认就在搜『新助手』」。
+   autocomplete="off" 只挡后退导航，刷新照样还原（Chromium 长期行为）。
+   下面在「脚本启动 / DOMContentLoaded / load / bfcache 恢复」四个点各扫一次：
+   只要用户没在本次页面里敲过字，就把框里冒出来的值清掉并重绘。 */
+let searchTouched = false;
+function resetRestoredSearch() {
+  const q = $('#searchInput');
+  if (!q || searchTouched || !q.value) return false;
+  q.value = '';
+  state.search = '';
+  renderGrid();
+  return true;
+}
+
 function bind() {
   $('#createBtn').onclick = createCanvas;
   $('#emptyCreate').onclick = createCanvas;
-  $('#searchInput').oninput = e => { state.search = e.target.value; renderGrid(); };
+  $('#searchInput').oninput = e => {
+    searchTouched = true;
+    state.search = e.target.value;
+    renderGrid();
+  };
   $('#projectAll').onclick = () => { state.activeProject = ''; renderSide(); renderGrid(); };
   $('#newProjectBtn').onclick = async () => {
     const name = window.sitePrompt
@@ -980,10 +1004,24 @@ window.__canvasList = {
     state.customProjects.push(clean);
     saveCustomProjects();
   },
+  /* 给用例用：模拟浏览器把旧值写回框里（不派发 input），再验证会被清掉 */
+  resetRestoredSearch,
 };
 
 loadCustomProjects();
 bind();
+resetRestoredSearch();
+document.addEventListener('DOMContentLoaded', resetRestoredSearch);
+window.addEventListener('load', () => {
+  resetRestoredSearch();
+  /* 有的壳把表单还原推迟到 load 之后的宏任务里，再兜一帧 */
+  setTimeout(resetRestoredSearch, 0);
+});
+window.addEventListener('pageshow', e => { if (e.persisted) resetRestoredSearch(); });
+/* 切回标签页时再兜一次：长驻的壳有时在页面重新可见时才补写表单状态 */
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') resetRestoredSearch();
+});
 loadAbout();
 load().then(resumeActiveImports).catch(err => toast('加载失败：' + err.message, true));
 })();

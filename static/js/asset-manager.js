@@ -1248,6 +1248,10 @@ async function boot() {
   // 深链要先读：#asset=<id> 直接打开详情。必须早于 switchTab —— 关抽屉时会清 hash。
   const deepLink = new URLSearchParams(location.hash.slice(1)).get('asset');
   bind();
+  /* 浏览器的表单状态还原会把上次的搜索词直接写回框里（不派发 input），而
+     state.query 还是空的 —— 看上去就像「默认就在搜某个词」。把框对齐到 state。 */
+  const qBox = $('#searchInput');
+  if (qBox && qBox.value !== state.query) qBox.value = state.query;
   await loadStats();
   await loadFacets();
   const params = new URLSearchParams(location.search);

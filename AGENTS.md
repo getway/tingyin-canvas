@@ -1128,6 +1128,24 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
   云实例可能正在启动）→ 节点全停用（置灰不可选）；多机渠道部分掉线时显示「在线 k/n」。
 - 用例：`ChannelTests.test_listing_probe_attaches_health`。
 
+#### 13.1.3 「随机可用」这一档（2026-11-28）
+
+节点弹层里除了「跟随全局」和逐个渠道，还有一档 **随机可用**（`channelId = 'any'`）：
+不钉渠道，池里哪台闲就用哪台。它和「跟随全局」是两个东西——后者钉在全局默认渠道上
+（那台离线就是离线），前者只要池里还有一台能用就跑。
+
+- 值不是 `AUTO`：`AUTO`（`'auto'`）在应用页的语义是「跟随全局默认渠道」（`save_channel`
+  拿它等于清字段），两处混用会让「跟随」和「随便挑一台」变成同一个值。
+- 解析**不需要在 `app_exec` 里开特判**：`channels.expand('any')` 直接返回全部启用端点，
+  `channel_keys` 走「显式渠道」那条分支就得到全集，执行池照旧按 `least_queue` 挑
+  （掉线的端点由 `DEAD_PENALTY` 垫底）。素材上传同理会传遍每一台。
+- `listing(probe=1)` 多返回一份 `any`：和渠道 `health` 同形，另有 `pick`（会落到哪台，
+  **优先给渠道名**，端点没挂渠道才给地址）与 `pick_key`。它不属于任何渠道，所以自己算。
+- UI：弹层第一项固定是「跟随全局」，第二项「随机可用」，其余渠道按闲置→排队→离线排；
+  每行状态写成「可用 · 闲置」/「不可用 · 离线」，不只是靠色点——用户问的就是「能不能用」。
+  pill 文本「⇄ 随机可用」，tooltip 带当前落点。
+- 用例：`ChannelTests.test_random_available_mode_spans_whole_pool`。
+
 ### 13.2 外部 API 服务商并入渠道
 
 渠道是**唯一的执行来源抽象**，只有 `protocol` 不同：

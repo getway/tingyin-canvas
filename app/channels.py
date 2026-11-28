@@ -33,6 +33,9 @@ VERSION = 2
 DEFAULT_PID = "builtin.comfyui"
 LOCAL_ID = "ch-local"
 AUTO = "auto"
+# 「随机可用」的通道值（见 app_exec.ANY）：不属于任何渠道，展开就是**全部启用端点**，
+# 提交时交给执行池按负载挑。别和 AUTO 混用 —— 那边是「跟随全局默认渠道」。
+ANY = "any"
 PROTOCOMS = ("comfyui", "external")
 MAX_CHANNELS = 16
 MAX_NODES = exec_pool.MAX_ENDPOINTS
@@ -285,7 +288,8 @@ def _health_of(live: list[dict], status: dict[str, dict]) -> dict:
             "detail": (online[0] if online else rows[0]).get("detail") or ""}
 
 
-def _decorate(reg: dict, probe: bool = False) -> list[dict]:
+def _decorate(reg: dict, probe: bool = False,
+              status: Optional[dict] = None) -> list[dict]:
     nodes = {n["key"]: n for n in available_nodes()}
     out = []
     for c in reg["channels"]:
@@ -295,11 +299,44 @@ def _decorate(reg: dict, probe: bool = False) -> list[dict]:
                     "stale": len(live) != len(c["nodes"]),
                     "is_default": c["id"] == reg["default"]})
     if probe:
-        # 一次并发问完所有节点（串行问 3 台就是 3 个超时叠一起）
-        status = exec_pool.status_many([n["key"] for r in out for n in r["live_nodes"]])
+        # 一次并发问完所有节点（串行问 3 台就是 3 个超时叠一起）；listing 已经把
+        # 全池探过一遍时直接复用那份结果，别为渠道再探第二轮。
+        if status is None:
+            status = exec_pool.status_many([n["key"] for r in out for n in r["live_nodes"]])
         for r in out:
             r["health"] = _health_of(r["live_nodes"], status)
     return out
+
+
+def _any_summary(nodes: list[dict], status: dict[str, dict], reg: dict) -> dict:
+    """「随机可用」这一档此刻能不能用：全池合起来算，外加最闲那台的名字。
+
+    和渠道的 health 分开算的理由：随机可用**不属于任何渠道**，它看的是所有启用
+    端点。用户点它就是想「谁闲给谁」，那界面上就得看得出「现在有闲的吗、会落到谁」。
+    ``pick`` 优先报渠道名（「本机 ComfyUI」比「127.0.0.1:8188」有用），端点没挂
+    在任何渠道上才退回端点自己的 label。
+    """
+    health = _health_of(nodes, status)
+    best: Optional[tuple[int, str, str]] = None
+    for node in nodes:
+        row = status.get(node["key"]) or {}
+        if not row.get("online"):
+            continue
+        load = int(row.get("queue") or 0) + int(row.get("local") or 0)
+        if best is None or load < best[0]:
+            best = (load, node["key"], str(node.get("label") or node["key"]))
+    if best:
+        name = ""
+        for ch in (reg or {}).get("channels") or []:
+            if best[1] in (ch.get("nodes") or []):
+                name = str(ch.get("name") or "")
+                break
+        health["pick"] = name or best[2]
+        health["pick_key"] = best[1]
+    else:
+        health["pick"] = ""
+        health["pick_key"] = ""
+    return health
 
 
 def listing(probe: bool = False) -> dict:
@@ -307,14 +344,24 @@ def listing(probe: bool = False) -> dict:
 
     ``probe=True`` 附带每个渠道的实时状态（``health``：在线/闲置/队列条数），
     只给渠道弹层用——它要 CPU/网络探活，5 秒缓存，渠道页不需要就别开。
+    ``any`` 是同一次探测里算出来的「随机可用」汇总（最闲那台 + 能不能用），
+    所以弹层不用为它多付一轮网络超时。
     """
     reg = load()
-    rows = _decorate(reg, probe=probe)
-    return {"channels": rows, "default": reg["default"],
-            "default_name": (find(reg, reg["default"]) or {}).get("name", ""),
-            "nodes": available_nodes(), "total": len(rows),
-            "counts": {"comfyui": sum(1 for r in rows if r.get("protocol") == "comfyui"),
-                       "external": sum(1 for r in rows if r.get("protocol") == "external")}}
+    data: dict = {}
+    if probe:
+        nodes = available_nodes()
+        status = exec_pool.status_many([n["key"] for n in nodes])
+        rows = _decorate(reg, probe=True, status=status)
+        data["any"] = _any_summary(nodes, status, reg)
+    else:
+        rows = _decorate(reg)
+    data.update({"channels": rows, "default": reg["default"],
+                 "default_name": (find(reg, reg["default"]) or {}).get("name", ""),
+                 "nodes": available_nodes(), "total": len(rows),
+                 "counts": {"comfyui": sum(1 for r in rows if r.get("protocol") == "comfyui"),
+                            "external": sum(1 for r in rows if r.get("protocol") == "external")}})
+    return data
 
 
 def expand(cid: str = "") -> list[str]:
@@ -324,6 +371,9 @@ def expand(cid: str = "") -> list[str]:
     避免「全局默认设成外部渠道」把所有 ComfyUI 应用一起带崩。
     """
     reg = load()
+    if str(cid or "").strip() == ANY:
+        # 随机可用：不认渠道，池里所有启用端点都是候选（调度再按负载挑）
+        return sorted(available_keys())
     ch = find(reg, str(cid or "")) or find(reg, reg["default"]) \
         or find(reg, LOCAL_ID)
     if ch and ch.get("protocol") == "external":

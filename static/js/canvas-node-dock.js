@@ -70,6 +70,15 @@
 
   const st = () => (window.__h3 && window.__h3.state) || null;
 
+  /* 拿画布状态里**最新的**那份节点。
+     别用 nodeById：那是各模块自己 IIFE 里的内部函数，跨模块根本拿不到——参数条
+     回调里调它一次抛一次 ReferenceError，pill 与弹层就停在旧值上（实测 2026-11-28，
+     控制台 `nodeById is not defined`）。 */
+  function liveNode(n) {
+    const rows = (st() || {}).nodes || [];
+    return rows.find(x => x.id === (n && n.id)) || n;
+  }
+
   function toast(msg, isErr) {
     const el = document.getElementById('toast');
     if (!el) return;
@@ -2172,7 +2181,7 @@ non_diegetic_music:
         paramPop.querySelectorAll('[data-long]').forEach(b => b.classList.toggle('on', Math.abs(Number(b.dataset.long) - p.long) < 1));
         paramPop.querySelectorAll('[data-count]').forEach(b => b.classList.toggle('on', Number(b.dataset.count) === p.count));
       }
-      paintParams(nodeById(n.id) || n);
+      paintParams(liveNode(n));
       /* paintParams 会重画 pill（元素被换掉），拿新的那颗再校位置，别停在旧坐标上 */
       const anchor = dock.querySelector('.nd-nd[data-act="all"]');
       if (anchor && !paramPop.hidden) popFrameAll(anchor);
@@ -2212,7 +2221,7 @@ non_diegetic_music:
       if (val) val.textContent = v + 's';
       const note = paramPop.querySelector('[data-frame-note]');
       if (note) { const plan = ndFramePlan(v); note.textContent = 'H3 实际 ' + plan.frames + ' 帧 · ' + plan.seconds + 's'; }
-      paintParams(nodeById(n.id) || n);
+      paintParams(liveNode(n));
     });
   }
 
@@ -2258,7 +2267,8 @@ non_diegetic_music:
      去改全局默认再把别的节点带歪。这里补一颗 pill：写 node.channelId，
      空 = 跟随全局默认渠道（与后端 app_exec.channel_keys 同一口径）。
      渠道清单走 /api/exec-channels（渠道页那份），异步拉一次就缓存。 */
-  const chState = { rows: null, defaultName: '', loading: false, failed: false, waiters: [] };
+  const chState = { rows: null, defaultName: '', any: null,
+    loading: false, failed: false, waiters: [] };
 
   /* 拉渠道名单。waiters 是「等名单回来再重画」的回调队列 —— 弹层首帧点开时
      名单往往还没到（异步），早先只重画参数条 pill，已经打开的那份弹层就永远
@@ -2272,6 +2282,9 @@ non_diegetic_music:
         chState.rows = ((d && d.channels) || []).filter(
           c => c && c.enabled !== false && c.protocol === 'comfyui');
         chState.defaultName = String((d && d.default_name) || '');
+        /* 「随机可用」的全池汇总：同一次探测里算好（后端 listing 一并返回），
+           这里只负责显示「现在能不能用、会落到哪台」。 */
+        chState.any = (d && d.any) || null;
         chState.failed = false;
       })
       .catch(() => { chState.rows = []; chState.failed = true; })
@@ -2293,9 +2306,27 @@ non_diegetic_music:
   }
 
 
+  /* 「随机可用」这一档此刻的状态：后端把全池合一份 `any`（online/idle/queue/pick）。
+     它不属于任何渠道，所以不能拿渠道的 health 去显示；没有探测结果时返回空串，
+     界面上就是「不知道」，而不是编一句「可用」。 */
+  /* 「会落到哪台」由后端算好（pick 优先给渠道名，端点没挂渠道才给地址），
+     这里不自己反查——反查要 key，而后端给的是给人看的名字。 */
+  function anyText() {
+    const h = chState.any;
+    if (!h) return '';
+    if (!h.online) return '当前没有在线执行端';
+    const busy = (Number(h.queue) || 0) + (Number(h.local) || 0);
+    const tag = (Number(h.nodes) || 0) > 1
+      ? '（在线 ' + h.online_nodes + '/' + h.nodes + '）' : '';
+    return busy
+      ? '都在排队 · 共 ' + busy + ' 条' + tag
+      : '当前 ' + (h.pick || '最闲那台') + ' 闲置' + tag;
+  }
+
   function channelLabel(n) {
     const cid = String((n && n.channelId) || '');
     if (!cid) return '跟随';
+    if (cid === 'any') return '随机可用';
     const hit = channelRows().find(c => c.id === cid);
     if (!hit) return cid;
     /* 节点全被停用的渠道，后端 expand() 会回落本机——任务照样能跑，但跑的不是
@@ -2312,13 +2343,17 @@ non_diegetic_music:
     channelRows();
     const name = channelLabel(n);
     const dead = /（已停用）$/.test(name);
-    const title = cid
-      ? (dead
-        ? '执行渠道：' + name.replace('（已停用）', '')
-          + ' 的节点已全部停用，任务会回落到本机——去渠道页启用节点，或改回跟随全局'
-        : '执行渠道：钉在「' + name + '」（点开可改回跟随全局）')
-      : '执行渠道：跟随全局默认渠道'
-        + (chState.defaultName ? '（' + chState.defaultName + '）' : '') + '，点开可指定';
+    const anyMode = cid === 'any';
+    const title = anyMode
+      ? '执行渠道：随机可用 —— 池里哪台闲就用哪台'
+        + (anyText() ? '（' + anyText() + '）' : '')
+      : cid
+        ? (dead
+          ? '执行渠道：' + name.replace('（已停用）', '')
+            + ' 的节点已全部停用，任务会回落到本机——去渠道页启用节点，或改回跟随全局'
+          : '执行渠道：钉在「' + name + '」（点开可改回跟随全局）')
+        : '执行渠道：跟随全局默认渠道'
+          + (chState.defaultName ? '（' + chState.defaultName + '）' : '') + '，点开可指定';
     return '<span class="nd-nd nd-channel' + (cid ? ' on' : '') + (dead ? ' warn' : '')
       + '" data-act="channel" title="' + esc(title) + '">⇄ ' + esc(name) + '</span>';
   }
@@ -2329,13 +2364,19 @@ non_diegetic_music:
        形状见 channels._health_of；没带 probe 时为 undefined，按「不知道」处理。 */
     const stateOf = (c) => {
       const h = c && c.health;
-      if (!h) return { rank: 2, txt: '', cls: '' };
+      if (!h) return { rank: 2, txt: '', cls: '', ok: null };
       if (!h.online) {
-        return { rank: 3, txt: h.nodes ? '离线' : '无可用节点', cls: 'st-off' };
+        return { rank: 3, txt: h.nodes ? '离线' : '无可用节点', cls: 'st-off', ok: false };
       }
       const busy = (Number(h.queue) || 0) + (Number(h.local) || 0);
-      if (!busy) return { rank: 0, txt: '闲置', cls: 'st-idle' };
-      return { rank: 1, txt: '排队 ' + busy, cls: 'st-busy' };
+      if (!busy) return { rank: 0, txt: '闲置', cls: 'st-idle', ok: true };
+      return { rank: 1, txt: '排队 ' + busy, cls: 'st-busy', ok: true };
+    };
+    /* 「能不能用」要写成话，不只是个色点：用户问的就是这个。
+       排队的机器算「可用」（会等，但跑得成），离线的才算不可用。 */
+    const statusText = (st) => {
+      if (!st || st.ok === null || !st.txt) return '';
+      return (st.ok ? '可用 · ' : '不可用 · ') + st.txt;
     };
     const item = (id, name, extra, on, st) => '<button class="ndpp-item' + (on ? ' on' : '')
       + '" data-ch="' + esc(id) + '"><b>'
@@ -2350,7 +2391,12 @@ non_diegetic_music:
         + '在线状态与队列为实时探测</span></label>'
         + item('', '跟随全局', (chState.defaultName
           ? '全局默认：' + chState.defaultName : '用渠道页设的全局默认渠道')
-          + (defSt && defSt.txt ? ' · ' + defSt.txt : ''), !cur, defSt);
+          + (statusText(defSt) ? ' · ' + statusText(defSt) : ''), !cur, defSt);
+      /* 随机可用：不钉渠道，池里哪台闲就给哪台。它和「跟随全局」是两件事——
+         后者钉在全局默认渠道上（那台离线就是离线），前者只要还有一台能用就跑。
+         所以它自己的可用性按**全池**算，不是某个渠道的 health。 */
+      html += item('any', '随机可用',
+        anyText() || '池里哪台闲就用哪台', cur === 'any', stateOf({ health: chState.any }));
       /* 闲置的排前面：用户点开就是为了「挑一台不排队的」，让他在第一行点到。
          同档按队列短的在前，离线沉底（仍可选——云实例可能刚在启动）。 */
       const sorted = rows.slice().sort((a, b) => {
@@ -2367,7 +2413,7 @@ non_diegetic_music:
         const partial = (h && h.nodes > 1 && h.online && h.online_nodes < h.nodes)
           ? ' · 在线 ' + h.online_nodes + '/' + h.nodes : '';
         const extra = (Number(c.node_count) || 0) + ' 台'
-          + (st.txt ? ' · ' + st.txt : '') + partial
+          + (statusText(st) ? ' · ' + statusText(st) : '') + partial
           + (dead ? ' · 节点全部停用' : (c.stale ? ' · 有节点已停用' : ''))
           + (c.is_default ? ' · 全局默认' : '');
         /* 全失效的渠道不给选：后端 expand() 会回落本机，选中后任务静默跑在另一台
@@ -2400,10 +2446,12 @@ non_diegetic_music:
              多一个无意义字段（读的时候两者等价，但存盘要保持干净）。 */
           if (id) n.channelId = id; else delete n.channelId;
           scheduleSaveSafe();
-          paintParams(nodeById(n.id) || n);
+          paintParams(liveNode(n));
           closeParamPop();
           const hit = rows.find(c => c.id === id);
-          toast(id ? '执行渠道：' + ((hit && hit.name) || id) : '执行渠道：跟随全局默认');
+          toast(id
+            ? '执行渠道：' + (id === 'any' ? '随机可用' : ((hit && hit.name) || id))
+            : '执行渠道：跟随全局默认');
         };
       });
       const retry = paramPop.querySelector('[data-retry]');
@@ -2679,7 +2727,7 @@ non_diegetic_music:
           ndSetVideo(n, { workflow: b.dataset.wf });
           /* 切到非接续模板时清掉接续源（与 h3-anchor-source 的 setAnchor 语义一致） */
           if (b.dataset.wf !== ndAnchorTpl() && n.anchor && !n.anchorBuiltin) delete n.anchor;
-          paintParams(nodeById(n.id) || n);
+          paintParams(liveNode(n));
           closeParamPop();
           toast('视频工作流：' + ((ndSpec().videoTools.find(w => w.name === b.dataset.wf) || {}).label || b.dataset.wf));
         };

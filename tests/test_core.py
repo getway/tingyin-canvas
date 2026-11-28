@@ -6415,6 +6415,41 @@ class ChannelTests(Base):
         self.assertFalse(health["online"])
         self.assertFalse(health["idle"], "连不上的机器再空也不能算闲置")
 
+    def test_random_available_mode_spans_whole_pool(self):
+        """「随机可用」不属于任何渠道：展开=全部启用端点，提交时不钉端点。
+
+        它和「跟随全局」是两件事：后者钉在全局默认渠道上（那台离线就是离线），
+        前者只要池里还有一台能用就跑。弹层要能看出「此刻能不能用、会落到哪台」，
+        所以 listing(probe) 里多一份全池汇总 `any`。
+        """
+        out = self._create()
+        keys = out["nodes"]
+        self.assertEqual(self.ch.expand(self.ch.ANY), sorted(self.ch.available_keys()))
+        self.assertEqual(sorted(self.ae.channel_keys(self.ch.ANY)),
+                         sorted(self.ae.enabled_keys()),
+                         "随机可用 = 池里所有启用端点都是候选，调度再按负载挑")
+        self.assertEqual(len(self.ae.upload_targets_for_channel(self.ch.ANY)),
+                         len(self.ae.enabled_keys()),
+                         "上传要打每一台，少传一台就是 Invalid image file")
+
+        def status(key, queue=0, local=0, online=True):
+            return {key: {"key": key, "online": online, "running": queue,
+                          "pending": 0, "queue": queue, "local": local,
+                          "ms": 8, "detail": "HTTP 200"}}
+
+        with mock.patch.object(self.poolmod, "status_many", return_value=status(keys[0])):
+            anyh = self.ch.listing(probe=True)["any"]
+        self.assertTrue(anyh["online"] and anyh["idle"])
+        name = [c for c in self.ch.listing()["channels"] if c["id"] == out["channel"]][0]["name"]
+        self.assertEqual(anyh["pick"], name,
+                         "要说清会落到哪一台：报渠道名，不是 127.0.0.1:8188")
+        self.assertEqual(anyh["pick_key"], keys[0])
+        with mock.patch.object(self.poolmod, "status_many",
+                               return_value=status(keys[0], online=False)):
+            anyh = self.ch.listing(probe=True)["any"]
+        self.assertFalse(anyh["online"])
+        self.assertEqual(anyh["pick"], "", "一台都没在线时不许编一个 pick 出来")
+
     def test_resolve_run_overrides_for_this_call_only(self):
         """调试运行的「本次渠道」只临时展开目标，不写应用配置。"""
         out = self._create()

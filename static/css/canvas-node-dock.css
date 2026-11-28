@@ -729,6 +729,20 @@
 }
 .ndch-cat.dead b { color: var(--h3-text-3, #9a9aa2); }
 .ndch-cat.dead em { color: #b7791f; }
+/* 外部 API 厂商：不是执行端，用侧边小竖条区分「这一家跑不了 ComfyUI 任务」，
+   颜色只做提示，条目本身仍可点开看地址/模型清单。 */
+.ndch-cat.ext { position: relative; }
+.ndch-cat.ext::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--h3-accent, #3d6ce0) 40%, transparent);
+}
+.ndch-cat.ext em { color: #b7791f; }
 .ndch-cat:disabled { opacity: .45; cursor: default; }
 /* 右列：详情 + 机器清单。margin-top:auto 把「用这个渠道」压到底部，
    机器少的时候按钮不会吊在半空。 */
@@ -762,6 +776,12 @@
   border: 1px solid rgba(47, 168, 118, .5);
   background: rgba(79, 195, 155, .12);
 }
+/* 「外部 API」徽标：蓝色系，与「全局默认」的绿色区分开 */
+.ndch-badge.ext {
+  color: var(--h3-accent, #3d6ce0);
+  border-color: color-mix(in srgb, var(--h3-accent, #3d6ce0) 45%, transparent);
+  background: color-mix(in srgb, var(--h3-accent, #3d6ce0) 10%, transparent);
+}
 .ndch-st { margin-top: 3px; font-size: 10.5px; color: var(--h3-text-3, #9a9aa2); }
 .ndch-sub { margin: 9px 0 4px; font-size: 9.5px; color: var(--h3-text-3, #9a9aa2); }
 .ndch-machines { display: flex; flex-direction: column; gap: 2px; }
@@ -792,6 +812,26 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 外部厂商的模型行是可点的（点一下就把节点换成这个模型）：要看起来像控件，
+   但仍保持机器清单那种「一行一件事」的密度，不抢右栏标题的层级。 */
+.ndch-m.ndch-mp {
+  width: 100%;
+  border: 1px solid transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ndch-m.ndch-mp:hover {
+  border-color: color-mix(in srgb, var(--h3-accent, #3d6ce0) 40%, transparent);
+  background: color-mix(in srgb, var(--h3-accent, #3d6ce0) 9%, transparent);
+}
+.ndch-m.ndch-mp.on {
+  border-color: color-mix(in srgb, var(--h3-accent, #3d6ce0) 55%, transparent);
+  background: color-mix(in srgb, var(--h3-accent, #3d6ce0) 13%, transparent);
+}
+.ndch-m.ndch-mp.on span { color: var(--h3-accent, #3d6ce0); }
+.ndch-m.ndch-mp:disabled { opacity: .45; cursor: default; }
+.ndch-m.ndch-mp:disabled:hover { border-color: transparent; background: color-mix(in srgb, var(--h3-text, #000) 4%, transparent); }
 .ndch-meta { margin-top: 7px; font-size: 10px; color: var(--h3-text-3, #9a9aa2); line-height: 1.6; }
 .ndch-note {
   margin-top: 6px;

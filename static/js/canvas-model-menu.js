@@ -39,6 +39,12 @@
     /* 全局默认渠道：节点不单独指定模型时，就是它在跑（渠道页统一改）。
        菜单第一行要把这个名字写出来，否则「恢复内置模板」到底跑在哪台机器上没人知道。 */
     channelDefault: '', channelProtocol: '', channelLoading: null,
+    /* 渠道 id → 名字：菜单头部要写「这个节点现在跑在哪」，只存默认那一条不够
+       （节点钉的是仙云宫-1，头里却写全局默认，用户会以为钉的没生效）。 */
+    channelNames: {},
+    /* 外部 API 厂商 id → 显示名：目录里 provider_label 是 `a2afans` 这种裸 id，
+       给人看的是「A2A Fans」。这一层的唯一用途就是别再让裸 id 出现在界面上。 */
+    vendorOf: {}, vendorLoading: null,
     /* 任务号 → 提交它的节点/模型：失败时要能说「是哪条渠道、哪个节点」，
        也只对远程渠道提供降级。超过 40 条自动丢最老的。 */
     taskOf: {}
@@ -103,13 +109,19 @@
   }
 
   /* 渠道三件事一句话说完：跑在哪、要不要钱、现在能不能跑。
-     以前只有「需配置」一处提示，用户点了外部 API 才知道余额/密钥有问题。 */
+     以前只有「需配置」一处提示，用户点了外部 API 才知道余额/密钥有问题。
+     外部模型标的是**厂商名**，不是笼统的「外部 API」：画布上执行渠道那颗
+     pill 写的就是这个名字，两处对不上时用户会以为换了模型渠道没跟着走。 */
   function channelOf(model) {
     if (model.owner_appid) return { key: 'plugin', label: '插件', tag: 'cmm-src-plugin' };
     /* 转内置的导入模型和原生模板一样，产出的东西没有区别，标「内置」而不是「已接入」 */
     if (model.promoted) return { key: 'local', label: '内置', tag: 'cmm-src-local' };
     var sk = String(model.source_kind || '');
-    if (sk === 'external') return { key: 'external', label: '外部 API', tag: 'cmm-src-external' };
+    if (sk === 'external') {
+      var vm = String(model.provider || '');
+      var vn = (vm && state.vendorOf[vm]) || '';
+      return { key: 'external', label: vn || '外部 API', tag: 'cmm-src-external' };
+    }
     if (sk === 'cloud') return { key: 'cloud', label: '云端', tag: 'cmm-src-cloud' };
     if (sk === 'builtin') return { key: 'local', label: '内置', tag: 'cmm-src-local' };
     if (sk === 'local' || sk === 'imported') return { key: 'local', label: '本地', tag: 'cmm-src-local' };
@@ -429,7 +441,8 @@
   }
 
   /* 全局默认渠道只为了「把名字写出来」：用户选「默认执行端」时，得知道那是一台
-     本机 ComfyUI 还是一条外部 API。读失败不吵，按「本机」兜底。 */
+     本机 ComfyUI 还是一条外部 API。读失败不吵，按「本机」兜底。
+     顺带把 id → 名字存下来：节点钉的是哪条渠道，菜单头里也要写它的名字。 */
   function loadChannels() {
     if (state.channelLoading) return state.channelLoading;
     state.channelLoading = fetch('/api/exec-channels', { headers: { 'Accept': 'application/json' } })
@@ -438,6 +451,11 @@
         state.channelLoading = null;
         var rows = (data && data.channels) || [];
         var defId = String((data && data.default) || '');
+        var names = {};
+        rows.forEach(function (row) {
+          if (row && row.id) names[String(row.id)] = String(row.name || row.id);
+        });
+        state.channelNames = names;
         var hit = rows.filter(function (row) { return row && row.id === defId; })[0] || {};
         state.channelDefault = String((data && data.default_name) || '');
         state.channelProtocol = String(hit.protocol || '');
@@ -447,10 +465,48 @@
     return state.channelLoading;
   }
 
+  /* 外部 API 厂商的显示名：`/api/gen/models` 里只有裸 provider id（a2afans），
+     真正给人看的是模型接入页登记的 label（A2A Fans）。 */
+  function loadVendors() {
+    if (state.vendorLoading) return state.vendorLoading;
+    state.vendorLoading = fetch('/api/model-providers', { headers: { 'Accept': 'application/json' } })
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        state.vendorLoading = null;
+        var map = {};
+        ((data && data.providers) || []).forEach(function (p) {
+          if (p && p.id) map[String(p.id)] = String(p.label || p.id);
+        });
+        state.vendorOf = map;
+        return map;
+      })
+      .catch(function () { state.vendorLoading = null; return null; });
+    return state.vendorLoading;
+  }
+
   function defaultExecLabel() {
     var name = state.channelDefault || '本机 ComfyUI';
     if (state.channelProtocol === 'external') return name + '（外部 API）';
     return name + '（本机）';
+  }
+
+  /* 「这个节点现在到底跑在哪」——菜单头与外部模型行的提示共用这一句。
+     模型是外部 API 时执行厂商由模型决定，画布上钉的 channelId 对这条链路无效；
+     这里就不能再把渠道名报出来，否则 Menu 说「仙云宫-1」、pill 说「A2A Fans」。 */
+  function execOf(node) {
+    var cm = customModelOf(node);
+    if (cm) {
+      var model = modelOf(cm.id);
+      if (model && String(model.source_kind || '') === 'external') {
+        var pid = String(model.provider || '');
+        return { kind: 'external',
+                 label: (pid && state.vendorOf[pid]) || model.provider_label || pid || '外部 API' };
+      }
+    }
+    var cid = String((node && node.channelId) || '');
+    if (!cid) return { kind: 'follow', label: '跟随全局 · ' + (state.channelDefault || '本机 ComfyUI') };
+    if (cid === 'any') return { kind: 'any', label: '随机可用' };
+    return { kind: 'ch', id: cid, label: state.channelNames[cid] || cid };
   }
 
   /* ------------------------- 胶囊按钮 ------------------------- */
@@ -632,6 +688,8 @@
       });
     /* 渠道名只是为了那句「默认执行端 · xxx」：到了再重绘，菜单不会因此空着 */
     loadChannels().then(function (data) { if (data && state.open) paintMenuBody(); });
+    /* 外部模型行要写厂商名（A2A Fans），裸 id「a2afans」没人认得出 */
+    loadVendors().then(function (map) { if (map && state.open) paintMenuBody(); });
   }
 
   /* 目录里所有产物类型（按固定顺序），只列真的有模型的页签 */
@@ -705,7 +763,15 @@
       + (av.ok ? '' : ' cmm-off') + (score > 0 ? ' cmm-fit' : '');
     var noUp = !up.image && !up.video && !up.audio;
     var fitTitle = noUp ? '不用连素材也能直接生成' : '和当前节点已连的素材匹配';
-    var title = av.ok ? '' : ' title="' + esc(av.why) + '，选了也跑不了"';
+    /* 节点钉着 ComfyUI 渠道、却选了个外部 API 模型：这条渠道对那次提交无效
+       （外部链路按模型找厂商）。不挡住选择，但要在悬停里说清会改去哪家。 */
+    var pinned = String(((currentNode() && currentNode().channelId) || ''));
+    var chHint = (String(model.source_kind || '') === 'external' && pinned && pinned !== 'any')
+      ? '这是外部 API 模型：选它会把这个节点的执行厂商换成「' + ch.label + '」，'
+        + '画布上钉的渠道对这条链路不生效'
+      : '';
+    var title = !av.ok ? ' title="' + esc(av.why) + '，选了也跑不了"'
+      : (chHint ? ' title="' + esc(chHint) + '"' : '');
     return '<div class="cmm-row">' +
       '<button class="' + cls + '" data-id="' + (av.ok ? esc(model.id) : '') + '"' + title + '>' +
         (model.cover && !compact ? '<img class="cmm-thumb" src="' + esc(model.cover) + '" alt="">' : '') +
@@ -792,6 +858,7 @@
     var current = currentIdOf(node);
     var note = menu.querySelector('#cmmHeadNote');
     var up = upstreamOf(node);
+    var exec = execOf(node);
     var upText = [];
     if (up.image) upText.push('已连 ' + up.image + ' 张图');
     if (up.video) upText.push(up.video + ' 段视频');
@@ -799,7 +866,10 @@
     if (note) {
       note.textContent = (kind ? '当前节点吃' + KIND_LABEL[kind] + '产物 · 只列兼容模型'
                                : '未选中生成节点') +
-        (upText.length ? ' · ' + upText.join('、') : ' · 还没连素材');
+        (upText.length ? ' · ' + upText.join('、') : ' · 还没连素材') +
+        /* 执行归属写在头里：渠道与模型是同一件事的两面，菜单里不写清就得靠
+           底下那颗 pill 去猜「这个模型到底跑在哪台机器 / 哪家厂商」。 */
+        (exec && exec.label ? ' · 执行：' + exec.label : '');
     }
 
     // 目录全集按节点产物过滤：节点工具（重绘/移除/扩图/超分）不进这里。
@@ -830,9 +900,15 @@
     /* 第一行不是「另一个模型」，而是「不单独指定」：节点一旦手选了外部模型就
        覆盖全局默认，选回这一行才重新跟随。名字写出来，才知道跟着谁跑。 */
     html.push('<button class="cmm-item cmm-reset' + (current ? '' : ' on') + '" data-id="">' +
-      '<div class="cmm-text"><b>默认执行端 · ' + esc(defaultExecLabel()) + '</b>' +
+      '<div class="cmm-text"><b>' +
+        (exec.kind === 'external' ? '换回本地模板 · ' : '默认执行端 · ') +
+        esc(defaultExecLabel()) + '</b>' +
       '<em><i class="cmm-src cmm-src-default">跟随全局默认</i>按画布模板生成，不单独指定模型</em>' +
-      '<span>全局默认在「渠道」页统一改；这里选过外部模型，就只覆盖这一台节点</span></div></button>');
+      '<span>' + (exec.kind === 'external'
+        ? '现在跑的是「' + esc(exec.label) + '」的模型；选这一行会换回画布默认模板，'
+          + '执行也回到渠道设置'
+        : '全局默认在「渠道」页统一改；这里选过外部模型，就只覆盖这一台节点') +
+      '</span></div></button>');
 
     if (!rows.length) {
       var emptyTip = state.q
@@ -1036,8 +1112,10 @@
     return '';
   }
 
-  function pickModel(id) {
-    var node = currentNode();
+  /* forNode：渠道弹层里点「这一家的某个模型」时，弹层的宿主不一定是当前选中的
+     节点（面板可以停在上一个节点上）。传进来就按它写，不传仍按选中节点。 */
+  function pickModel(id, forNode) {
+    var node = forNode || currentNode();
     if (!node) return;
     var model = id ? modelOf(id) : null;
     /* 兜底守卫：列表已经不列异类模型，但「默认执行端」之外仍可能有别的入口
@@ -2570,6 +2648,9 @@
 
   window.__cmm = {
     open: function (anchor) { openMenu(anchor); },
+    /* 换模型只有这一个写入口。渠道弹层选了某家厂商的某个模型时也从这儿走，
+       免得两处各写一套 customModel / workflow / params 的连带规则。 */
+    pick: pickModel,
     /* 系列卡的判定（同名前缀收口）：应用页/测试要能验证「五条 Qwen 玩法是一张卡」 */
     seriesOf: seriesOf,
     /* 输入适配判定：测试直接喂目录条目，验证「没连素材时只推能空手跑的模型」 */

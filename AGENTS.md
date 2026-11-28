@@ -1242,6 +1242,58 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
   `c250_global_new_node_channel_policy`（设置项与读写）、
   `ChannelTests.test_random_available_mode_spans_whole_pool`。
 
+#### 13.1.6 外部 API 厂商也在渠道弹层里（2026-11-28）
+
+用户：「还有刚刚新增的 a2a 厂商呢」——弹层只列 `protocol='comfyui'` 的渠道，模型接入
+（`/api/model-providers`，落 `data/providers.json`）里刚接的 A2A Fans 根本不出现。
+两套外部厂商要分清：
+
+| 来源 | 接口 | 落到弹层的方式 |
+| --- | --- | --- |
+| 新「模型接入」连接 | `GET /api/model-providers`（providers + models） | `vendorRows()` 转成厂商行，id = `pv:<provider>` |
+| 旧「外部 API 服务商」 | `exec-channels` 里 `protocol='external'` 的投影行 | 直接并进来，按 `base` 与上者去重（`mergeVendors()`） |
+
+- 左栏第三组「外部 API 厂商」，右栏列**模型清单 + 地址 + 已配置/缺密钥**，不是机器。
+- **写进 channelId 的永远只有 ComfyUI 渠道**：外部模型的执行端由 model id 决定（走
+  `tasks_provider` / `tasks_external`），渠道 id 在这条链上没有位置。`commit()` 对 ext id
+  与「外部模型节点」直接返回。
+- 节点用的正是这一家的模型（`n.customModel.id ∈ vendor.models[].id`）时，pill 改写成
+  `⇄ <厂商名>`（`extVendorOf()`），不再挂着节点 `channelId` 的「本机 ComfyUI」——
+  以前那个显示是假的，任务其实发给了外部 API。
+- **厂商清单是异步拉的，`mine` 必须每次 `draw()` 重算**：首帧拉不到就冻成 null，名单回来
+  后右栏会一直说「不是这一家」（实测踩过）。`selId` 在用户没手动点左栏前跟着 `mine` 走。
+- 用例：`ChannelPopTwoColumnTests.test_external_vendor_listed_but_never_pinned`。
+
+#### 13.1.7 渠道与模型联动（2026-11-28）
+
+用户：「执行渠道和模型要有联动」。在此之前两边各说各话：右栏的厂商模型是只读清单，
+底部按钮写着「由模型决定」死灰一片；模型菜单不知道节点钉了哪条渠道，外部模型的标签
+也只是笼统的「外部 API」。现在两条方向都通：
+
+**渠道 → 模型**
+- 外部厂商右栏的每个模型是一颗按钮（`data-extmodel`）。点一行 = 换模型：走
+  `__cmm.pick(id, node)`（唯一的写入口，`customModel` / `workflow` / `customParams` 的连带
+  规则只在 `pickModel` 里有一份，dock 不许自己拼 `customModel`）。当前在用的那行高亮「使用中」。
+- 兼容性复用菜单那份判定（`__cmm.fits(model, nodeKind)`）：视频节点看图片厂商，一行都点不了，
+  文案写「这一家没有能用于视频的模型」，不是灰着不说。
+- 底部按钮：`ext` 且不是当前那家 → 「用这家的「某个模型」」（第一个兼容模型）；`ext` 且就是
+  当前那家 → 「当前模型就在这一家」置灰。
+- **外部模型节点 + ComfyUI 渠道 →「换回本地模板并用「仙云宫-1」」**：点了先 `pick('')`
+  清模型（回到画布默认模板），再写 `channelId`。以前这里是死灰的「换回本地模板后可切换」，
+  等于告诉用户「不行」，没给路。
+
+**模型 → 渠道**（`canvas-model-menu.js`）
+- 菜单头追加「执行：xxx」：外部模型写厂商名、钉了渠道写渠道名、`any` 写随机可用、
+  没钉写「跟随全局 · <全局默认>」（`execOf(node)`，渠道名走 `state.channelNames`）。
+- 外部模型行的来源标签写**厂商名**（`state.vendorOf` ← `/api/model-providers` 的 label），
+  不是裸 provider id 或笼统的「外部 API」——要和画布上那颗渠道 pill 对上。
+- 节点当前是外部模型时，第一行改写「换回本地模板 · 默认执行端…」，说清选它会回到模板+渠道。
+- 钉着 ComfyUI 渠道却选外部模型：**不挡**（换厂商本来就是合法诉求），但悬停里写明
+  「会把这个节点的执行厂商换成 X，钉的渠道对这条链路不生效」。
+- 用例：`ChannelModelLinkTests`（模型行可点且只走一个写入口 / 没有兼容模型要说明 /
+  换回本地模板 / `__cmm.pick` 暴露 / 菜单写执行归属）。
+
+
 ### 13.2 外部 API 服务商并入渠道
 
 渠道是**唯一的执行来源抽象**，只有 `protocol` 不同：

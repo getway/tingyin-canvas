@@ -2385,7 +2385,7 @@ non_diegetic_music:
      去改全局默认再把别的节点带歪。这里补一颗 pill：写 node.channelId，
      空 = 跟随全局默认渠道（与后端 app_exec.channel_keys 同一口径）。
      渠道清单走 /api/exec-channels（渠道页那份），异步拉一次就缓存。 */
-  const chState = { rows: null, defaultName: '', any: null,
+  const chState = { rows: null, ext: [], extChannels: [], vendors: null, defaultName: '', any: null,
     loading: false, failed: false, waiters: [] };
 
   /* ------------------- 新节点默认执行渠道 = 随机可用 -------------------
@@ -2447,32 +2447,70 @@ non_diegetic_music:
 
   /* 拉渠道名单。waiters 是「等名单回来再重画」的回调队列 —— 弹层首帧点开时
      名单往往还没到（异步），早先只重画参数条 pill，已经打开的那份弹层就永远
-     空着，界面上等于「执行渠道」下面只有「跟随全局」一项，看着像没有渠道。 */
+     空着，界面上等于「执行渠道」下面只有「跟随全局」一项，看着像没有渠道。
+     2026-11-28 起同时拉「模型接入」的厂商（/api/model-providers）：A2A Fans
+     这类厂商是 providers.json 里的连接，不在 exec-channels 的 external 投影里
+     （那份是旧 external_api 的），用户新接的厂商两边都可能在，按 base 去重。 */
+  function vendorRows(d) {
+    const provs = (d && d.providers) || [];
+    const models = (d && d.models) || [];
+    return provs.filter(p => p && p.enabled !== false).map(p => {
+      const pid = String(p.id || '');
+      const own = models.filter(m => m && String(m.provider || '') === pid && m.enabled !== false)
+        .map(m => ({ id: m.id, label: m.label || m.id,
+          capability: m.capability || (Array.isArray(m.kinds) ? m.kinds[0] : '') || '' }));
+      return { id: 'pv:' + pid, provider: pid, name: String(p.label || pid),
+        base: String(p.base || ''), configured: !!p.has_key,
+        models: own, model_count: own.length };
+    });
+  }
+  function mergeVendors() {
+    const ext = chState.extChannels || [];
+    const vp = chState.vendors || [];
+    /* 同一家可能既在旧 external_api 投影里、又在模型接入里：按 base 认人，
+       都认不出 base 时按名字。留下的那行优先用模型接入的（模型清单更全）。 */
+    const key = x => (x.base || '').replace(/\/+$/, '').toLowerCase() || ('name:' + x.name);
+    const taken = new Set(vp.map(key));
+    chState.ext = vp.concat(ext.filter(x => !taken.has(key(x))));
+  }
+
   function channelRefresh() {
     if (chState.loading) return;
     chState.loading = true;
-    fetch('/api/exec-channels?probe=1', { headers: { 'Accept': 'application/json' } })
-      .then(r => r.json())
-      .then(d => {
-        chState.rows = ((d && d.channels) || []).filter(
-          c => c && c.enabled !== false && c.protocol === 'comfyui');
-        chState.defaultName = String((d && d.default_name) || '');
-        /* 「随机可用」的全池汇总：同一次探测里算好（后端 listing 一并返回），
-           这里只负责显示「现在能不能用、会落到哪台」。 */
-        chState.any = (d && d.any) || null;
-        chState.failed = false;
-      })
-      .catch(() => { chState.rows = []; chState.failed = true; })
-      .then(() => {
-        chState.loading = false;
-        /* 名单回来了重画一次参数条：首帧可能只写着裸 id（或「跟随」） */
-        const s = st();
-        const n = s && (s.nodes || []).find(x => x.id === ndState.host);
-        if (n) paintParams(n);
-        chState.waiters.splice(0).forEach(fn => {
-          try { fn(); } catch (err) { /* 重画失败不影响主流程 */ }
-        });
+    const json = (url) => fetch(url, { headers: { 'Accept': 'application/json' } })
+      .then(r => r.json());
+    Promise.all([
+      json('/api/exec-channels?probe=1')
+        .then(d => {
+          const all = ((d && d.channels) || []).filter(c => c && c.enabled !== false);
+          /* 外部 API 厂商（protocol='external'）不是 ComfyUI 执行端，单独存一份：
+             弹层要把它当「厂商」列出来，但绝不能混进渠道排序与「随机可用」的口径。 */
+          chState.rows = all.filter(c => c.protocol === 'comfyui');
+          chState.extChannels = all.filter(c => c.protocol === 'external');
+          chState.defaultName = String((d && d.default_name) || '');
+          /* 「随机可用」的全池汇总：同一次探测里算好（后端 listing 一并返回），
+             这里只负责显示「现在能不能用、会落到哪台」。 */
+          chState.any = (d && d.any) || null;
+          chState.failed = false;
+        })
+        .catch(() => {
+          chState.rows = []; chState.extChannels = []; chState.any = null;
+          chState.failed = true;
+        }),
+      /* 模型接入挂了不该把渠道一起拖下水：那一半失败就当没有厂商。 */
+      json('/api/model-providers').then(d => { chState.vendors = vendorRows(d); })
+        .catch(() => { /* 保留上一次的结果 */ })
+    ]).then(() => {
+      mergeVendors();
+      chState.loading = false;
+      /* 名单回来了重画一次参数条：首帧可能只写着裸 id（或「跟随」） */
+      const s = st();
+      const n = s && (s.nodes || []).find(x => x.id === ndState.host);
+      if (n) paintParams(n);
+      chState.waiters.splice(0).forEach(fn => {
+        try { fn(); } catch (err) { /* 重画失败不影响主流程 */ }
       });
+    });
   }
 
   function channelRows() {
@@ -2509,7 +2547,27 @@ non_diegetic_music:
       + (names.length > 3 ? ' 等' : '');
   }
 
+  /* 外部 API 厂商（2026-11-28 用户：「还有刚刚新增的 a2a 厂商呢」）。
+     A2A Fans 这类厂商在 /api/exec-channels 里是 protocol='external' 的行：没有
+     ComfyUI 节点，执行走 tasks_external，所以它**不是**「把 ComfyUI 任务发给哪台
+     机器」的选项。但它确实是「渠道厂商」，用户接完就该在这份清单里看见自己刚接的
+     那家；节点用的正是这一家的模型时（n.customModel.id 落在那家的 models 里），
+     执行厂商由模型决定，pill 更不能还写着「本机 ComfyUI」。 */
+  function extRows() {
+    channelRows();
+    return chState.ext || [];
+  }
+  function extVendorOf(n) {
+    const cm = n && n.customModel;
+    const mid = String((cm && (cm.id || cm.label)) || '');
+    if (!mid) return null;
+    return extRows().find(c => (c.models || []).some(m => m && m.id === mid)) || null;
+  }
+  const CAP_NAME = { image: '图片', video: '视频', audio: '音频', text: '文本' };
+
   function channelLabel(n) {
+    const ext = extVendorOf(n);
+    if (ext) return ext.name;
     const cid = String((n && n.channelId) || '');
     if (!cid) return '跟随';
     if (cid === 'any') return '随机可用';
@@ -2522,11 +2580,22 @@ non_diegetic_music:
   }
 
   function channelPill(n) {
-    const cid = String((n && n.channelId) || '');
     /* 画 pill 时就预拉名单。别指望 channelLabel() 顺带触发：节点没钉渠道时它
        直接返回「跟随」，压根不查表——结果页面加载后一次都没拉过，
        第一次点开弹层才发请求，正好撞在「名单还没回来」上，弹层是空的。 */
     channelRows();
+    const ext = extVendorOf(n);
+    if (ext) {
+      /* 外部模型：执行厂商是模型自己带的，渠道 id 在这条链上根本没用。pill 照实
+         写那一家的名字（以前这里固定显示节点 channelId，外部模型的节点会一直挂着
+         「本机 ComfyUI」，看着像要跑本地）。 */
+      const ml = String((n.customModel && (n.customModel.label || n.customModel.id)) || '');
+      return '<span class="nd-nd nd-channel on" data-act="channel" title="' + esc(
+        '执行厂商：' + ext.name + ' —— 这个节点用的是外部 API 模型「' + ml
+        + '」，厂商由模型决定，不是画的渠道；点开可看这一家的地址与模型')
+        + '">⇄ ' + esc(ext.name) + '</span>';
+    }
+    const cid = String((n && n.channelId) || '');
     const name = channelLabel(n);
     const dead = /（已停用）$/.test(name);
     const anyMode = cid === 'any';
@@ -2546,6 +2615,39 @@ non_diegetic_music:
 
   function openChannelPop(anchorEl, n) {
     const cur = String(n.channelId || '');
+    /* 渠道与模型是同一件事的两面：选外部厂商就等于「用这一家的模型」，选 ComfyUI
+       渠道就等于「换回本地模板并钉这台」。这一层判定决定右栏摆什么、底部那颗按钮
+       点下去做什么（2026-11-28 用户：「执行渠道和模型要有联动」）。 */
+    const nodeKind = n.type === 'minimax' ? 'video' : (n.type === 'voice' ? 'audio' : 'image');
+    const kindWord = CAP_NAME[nodeKind] || '';
+    /* 产物兼容判定复用模型菜单那一份（视频节点不能选图片模型），不在这里另写一套 */
+    const fitsNode = (m) => {
+      try { return (window.__cmm && window.__cmm.fits) ? !!window.__cmm.fits(m, nodeKind) : true; }
+      catch (err) { return true; }
+    };
+    /* 从渠道挑模型 / 换回本地模板都走模型菜单那个唯一写入口（customModel、
+       workflow、customParams 的连带规则只在 pickModel 里有一份）。 */
+    const applyModel = (mid, vendorName) => {
+      const target = liveNode(n);
+      if (!window.__cmm || !window.__cmm.pick) { toast('模型菜单还没就绪，稍后再试', true); return; }
+      window.__cmm.pick(mid, target);
+      scheduleSaveSafe();
+      paintParams(target);
+      closeParamPop();
+      if (vendorName) toast('执行渠道：' + vendorName + ' —— 外部模型的厂商跟着模型走');
+    };
+    const switchBack = (ent) => {
+      /* 换回本地模板 = 清 customModel，再钉渠道。pick('') 会重绘参数条与 pill，
+         这里随后补 channelId 并再存一次，避免「模板回来了、渠道还是上一条」。 */
+      const target = liveNode(n);
+      if (window.__cmm && window.__cmm.pick) window.__cmm.pick('', target);
+      if (ent && ent.id) target.channelId = ent.id; else delete target.channelId;
+      scheduleSaveSafe();
+      paintParams(target);
+      closeParamPop();
+      toast('已换回本地模板 · 执行渠道：'
+        + (ent && ent.id ? ent.name : '跟随全局默认'));
+    };
     /* health 是后端探活结果：online 是否连得上、idle 是否队列空。
        形状见 channels._health_of；没带 probe 时为 undefined，按「不知道」处理。 */
     const stateOf = (c) => {
@@ -2569,7 +2671,24 @@ non_diegetic_music:
        原来是一条长列表，选谁都得上下翻，而且「这一家有几台机器、哪台在线」没地方看。
        点左栏只切右栏，不落盘；右栏底部那颗按钮才写 node.channelId —— 换执行端是
        整条链路的事，不该点错一下就改掉。 */
-    let selId = cur;
+    /* 这个节点当前的模型若来自外部 API 厂商，执行厂商就已经定死了（由模型决定），
+       弹层里所有 ComfyUI 项都只能看不能钉 —— 否则点完 pill 还是写着厂商名，
+       用户会以为没生效。
+       注意：厂商清单是异步拉的，`mine` 不能在开放时算一次就存着 —— 首帧拉不到
+       就等于「这个节点没有外部厂商」，之后名单回来了也不会纠正。所以每次 draw
+       都重算（2026-11-28 实测踩过：弹层里已经有 A2A Fans，右栏却说「不是这一家」）。 */
+    let mine = null;
+    let mineLabel = '';
+    const syncMine = () => {
+      mine = extVendorOf(n);
+      mineLabel = mine
+        ? String((n.customModel && (n.customModel.label || n.customModel.id)) || '') : '';
+    };
+    syncMine();
+    /* 外部模型的节点一打开就停在那一家的详情上：这时候「跟随全局 / 随机可用」都不是答案。
+       用户手动点过左栏之后就不再自动跳。 */
+    let picked = false;
+    let selId = (mine && mine.id) || cur;
     let placed = false;
     const hostOf = (u) => String(u || '').replace(/^https?:\/\//, '').replace(/\/+$/, '');
     const machineRow = (name, sub) => '<div class="ndch-m"><b>' + esc(name) + '</b>'
@@ -2580,8 +2699,8 @@ non_diegetic_music:
         it.host || hostOf(it.url))).join('')
       : '<div class="ndch-m"><b>没有可用节点</b></div>';
 
-    /* 两档特殊项 + 真渠道，统一成 {id, kind, name, dot, short, st, row}：
-       右栏只按 kind 决定「机器清单从哪儿取」，不用写三套渲染。 */
+    /* 两档特殊项 + 真渠道 + 外部厂商，统一成 {id, kind, name, dot, short, st, row}：
+       右栏只按 kind 决定「详情从哪儿取」，不用写四套渲染。 */
     const entriesOf = () => {
       const rows = channelRows();
       const defRow = rows.find(c => c.is_default) || null;
@@ -2612,11 +2731,24 @@ non_diegetic_music:
         out.push({ id: c.id, kind: 'ch', name: c.name, dot: st.cls, st, row: c, dead,
           short: dead ? '已停用' : (cnt ? cnt + ' 台' : '') });
       });
+      /* 外部 API 厂商：没有 ComfyUI 节点，所以没有色点与台数，只有「几个模型」。
+         用户自己接的那家（A2A Fans）就在这儿，不再从清单里消失。
+         okModels 是「与这个节点产物兼容的模型」—— 视频节点上看图片厂商，
+         一行都点不了，得说清是没有视频模型，而不是「按钮坏了」。 */
+      extRows().forEach(c => {
+        const isMine = !!(mine && mine.id === c.id);
+        const cnt = Number(c.model_count) || (c.models || []).length;
+        const okModels = (c.models || []).filter(fitsNode);
+        out.push({ id: c.id, kind: 'ext', name: c.name, dot: '', st: null, row: c, mine: isMine,
+          okModels, firstModel: okModels[0] || null,
+          short: !c.configured ? '缺密钥' : (isMine ? '当前' : (cnt ? cnt + ' 个模型' : '')) });
+      });
       return out;
     };
 
     const catHtml = (e) => '<button class="ndch-cat' + (e.id === selId ? ' on' : '')
-      + (e.dead ? ' dead' : '') + '" data-ch="' + esc(e.id) + '">'
+      + (e.dead ? ' dead' : '') + (e.kind === 'ext' ? ' ext' : '')
+      + '" data-ch="' + esc(e.id) + '">'
       + (e.dot ? '<i class="ndpp-dot ' + e.dot + '"></i>' : '')
       + '<b>' + esc(e.name) + '</b>'
       + (e.short ? '<em>' + esc(e.short) + '</em>' : '') + '</button>';
@@ -2656,6 +2788,38 @@ non_diegetic_music:
           + (Number(h.online_nodes) || 0)
           + (Number(h.queue) ? ' · 队列 ' + h.queue : '');
         note = '不钉渠道：哪台闲就用哪台，有一台在线就能跑。';
+      } else if (e.kind === 'ext') {
+        /* 外部 API 厂商：右栏列的是「这一家登记了哪些模型」，不是机器。
+           一行就是一个可点的选择——选渠道和选模型在这里合成一步，
+           点完这个节点就改用它，pill 上的渠道名也跟着变成这一家。 */
+        const c = e.row;
+        const models = Array.isArray(c.models) ? c.models : [];
+        const cnt = Number(c.model_count) || models.length;
+        stLine = (c.configured ? '已配置' : '还没配 Key（提交会失败）')
+          + ' · 登记 ' + cnt + ' 个模型';
+        sub = e.okModels.length
+          ? '点一行就换成这一家的模型（共 ' + e.okModels.length + ' 个能用于' + kindWord + '）'
+          : '这一家没有能用于' + kindWord + '的模型';
+        machines = models.length
+          ? models.map(m => {
+            const ok = fitsNode(m);
+            const on = !!(mine && n.customModel && String(n.customModel.id) === String(m.id));
+            return '<button class="ndch-m ndch-mp' + (on ? ' on' : '') + '"'
+              + (ok ? ' data-extmodel="' + esc(m.id) + '"' : ' disabled')
+              + ' title="' + esc(on ? '这个节点正在用它'
+                : ok ? '换成「' + (m.label || m.id) + '」' : '不是' + kindWord + '模型，这个节点用不了')
+              + '"><b>' + esc(m.label || m.id) + '</b>'
+              + '<span>' + esc(on ? '使用中'
+                : ok ? (CAP_NAME[m.capability] || '') : '不适用') + '</span></button>';
+          }).join('')
+          : '<div class="ndch-m"><b>还没有登记模型</b><span>去「模型接入」拉目录</span></div>';
+        meta = c.base ? '地址 ' + c.base : '';
+        note = e.mine
+          ? '这个节点的模型「' + mineLabel + '」就在这一家：点上面别的模型可以换成同一家的另一个。'
+            + '外部 API 不走 ComfyUI 执行端，执行厂商由模型决定。'
+          : '点上面任一模型，这个节点就改用它 —— 执行厂商跟着模型走，不用再把渠道钉在哪儿。'
+            + '外部 API 的模型不经过 ComfyUI 机器。';
+        if (!c.configured) noteWarn = true;
       } else {
         stLine = stTxt || '还没有探测结果';
         const live = e.row.live_nodes || [];
@@ -2674,12 +2838,37 @@ non_diegetic_music:
           noteWarn = true;
         }
       }
-      const label = on ? '正在使用'
-        : (e.kind === 'follow' ? '用「跟随全局」'
-          : e.kind === 'any' ? '用「随机可用」' : '用「' + e.name + '」');
-      return '<div class="ndch-head"><b>' + esc(e.name) + '</b>'
-        + (e.row && e.row.is_default ? '<span class="ndch-badge">全局默认</span>' : '')
-        + '</div>'
+      /* 节点用的是外部模型时，ComfyUI 这几档改不了这一单的去向（外部链路按模型
+         找厂商），但用户可能就是要回本地：那颗按钮不能是死的，改成
+         「换回本地模板并用这家」——点了就清模型 + 钉渠道，一步到位。 */
+      const backToLocal = !!(mine && e.kind !== 'ext');
+      if (mine && e.kind !== 'ext') {
+        note = '这个节点用的是外部 API 模型「' + mineLabel + '」，生成由模型决定落到「'
+          + mine.name + '」。点下面这颗按钮会换回画布默认模板，执行'
+          + (e.kind === 'follow' ? '回到全局默认渠道。' : '落到「' + e.name + '」。');
+        noteWarn = true;
+      }
+      let label;
+      let disabled = false;
+      if (e.kind === 'ext') {
+        if (e.mine) { label = '当前模型就在这一家'; disabled = true; }
+        else if (e.firstModel) label = '用这家的「' + (e.firstModel.label || e.firstModel.id) + '」';
+        else { label = '这一家没有' + kindWord + '模型'; disabled = true; }
+      } else if (on) {
+        label = '正在使用'; disabled = true;
+      } else if (e.dead) {
+        label = '节点全停用，用不了'; disabled = true;
+      } else if (backToLocal) {
+        label = e.kind === 'follow' ? '换回本地模板并跟随全局'
+          : '换回本地模板并用「' + e.name + '」';
+      } else {
+        label = e.kind === 'follow' ? '用「跟随全局」'
+          : e.kind === 'any' ? '用「随机可用」' : '用「' + e.name + '」';
+      }
+      const badge = e.kind === 'ext'
+        ? '<span class="ndch-badge ext">' + (e.mine ? '当前模型' : '外部 API') + '</span>'
+        : (e.row && e.row.is_default ? '<span class="ndch-badge">全局默认</span>' : '');
+      return '<div class="ndch-head"><b>' + esc(e.name) + '</b>' + badge + '</div>'
         + '<div class="ndch-st">' + esc(stLine) + '</div>'
         + (sub ? '<div class="ndch-sub">' + esc(sub) + '</div>' : '')
         + '<div class="ndch-machines">' + machines + '</div>'
@@ -2687,12 +2876,16 @@ non_diegetic_music:
         + (note ? '<div class="ndch-note' + (noteWarn ? ' warn' : '') + '">'
           + esc(note) + '</div>' : '')
         + '<div class="ndch-foot"><button class="ndch-use" data-use="' + esc(e.id) + '"'
-        + (on || e.dead ? ' disabled' : '') + '>' + esc(label) + '</button></div>';
+        + (disabled ? ' disabled' : '') + '>' + esc(label) + '</button></div>';
     };
 
     /* 空 = 删除字段：跟随全局靠「没有这个键」表达，写空串会让老画布多一个
        无意义字段（读的时候两者等价，但存盘要保持干净）。 */
     const commit = (id) => {
+      /* 外部厂商不是执行端，写进 channelId 只会让下次换回本地模板时莫名钉在一家
+         外部 API 上；外部模型的节点更不该被这一下改掉。 */
+      if (id && extRows().some(c => c.id === id)) return;
+      if (mine) return;
       if (id) n.channelId = id; else delete n.channelId;
       scheduleSaveSafe();
       paintParams(liveNode(n));
@@ -2705,8 +2898,13 @@ non_diegetic_music:
 
     const draw = () => {
       paramPop.dataset.act = 'channel';
+      syncMine();
+      if (!picked && mine) selId = mine.id;
       const entries = entriesOf();
-      if (!entries.some(x => x.id === selId)) selId = '';
+      if (!entries.some(x => x.id === selId)) {
+        /* 首帧时外部厂商还没拉回来，selId 会被清掉；等名单到了要能回到这一家。 */
+        selId = (mine && entries.some(x => x.id === mine.id)) ? mine.id : '';
+      }
       const sel = entries.find(x => x.id === selId) || entries[0];
       const rows = channelRows();
       /* 一项都没有时要说清是「还在读」还是「读失败/真没有」——
@@ -2720,13 +2918,16 @@ non_diegetic_music:
             : '<button class="ndch-cat" disabled><b>没有可用的 ComfyUI 渠道</b>'
               + '<em>去「渠道」页建</em></button>');
       }
+      const exts = entries.filter(x => x.kind === 'ext');
       paramPop.innerHTML = '<div class="ndch">'
         + '<div class="ndch-cats">'
         + '<div class="ndch-lab">执行渠道<span class="ndpp-hint">实时探测</span></div>'
-        + entries.filter(x => x.kind !== 'ch').map(catHtml).join('')
+        + entries.filter(x => x.kind !== 'ch' && x.kind !== 'ext').map(catHtml).join('')
         + (rows.length ? '<div class="ndch-lab">渠道厂商</div>' : '')
         + entries.filter(x => x.kind === 'ch').map(catHtml).join('')
         + tail
+        + (exts.length ? '<div class="ndch-lab">外部 API 厂商</div>'
+          + exts.map(catHtml).join('') : '')
         + '</div>'
         + '<div class="ndch-detail">' + detailHtml(sel) + '</div>'
         + '</div>';
@@ -2745,19 +2946,46 @@ non_diegetic_music:
           e.stopPropagation();
           const id = b.dataset.ch || '';
           if (id === selId) return;      /* 再点一次不重画，省一次闪 */
+          picked = true;                 /* 用户自己挑了，之后不再自动跳到外部厂商 */
           selId = id;
           draw();
         };
-        /* 双击 = 直接确认（挑惯了的人不用再点一次按钮）；已停用的不给过 */
+        /* 双击 = 直接确认（挑惯了的人不用再点一次按钮）；已停用的不给过。
+           节点用着外部模型时双击 ComfyUI 渠道 = 换回本地模板并钉这条渠道；
+           双击外部厂商 = 用这一家的第一个兼容模型。 */
         b.ondblclick = e => {
           e.stopPropagation();
           const ent = entries.find(x => x.id === (b.dataset.ch || ''));
           if (!ent || ent.dead) return;
-          commit(ent.id);
+          if (ent.kind === 'ext') {
+            if (ent.firstModel) applyModel(ent.firstModel.id, ent.name);
+            return;
+          }
+          if (mine) switchBack(ent);
+          else commit(ent.id);
+        };
+      });
+      /* 外部厂商的模型行：点一行 = 换模型（渠道与模型在这一下里同时对齐） */
+      paramPop.querySelectorAll('[data-extmodel]').forEach(b => {
+        if (b.disabled) return;
+        b.onclick = e => {
+          e.stopPropagation();
+          const ent = entries.find(x => x.kind === 'ext' && x.id === selId);
+          applyModel(b.dataset.extmodel, ent ? ent.name : '');
         };
       });
       const use = paramPop.querySelector('[data-use]');
-      if (use) use.onclick = e => { e.stopPropagation(); commit(selId); };
+      if (use) use.onclick = e => {
+        e.stopPropagation();
+        const ent = entries.find(x => x.id === selId);
+        if (!ent) return;
+        if (ent.kind === 'ext') {
+          if (ent.firstModel) applyModel(ent.firstModel.id, ent.name);
+          return;
+        }
+        if (mine) switchBack(ent);
+        else commit(selId);
+      };
       const retry = paramPop.querySelector('[data-retry]');
       if (retry) retry.onclick = e => { e.stopPropagation(); kick(); };
     };

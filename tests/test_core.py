@@ -12848,10 +12848,47 @@ class ChannelPopTwoColumnTests(unittest.TestCase):
         self.assertIn("const dead = Array.isArray(c.live_nodes) && c.live_nodes.length === 0",
                       self.pop)
         # 左栏仍可点开看原因（不 disabled），但右栏按钮置灰
-        self.assertIn("(on || e.dead ? ' disabled' : '')", self.pop,
+        self.assertIn("label = '节点全停用，用不了'; disabled = true;", self.pop,
                       "全停用的渠道不能提交，但仍能点开看原因")
+        self.assertIn("(disabled ? ' disabled' : '')", self.pop)
         self.assertIn("if (!ent || ent.dead) return;", self.pop,
                       "双击也要挡住已停用的渠道")
+
+    def test_external_vendor_listed_but_never_pinned(self):
+        """模型接入的厂商（A2A Fans）要出现在同一份清单里，但不能被钉成渠道。
+
+        2026-11-28 用户：「还有刚刚新增的 a2a 厂商呢」—— 渠道弹层只列 ComfyUI
+        渠道（protocol='comfyui'），模型接入里刚接的 A2A Fans 根本不出现。它是
+        providers.json 里的连接（/api/model-providers），不是执行端。
+        """
+        # 数据源：exec-channels 之外再拉模型接入；两边的外部厂商按 base 去重
+        self.assertIn("'/api/model-providers'", self.js)
+        self.assertIn("function vendorRows", self.js)
+        self.assertIn("function mergeVendors", self.js)
+        self.assertIn("chState.extChannels = all.filter(c => c.protocol === 'external')", self.js)
+        self.assertIn("all.filter(c => c.protocol === 'comfyui')", self.js,
+                      "外部厂商不许混进 ComfyUI 渠道列表与「随机可用」口径")
+        # 左栏第三组
+        self.assertIn("外部 API 厂商", self.pop, "左栏要有外部 API 厂商分组")
+        self.assertIn("kind: 'ext'", self.pop)
+        # 节点用的正是这一家的模型 → pill 改写厂商名（以前固定写节点 channelId）
+        pill = self.js.split("function channelPill")[1].split("function openChannelPop")[0]
+        self.assertIn("const ext = extVendorOf(n);", pill)
+        self.assertIn("'执行厂商：'", pill)
+        label = self.js.split("function channelLabel")[1].split("function channelPill")[0]
+        self.assertIn("if (ext) return ext.name;", label)
+        # 钉不上渠道：提交函数对 ext 与「外部模型节点」都直接返回
+        self.assertIn("if (id && extRows().some(c => c.id === id)) return;", self.pop)
+        self.assertIn("if (mine) return;", self.pop)
+        # 外部模型节点：ComfyUI 那三档按钮改成「换回本地模板并用这家」，
+        # 点了清模型 + 钉渠道（渠道与模型联动，不再是一颗死掉的灰按钮）
+        self.assertIn("const backToLocal = !!(mine && e.kind !== 'ext');", self.pop)
+        self.assertIn("'换回本地模板并用「'", self.pop)
+        self.assertIn("const switchBack = (ent) =>", self.pop)
+        self.assertIn("if (mine) switchBack(ent);", self.pop)
+        # 厂商清单是异步拉的：mine 每次 draw 重算，不能在开放时算一次就冻住
+        self.assertIn("const syncMine = () =>", self.pop)
+        self.assertIn("syncMine();\n      if (!picked && mine) selId = mine.id;", self.pop)
 
     def test_machine_list_is_shown_in_right_column(self):
         self.assertIn("machinesHtml", self.pop, "右栏要列出这一家的机器")
@@ -12860,6 +12897,65 @@ class ChannelPopTwoColumnTests(unittest.TestCase):
         # 名字与地址相同时不重复写两遍（有些节点 label 就是 host）
         row = self.pop.split("const machineRow =")[1].split("const machinesHtml")[0]
         self.assertIn("sub !== name", row)
+
+
+class ChannelModelLinkTests(unittest.TestCase):
+    """执行渠道与模型必须联动（2026-11-28 用户：「执行渠道和模型要有联动」）。
+
+    以前两边各说各话：渠道弹层把外部厂商的模型当只读清单摆着，底部按钮写
+    「由模型决定」死灰一片；模型菜单不知道节点钉了哪条渠道，外部模型的醒目标签
+    也只是笼统的「外部 API」。现在两条路都通：
+
+    * 渠道 → 模型：右栏列出的厂商模型可点（点一行就换成它），ComfyUI 渠道那颗
+      按钮改成「换回本地模板并用这家」（清模型 + 钉渠道，一步到位）；
+    * 模型 → 渠道：菜单头写「执行：xxx」，外部模型行标厂商名而不是「外部 API」，
+      节点钉着 ComfyUI 渠道时在悬停里说清「选它会改执行厂商」。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+        cls.menu = (ROOT / "static/js/canvas-model-menu.js").read_text(encoding="utf-8")
+        cls.pop = cls.dock.split("function openChannelPop")[1].split("function paintParams")[0]
+        cls.css = (ROOT / "static/css/canvas-node-dock.css").read_text(encoding="utf-8")
+
+    def test_vendor_models_are_clickable_and_route_through_one_writer(self):
+        self.assertIn("data-extmodel=", self.pop, "外部厂商的模型行要可点")
+        self.assertIn("const applyModel = (mid, vendorName) =>", self.pop)
+        # 换模型只有一条写路径：模型菜单的 pickModel（customModel/workflow/params 的规则只有一份）
+        self.assertIn("window.__cmm.pick(mid, target)", self.pop)
+        self.assertNotIn("n.customModel = {", self.pop,
+                         "渠道弹层不许自己拼 customModel，否则两处规则会漂")
+        # 产物兼容复用菜单那份判定，别在 dock 里再写一套
+        self.assertIn("window.__cmm.fits", self.pop)
+        self.assertIn("ndch-mp", self.css, "可点的模型行要有自己的样式")
+
+    def test_vendor_without_compatible_models_says_so(self):
+        self.assertIn("这一家没有能用于", self.pop, "没有该产物模型时要说明，不是灰着不说")
+        self.assertIn("这一家没有' + kindWord + '模型", self.pop)
+
+    def test_comfy_channel_button_switches_back_to_local_template(self):
+        self.assertIn("const switchBack = (ent) =>", self.pop)
+        self.assertIn("window.__cmm.pick('', target)", self.pop, "清模型也要走唯一写入口")
+        self.assertIn("target.channelId = ent.id", self.pop)
+        self.assertIn("'换回本地模板并用「'", self.pop)
+        self.assertIn("'换回本地模板并跟随全局'", self.pop)
+
+    def test_model_menu_exposes_pick_for_other_entry_points(self):
+        self.assertIn("function pickModel(id, forNode)", self.menu)
+        self.assertIn("var node = forNode || currentNode();", self.menu)
+        self.assertIn("pick: pickModel,", self.menu, "__cmm 要暴露唯一写入口")
+
+    def test_model_menu_names_the_execution_side(self):
+        # 外部模型标厂商名（A2A Fans），不是笼统的「外部 API」
+        self.assertIn("state.vendorOf[vm]", self.menu)
+        self.assertIn("function loadVendors", self.menu)
+        # 菜单头写「执行：xxx」，节点钉的渠道与全局默认要分开说
+        self.assertIn("' · 执行：' + exec.label", self.menu)
+        self.assertIn("function execOf(node)", self.menu)
+        self.assertIn("state.channelNames[cid] || cid", self.menu, "钉的渠道要写名字，不是裸 id")
+        # 钉了 ComfyUI 渠道却选外部模型：不挡，但要说清会改执行厂商
+        self.assertIn("选它会把这个节点的执行厂商换成", self.menu)
 
 
 class DistributionConfigTests(unittest.TestCase):

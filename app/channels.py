@@ -102,7 +102,7 @@ def available_keys() -> set[str]:
     return {n["key"] for n in available_nodes()}
 
 
-def _is_local_url(url: str) -> bool:
+def is_local_url(url: str) -> bool:
     """URL 是否指向本机（回环地址）。"""
     raw = str(url or "").strip()
     if not raw:
@@ -126,7 +126,7 @@ def local_key() -> str:
     cfg = exec_pool.load(DEFAULT_PID)
     endpoints = [ep for ep in cfg["endpoints"] if ep.get("enabled")]
     for ep in endpoints:
-        if _is_local_url(str(ep.get("url") or "")):
+        if is_local_url(str(ep.get("url") or "")):
             return f"{DEFAULT_PID}:{ep['id']}"
     if endpoints:
         return f"{DEFAULT_PID}:{endpoints[0]['id']}"

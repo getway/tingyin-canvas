@@ -1786,9 +1786,40 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
   在 Windows 终端里用重定向写 `.env` 常把非 ASCII 写成这样，**用编辑器的
   「UTF-8 无 BOM」重存**，别无他法（原字已经不在文件里了）。
 
-用例：`tests/test_core.py::ModelMapGuardTests`（7 项，替换 `file_options` 不依赖服务）、
+用例：`tests/test_core.py::ModelMapGuardTests`（17 项，替换 `file_options` 不依赖服务）、
 `tests/test_e2e.py::c140_node_empty_hint_and_model_guard`（解析结果 + 前端契约 + 守卫接线）、
 `node tests/probe_image_tools.js`（`imageEmptyHint` 六种输入的真实输出）。
+
+### 17.12 模型名兼容四道闸（2026-11-28，`FLUX2-IDEOGRAM4/flux2-vae` 那一轮）
+
+同一条链上「名字不对」有四种成因（映射错、端点表错、分隔符/子目录写法不同、节点自己的
+枚举与全局并集不同），一张表管不住，所以按「越靠后越自动」分四层，任何一层单独失效都
+不至于让用户看到 `Value not in list`：
+
+| # | 层 | 在哪 | 作用 |
+| --- | --- | --- | --- |
+| 1 | 端点表不通配本机 | `model_maps.table(..., local=True)` + `channels.is_local_url` | 通配项 `"*"` 只给云机；本机端点只吃精确条目 |
+| 2 | 按端点清单对齐写法 | `workflow_models.normalize_to_pool` | 分隔符/子目录层数不同，按该节点该输入的清单反查唯一候选 |
+| 3 | 提交前拦 | `ensure_resolved` → `ensure_known` → `ensure_nodes` | 报「哪个值、哪条占位符、最接近什么、该改哪」 |
+| 4 | 被拒后自愈一次 | `ComfyValidation` + `comfy.value_repairs` + `workflow_models.apply_repairs`（`tasks._submit_workflow`） | 按对面**当场**列的候选改一次再提，改写进 `model_rewrites`、快照重落 |
+
+- **本机不吃通配的理由**：`"*"` 描述的是「同一镜像 clone 出来的云机」——端点 id 每次
+  开机都变，命名不变。本机的模型名就是它自己枚举出来的那一套，套过来只会把 Windows 的
+  `A\x.safetensors` 改成 Linux 的 `A/x.safetensors`。判定按**地址**（回环）认，不按
+  端点 id 或渠道名——用户会自己登记指向 127.0.0.1 的渠道。
+- **自愈只做一次，且只改挑得出唯一候选的条目**：第二次还被拒就把原始报错抛上去；
+  目录段也分不出唯一时保持原样（猜错等于静默跑另一个模型，比失败更糟）。
+- **并集 ≠ 这个节点认**：`file_options()` 是全节点文件型枚举的并集，同一个文件可能被
+  原生节点按 `\` 列、被某个自定义节点按 `/` 列。所以 `ensure_known` / `normalize_to_pool`
+  都优先用「该节点该输入」的清单（`workflow_models._accepts`），拿不到节点表才退回并集。
+  2026-11-28 的原始故障就是并集放行、`VAELoader` 拒单。
+- 端点表本身在 `data/model_maps.json`（用户资产，不入库），键可以是占位符也可以是本机
+  真实文件名，值必须是**该端点** `object_info` 里列出来的那个写法。
+
+用例：`test_endpoint_map_skips_wildcard_for_local_endpoint`、
+`test_rejected_name_is_repaired_from_endpoint_own_list`、
+`test_submit_carries_candidate_list_for_auto_repair`、
+`test_task_retries_once_after_repairing_names`。
 
 ## 18. 任务、并发与流水线
 

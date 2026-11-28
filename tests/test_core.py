@@ -5526,6 +5526,190 @@ class ModelMapGuardTests(Base):
             model_maps._CACHE.update({"path": "", "mtime": -1.0, "data": None})
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_endpoint_map_skips_wildcard_for_local_endpoint(self):
+        """本机端点不吃通配表：通配写的是云机命名，套到本机等于把 `\\` 改成 `/`。
+
+        2026-11-28 实证：通配里一条 `FLUX2-IDEOGRAM4\\flux2-vae` → `/` 的改写，
+        提交本机 8188 时照样生效，ComfyUI 当场回 `Value not in list`，整张图卡死。
+        判定按**地址**认（回环），不按端点 id 或渠道名——用户会自己登记本机渠道。
+        """
+        from app import comfy, config, model_maps
+
+        old = config.DATA_DIR
+        tmp = tempfile.mkdtemp(prefix="mm-")
+        config.DATA_DIR = Path(tmp)
+        model_maps._CACHE.update({"path": "", "mtime": -1.0, "data": None})
+        try:
+            model_maps.save(model_maps.WILDCARD, {
+                "FLUX2-IDEOGRAM4\\flux2-vae.safetensors":
+                    "FLUX2-IDEOGRAM4/flux2-vae.safetensors",
+            })
+            self.assertEqual(model_maps.table("ep-local", local=True), {},
+                             "本机端点不拿通配表")
+            self.assertEqual(model_maps.table("ep-local"),
+                             {"FLUX2-IDEOGRAM4\\flux2-vae.safetensors":
+                              "FLUX2-IDEOGRAM4/flux2-vae.safetensors"},
+                             "云机照旧吃通配")
+            # 明确给本机配的条目照常生效（那是用户写的，不是猜的）
+            model_maps.save("ep-local", {
+                "model-vae-flux2-ideogram4-1.safetensors":
+                    "FLUX2-IDEOGRAM4\\flux2-vae.safetensors"})
+            self.assertEqual(model_maps.table("ep-local", local=True),
+                             {"model-vae-flux2-ideogram4-1.safetensors":
+                              "FLUX2-IDEOGRAM4\\flux2-vae.safetensors"})
+            # 走真实判定：绑回环端点 → 只认精确条目；绑云端 → 吃通配
+            comfy.bind_target({"endpoint_id": "ep-local", "base": "http://127.0.0.1:8188"})
+            try:
+                self.assertEqual(self.wm.endpoint_mapping("ep-local"),
+                                 {"model-vae-flux2-ideogram4-1.safetensors":
+                                  "FLUX2-IDEOGRAM4\\flux2-vae.safetensors"})
+            finally:
+                comfy.bind_target(None)
+            comfy.bind_target({"endpoint_id": "ep-cloud-2",
+                               "base": "https://abc.container.x-gpu.com"})
+            try:
+                self.assertEqual(self.wm.endpoint_mapping("ep-cloud-2"),
+                                 {"FLUX2-IDEOGRAM4\\flux2-vae.safetensors":
+                                  "FLUX2-IDEOGRAM4/flux2-vae.safetensors"})
+            finally:
+                comfy.bind_target(None)
+        finally:
+            config.DATA_DIR = old
+            model_maps._CACHE.update({"path": "", "mtime": -1.0, "data": None})
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_rejected_name_is_repaired_from_endpoint_own_list(self):
+        """ComfyUI 的报错本身就带着「我这儿有哪些」：按它改，比我们的缓存可信。
+
+        两种响应形态都认（新版 `extra_info` 结构化、老版只有 python 味的
+        `details`），挑不出唯一候选就保持原样——猜错等于静默跑另一个模型。
+        """
+        from app import comfy
+
+        wf = {"80": {"class_type": "VAELoader",
+                     "inputs": {"vae_name": "FLUX2-IDEOGRAM4/flux2-vae.safetensors"}}}
+        body = {"node_errors": {"80": {"class_type": "VAELoader", "errors": [{
+            "type": "value_not_in_list", "message": "Value not in list",
+            "details": "vae_name: 'FLUX2-IDEOGRAM4/flux2-vae.safetensors' not in "
+                       "['FLUX2-IDEOGRAM4\\flux2-vae.safetensors', "
+                       "'Flux\\flux2-vae.safetensors']",
+            "extra_info": {
+                "input_name": "vae_name",
+                "received_value": "FLUX2-IDEOGRAM4/flux2-vae.safetensors",
+                "input_config": [["FLUX2-IDEOGRAM4\\flux2-vae.safetensors",
+                                  "Flux\\flux2-vae.safetensors"]],
+            },
+        }]}}}
+        rows = comfy.value_repairs(body)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["node"], rows[0]["input"]), ("80", "vae_name"))
+        self.assertEqual(len(rows[0]["options"]), 2, "候选清单要一起带出来")
+        fixed, changes = self.wm.apply_repairs(wf, rows)
+        self.assertEqual(fixed["80"]["inputs"]["vae_name"],
+                         "FLUX2-IDEOGRAM4\\flux2-vae.safetensors", "按目录段挑唯一那一个")
+        self.assertEqual(wf["80"]["inputs"]["vae_name"],
+                         "FLUX2-IDEOGRAM4/flux2-vae.safetensors", "原图不被就地改")
+        self.assertEqual(changes[0]["placeholder"], "")
+        # 目录段也分不出来 → 保持原样，交给上层报原始错误
+        vague = [{"node": "80", "input": "vae_name",
+                  "value": "FLUX2-IDEOGRAM4/flux2-vae.safetensors",
+                  "options": ["A\\flux2-vae.safetensors", "B\\flux2-vae.safetensors"]}]
+        same, none = self.wm.apply_repairs(wf, vague)
+        self.assertEqual(none, [])
+        self.assertEqual(same, wf, "不猜：宁可失败也不静默换模型")
+        # 老版只有 details：ComfyUI 按 repr 输出，反斜杠是转义过的
+        legacy = {"node_errors": {"6": {"class_type": "VAELoader", "errors": [{
+            "message": "Value not in list",
+            "details": "vae_name: 'A/x.safetensors' not in ['A\\\\x.safetensors']"}]}}}
+        rows2 = comfy.value_repairs(legacy)
+        self.assertEqual((rows2[0]["input"], rows2[0]["options"]),
+                         ("vae_name", ["A\\x.safetensors"]))
+        # 没转义的（literal_eval 会炸）也照样把候选名拿出来
+        raw = {"node_errors": {"6": {"errors": [{
+            "message": "Value not in list",
+            "details": "vae_name: 'A/x.safetensors' not in ['A\\x.safetensors']"}]}}}
+        self.assertEqual(comfy.value_repairs(raw)[0]["options"], ["A\\x.safetensors"])
+        # 别的校验失败不改名
+        self.assertEqual(comfy.value_repairs({"node_errors": {"6": {"errors": [
+            {"message": "Required input is missing", "details": "unet_name"}]}}}), [])
+
+    def test_submit_carries_candidate_list_for_auto_repair(self):
+        """带候选清单的 400 → ComfyValidation（可自动修一次）；别的仍是 ComfyError。"""
+        from app import comfy
+
+        class FakeResp:
+            status_code = 400
+
+            def __init__(self, body):
+                self._body = body
+
+            def json(self):
+                return self._body
+
+        class Client:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def post(self, path, json=None):  # noqa: A002 - 对齐 requests 的签名
+                return FakeResp(self.body)
+
+        bad = {"node_errors": {"80": {"class_type": "VAELoader", "errors": [{
+            "type": "value_not_in_list", "message": "Value not in list",
+            "details": "vae_name: 'a/b.safetensors' not in ['a\\b.safetensors']"}]}}}
+        graph = {"80": {"class_type": "VAELoader", "inputs": {"vae_name": "a/b.safetensors"}}}
+        with mock.patch.object(comfy, "_client", lambda *a, **k: Client(bad)):
+            with self.assertRaises(comfy.ComfyValidation) as hit:
+                comfy.submit(graph, "unit")
+        self.assertTrue(comfy.value_repairs(hit.exception.body), "异常要带上原始响应")
+        with mock.patch.object(comfy, "_client",
+                               lambda *a, **k: Client({"error": {"type": "x"}})):
+            with self.assertRaises(comfy.ComfyError) as other:
+                comfy.submit(graph, "unit")
+        self.assertNotIsInstance(other.exception, comfy.ComfyValidation,
+                                 "改名字修不好的失败别引诱重试")
+
+    def test_task_retries_once_after_repairing_names(self):
+        """提交被拒 → 按候选清单改一次 → 重提；改写记进 model_rewrites 并重落快照。"""
+        from app import comfy, tasks
+
+        wf = {"80": {"class_type": "VAELoader",
+                     "inputs": {"vae_name": "FLUX2-IDEOGRAM4/flux2-vae.safetensors"}}}
+        body = {"node_errors": {"80": {"class_type": "VAELoader", "errors": [{
+            "type": "value_not_in_list", "message": "Value not in list",
+            "extra_info": {"input_name": "vae_name",
+                           "received_value": "FLUX2-IDEOGRAM4/flux2-vae.safetensors",
+                           "input_config": [["FLUX2-IDEOGRAM4\\flux2-vae.safetensors",
+                                             "Flux\\flux2-vae.safetensors"]]}}]}}}
+        seen, notes = [], []
+
+        def fake_submit(workflow, client_id="libtvs"):
+            seen.append(json.loads(json.dumps(workflow)))
+            if len(seen) == 1:
+                raise comfy.ComfyValidation("Value not in list", body)
+            return "pid-after-repair"
+
+        with mock.patch.object(comfy, "submit", fake_submit), \
+                mock.patch.object(tasks, "_update",
+                                  lambda task_id, **patch: notes.append(patch)), \
+                mock.patch.object(tasks, "_capture_snapshot",
+                                  lambda *a, **k: "snap-repaired"):
+            pid, final, rewrites, snap = tasks._submit_workflow(
+                "task-x", wf, {}, {}, [], "snap-original")
+        self.assertEqual(pid, "pid-after-repair")
+        self.assertEqual(len(seen), 2, "只重提一次")
+        self.assertEqual(final["80"]["inputs"]["vae_name"],
+                         "FLUX2-IDEOGRAM4\\flux2-vae.safetensors")
+        self.assertEqual(rewrites[0]["from"], "FLUX2-IDEOGRAM4/flux2-vae.safetensors")
+        self.assertEqual(snap, "snap-repaired", "快照要跟着重落")
+        self.assertTrue(any("重提" in str(row.get("event", "")) for row in notes),
+                        "用户要能看到「自动改过名」")
+
     def test_unknown_models_hint_stays_in_family(self):
         """同族没有可对应的文件时不许给假线索（云端只有 H3 时别把 Krea2 指到 H3 上）。"""
         pool = {"minimax_h3_ref2va_int8_convrot.safetensors",
@@ -5644,6 +5828,168 @@ class ModelPathNormalizeTests(Base):
         out, changes = self.wm.normalize_to_pool(wf, set(), {})
         self.assertEqual(out, wf)
         self.assertEqual(changes, [])
+
+    # ---- 「该节点该输入」口径（2026-11-28 本机实证）--------------------------
+    # 现象：改名表把本机名 `Qwen\\x` 改成了 `/` 写法，全节点表的并集里「认」
+    # （某个自定义节点按 `/` 列），于是占位符检查、模型体检全绿，提交过去被
+    # ComfyUI 原生 CLIPLoader 拒单（Value not in list）。并集认 ≠ 这个节点认。
+
+    @staticmethod
+    def _info(**nodes) -> dict:
+        """迷你节点表：{class_type: (input_name, options)} → object_info 的那一段形状。"""
+        return {cls: {"input": {"required": {name: [list(opts)]}}}
+                for cls, (name, opts) in nodes.items()}
+
+    def test_union_accepts_but_node_rejects(self):
+        """并集里有两种写法、这个节点只列反斜杠：必须改回这个节点认的那一种。"""
+        pool = {"Qwen\\qwen3vl_8b_int8_convrot.safetensors",
+                "Qwen/qwen3vl_8b_int8_convrot.safetensors"}
+        info = self._info(CLIPLoader=("clip_name", ["Qwen\\qwen3vl_8b_int8_convrot.safetensors"]),
+                          AICG3D_H3Loader=("text_encoder", ["Qwen/qwen3vl_8b_int8_convrot.safetensors"]))
+        wf = {"1": {"class_type": "CLIPLoader", "inputs": {
+            "clip_name": "Qwen/qwen3vl_8b_int8_convrot.safetensors"}}}
+        # 老口径（只有并集）：值在并集里，不动 —— 这就是截图里那次失败
+        out, changes = self.wm.normalize_to_pool(wf, pool, {}, {})
+        self.assertEqual(out["1"]["inputs"]["clip_name"], "Qwen/qwen3vl_8b_int8_convrot.safetensors")
+        self.assertEqual(changes, [])
+        # 新口径：按这个节点的清单纠回，并记一笔改写
+        out, changes = self.wm.normalize_to_pool(wf, pool, {}, info)
+        self.assertEqual(out["1"]["inputs"]["clip_name"], "Qwen\\qwen3vl_8b_int8_convrot.safetensors")
+        self.assertEqual(changes, [{"from": "Qwen/qwen3vl_8b_int8_convrot.safetensors",
+                                    "to": "Qwen\\qwen3vl_8b_int8_convrot.safetensors",
+                                    "placeholder": ""}])
+
+    def test_same_leaf_follows_written_directory(self):
+        """两个目录下同名文件：按工作流写的目录段（不分大小写与分隔符）对上唯一的那一个。"""
+        pool = {"FLUX2-IDEOGRAM4\\flux2-vae.safetensors", "Flux\\flux2-vae.safetensors"}
+        info = self._info(VAELoader=("vae_name", sorted(pool)))
+        wf = {"1": {"class_type": "VAELoader", "inputs": {
+            "vae_name": "FLUX2-IDEOGRAM4/flux2-vae.safetensors"}}}
+        out, changes = self.wm.normalize_to_pool(wf, pool, {}, info)
+        self.assertEqual(out["1"]["inputs"]["vae_name"], "FLUX2-IDEOGRAM4\\flux2-vae.safetensors")
+        self.assertEqual(len(changes), 1)
+        # 目录也对不上（工作流写的是第三个目录）就仍然不猜
+        wf["1"]["inputs"]["vae_name"] = "flux2-ideogram4\\flux2-vae.safetensors"
+        self.assertEqual(self.wm.normalize_to_pool(wf, pool, {}, info)[0]["1"]["inputs"]["vae_name"],
+                         "FLUX2-IDEOGRAM4\\flux2-vae.safetensors", "大小写不同仍是同一个目录")
+        wf["1"]["inputs"]["vae_name"] = "Other/flux2-vae.safetensors"
+        out, changes = self.wm.normalize_to_pool(wf, pool, {}, info)
+        self.assertEqual(out["1"]["inputs"]["vae_name"], "Other/flux2-vae.safetensors")
+        self.assertEqual(changes, [])
+
+    def test_node_without_match_does_not_fall_back_to_union(self):
+        """这个节点的清单里没有可对应的：保持原样交给 ensure_known 点名，不拿并集糊过去。"""
+        pool = {"Qwen\\x.safetensors", "Other/y.safetensors"}
+        info = self._info(CLIPLoader=("clip_name", ["Other/y.safetensors"]),
+                          SomeLoader=("weights", ["Qwen\\x.safetensors"]))
+        wf = {"1": {"class_type": "CLIPLoader", "inputs": {"clip_name": "Qwen/x.safetensors"}}}
+        out, changes = self.wm.normalize_to_pool(wf, pool, {}, info)
+        self.assertEqual(out["1"]["inputs"]["clip_name"], "Qwen/x.safetensors")
+        self.assertEqual(changes, [])
+        bad = self.wm.unknown_models(out, pool, {}, info)
+        self.assertEqual([row["value"] for row in bad], ["Qwen/x.safetensors"])
+        self.assertEqual(bad[0]["node"], "CLIPLoader.clip_name", "报错要点名是哪个节点的哪个输入")
+        self.assertEqual(bad[0]["hint"], "", "这个输入的候选里没有同名的，不许拿别的节点的来凑")
+        # 末段对得上、只是目录不同：这个节点只认 Other 目录下的那一个，就改过去
+        wf["1"]["inputs"]["clip_name"] = "Qwen/y.safetensors"
+        out, changes = self.wm.normalize_to_pool(wf, pool, {}, info)
+        self.assertEqual(out["1"]["inputs"]["clip_name"], "Other/y.safetensors")
+        self.assertEqual(len(changes), 1)
+
+    def test_unknown_models_reports_node_and_hint(self):
+        """截图那次：值是 `/` 写法，节点只列 `\\` → 报出节点.输入 + 最接近的候选。"""
+        from unittest.mock import patch
+        from app import comfy, config
+
+        guard = config.MODEL_GUARD
+        config.MODEL_GUARD = True  # tests 顶部为了别的用例把它关了；这里要的就是它开着
+        pool = {"Qwen\\qwen3vl_8b_int8_convrot.safetensors",
+                "Qwen/qwen3vl_8b_int8_convrot.safetensors"}
+        info = self._info(CLIPLoader=("clip_name", ["Qwen\\qwen3vl_8b_int8_convrot.safetensors"]))
+        wf = {"1": {"class_type": "CLIPLoader", "inputs": {
+            "clip_name": "Qwen/qwen3vl_8b_int8_convrot.safetensors"}}}
+        # 没有节点表（老口径）：并集认 → 不报（这正是以前放过它的原因）
+        self.assertEqual(self.wm.unknown_models(wf, pool), [])
+        bad = self.wm.unknown_models(wf, pool, {}, info)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertEqual(bad[0]["value"], "Qwen/qwen3vl_8b_int8_convrot.safetensors")
+        self.assertEqual(bad[0]["hint"], "Qwen\\qwen3vl_8b_int8_convrot.safetensors")
+        self.assertEqual(bad[0]["node"], "CLIPLoader.clip_name")
+        try:
+            with patch.object(comfy, "file_options", lambda: pool), \
+                    patch.object(comfy, "cached_info", lambda: info):
+                with self.assertRaises(self.wm.ModelFileMissing) as ctx:
+                    self.wm.ensure_known(wf, "ep-local")
+        finally:
+            config.MODEL_GUARD = guard
+        text = str(ctx.exception)
+        self.assertIn("CLIPLoader.clip_name", text)
+        self.assertIn("Qwen\\qwen3vl_8b_int8_convrot.safetensors", text)
+        self.assertIn("ep-local", text)
+
+    def test_same_value_reported_once_per_node_list(self):
+        """同一个值在两个节点里各有一份清单：提示不同就各报一次，不按值去重吞掉一个。"""
+        pool = {"A\\x.safetensors", "B\\x.safetensors"}
+        info = self._info(LoaderA=("model", ["A\\x.safetensors"]),
+                          LoaderB=("model", ["B\\x.safetensors"]))
+        wf = {"1": {"class_type": "LoaderA", "inputs": {"model": "c/x.safetensors"}},
+              "2": {"class_type": "LoaderB", "inputs": {"model": "c/x.safetensors"}}}
+        bad = self.wm.unknown_models(wf, pool, {}, info)
+        self.assertEqual([(row["node"], row["hint"]) for row in bad],
+                         [("LoaderA.model", "A\\x.safetensors"),
+                          ("LoaderB.model", "B\\x.safetensors")])
+        # 两个节点清单一样就只报一次
+        info = self._info(LoaderA=("model", ["A\\x.safetensors"]),
+                          LoaderB=("model", ["A\\x.safetensors"]))
+        self.assertEqual(len(self.wm.unknown_models(wf, pool, {}, info)), 1)
+
+    def test_inputs_without_file_enum_use_union(self):
+        """输入不是文件型枚举（自定义节点用字符串收模型名）：说不准，退回并集的老口径。"""
+        pool = {"Moss\\x.safetensors"}
+        info = {"MyLoader": {"input": {"required": {"name": ["STRING", {"multiline": False}],
+                                                    "mode": ["enable", "disable"]}}}}
+        wf = {"1": {"class_type": "MyLoader", "inputs": {"name": "Moss/x.safetensors",
+                                                       "mode": "disable"}}}
+        out, changes = self.wm.normalize_to_pool(wf, pool, {}, info)
+        self.assertEqual(out["1"]["inputs"]["name"], "Moss\\x.safetensors")
+        self.assertEqual(len(changes), 1)
+        # 节点表里没这个节点（没装节点包）也一样退回并集
+        out, _changes = self.wm.normalize_to_pool(wf, pool, {}, self._info(Other=("x", ["y.safetensors"])))
+        self.assertEqual(out["1"]["inputs"]["name"], "Moss\\x.safetensors")
+
+    def test_options_in_and_cached_info(self):
+        """options_in 是纯函数；cached_info 只读内存，缓存空时返回空表、绝不走网络。"""
+        from app import comfy
+
+        info = {"CLIPLoader": {"input": {"required": {
+            "clip_name": [["a.safetensors", "b.safetensors"]],
+            "device": [["default", "cpu"]]}}},
+                "LoadAudio": {"input": {"required": {
+                    "audio": ["COMBO", {"options": ["x.wav", "y.mp3"]}]}}}}
+        self.assertEqual(comfy.options_in(info, "CLIPLoader", "clip_name"), ["a.safetensors", "b.safetensors"])
+        self.assertEqual(comfy.options_in(info, "CLIPLoader", "device"), ["default", "cpu"])
+        self.assertEqual(comfy.options_in(info, "LoadAudio", "audio"), ["x.wav", "y.mp3"])
+        self.assertEqual(comfy.options_in(info, "Nope", "clip_name"), [])
+        self.assertEqual(comfy.options_in(info, "CLIPLoader", "nope"), [])
+        self.assertEqual(comfy.options_in(None, "CLIPLoader", "clip_name"), [])
+        with comfy._INFO_LOCK:
+            saved = dict(comfy._INFO_CACHE)
+            comfy._INFO_CACHE.clear()
+        def _boom(*_args, **_kw):
+            raise AssertionError("cached_info 不许走网络")
+        fetch = comfy._fetch_info
+        comfy._fetch_info = _boom
+        try:
+            self.assertEqual(comfy.cached_info(), {})
+            comfy._INFO_CACHE[comfy._current_base()] = {"data": info, "ts": 1.0}
+            self.assertEqual(comfy.cached_info(), info)
+            comfy.cached_info()["CLIPLoader"] = None
+            self.assertIsNotNone(info["CLIPLoader"], "返回的是浅拷贝，调用方改不坏缓存")
+        finally:
+            comfy._fetch_info = fetch
+            with comfy._INFO_LOCK:
+                comfy._INFO_CACHE.clear()
+                comfy._INFO_CACHE.update(saved)
 
 
 class PluginRootsTests(Base):

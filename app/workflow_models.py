@@ -14,11 +14,12 @@ ComfyUI 会报「模型不存在」——这是有意为之，避免公开仓库
 """
 from __future__ import annotations
 
+import copy
 import difflib
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from . import config
 
@@ -130,12 +131,26 @@ def endpoint_mapping(endpoint_id: str) -> dict[str, str]:
     为什么单独一份：`.env` 里那张表描述的是「本机这批文件叫什么」，接到云端
     ComfyUI 时那台机器是另一套预制模型。一份表只能伺候一台机器，换端点就得改
     `.env` 重启 —— 端点表让两台机器各存各的名字。
+
+    本机端点不吃通配项（`model_maps.WILDCARD`）：通配写的是「同一个镜像 clone 出来
+    的云机」，套到本机会把 Windows 的 `A\\x` 改成 `A/x`。判定按地址认，不按「是不是
+    ch-local」——用户完全可以自己登记一条指向 127.0.0.1 的渠道。
     """
     if not endpoint_id:
         return {}
-    from . import model_maps  # 延迟导入：只读 .env 的路径不该被数据层拖慢
+    from . import channels, model_maps  # 延迟导入：只读 .env 的路径不该被数据层拖慢
 
-    return model_maps.table(endpoint_id)
+    target = comfy_target()
+    local = (str((target or {}).get("endpoint_id") or "") == str(endpoint_id)
+             and channels.is_local_url(str((target or {}).get("base") or "")))
+    return model_maps.table(endpoint_id, local=local)
+
+
+def comfy_target() -> dict:
+    """任务线程当前绑定的执行端（没绑定返回空字典）。"""
+    from . import comfy  # 延迟导入，理由同 unknown_models
+
+    return comfy.current_target() or {}
 
 
 def current_endpoint_id() -> str:
@@ -191,8 +206,90 @@ def _leaf(text: str) -> str:
     return str(text or "").replace("\\", "/").split("/")[-1].lower()
 
 
+def _parent(text: str) -> list[str]:
+    """模型名的目录段（不分大小写、不分分隔符）：`A\\B\\x` → ['a', 'b']。"""
+    parts = str(text or "").replace("\\", "/").split("/")
+    return [part.lower() for part in parts[:-1] if part]
+
+
+def pick(text: str, cands: list[str]) -> str:
+    """在一组候选里按「末段名」挑出唯一的那一个；挑不出返回空串（调用方保持原样）。
+
+    1. 末段唯一命中 → 就是它：分隔符不同（`\\` / `/`）、子目录层数不同一次修掉，
+       不需要知道对面是什么系统。
+    2. 末段重名 → 再比目录段（不分大小写与分隔符，候选的目录以工作流写的目录
+       结尾才算）：`FLUX2-IDEOGRAM4/flux2-vae` 对上 `FLUX2-IDEOGRAM4\\flux2-vae`，
+       不会对上 `Flux\\flux2-vae`。目录也分不出唯一就不猜 —— 猜错目录比保持原样
+       更糟（原样至少会报错，猜错会静默跑另一个模型）。
+    """
+    same = [item for item in cands if _leaf(item) == _leaf(text)]
+    if len(same) == 1:
+        return same[0]
+    if len(same) < 2:
+        return ""
+    parent = _parent(text)
+    hits = [item for item in same
+            if parent and _parent(item)[-len(parent):] == parent]
+    return hits[0] if len(hits) == 1 else ""
+
+
+def _node_inputs(node: Any) -> tuple[str, dict]:
+    """是 ComfyUI API 格式的节点（`class_type` + `inputs`）就返回两者，否则 ("", {})。"""
+    if not isinstance(node, dict):
+        return "", {}
+    cls, inputs = node.get("class_type"), node.get("inputs")
+    if isinstance(cls, str) and cls.strip() and isinstance(inputs, dict):
+        return cls.strip(), inputs
+    return "", {}
+
+
+def _accepts(info: Optional[dict], class_type: str, input_name: str) -> list[str]:
+    """这个节点的这个输入**自己的**候选清单；拿不到返回空。
+
+    空的含义是「说不准」：节点表里没这个节点、这个输入不是枚举、或者节点表还没
+    读进来 —— 这时调用方退回全节点并集的老口径，不拿空清单去判人家配错。
+    只有清单里确实有模型文件（任一项带模型扩展名）才算文件型枚举。
+    """
+    from . import comfy  # 延迟导入，理由同 unknown_models
+
+    try:
+        options = comfy.options_in(info, class_type, input_name)
+    except Exception:  # noqa: BLE001 - 节点表形状不对就当说不准
+        return []
+    names = [item for item in options if isinstance(item, str)]
+    if not any(item.lower().endswith(comfy.MODEL_EXTS) for item in names):
+        return []
+    return names
+
+
+def _remap(node: Any, fn, info: Optional[dict], tag: str = "",
+           accepts: Optional[list] = None) -> Any:
+    """按结构遍历工作流，字符串交给 `fn(text, accepts, tag)` 换成新值，其余原样重建。
+
+    走到「节点」这一层（`class_type` + `inputs`）时，每个输入按节点表算出自己的
+    候选清单与标签 `节点.输入`；节点之外的字符串（_meta 等）沿用上层的清单（通常是空）。
+    """
+    if isinstance(node, str):
+        return fn(node, accepts or [], tag)
+    if isinstance(node, list):
+        return [_remap(item, fn, info, tag, accepts) for item in node]
+    if not isinstance(node, dict):
+        return node
+    cls, inputs = _node_inputs(node)
+    out: dict = {}
+    for key, item in node.items():
+        if cls and key == "inputs":
+            out[key] = {name: _remap(val, fn, info, "%s.%s" % (cls, name),
+                                     _accepts(info, cls, name))
+                        for name, val in inputs.items()}
+        else:
+            out[key] = _remap(item, fn, info, tag, accepts)
+    return out
+
+
 def normalize_to_pool(value: Any, pool: set[str] | None = None,
-                      table: dict[str, str] | None = None) -> tuple[Any, list[dict]]:
+                      table: dict[str, str] | None = None,
+                      info: Optional[dict] = None) -> tuple[Any, list[dict]]:
     """把模型路径改写成**当前执行端**认的那一种写法，返回 (新结构, 改写记录)。
 
     为什么需要：工作流的模型名带子目录时是本机写法 `Moss\\KOOK-...safetensors`，
@@ -200,13 +297,17 @@ def normalize_to_pool(value: Any, pool: set[str] | None = None,
     里不是分隔符，是一个普通字符，于是整串比对失败，用户看到的是「文件名 ComfyUI
     不认」。反过来也成立：本机 pool 给的是 `\\` 时，提交 `/` 写法一样过不去。
 
-    为什么用「按 pool 反查」而不是「判断远端就换分隔符」：池子里混着两种偏差 ——
+    为什么用「按清单反查」而不是「判断远端就换分隔符」：清单里混着两种偏差 ——
     分隔符不同，子目录层数也不同（`Qwen\\qwen3vl_32b...` 在云端是裸的
-    `qwen3vl_32b...`，因为文件就放在 text_encoders 根）。按末段名去池子里找唯一
-    命中，一次把两种偏差都修掉，而且不需要知道对面是什么系统。
+    `qwen3vl_32b...`，因为文件就放在 text_encoders 根）。按末段名去找唯一命中，
+    一次把两种偏差都修掉，而且不需要知道对面是什么系统。
 
-    只在**末段名唯一命中**时改写：池子里有两个同名文件时宁可不动 —— 猜错目录比
-    保持原样更糟（原来至少报错，猜错会静默跑另一个模型）。拿不到 pool 就原样返回，
+    按**该节点该输入**的候选清单核对（2026-11-28 起）：全节点表的文件名并集里混着
+    别的节点的写法 —— 同一个文件，原生 CLIPLoader 按 `\\` 列、某个自定义节点按
+    `/` 列，并集里「认」不等于这个节点认（实证：改名表把本机名改成了 `/` 写法，
+    并集放行，ComfyUI 原生节点拒单）。节点表拿不到（`info` 为空）时退回并集。
+
+    只在**能唯一确定**时改写：`pick` 挑不出候选就保持原样，拿不到 pool 也原样返回，
     和 ensure_known 的「查不了不等于配错」保持一致。
     """
     from . import comfy  # 延迟导入，理由同 unknown_models
@@ -220,43 +321,69 @@ def normalize_to_pool(value: Any, pool: set[str] | None = None,
             from . import diag
             diag.note("normalize_to_pool", exc)
             return value, []
+        # 同一份表：file_options 刚把节点表读进内存，这里只读缓存、不再走网络
+        info = comfy.cached_info()
     if table is None:
         table = mapping()
     if not pool:
         return value, []
     exts = comfy.MODEL_EXTS
-
     by_leaf: dict[str, list[str]] = {}
     for item in pool:
         by_leaf.setdefault(_leaf(item), []).append(item)
     back = reverse(table)
-    cache: dict[str, str] = {}
     changes: list[dict] = []
 
-    def one(text: str) -> str:
-        hit = cache.get(text)
-        if hit is not None:
-            return hit
-        out = text
-        if text not in pool:
-            cands = by_leaf.get(_leaf(text)) or []
-            if len(cands) == 1:
-                out = cands[0]
-                changes.append({"from": text, "to": out,
-                                "placeholder": back.get(text, "")})
-        cache[text] = out
-        return out
+    def one(text: str, accepts: list[str], _tag: str) -> str:
+        if not text.lower().endswith(exts):
+            return text
+        cands = accepts or by_leaf.get(_leaf(text)) or []
+        if text in cands:
+            return text
+        fixed = pick(text, cands)
+        if not fixed:
+            return text  # 这个输入的清单里没有可对应的：不回落并集，交给 ensure_known 点名
+        changes.append({"from": text, "to": fixed, "placeholder": back.get(text, "")})
+        return fixed
 
-    def walk(node: Any) -> Any:
-        if isinstance(node, str):
-            return one(node) if node.lower().endswith(exts) else node
-        if isinstance(node, list):
-            return [walk(item) for item in node]
-        if isinstance(node, dict):
-            return {key: walk(item) for key, item in node.items()}
-        return node
+    return _remap(value, one, info), changes
 
-    return walk(value), changes
+
+def apply_repairs(value: Any, repairs: list[dict]) -> tuple[Any, list[dict]]:
+    """按 ComfyUI **当场**列的候选清单，把被拒的输入改成它认的那一个。
+
+    和 `normalize_to_pool` 的分工：那边是**猜**（拿我们缓存的节点表反查，缓存可能
+    来自别的机器），这边是**被告知**（对面把「我这儿有哪些」直接写在报错里）。
+    所以这条只在提交失败后跑一次，改完重提即止，不连环猜。
+
+    三条不动的规矩：
+    - 只改「同一个节点、同一个输入、值还是原样」的条目。中间被别的流程改过就跳过，
+      以别处为准。
+    - 只按末段名 + 目录段挑**唯一**候选（`pick`）。挑不出就保持原样 —— 猜错等于
+      静默跑另一个模型，比让任务带着原始报错失败糟得多。
+    - 返回新结构，调用方手里的原图不被就地改（快照/重试都还要用）。
+    """
+    if not repairs or not isinstance(value, dict):
+        return value, []
+    out = copy.deepcopy(value)
+    changes: list[dict] = []
+    for row in repairs:
+        node = out.get(str((row or {}).get("node") or ""))
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        name = str((row or {}).get("input") or "")
+        if not isinstance(inputs, dict) or name not in inputs:
+            continue
+        current = inputs.get(name)
+        if not isinstance(current, str) or current != row.get("value"):
+            continue
+        options = [str(item) for item in (row.get("options") or []) if isinstance(item, str)]
+        fixed = pick(current, options)
+        if not fixed or fixed == current:
+            continue
+        inputs[name] = fixed
+        changes.append({"from": current, "to": fixed, "placeholder": "",
+                        "node": str(row.get("node") or "")})
+    return out, changes
 
 
 def unresolved(value: Any, table: dict[str, str] | None = None) -> list[str]:
@@ -341,48 +468,60 @@ def _family(value: str) -> str:
     return stem.split("_")[0].split("-")[0]
 
 
+def _near(text: str, cands) -> str:
+    """`text` 最接近的候选名：先比末段（不分大小写与分隔符），没有再在同族里找相似的。
+
+    末段对上可能有多个（两个目录下同名文件）—— 用「 / 」连起来一起说，
+    让用户自己挑目录，比随便挑第一个强。
+    """
+    leaf = _leaf(text)
+    near = [item for item in cands if _leaf(item) == leaf]
+    if not near:
+        fam = _family(text)
+        kin = [item for item in cands if _family(item) == fam]
+        ext = text.lower().rsplit(".", 1)[-1]
+        same = [item for item in kin if item.lower().rsplit(".", 1)[-1] == ext]
+        near = difflib.get_close_matches(text, same or kin, n=1, cutoff=0.6)
+    return " / ".join(near[:3])
+
+
 def unknown_models(value: Any, pool: set[str] | None = None,
-                   table: dict[str, str] | None = None) -> list[dict]:
+                   table: dict[str, str] | None = None,
+                   info: Optional[dict] = None) -> list[dict]:
     """workflow 里「看着是模型文件、但 ComfyUI 不认」的值，带最近的候选名。
 
     pool 为空表示没拿到 ComfyUI 清单：这时候返回空列表 —— 查不了不等于配错了，
     不能因为一次 object_info 超时就让所有生成失败。
+
+    有节点表（`info`）时按**该节点该输入**的候选清单判（口径同 normalize_to_pool），
+    报错项多带一个 `node`（`CLIPLoader.clip_name`），提示直接指向那个输入的候选；
+    节点表里说不准的输入退回全节点并集。同一个值可能在一个节点里认、在另一个
+    节点里不认，所以按 (值, 占位符, 提示) 去重，不按值去重。
     """
     if not pool:
         return []
     from . import comfy  # 延迟导入：comfy 会加载 httpx 与渠道插件，别拖慢纯读取路径
 
+    exts = comfy.MODEL_EXTS
     back = reverse(table)
     found: list[dict] = []
-    seen: set[str] = set()
+    seen: set[tuple] = set()
 
-    def walk(node: Any) -> None:
-        if isinstance(node, str):
-            if not node.lower().endswith(comfy.MODEL_EXTS) or node in seen:
-                return
-            seen.add(node)
-            if node in pool:
-                return
-            leaf = node.replace("\\", "/").split("/")[-1]
-            near = [item for item in pool
-                    if item.replace("\\", "/").split("/")[-1] == leaf]
-            if not near:
-                import difflib
-                fam = _family(node)
-                kin = [item for item in pool if _family(item) == fam]
-                ext = node.lower().rsplit(".", 1)[-1]
-                same = [item for item in kin if item.lower().rsplit(".", 1)[-1] == ext]
-                near = difflib.get_close_matches(node, same or kin, n=1, cutoff=0.6)
-            found.append({"value": node, "placeholder": back.get(node, ""),
-                          "hint": near[0] if near else ""})
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-        elif isinstance(node, dict):
-            for item in node.values():
-                walk(item)
+    def collect(text: str, accepts: list[str], tag: str) -> str:
+        if not text.lower().endswith(exts):
+            return text
+        cands = accepts or pool
+        if text in cands:
+            return text
+        hint = _near(text, cands)
+        key = (text, back.get(text, ""), hint)
+        if key not in seen:
+            seen.add(key)
+            found.append({"value": text, "placeholder": back.get(text, ""),
+                          "hint": hint, "node": tag})
+        return text
 
-    walk(value)
+    _remap(value, collect, info)
     return found
 
 
@@ -403,8 +542,10 @@ def ensure_known(value: Any, endpoint_id: str = "",
         return  # 读不到清单就跳过校验：不能因为查不了就不让生成
     if not pool:
         return
+    # 同一份表：file_options 刚读进内存的节点表，按节点按输入核对时用（不走网络）
+    info = comfy.cached_info()
     table = mapping() if table is None else table
-    bad = unknown_models(value, pool, table)
+    bad = unknown_models(value, pool, table, info)
     if not bad:
         return
     lines = []
@@ -414,7 +555,7 @@ def ensure_known(value: Any, endpoint_id: str = "",
             line = "%s（.env 里 %s）" % (line, item["placeholder"])
         if item["hint"]:
             line += "，最接近的是 %s" % item["hint"]
-        lines.append(line)
+        lines.append("%s：%s" % (item["node"], line) if item.get("node") else line)
     tail = ("改 %s 的 SIMPLE_MODEL_MAP 后重启服务；"
             "也可以跑 python scripts/check_model_map.py 一次看全部对不上的条目。"
             % config.env_file())

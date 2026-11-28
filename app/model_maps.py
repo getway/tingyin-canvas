@@ -92,16 +92,22 @@ def load() -> dict:
     return data
 
 
-def table(endpoint_id: str) -> dict[str, str]:
+def table(endpoint_id: str, local: bool = False) -> dict[str, str]:
     """某个端点的改名表；没配过就是空表。
 
     查表两层：先拿通配项 `"*"`，再用这个端点自己的表覆盖上去 —— 精确优先。
     通配写「同类机器的通用命名」，精确写「这一台的特例」。
+
+    ``local=True``（端点在本机）**不通配**：本机这台机器的模型名就是它自己枚举出来
+    的那一套，通配表描述的是「同一个镜像 clone 出来的云机」，套过来只会把 Windows 的
+    `A\\x.safetensors` 改成 Linux 的 `A/x.safetensors`——2026-11-28 就这么把一条正确
+    的 vae 名改成 ComfyUI 不认的写法，任务挂在 `Value not in list`。精确条目照常生效
+    （那是用户明确为本机配的，不是猜的）。
     """
     if not endpoint_id:
         return {}
     endpoints = load()["endpoints"]
-    rows = dict(endpoints.get(WILDCARD) or {})
+    rows = {} if local else dict(endpoints.get(WILDCARD) or {})
     rows.update(endpoints.get(str(endpoint_id)) or {})
     return rows
 

@@ -2321,7 +2321,13 @@ non_diegetic_music:
         b.classList.toggle('on', Math.abs(Number(b.dataset.durPreset) - v) < 0.001));
       /* live=false 用在数字框正在输入的场合：只改读数不重画 pill，
          否则 paintParams 换掉底部那颗按钮，用户的光标会被打断 */
-      if (live !== false) paintParams(liveNode(n));
+      if (live !== false) {
+        paintParams(liveNode(n));
+        /* 跨 15s 时注会多出一行（超限提示），卡高变了就得重贴 pill，
+           否则弹层底部会盖住 pill 或顶上出屏 */
+        const anchor = dock.querySelector('.nd-nd[data-act="all"]');
+        if (anchor && !paramPop.hidden) popFrameAll(anchor);
+      }
       return v;
     };
     const sync = () => {

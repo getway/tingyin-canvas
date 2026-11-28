@@ -1063,20 +1063,29 @@ def _execute(task_id: str, request: dict, attempt: int = 1) -> None:
         # 组完图先按端点表改名，后面的占位符检查、模型体检、快照都看改名后的这一份。
         endpoint_id = workflow_models.current_endpoint_id()
         workflow = workflow_models.relocalize(workflow, endpoint_id)
-        # 端点表只管「这台机器叫另一个名字」，管不了写法差异：工作流里是 Windows 的
-        # `Moss\\x.safetensors`，跑在 Linux 上的 ComfyUI 只认 `Moss/x`——反斜杠那边
-        # 不是分隔符。按执行端自己的候选清单反查一遍，把两种偏差（分隔符、子目录层数）
-        # 一次对齐，剩下的才交给 ensure_known 判真假。
-        workflow, rewrites = workflow_models.normalize_to_pool(workflow)
+        # 用户工作流里写的模型名就是最终提交值：不按缓存节点表反查改名（缓存可能
+        # 来自别的机器，猜出来的对齐等于替用户换模型）。真要改也只按 ComfyUI 当场
+        # 返回的候选清单改一次（见 `_submit_workflow`），那是被告知，不是猜。
+        # 排查对齐逻辑时可 SIMPLE_MODEL_GUARD=1 临时打开。
+        workflow, rewrites = workflow_models.align_models(workflow)
         if rewrites:
             _update(task_id, model_rewrites=rewrites[:20])
         # 占位符没配映射时提前报错，否则 ComfyUI 只回一句 "Value not in list"
         workflow_models.ensure_resolved(workflow)
-        # 配了映射、但映射过去的文件名 ComfyUI 不认（改名/漏子目录/编码坏）同样提前报
+        # 模型名不再预检（MODEL_GUARD 默认关）：名字不对就让 ComfyUI 自己说，
+        # 它给的候选清单比我们缓存的那份更准。
         workflow_models.ensure_known(workflow, endpoint_id)
         # 模型名全绿不代表能跑：同一条工作流在本机装了节点包，云端官方镜像可能没装，
         # 提交过去只会得到含糊的 400 或静默跳过节点。按当前执行端的节点表提前核对。
         workflow_models.ensure_nodes(workflow, endpoint_id)
+        # ComfyUI 的节点会随版本长出新必填控件（`MiniMaxH3ReferenceToVideo` 的
+        # `ref_image_size` 就是后加的）：旧导出/旧内嵌图里没有这个键，导入时看不出来，
+        # 一提交就整图校验失败。只补「缺的、且声明里有默认值」的键，用户填过的一个不动。
+        filled = comfy.fill_required_defaults(workflow)
+        if filled:
+            brief = "、".join("%s.%s=%s" % (row["node"], row["input"], row["value"])
+                             for row in filled[:6])
+            _update(task_id, event="节点新加的必填项已按默认值补上：%s" % brief[:200])
         # 快照必须在提交前落：这时拿到的就是「吃进 ComfyUI 的那一份」最终 workflow。
         # 快照写失败只记一笔，绝不阻断生成。
         snapshot_id = _capture_snapshot(task_id, request, workflow, meta)

@@ -104,6 +104,9 @@
       return text + '（在 ComfyUI 里用「导出 (API 格式)」重新导出一次）';
     if (text.indexOf('已存在') >= 0)
       return '已经有一个同名模型了。换个名字，或在专家模式里勾「覆盖同名模型」。';
+    if (text.indexOf('正被模型') >= 0)
+      return text.replace(/；.*$/, '') +
+        '：这个名字的工作流文件还被另一个模型用着。换个名字，或勾「覆盖同名模型」把它接管过来。';
     if (text.indexOf('没有可暴露的参数') >= 0)
       return '这份工作流里没有可调的东西（没有提示词、没有尺寸）。在 ComfyUI 里加一个提示词节点后重新导出。';
     if (text.indexOf('自定义契约不合法') >= 0)
@@ -1143,12 +1146,25 @@
     return payload;
   }
 
+  /* 撞名时问一句再覆盖：引导模式里没有那个勾选框，不给这句话用户就只能去专家模式绕。
+     覆盖 = 用这次的文件替换同名模型的契约与登记，旧工作流文件进 imported/.trash。 */
+  function askReplace(message) {
+    var dlg = window.__dlg;
+    var text = humanize(message) + '\n\n要覆盖同名的那一个吗？';
+    if (dlg && typeof dlg.confirm === 'function') {
+      return dlg.confirm({ title: '已经接入过同名模型', message: text,
+                           okText: '覆盖', cancelText: '先不接入' });
+    }
+    return Promise.resolve(window.confirm ? window.confirm(text) : false);
+  }
+
   async function doImport() {
     if (!state.doc) { toast('先给一份工作流，我再帮你接进来', true); return; }
     var btn = $('#imConfirm');
     btn.disabled = true; btn.textContent = '接入中…';
+    var payload = null;
     try {
-      var payload = await collectImportPayload();
+      payload = await collectImportPayload();
       var out = await postJSON('/api/workflow-exchange/import', payload);
       state.imported = out.model || {};
       renderDone(out);
@@ -1158,7 +1174,26 @@
       else
         toast('已接入：' + (out.model.label || out.model.id));
     } catch (e) {
-      toast(humanize(e.message), true);
+      var msg = String(e.message || '');
+      var clash = /已存在/.test(msg) || /正被模型/.test(msg);
+      if (clash && payload && !payload.overwrite) {
+        var go = await askReplace(msg);
+        if (go) {
+          payload.overwrite = true;
+          try {
+            var again = await postJSON('/api/workflow-exchange/import', payload);
+            state.imported = again.model || {};
+            renderDone(again);
+            await loadSources();
+            toast('已覆盖并接入：' + (again.model.label || again.model.id));
+            return;
+          } catch (e2) {
+            toast(humanize(e2.message), true);
+            return;
+          }
+        }
+      }
+      toast(humanize(msg), true);
     } finally {
       btn.disabled = false; btn.textContent = '接入模型';
     }

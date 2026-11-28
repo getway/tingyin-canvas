@@ -57,6 +57,10 @@ def parse_document(data: Any) -> tuple[dict, list[str]]:
     两条路都要过控件体检：UI 格式在 `to_api` 里按控件声明查，API 格式已经是
     节点图（`is_api_format` 直接放行），只能靠 `check_api_widgets` 按值类型查
     —— 漏掉后者就是 `moss--api.json` 那次错位一路走到 ComfyUI 才报错的成因。
+
+    这里**不补**节点新加的必填项：导入不该依赖 ComfyUI 在线（同一份 JSON 在没开
+    执行端的机器上也要能预览）。补默认值放在提交前（`comfy.fill_required_defaults`），
+    那时节点表一定在手里。
     """
     try:
         if workflow_probe.is_api_format(data):
@@ -551,14 +555,47 @@ def _model_warnings(workflow: dict, contract: Optional[dict] = None) -> dict:
             "missing_nodes": missing_nodes, "checked": True}
 
 
+def _file_owner(rows: list[dict], rel: str, model_id: str = "") -> str:
+    """哪个模型登记着这份工作流文件（跳过 `model_id` 自己，那是要覆盖的对象）。
+
+    撤下模型时 `remove()` 默认**保留** `imported/<slug>.json`（用户的模板不能被一个
+    接口请求删掉），于是这个文件会变成没人认领的孤儿。孤儿不该拦住同名重新导入——
+    2026-11-28 现场：删掉「Krea2 高清生图」再导同一份，撞的其实是这个文件，
+    提示却写成「已有一个同名模型」，用户删了几次都在原地打转。
+    """
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("id") or "") == model_id:
+            continue
+        if str(row.get("workflow") or "") == rel:
+            return str(row.get("id") or "")
+    return ""
+
+
+def _stash_file(path) -> str:
+    """把 imported/ 里的旧文件挪进 .trash（R2：不真删）。返回新文件名，失败返回空串。
+
+    失败不当致命错误：`_atomic_write` 本来就是 tmp + os.replace，覆盖得掉就直接覆盖，
+    用户要的是「同一份东西重新接入」，不该被一个挪不动的旧文件卡住。
+    """
+    try:
+        TRASH_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = TRASH_DIR / f"{path.stem}.{stamp}-{uuid.uuid4().hex[:4]}{path.suffix}"
+        os.replace(path, target)
+        return target.name
+    except OSError:
+        return ""
+
+
 def _existing(model_id: str, slug: str) -> dict:
     """预览时先说清「会撞上谁」，别让用户点了「接入」才拿到 400。
 
-    两类冲突分开报：模型 id 已登记（覆盖会替换那张卡片）、工作流文件名已存在
-    （同名 slug 会写到同一份 imported/<slug>.json）。
+    三类情况分开报：模型 id 已登记（覆盖会替换那张卡片）、工作流文件被**别的模型**
+    用着（真冲突）、文件在但没人登记（上次撤下留下的孤儿，重导直接覆盖）。
     """
-    out = {"model_id": "", "label": "", "workflow_file": "",
-           "model_conflict": False, "file_conflict": False, "conflict": False}
+    out = {"model_id": "", "label": "", "workflow_file": "", "file_owner": "",
+           "leftover_file": "", "model_conflict": False, "file_conflict": False,
+           "conflict": False}
     try:
         rows = _catalog_read().get("models") or []
     except ImportFailure:
@@ -569,9 +606,14 @@ def _existing(model_id: str, slug: str) -> dict:
             out["label"] = str(row.get("label") or "")
             out["model_conflict"] = True
             break
+    rel = f"imported/{slug}.json"
     if (IMPORT_DIR / f"{slug}.json").is_file():
-        out["workflow_file"] = f"imported/{slug}.json"
-        out["file_conflict"] = True
+        out["workflow_file"] = rel
+        # file_conflict 沿用旧口径「同名文件已登记给某个模型」（含自己，e2e c74 依赖它）；
+        # 真正会挡住写入的是 file_owner —— 别人占着。孤儿文件两边都为空，可直接覆盖。
+        out["file_conflict"] = bool(_file_owner(rows, rel))
+        out["file_owner"] = _file_owner(rows, rel, model_id)
+        out["leftover_file"] = "" if out["file_conflict"] else rel
     out["conflict"] = bool(out["model_conflict"] or out["file_conflict"])
     return out
 
@@ -708,7 +750,9 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
     if raw_id.startswith(MODEL_PREFIX):
         raw_id = raw_id[len(MODEL_PREFIX):]
     final_id = MODEL_PREFIX + ascii_slug(raw_id or label)
-    if final_id in {row.get("id") for row in imported_models()} and not overwrite:
+    rows = [row for row in _catalog_read().get("models") or [] if isinstance(row, dict)]
+    if final_id in {row.get("id") for row in rows
+                    if str(row.get("id") or "").startswith(MODEL_PREFIX)} and not overwrite:
         raise ImportFailure(f"模型 {final_id} 已存在；要覆盖请带 overwrite=true")
 
     if contract is not None:
@@ -736,7 +780,17 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
     wf_path = IMPORT_DIR / f"{slug}.json"
     cfg_path = IMPORT_DIR / f"{slug}.config.json"
     if wf_path.is_file() and not overwrite:
-        raise ImportFailure(f"工作流文件 imported/{slug}.json 已存在；要覆盖请带 overwrite=true")
+        # 文件还在、目录里却没人登记它 = 上次「撤下模型」留下的孤儿（remove 默认保留文件）。
+        # 这不是冲突：用户要的就是同一份东西重新接回来。旧文件挪进 .trash 再写。
+        owner = _file_owner(rows, f"imported/{slug}.json", final_id)
+        if owner:
+            raise ImportFailure(
+                f"工作流文件 imported/{slug}.json 正被模型 {owner} 用着；"
+                f"换个名字，或带 overwrite=true 覆盖")
+        stashed = _stash_file(wf_path)
+        more.append("上次撤下的同名工作流文件已挪进 imported/.trash："
+                    + stashed if stashed else
+                    "上次撤下的同名工作流文件挪不动（被占用），本次直接覆盖")
 
     _atomic_write(wf_path, json.dumps(workflow, ensure_ascii=False, indent=1))
     _atomic_write(cfg_path, json.dumps(cfg, ensure_ascii=False, indent=2))
@@ -750,7 +804,6 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
     cover_url = _normalize_cover(cover)
     if cover_url:
         entry["cover"] = cover_url
-    rows = [row for row in _catalog_read().get("models") or [] if isinstance(row, dict)]
     rows = [row for row in rows if row.get("id") != final_id] + [entry]
     _catalog_write(rows)
     return {

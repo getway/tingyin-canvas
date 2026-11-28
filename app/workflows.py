@@ -229,6 +229,18 @@ def build_workflow(request: dict) -> tuple[dict, dict]:
                 detail=f"缺少必填素材：{'、'.join(lacking)}")
     else:
         workflow = apply_params(workflow, params)
+        if meta["inline"]:
+            # 内嵌图没有契约，上面 missing_targets 那道体检管不到它：补丁写了执行端
+            # 节点不声明的输入，以前要送到 ComfyUI 才炸一句 unexpected keyword argument。
+            unknown = workflow_slots.unknown_patch_inputs(workflow, params)
+            if unknown:
+                preview = "、".join(unknown[:4])
+                more = f" 等 {len(unknown)} 处" if len(unknown) > 4 else ""
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"节点自带的内嵌工作流与当前所选模型对不上：{preview}{more} "
+                           f"没有这个输入。这个节点多半换过模型，带在节点上的还是旧模型的"
+                           f"工作流；请在模型菜单里重新选一次模板后再生成。")
         meta["spec"] = {"disabled": spec_note}
 
     # 参数只走两条通道：vars（标准变量，按契约映射）与 params（节点号补丁）。

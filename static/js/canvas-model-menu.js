@@ -1121,6 +1121,17 @@
     }
   }
 
+  /* 换模板 = 只换工作流（2026-11-28）：节点上带着的内嵌图属于它当初那个模板，
+     换走时寄存在 workflowInlineByWorkflow 下、换回时取回，**不删**。
+     素材入参（连线、提示词、种子）一律不动 —— 工作流和入参是两层，换一层不动另一层。
+     补丁没装（老页面）时无事可做。 */
+  function parkInline(node, next) {
+    try {
+      var hook = window.__ggInlineWorkflow;
+      if (hook && typeof hook.rebind === 'function') hook.rebind(node, next);
+    } catch (err) { /* 寄存失败不影响换模板本身 */ }
+  }
+
   /* 换模板时参数的取舍：新模板认得的才留下。
      seed 这类通用项跟着用户走；c_lora_strength 这类某条工作流独有的，
      留给下一个模板只会在参数区装成「已填」，提交时被服务端过滤掉。 */
@@ -1162,6 +1173,7 @@
     if (model && !fitsKind(model, kindOf(node))) return;
     if (!id) {
       /* 默认执行端：清掉显式选择，让节点回落到画布默认工作流 */
+      parkInline(node, '');
       delete node.customModel;
       delete node.customParams;
       delete node.workflow;
@@ -1173,6 +1185,7 @@
          不必绕 /api/gen/tasks 那一层改写。 */
       /* 换模板保留新模板也认的参数（seed 跟着走），别把 A 模板独有的键留给 B */
       var kept = pruneParams(node, model);
+      parkInline(node, model.workflow);
       node.workflow = model.workflow;
       delete node.customModel;
       node.customParams = kept;
@@ -1187,7 +1200,7 @@
          （只认 prompt/seed/width/height）去翻译 —— 提示词与宽高全被过滤掉，跑出来
          是模板默认的老汉、1024×1024（2026-11-22 实测）。与视频分支同一口径。 */
       node.imageModel = imageModelKeyOf(id);
-      if (model.workflow) node.workflow = model.workflow;
+      if (model.workflow) { parkInline(node, model.workflow); node.workflow = model.workflow; }
       delete node.customModel;
       node.customParams = pruneParams(node, model);
       node.vendor = 'comfyui';

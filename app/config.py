@@ -157,10 +157,14 @@ COMFY_QUEUE_TIMEOUT = int(env("COMFY_QUEUE_TIMEOUT", "1800") or 1800)
 # 只对「显存不足 / 连接被拒」这类瞬时错误重试，超时不重试（重跑一小时比失败更糟）
 COMFY_RETRY = max(0, int(env("COMFY_RETRY", "1") or 1))
 
-# 提交前校验「.env 里映射过去的模型文件名 ComfyUI 认不认」。默认开：映射写错时
-# ComfyUI 只回一句 Value not in list，用户看不出是配置问题。接假 ComfyUI 的测试
-# （它只广告几个假文件名）要关掉，否则测的是自己的替身而不是被测逻辑。
-MODEL_GUARD = env("MODEL_GUARD", "1") not in ("0", "false", "False", "off")
+# 提交前「按本机节点表给模型名做预检 + 对齐改名」。默认**关**（2026-11-29 拍板）：
+# 以用户工作流里写的原值为准 —— 不改名、不预判对错。缓存里的节点表可能来自别的机器，
+# 拿它给用户的工作流改名等于替用户换模型；预检还会在生成前就抛错，把用户赶去改
+# `.env`，比 ComfyUI 自己的报错更难处理。
+# 真需要改名时只认 ComfyUI **当场返回**的候选清单（`_submit_workflow` 里那一次，
+# 只认同名文件，绝不换权重）。排查对齐逻辑才用 SIMPLE_MODEL_GUARD=1 临时打开；
+# 接假 ComfyUI 的测试也靠它关掉，否则测的是替身而不是被测逻辑。
+MODEL_GUARD = env("MODEL_GUARD", "0") not in ("0", "false", "False", "off")
 # 提交前校验「工作流用到的节点在执行端装没装」。默认开：同一条工作流在本机跑得通、
 # 云端官方镜像可能缺节点包，提交前不说，ComfyUI 只会静默跳过或报一句含糊的 400。
 # 与 MODEL_GUARD 分开：假 ComfyUI 只广告假文件名时，节点表也是假的，两个一起关。

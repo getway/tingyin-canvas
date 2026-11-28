@@ -349,6 +349,22 @@ def normalize_to_pool(value: Any, pool: set[str] | None = None,
     return _remap(value, one, info), changes
 
 
+def align_models(value: Any) -> tuple[Any, list[dict]]:
+    """提交前要不要按本机节点表给模型名改名：默认**不改**。
+
+    以用户工作流里的原值为准（2026-11-29 拍板）。`normalize_to_pool` 是「猜」：
+    缓存里的节点表可能来自另一台机器、另一个版本的节点包，猜出来的对齐等于替用户
+    换模型；而且改不动的时候它还会把用户赶去改 `.env`。名字真的不对，ComfyUI 会在
+    提交时报 `Value not in list` 并附上它此刻的候选清单，那时 `apply_repairs` 只认
+    同名文件改一次，比预判更可靠。
+
+    排查对齐逻辑时 `SIMPLE_MODEL_GUARD=1` 打开；返回结构与 `normalize_to_pool` 一致。
+    """
+    if not config.MODEL_GUARD:
+        return value, []
+    return normalize_to_pool(value)
+
+
 def apply_repairs(value: Any, repairs: list[dict]) -> tuple[Any, list[dict]]:
     """按 ComfyUI **当场**列的候选清单，把被拒的输入改成它认的那一个。
 

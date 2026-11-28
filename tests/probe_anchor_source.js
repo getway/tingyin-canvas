@@ -40,7 +40,8 @@ function boot(nodes) {
   };
   const doc = { getElementById: () => null };
   const api = new Function('window', 'document', 'fetch', 'location',
-    code + '\n;return { patchBody, anchorSpec, anchorNode, anchorOf, setAnchor };')(
+    code + '\n;return { patchBody, anchorSpec, anchorNode, anchorOf, setAnchor,'
+      + ' chainInfo, chainTag, pickCandidates };')(
     win, doc, () => Promise.reject(new Error('探针不该真的发请求')),
     { origin: 'http://127.0.0.1:3200' });
   return { api, win, node: nodes[0] };
@@ -154,7 +155,61 @@ function body(type, over) {
     assert.strictEqual(builtin.workflow, 'canvas/MT-B4.json', '内置锚点链模板不能被改');
   }
 
-  console.log('接续源补丁层 OK（builtin/h3-anchor 注入 / 旧通道 / 无锚点 / 模板不符）');
+  // ---- 9. 链深：0=链头、1=第 2 段。逐段相接会让画风累加漂移，候选里必须标出来 ----
+  {
+    const mk = (id, up) => ({
+      id, type: 'minimax', title: id,
+      segments: [{ id: 's_' + id, duration: 8,
+                   result: { url: '/api/view?filename=' + id + '.mp4&type=input' } }],
+      anchor: up ? { url: '/api/view?filename=' + up + '.mp4&type=input',
+                     nodeId: up, name: up } : undefined
+    });
+    const nodes = [mk('A'), mk('B', 'A'), mk('C', 'B')];
+    const { api } = boot(nodes);
+    assert.strictEqual(api.chainInfo('A').depth, 0, 'A 没接别人 ⇒ 链头');
+    assert.strictEqual(api.chainInfo('A').headId, 'A');
+    assert.strictEqual(api.chainInfo('B').depth, 1, 'B 接 A ⇒ 第 2 段');
+    const c = api.chainInfo('C');
+    assert.strictEqual(c.depth, 2, 'C 接 B、B 接 A ⇒ 第 3 段');
+    assert.strictEqual(c.headId, 'A', '链头要一路追到最上游');
+    assert.strictEqual(api.chainTag(0), '链头');
+    assert.strictEqual(api.chainTag(2), '第 3 段');
+    assert.strictEqual(api.chainTag(-1), '', '素材节点不标注');
+
+    const cand = api.pickCandidates({ nodes });
+    const byName = {};
+    cand.forEach(x => { byName[x.name.split(' · ')[0]] = x; });
+    assert.strictEqual(byName.A.chain, 0, '候选里链头要能被认出来');
+    assert.strictEqual(byName.B.chain, 1);
+    assert.strictEqual(byName.C.chain, 2);
+    assert.ok(cand.every(x => x.chain !== undefined), '每个候选都要带 chain 字段');
+  }
+
+  // ---- 10. 环（A 接 B、B 接 A）：不能把界面卡死 ----
+  {
+    const ring = [
+      { id: 'X', type: 'minimax', title: 'X', segments: [],
+        anchor: { url: '/api/view?filename=Y.mp4&type=input', nodeId: 'Y', name: 'Y' } },
+      { id: 'Y', type: 'minimax', title: 'Y', segments: [],
+        anchor: { url: '/api/view?filename=X.mp4&type=input', nodeId: 'X', name: 'X' } }
+    ];
+    const { api } = boot(ring);
+    const got = api.chainInfo('X');
+    assert.ok(got.depth >= 1 && got.depth < 24, '环要停下，不能无限往上追');
+  }
+
+  // ---- 11. 素材节点不参与链：没有 anchor 也没有 segments ----
+  {
+    const asset = { id: 'asset_1', type: 'asset', title: '素材',
+                    images: [{ url: '/api/view?filename=a.mp4&type=input', kind: 'video' }] };
+    const { api } = boot([asset]);
+    assert.strictEqual(api.chainInfo('asset_1').depth, 0);
+    const got = api.pickCandidates({ nodes: [asset] });
+    assert.strictEqual(got.length, 1);
+    assert.strictEqual(got[0].chain, -1, '素材不是链上的一段');
+  }
+
+  console.log('接续源补丁层 OK（builtin/h3-anchor 注入 / 旧通道 / 无锚点 / 模板不符 / 链深标注）');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

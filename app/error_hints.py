@@ -26,8 +26,9 @@ _RULES: list[tuple[re.Pattern, str]] = [
      "缺少 SageAttention 运行库（部分视频工作流必需）："
      "安装运行库后重启 ComfyUI 再试。"),
     (re.compile(r"value not in list", re.I),
-     "工作流引用的模型文件当前执行端不认：跑 python scripts/check_model_map.py "
-     "体检，或在 data/model_maps.json 给该端点配同义名。"),
+     "工作流里写的模型名这台执行端没有：在 ComfyUI 里把这个节点改选本机已有的文件，"
+     "或把同名权重放到对应 models 子目录后再试。批量核对可跑 "
+     "python scripts/check_model_map.py。"),
     (re.compile(r"cannot execute because node|node['\"]? .+ not found|"
                 r"class_type[^\n]*not found", re.I),
      "缺少自定义节点：装齐对应节点包后重启 ComfyUI 再试。"),

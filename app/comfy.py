@@ -38,6 +38,9 @@ _INFO_REFRESHING: set[str] = set()
 # 单节点声明缓存：只关心一两个节点的场景（可选值校验、参数面板）不必拉全量。
 # 键带上 base，多端点池下 A 机有的节点 B 机不一定有。
 _CLASS_CACHE: dict[tuple[str, str], dict] = {}
+
+# 「这个输入声明里没有默认值」的哨兵：`None` 本身可能是合法默认值（某些枚举），不能用它表示缺失。
+_NO_DEFAULT = object()
 _CLASS_TTL = 30.0
 
 # ---------------------------------------------------------------- 执行端路由
@@ -851,7 +854,13 @@ def _node_error_text(node_errors: dict) -> str:
             details.append(f"{info.get('class_type') or node_id}: {text}")
     if not details:
         return ""
-    return "ComfyUI 校验失败：" + "；".join(details)[:600]
+    text = "ComfyUI 校验失败：" + "；".join(details)[:600]
+    # 「Required input is missing」在提交前已经由 `fill_required_defaults` 兜过一轮；
+    # 还能漏到这里，说明该输入在节点声明里没有默认值（模型类之类），补不了 —— 说清楚，
+    # 别让用户以为图坏了或者自己漏填了。
+    if any("Required input is missing" in item for item in details):
+        text += "（缺失项在节点声明里没有默认值，程序补不了：请在模板里给它显式一个值，或重新导入一次）"
+    return text
 
 
 def _json_or_empty(response: httpx.Response) -> dict:
@@ -899,6 +908,71 @@ def save_nodes(workflow: dict) -> list[str]:
         if isinstance(node, dict) and node.get("class_type") in SAVE_NODE_TYPES:
             found.append(str(node_id))
     return found
+
+
+def _decl_default(decl: Any) -> Any:
+    """节点声明里的默认值；没有就返回 `_NO_DEFAULT`。
+
+    ComfyUI 的输入声明是 `[类型或候选, {default/min/max/...}]`：INT/FLOAT 有 default，
+    枚举也带 default，模型类（CLIP / VAE / MODELS）只有候选清单、没有 default ——
+    后者补不了，也不能瞎猜，交给 ComfyUI 自己报错。
+    """
+    if not isinstance(decl, (list, tuple)) or not decl:
+        return _NO_DEFAULT
+    meta = decl[1] if len(decl) > 1 and isinstance(decl[1], dict) else {}
+    return meta["default"] if "default" in meta and meta["default"] is not None else _NO_DEFAULT
+
+
+def fill_required_defaults(workflow: dict, info: Optional[dict] = None) -> list[dict]:
+    """补上「节点类必填、图里却没有」的输入，值取节点声明里的默认值。
+
+    为什么要有这一步：ComfyUI 的节点会随版本长出新必填控件
+    （`MiniMaxH3ReferenceToVideo.ref_image_size` 就是后加的），而工作流是在那之前
+    导出/保存的，JSON 里根本没有这个键。导入本身没问题，一提交就是整张图校验失败
+    「Required input is missing」——报错只给键名，看不出是「导出早了」还是「图坏了」。
+
+    只补缺的键，用户填过的（含连线和显式值）一个都不动；没有默认值的（模型类、
+    autogrow 素材组）也不动。返回补了什么，供调用方记一笔。
+    """
+    graph = workflow if isinstance(workflow, dict) else {}
+    if not graph:
+        return []
+    if info is None:
+        # 缓存里**已经有**的节点表优先：提交路径上 `ensure_known` 刚拉过一次，
+        # 这里再走网络只是白等。缓存是空（刚起进程）才去问，问不到就跳过 ——
+        # `current_target()` 在多端点/测试替身下可能没有 base，不能因此炸掉整单生成。
+        try:
+            info = cached_info()
+        except Exception:  # noqa: BLE001
+            info = {}
+        if not info:
+            try:
+                info = object_info()
+            except Exception:             # noqa: BLE001 - 查不到就跳过，不挡提交
+                return []
+    filled: list[dict] = []
+    for node_id, node in graph.items():
+        if not isinstance(node, dict):
+            continue
+        entry = info.get(str(node.get("class_type") or ""))
+        if not isinstance(entry, dict):
+            continue
+        required = ((entry.get("input") or {}).get("required") or {})
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            inputs = {}
+            node["inputs"] = inputs
+        for name, decl in required.items():
+            name = str(name)
+            if name in inputs:
+                continue
+            default = _decl_default(decl)
+            if default is _NO_DEFAULT:
+                continue
+            inputs[name] = default
+            filled.append({"node": str(node_id), "class_type": str(node.get("class_type") or ""),
+                           "input": name, "value": default})
+    return filled
 
 
 def submit(workflow: dict, client_id: str = "libtvs") -> str:

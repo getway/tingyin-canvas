@@ -1958,6 +1958,14 @@ non_diegetic_music:
       count: Number(n.imgCount || 1)
     };
   }
+  /* 换工作流 = 只换工作流：节点上带的内嵌图寄存在它当初那个模板名下、换回时取回，
+     素材入参（连线、提示词、种子）一律不动。实现见 gg-inline-workflow.js::rebind。 */
+  function ndParkInline(n, next) {
+    try {
+      const hook = window.__ggInlineWorkflow;
+      if (hook && typeof hook.rebind === 'function') hook.rebind(n, next);
+    } catch (err) { /* 补丁没装（老页面）时无事可做 */ }
+  }
   function ndSetVideo(n, patch) {
     const seg = Array.isArray(n.segments) && n.segments.length
       ? (n.segments.find(x => x.id === n.selectedSegmentId) || n.segments[0]) : null;
@@ -1965,6 +1973,7 @@ non_diegetic_music:
       /* 换模板先把上一条模板独有的自定义参数清掉：参数条按新模板的能力重画，
          参数区却还挂着旧模板的「已填」，用户会以为它在生效。 */
       dropForeignParams(n, patch.workflow);
+      ndParkInline(n, patch.workflow);
       n.workflow = patch.workflow;
     }
     if (patch.aspect !== undefined) { n.aspectRatio = patch.aspect; if (seg) seg.aspectRatio = patch.aspect; }
@@ -3434,6 +3443,7 @@ non_diegetic_music:
         b.onclick = e => {
           e.stopPropagation();
           n.anchorPrevWorkflow = n.workflow || '';
+          ndParkInline(n, ndAnchorTpl());
           n.workflow = ndAnchorTpl();
           n.anchor = { url: b.dataset.anchor, nodeId: b.dataset.anchorNode || '', name: b.dataset.anchorName || '' };
           scheduleSaveSafe();
@@ -3447,8 +3457,8 @@ non_diegetic_music:
         e.stopPropagation();
         delete n.anchor;
         if (!n.anchorBuiltin) {
-          if (n.anchorPrevWorkflow) { n.workflow = n.anchorPrevWorkflow; delete n.anchorPrevWorkflow; }
-          else if (n.workflow === ndAnchorTpl()) n.workflow = ndVideoTpl();
+          if (n.anchorPrevWorkflow) { ndParkInline(n, n.anchorPrevWorkflow); n.workflow = n.anchorPrevWorkflow; delete n.anchorPrevWorkflow; }
+          else if (n.workflow === ndAnchorTpl()) { ndParkInline(n, ndVideoTpl()); n.workflow = ndVideoTpl(); }
         }
         scheduleSaveSafe();
         paintParams(n);

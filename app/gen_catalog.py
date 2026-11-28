@@ -402,12 +402,13 @@ def _check_refs(req: dict) -> str:
                     return f"request.refs.{name}.slot 必须是「节点号.输入名」"
                 continue
             if "{" not in slot or "." not in slot:
-                # 单条源音（口型模板的 drive_audio）：模板里根本没有 ref_audios 列表，
-                # 槽就是条件节点上那一个输入，不存在下标。只有「drive 指到第 0 条 + max=1」
-                # 这一种情形成立，别的单值槽照旧报错。
-                drive0 = spec.get("drive") if isinstance(spec.get("drive"), dict) else {}
-                if not (drive0.get("index") == 0 and "." in slot
-                        and int(spec.get("max") or 0) == 1):
+                # 单值槽：模板里根本没有 ref_* 列表，槽就是图里那一个输入，不存在下标。
+                # 两种都成立 —— 口型源（136.drive_audio，落点是条件节点上的输入）、
+                # 图里自带的加载节点（171.audio，171 本身就是 LoadAudio，直接写文件名）。
+                # 判据只看 max：max=1 落点唯一，放行；max>1 又没 {i}，说明声明本身写错了
+                #（以前还要求必须声明 drive，把「自带 LoadAudio」那一类全判死：
+                #  pika-8 的 171.audio 就是这样被摘掉 request，点生成报 tool_no_request）。
+                if not ("." in slot and int(spec.get("max") or 0) == 1):
                     return f"request.refs.{name}.slot 必须是「节点号.输入名_{{i}}」"
         if int(spec.get("max") or 0) <= 0:
             return f"request.refs.{name}.max 必须是正整数"

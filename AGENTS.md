@@ -249,15 +249,20 @@ python scripts\placeholderize_workflows.py --apply   :: 只在需要清债务时
 ## 5. 分支与提交
 
 
-**`master` 只接收合并进来的改动，不接受直接提交。** 日常提交落在 `dev`，阶段性合并回 `master`。
+**`master` 只接收合并进来的改动，不接受直接提交。** 日常提交落在 `dev`；**合并 `master` 必须由用户显式授权**
+（2026-11-29 用户定），AI 不许在改完代码后自行 `merge` / `push master`——先把改动提交到 `dev`、报清状态、等一句
+「合吧」再动手。没等到授权就一直停在 `dev`，堆多少个提交都没关系。
 
 ```
-git switch dev                      # 日常就在这里改
+git switch dev                      # 日常就在这里改、在这里提交
 git switch -c feat/口型贴轨          # 单个功能可以再拉短分支
-git switch master
+# —— 到这里停手，向用户报告改了什么、门禁数字，等授权 ——
+git switch master                   # 仅当用户明确说「合并 / 合 master / 发版」时
 git merge --no-ff dev               # 合并（--no-ff 保留分支痕迹）
 git push origin master
 ```
+
+授权是**单次**的：这一次允许合，不代表下一次也允许；用户说「以后都合」才按那个来。
 
 两条 hook 强制这个流程，脚本在 `.githooks/`（入库、团队共用，不在 `.git/` 里）：
 
@@ -976,6 +981,25 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
 | `POST /api/canvas-comfy-tasks` | 旧格式：`{workflow_json, params, type, snapshot}`（画布 inline 拼好） | `h3-canvas.js`（不改前端也能跑） |
 | `POST /api/gen/tasks` | 窄接口：`{model_id, prompt, params, refs, snapshot}` | 新代码、外部调用方 |
 
+- **内嵌工作流（节点自带的 `workflowInline`）跟模型走，工作流与入参是两层**（2026-11-28）。
+  节点上同一时刻只有「当前模板」的那张图：换模板由 `gg-inline-workflow.js::rebind()` 把旧图
+  寄存在 `workflowInlineByWorkflow[旧模板名]` 下，换回同一个模板再取回，**不删**。
+  换工作流一个字节都不动素材入参（连线、提示词、种子、比例）—— 这条是用户拍板的口径，
+  别再把「图」和「落点」绑死。
+  - 目录里**没有**这份模板（导入的复刻画布：图在节点上、`workflows/canvas/` 里没有文件）时，
+    `POST /api/canvas/resources/compose` 回落到 `app/inline_compose.py`：按**图自己的连线**
+    组装入参 —— 素材填 `LoadImage`/`LoadAudio`/`LoadVideo`（多槽按 `ref_*.N` 槽号排序）、
+    提示词填消费者 `prompt` 上游的文本节点、种子填 `RandomNoise.noise_seed` + 字面量 `seed`、
+    时长填 `length` 上游那颗浮点旋钮。宽高/清晰度是图里写死的，列进 `baked` 由前端提示，
+    不假装应用。只在 `tool_unknown` 时兜底，目录里有的模板照旧走契约。
+  - 老数据（没进过菜单、也没有寄存记录的节点）靠提交时那道体检兜底：补丁往图里**已有**的
+    节点上写了它不声明的输入就是旧图（实测事故：通用参考换成口型锁源，`136.drive_audio`
+    落到 `MiniMaxH3ReferenceToVideo` 上，送到执行端才报 `unexpected keyword argument`，
+    连挂三次）。前端 `staleTargets` 判出旧图就不走内嵌、原请求原样放行并提醒一次；后端
+    `workflow_slots.unknown_patch_inputs` 按执行端 object_info 复核，对不上直接 400 并说明
+    「节点换过模型」，拿不到节点表就不判。autogrow 加槽、整节点定义、值为 null、
+    图里没有的节点号都不算。用例 `InlineComposeTests` + `InlinePatchGuardTests` +
+    `tests/probe_gg_inline_stale.js`。
 - 目录：`GET /api/gen/providers`（provider + 是否已配置，key 只回显「配没配」）、
   `GET /api/gen/models`（模型 + `params` 声明，前端照渲染，加模型只加数据不改代码）。
 - provider 三种：`h3`（引擎组装）、`comfy-local`（本地工作流，需节点补丁或 `vars` 标准变量）、
@@ -1100,7 +1124,32 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
 - **只对视频镜头节点生效**：图片节点（runImage）的请求体里没有 snapshot（拦不到节点号）。
   菜单里注明了这一点；要支持图片节点，先让上游请求带上 snapshot，而不是在补丁里猜。
 - 补丁与 `gg-inline-workflow.js` 是链式 fetch 包装，customModel 优先（加载顺序在后）。
+  节点带 `workflowInline` 时换模板一律走 `rebind(node, 新模板名)`（菜单 `parkInline`、
+  底栏 `ndParkInline`）：旧图寄存、新图取回，**素材入参不动**。别在 pickModel 里删内嵌图
+  （换回原模板要用），也别指望"换个模板顺手把素材也重挂一遍"——素材从来是独立的一层。
 - 关闭方式：节点上删掉 customModel（菜单里「恢复内置模板」），或 `__canvasModelMenu.off = true`。
+
+### 12.3 锚点接续的提交前补偿（anchor_overlap.py，2026-11-28 补风格锚）
+
+接续模板（`WF-15` / `WF-16`）在契约里用 `anchor_window` 声明自己怎么接，提交前由
+`app/anchor_overlap.py::compensate` 就地改请求。三条各管一件事，**别混在一起**：
+
+| 声明 | 做什么 | 不做的后果 |
+|---|---|---|
+| `frames` / `fps` | 请求时长 += 窗长（22 帧 = 0.9167s），生成完 `920` 裁掉开头同长 | 成片短 0.9167s |
+| `overlap_audio` | 源片尾音拼到驱动音前，裁窗后音画同回本段起点 | 口型整体晚 0.9167s |
+| `style_anchor` | 本段**一张参考图都没挂**时，抽接续源尾帧补成 `ref_image_0` | 零参考段画风重抽，接完整条变日漫 |
+
+`style_anchor` 的边界（有意如此）：用户挂了图就完全不动（不在他的素材上做加法）；
+补的是**尾帧**（接着演的那一画面，带上一段真实影调）；抽帧/上传失败只让
+`anchor_window.style_anchor` 为空，**不许阻断出片**；同源片按文件指纹复用，不重复解码。
+模板自带锚点链的提交体里 `900` 是完整节点（`inputs.file`），画布补丁写的是扁平
+`{file}` —— 读值/写值一律走 `_slot_value` / `_slot_write`，只读顶层会让时长补偿
+和风格锚在完整节点形态下**静默失效**。
+
+前端配套（`h3-anchor-source.js`）：候选列表标「链头 / 第 N 段」（`chainInfo` / `chainTag`），
+选到链上非链头时段只劝一次「改接链头」——逐段相接会把画风漂移一段段累加。
+用例 `AnchorStyleAnchorTests` + `tests/probe_anchor_source.js`（链深/防环/素材不标注）。
 
 ## 13. 渠道与模型接入
 
@@ -1970,7 +2019,8 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
   那是配置要回答的问题，这里只回答「这个名字 ComfyUI 认不认」。
 - `workflow_models.ensure_known()`：跟着 `ensure_resolved` 在 `tasks.py::_execute` 里跑，
   列出「哪个值、`.env` 里哪条占位符、最接近的候选」。拉不到 `object_info` 就跳过
-  （查不了 ≠ 配错了），开关是 `SIMPLE_MODEL_GUARD`（默认开；接假 ComfyUI 的测试关掉）。
+  （查不了 ≠ 配错了）。开关是 `SIMPLE_MODEL_GUARD`，**默认关**（见 17.13）；接假
+  ComfyUI 的测试也关着。
 - `scripts/check_model_map.py`：一次看全部。按「生成目录里有没有工具用它」分级 ——
   目录里的工具缺文件才算挡路（退出码 1），其余只是陈旧条目。
   接错时最典型的一句是 `文件名里混进了 U+FFFD（编码坏了，原字已经丢了）`：
@@ -1990,8 +2040,8 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 | # | 层 | 在哪 | 作用 |
 | --- | --- | --- | --- |
 | 1 | 端点表不通配本机 | `model_maps.table(..., local=True)` + `channels.is_local_url` | 通配项 `"*"` 只给云机；本机端点只吃精确条目 |
-| 2 | 按端点清单对齐写法 | `workflow_models.normalize_to_pool` | 分隔符/子目录层数不同，按该节点该输入的清单反查唯一候选 |
-| 3 | 提交前拦 | `ensure_resolved` → `ensure_known` → `ensure_nodes` | 报「哪个值、哪条占位符、最接近什么、该改哪」 |
+| 2 | 按端点清单对齐写法 | `workflow_models.align_models` → `normalize_to_pool` | 分隔符/子目录层数不同，按该节点该输入的清单反查唯一候选；**默认不做**（17.13） |
+| 3 | 提交前拦 | `ensure_resolved` → `ensure_known` → `ensure_nodes` | 报「哪个值、哪条占位符、最接近什么、该改哪」；`ensure_known` 默认关（17.13） |
 | 4 | 被拒后自愈一次 | `ComfyValidation` + `comfy.value_repairs` + `workflow_models.apply_repairs`（`tasks._submit_workflow`） | 按对面**当场**列的候选改一次再提，改写进 `model_rewrites`、快照重落 |
 
 - **本机不吃通配的理由**：`"*"` 描述的是「同一镜像 clone 出来的云机」——端点 id 每次
@@ -2017,6 +2067,30 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 `test_rejected_name_is_repaired_from_endpoint_own_list`、
 `test_submit_carries_candidate_list_for_auto_repair`、
 `test_task_retries_once_after_repairing_names`。
+
+### 17.13 以用户工作流原值为准（2026-11-29 拍板，优先级高于 17.11/17.12 的前置拦截）
+
+**提交前不改名、不预判模型名对错。** 用户工作流里写的是什么文件名，就原样提交什么。
+
+为什么推翻 17.11 的默认开：
+
+- 对齐靠的是**我们缓存的节点表**（`comfy.cached_info()`），它可能是另一台机器、另一个
+  节点包版本的清单。拿它给用户的工作流改名＝替用户换模型，而且改完还看不出来。
+- 预检（`ensure_known`）会在生成前抛一条长报错，把用户指去改 `.env` 的
+  `SIMPLE_MODEL_MAP`。用户反馈：这条提示比 ComfyUI 原话更难处理，而且他要的只是
+  「按我这份工作流跑」。
+- 真错的模型名，ComfyUI 在提交时一定会拒，且**当场带候选清单**（`value_not_in_list`），
+  这比任何缓存都准。第 4 道闸（`_submit_workflow`）只按那份清单改**同名文件**一次，
+  挑不出唯一就保持原样报错——不换权重、不连环猜。
+
+落地：
+
+- `config.MODEL_GUARD` 默认 `0`；`ensure_known` 与新增的 `workflow_models.align_models`
+  都看这个开关，关着时直接原样返回。
+- `tasks._execute` 里 `normalize_to_pool` 换成 `align_models`；链路其余不变
+  （`ensure_resolved` 仍只管占位符——内置模板非它不可；`ensure_nodes` 仍拦真缺节点）。
+- 排查对齐逻辑：`SIMPLE_MODEL_GUARD=1` 临时打开，测完关掉。
+- 用例：`AlignModelsTests`（关＝原样；开＝仍能对齐）。
 
 ## 18. 任务、并发与流水线
 
@@ -2177,6 +2251,7 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 | `app/tasks.py` / `app/tasks_external.py` / `app/tasks_provider.py` / `app/task_outputs.py` | 任务表、外部 REST / 模型接入（协议 v2）两条执行器、产物落盘 |
 | `app/snapshots.py` | 跑片快照：可复现记录、指纹、重跑 |
 | `app/workflows.py` / `workflow_*.py` | 模板读取、三层 spec、变量与自定义参数、模型占位符、契约反推 |
+| `app/inline_compose.py` | 节点自带内嵌工作流、目录里又没有这份模板时，按**图自己的连线**组装入参（素材→加载节点、提示词→文本节点、种子、时长；宽高写死列进 `baked`，见 §12 开头那条） |
 | `app/workflow_ui.py` | ComfyUI UI 格式（nodes/links）→ API 格式；变量对/旁路/Reroute 穿透 |
 | `app/workflow_import.py` | 导入一条工作流成模型：命名、落盘、反推契约、登记 `gen_catalog`、撤下 |
 | `app/canvas_store.py` | 画布 JSON：原子写、备份（30 份）、回收站（30 天）、命名版本、409、导入导出 |

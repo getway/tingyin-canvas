@@ -401,6 +401,94 @@ def _input_file_exists(name: str, dirs: list[Path]) -> bool:
     return any((folder / rel).is_file() for folder in dirs)
 
 
+def _declared_inputs(entry) -> Optional[tuple[set, dict]]:
+    """object_info 里一个节点类的输入清单：(普通输入名, {autogrow 组名: 叶子前缀})。
+
+    节点类查不到、或者声明段是空的（迷你节点表 / 离线快照）都返回 None ——
+    「问不到」不等于「不能用」，调用方据此跳过不判。
+    autogrow 的叶子前缀：新一点的执行端在选项里直接给 `prefix`；老快照只给
+    `template`，前缀就是模板里那个输入名加下划线（`ref_image` → `ref_image_`）。
+    两处都推不出来时记空串 = 这个组下面写什么都认（宁可漏判，不误拦）。
+    """
+    inputs = entry.get("input") if isinstance(entry, dict) else None
+    if not isinstance(inputs, dict):
+        return None
+    names: set = set()
+    groups: dict = {}
+    for section in ("required", "optional"):
+        for name, spec in (inputs.get(section) or {}).items():
+            names.add(str(name))
+            if not isinstance(spec, (list, tuple)) or not spec:
+                continue
+            kind = str(spec[0] if not isinstance(spec[0], (list, tuple)) else " ".join(map(str, spec[0])))
+            options = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+            if "AUTOGROW" not in kind.upper():
+                continue
+            prefix = str(options.get("prefix") or "")
+            if not prefix:
+                prefix = _autogrow_prefix(options.get("template"))
+            groups[str(name)] = prefix
+    return names, groups
+
+
+def _autogrow_prefix(template) -> str:
+    inner = template.get("input") if isinstance(template, dict) else None
+    for section in ("required", "optional"):
+        for name in ((inner or {}).get(section) or {}):
+            return f"{name}_"
+    return ""
+
+
+def unknown_patch_inputs(workflow: dict, params: dict) -> list[str]:
+    """节点补丁往一台节点上写了执行端根本不声明的输入 → 返回清单，没有就返回空。
+
+    给 **inline 工作流** 用：它没有契约，`missing_targets` 那道体检管不到。真实事故
+    （2026-11-28）：画布节点的模型从「通用参考」换成「口型锁源」，提交体按新模型的
+    契约写了 `136.drive_audio`，节点上残留的内嵌图却还是旧模型那张 —— 136 号在旧图里
+    是 `MiniMaxH3ReferenceToVideo`，没有这个输入。于是一路送到 ComfyUI 才炸一句
+    `execute() got an unexpected keyword argument 'drive_audio'`，用户看不出是换过模型。
+
+    判据只认执行端自己的声明（object_info）：输入名在 required/optional 里，或者落在
+    某个 autogrow 组下（`ref_images.ref_image_3`）。带 class_type 的是整节点定义
+    （替换节点），不算补丁；值为 None 是摘输入，也不算。object_info 拿不到就不判。
+    """
+    try:
+        from . import comfy
+
+        info = comfy.object_info()
+    except Exception:  # noqa: BLE001 - 离线 / 快照损坏都不该挡住提交
+        return []
+    if not isinstance(info, dict):
+        return []
+    out: list[str] = []
+    for raw_id, body in (params or {}).items():
+        node_id, _, field = str(raw_id).partition(".")
+        patch = {field: body} if field else body
+        if not isinstance(patch, dict) or "class_type" in patch or not node_id:
+            continue
+        node = workflow.get(node_id)
+        if not isinstance(node, dict):
+            continue                      # 图里没有这台节点：apply_params 本来就没写
+        class_type = str(node.get("class_type") or "")
+        declared = _declared_inputs(info.get(class_type))
+        if declared is None:
+            continue
+        names, groups = declared
+        for name, value in patch.items():
+            if value is None or _input_declared(str(name), names, groups):
+                continue
+            out.append(f"{node_id}（{class_type}）.{name}")
+    return out
+
+
+def _input_declared(name: str, names: set, groups: dict) -> bool:
+    group, _, leaf = name.partition(".")
+    if name in names:
+        return True
+    prefix = groups.get(group, "")
+    return bool(leaf) and group in groups and (not prefix or leaf.startswith(prefix))
+
+
 def repair_media_loaders(workflow: dict) -> list[str]:
     """清掉指向不存在文件的素材节点，返回修复说明（写进快照便于审计）。
 

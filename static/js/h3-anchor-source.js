@@ -105,20 +105,54 @@
 
   /* ------------------------------------------------- 候选源：画布上已有的成片 */
 
+  /* 这个节点在接续链上处于第几段：0 = 链头（自己没接别人），1 = 接在链头后面的第 2 段。
+   *
+   * 为什么要标出来：锚点只保证「动作」连续，画风每一段都要重新争取一次；逐段往下接
+   * （第 3 段接第 2 段、第 4 段接第 3 段）会把画风漂移一段段累加，接到第 4 段就明显
+   * 跟第一段不是一条片子了。接链头能把漂移按住 —— 每段都向第一段收敛。
+   * 素材/输出节点（没有 anchor 的）不算链，返回 -1，界面上不标注。 */
+  function chainInfo(nodeId, nodes) {
+    const list = nodes || ((st() || {}).nodes || []);
+    const byId = {};
+    list.forEach(n => { if (n && n.id) byId[n.id] = n; });
+    const start = byId[nodeId];
+    if (!start) return { depth: -1, headId: '', headName: '' };
+    let cur = start;
+    let depth = 0;
+    let headId = start.id;
+    let headName = titleOf(start);
+    const seen = new Set([start.id]);
+    while (depth < 24) {
+      const up = anchorOf(cur);
+      if (!up || !up.nodeId || seen.has(up.nodeId)) break;   // 没上游 / 自己接自己
+      const next = byId[up.nodeId];
+      if (!next) break;                                     // 上游被删了
+      seen.add(up.nodeId);
+      depth += 1;
+      cur = next;
+      headId = next.id;
+      headName = titleOf(next);
+    }
+    return { depth, headId, headName };
+  }
+
   /* 按画布的阅读顺序（先上后下、再左到右）排：分镜台里上一段几乎总在上面，
    * 排完之后最近的前一段自然落在列表前几行，不用用户去一串文件里翻。 */
   function pickCandidates(s) {
     const out = [];
     const seen = new Set();
-    const nodes = ((s && s.nodes) || []).slice().sort(
+    const all = (s && s.nodes) || [];
+    const nodes = all.slice().sort(
       (a, b) => (Number(a.y || 0) - Number(b.y || 0)) || (Number(a.x || 0) - Number(b.x || 0)));
-    const push = (url, nodeId, name) => {
+    const push = (url, nodeId, name, chain) => {
       if (!url || seen.has(url)) return;
       seen.add(url);
-      out.push({ url, nodeId, name });
+      out.push({ url, nodeId, name, chain });
     };
     nodes.forEach(n => {
       const label = titleOf(n);
+      const gen = (n.segments || []).some(seg => seg && (seg.result || (seg.results || []).length));
+      const chain = gen ? chainInfo(n.id, all).depth : -1;
       // 生成节点：每一条历史版本都单独列出，接错版本是这套方案最常见的错
       (n.segments || []).forEach(seg => {
         const list = (seg && Array.isArray(seg.results) ? seg.results : []).slice();
@@ -129,7 +163,7 @@
           if (!u) return;
           const ver = total > 1 ? ' v' + (total - i) : '';
           const secs = Number((r && r.duration) || seg.duration || 0);
-          push(u, n.id, label + ver + (secs ? ' · ' + secs.toFixed(1) + 's' : ''));
+          push(u, n.id, label + ver + (secs ? ' · ' + secs.toFixed(1) + 's' : ''), chain);
         });
       });
       // 素材 / 输出节点：只有确实是视频的才列
@@ -138,10 +172,17 @@
         if (!u) return;
         if (i.kind && i.kind !== 'video') return;
         if (!i.kind && !isVideoFile(u)) return;
-        push(u, n.id, label + (i.name ? ' · ' + String(i.name).slice(0, 16) : ''));
+        push(u, n.id, label + (i.name ? ' · ' + String(i.name).slice(0, 16) : ''), -1);
       });
     });
     return out;
+  }
+
+  /* 「链头」/「第 N 段」：只生成节点有，素材节点空串。 */
+  function chainTag(depth) {
+    if (depth === 0) return '链头';
+    if (depth > 0) return '第 ' + (depth + 1) + ' 段';
+    return '';
   }
 
   /* ---------------------------------------------------------------- 模板可用性 */
@@ -242,6 +283,8 @@
   /* ------------------------------------------------------------ 提交体注入 */
 
   const warned = new Set();
+  /* 同一节点接同一个「非链头」片段只劝一次：反复弹会变成噪音，用户会直接无视。 */
+  const chainWarned = new Set();
 
   /* 把接续源写进提交体：只动 params["900"]，workflow_json 原样。
    * 返回 null 表示这条请求不用改（不是 H3、没有接续源、或模板不对）。
@@ -357,6 +400,11 @@
     head.className = 'anc-head';
     head.innerHTML = '<b>接续源</b>：取这条片子的尾 22 帧钉进 latent，'
       + '这一段的首帧就接得上。用 ' + tplShort() + ' 模板。';
+    const mine = chainInfo(n.id);
+    if (mine.depth >= 1) {
+      head.innerHTML += '<br>这一段是链上<b>第 ' + (mine.depth + 1) + ' 段</b>；'
+        + '接链头「' + mine.headName + '」最稳，逐段往下接画风会累加漂移。';
+    }
     box.appendChild(head);
 
     if (!list.length) {
@@ -370,8 +418,10 @@
       item.type = 'button';
       item.className = 'anc-item';
       if (cur && cur.url === cand.url) item.setAttribute('data-cur', '');
+      const tag = chainTag(cand.chain);
       const t = document.createElement('b');
-      t.textContent = (cur && cur.url === cand.url ? '✓ ' : '') + cand.name;
+      t.textContent = (cur && cur.url === cand.url ? '✓ ' : '') + cand.name
+        + (tag ? ' · ' + tag : '');
       const sub = document.createElement('span');
       sub.textContent = cand.url;
       item.appendChild(t);
@@ -386,7 +436,15 @@
         const fresh = nodeById(n.id) || n;
         setAnchor(fresh, cand);
         sweep();
-        toast('接续源：' + cand.name);
+        const key = fresh.id + '|' + cand.url;
+        if (cand.chain > 0 && !chainWarned.has(key)) {
+          chainWarned.add(key);
+          const up = chainInfo(cand.nodeId);
+          toast('接的是链上' + tag + '，画风会和前一段再叠加一次；'
+            + '建议改接链头「' + up.headName + '」');
+        } else {
+          toast('接续源：' + cand.name + (tag ? '（' + tag + '）' : ''));
+        }
       });
       box.appendChild(item);
     });
@@ -552,6 +610,7 @@
   // 没有出口就断言不了「该注入的时候注入了没有 / 模板不对时有没有拦住」。
   window.__anc = {
     anchorTpl, anchorNode, sweep, patchNode, pickCandidates, patchBody, uploadSource,
-    comfyNameOf, anchorOf, setAnchor, boot, closeMenu, drawLines, lineLayer
+    comfyNameOf, anchorOf, setAnchor, boot, closeMenu, drawLines, lineLayer,
+    chainInfo, chainTag
   };
 })();

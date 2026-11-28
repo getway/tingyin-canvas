@@ -15,9 +15,13 @@ H3 的段间锚点会占掉开头 22 帧（0.9167s @24fps），`H3AnchorTrim` �
 
 契约声明（模板同名 `.config.json`，没有这条的模板完全不受影响）：
 
-    "anchor_window": {"frames": 22, "fps": 24, "overlap_audio": true}
+    "anchor_window": {"frames": 22, "fps": 24, "overlap_audio": true,
+                      "style_anchor": true}
 
 `overlap_audio=false` 的模板（WF-15 这种不吃驱动音的）只做时长补偿，音频不动。
+`style_anchor=true` 的模板在「本段一张参考图都没挂」时，抽接续源**尾帧**补一张参考图：
+锚点保证的是动作连续，画风没有任何东西钉住（那 22 帧只是条件，生成完就被裁掉），
+零参考段的画风只能听天由命 —— 2026-11-28「段间衔接变日漫」就是这么来的。
 """
 from __future__ import annotations
 
@@ -59,6 +63,7 @@ def window_of(workflow: str) -> Optional[dict]:
         "fps": fps,
         "seconds": round(frames / fps, 6),
         "overlap_audio": bool(win.get("overlap_audio")),
+        "style_anchor": bool(win.get("style_anchor")),
     }
 
 
@@ -103,11 +108,108 @@ def compensate(workflow: str, request: dict) -> dict:
     # 时长补偿必须跟音频成对：没有重叠音就不要把请求拉长（那是旧错位）。
     if merged or not win["overlap_audio"]:
         _add_window(request, workflow, seconds)
-    request["anchor_window"] = {
+    note = {
         "frames": win["frames"], "fps": win["fps"], "seconds": seconds,
         "overlap_audio": bool(merged), "source": Path(merged).name if merged else "",
     }
+    if win["style_anchor"]:
+        note["style_anchor"] = _style_anchor(request, workflow)
+    request["anchor_window"] = note
     return request
+
+
+# ------------------------------------------------------------------ 风格锚
+
+
+def _style_anchor(request: dict, workflow: str) -> str:
+    """本段一张参考图都没挂时，抽接续源尾帧当参考图，返回执行端文件名。
+
+    锚点窗保证的是**动作**连续：尾 22 帧钉进 latent，生成完又被 920 整段裁掉，
+    所以画风一个像素都不会从前一段继承过来。前一段是实拍、这一段零参考，
+    模型就按自己的默认审美出图 —— 「段间接续变日漫」是这个机制的直接后果，
+    不是模型抖动。
+
+    补的是**尾帧**而不是首帧：它既是「接着演的那一画面」，也带着上一段真实的
+    影调与光比，比任何文字风格锁都直接。用户自己挂了图就完全不动 —— 这是兜底，
+    不是替他做选择。任何一步失败都不阻断出片（diag 记一条，返回空串）。
+    """
+    params = request.get("params")
+    if not isinstance(params, dict) or not params:
+        return ""
+    slots = _ref_slots(workflow, "ref_image_")
+    if not slots:
+        return ""
+    if any(_slot_value(params, node_id, path) for node_id, path in slots):
+        return ""                                   # 已经有参考图，不插手
+    context = _context_name(request)
+    if not context:
+        return ""
+    try:
+        name = _tail_image(context)
+    except Exception as exc:  # noqa: BLE001 - 补图是增益，失败不能变成出不了片
+        diag.note("anchor_overlap.style_anchor", exc, context)
+        return ""
+    if not name:
+        return ""
+    node_id, path = slots[0]
+    loader = str(_next_node_id(params))
+    params[loader] = {"class_type": "LoadImage",
+                      "inputs": {"image": name, "upload": "image"}}
+    if not _slot_write(params, node_id, path, [loader, 0]):
+        return ""
+    return name
+
+
+def _ref_slots(workflow: str, prefix: str) -> list[tuple[str, str]]:
+    """契约 `standard` 里所有以 prefix 开头的标准变量落点，按声明顺序。"""
+    out: list[tuple[str, str]] = []
+    for entry in _contract(workflow).get("standard") or []:
+        if not isinstance(entry, dict) or not str(entry.get("var") or "").startswith(prefix):
+            continue
+        node_id = str(entry.get("node") or "")
+        path = str(entry.get("input") or "")
+        if node_id and path:
+            out.append((node_id, path))
+    return out
+
+
+def _next_node_id(params: dict) -> int:
+    """图里没用过的空号（最大数字键 + 1）。"""
+    nums = [int(key) for key in params if str(key).isdigit()]
+    return (max(nums) + 1) if nums else 9000
+
+
+def _tail_image(context: str) -> str:
+    """接续源尾帧 → 执行端 input 里的 PNG 文件名；抽不出就返回空串。
+
+    名字按文件指纹算，同一段源片重复提交直接复用，不重复解码。
+    """
+    from . import comfy
+
+    source = _local_path(context)
+    if not source:
+        return ""
+    name = f"anchor_style_{_file_key(source)}.png"
+    target = media.media_path_for_save(name, "input")
+    if not (target.is_file() and _size_ok(target)):
+        png = media_tools.extract_frame(source, at="last")
+        if not png:
+            return ""
+        try:
+            target.write_bytes(png.read_bytes())
+        finally:
+            _unlink(png)
+    return comfy.upload_path(name, target, "image/png")
+
+
+def _file_key(path: Path) -> str:
+    digest = hashlib.sha1()
+    try:
+        stat = path.stat()
+        digest.update(f"{path.name}|{stat.st_size}|{int(stat.st_mtime)}".encode("utf-8"))
+    except OSError:
+        digest.update(path.name.encode("utf-8"))
+    return digest.hexdigest()[:12]
 
 
 # --------------------------------------------------------------------- 内部
@@ -149,13 +251,11 @@ def _add_window(request: dict, workflow: str, seconds: float) -> None:
     if not node_id:
         # 契约没声明时长落点就退回老模板的 132（WF-15 / WF-16 / 半壶纱都是这台）。
         node_id, input_path = "132", "value"
-    holder = params.get(node_id)
-    if not isinstance(holder, dict):
-        return
     try:
-        holder[input_path] = round(float(holder.get(input_path)) + seconds, 4)
+        total = round(float(_slot_value(params, node_id, input_path)) + seconds, 4)
     except (TypeError, ValueError):
         return
+    _slot_write(params, node_id, input_path, total)
 
 
 def _drive_slot(request: dict, workflow: str) -> Optional[dict]:
@@ -170,22 +270,25 @@ def _drive_slot(request: dict, workflow: str) -> Optional[dict]:
         return None
     node_id, input_path = _standard(workflow, "drive_audio")
     if node_id:
-        holder = params.get(node_id)
-        if isinstance(holder, dict):
-            target = _ref_node(_dig(holder, input_path))
-            node = params.get(target) if target else None
-            if isinstance(node, dict):
-                name = str((node.get("inputs") or {}).get("audio") or "").strip()
-                if name:
-                    return {"node": node, "name": name}
+        target = _ref_node(_slot_value(params, node_id, input_path))
+        node = params.get(target) if target else None
+        if isinstance(node, dict):
+            name = _audio_name(node)
+            if name:
+                return {"node": node, "name": name}
     # 退路：整张图只有一台 LoadAudio，那它只能是驱动音。
     audios = [value for value in params.values()
               if isinstance(value, dict) and value.get("class_type") == "LoadAudio"]
     if len(audios) == 1:
-        name = str((audios[0].get("inputs") or {}).get("audio") or "").strip()
+        name = _audio_name(audios[0])
         if name:
             return {"node": audios[0], "name": name}
     return None
+
+
+def _audio_name(node: dict) -> str:
+    inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+    return str(inputs.get("audio") or node.get("audio") or "").strip()
 
 
 def _standard(workflow: str, var: str) -> tuple[str, str]:
@@ -198,14 +301,47 @@ def _standard(workflow: str, var: str) -> tuple[str, str]:
     return "", ""
 
 
-def _dig(holder: dict, path: str):
-    """按契约写法取值：`value` / `drive_audio` / `ref_images.ref_image_0` 都支持。"""
-    current = holder
-    for part in str(path or "").split("."):
-        if not isinstance(current, dict):
-            return None
-        current = current.get(part)
-    return current
+def _slot_value(params: dict, node_id: str, path: str):
+    """读契约落点。两种 params 形态都要认：
+
+    - 补丁形态（`resource_spec` 组装的）：`{"136": {"ref_images.ref_image_0": [...]}}`
+    - 完整节点形态（模板自带锚点链 / 外部直连）：`{"136": {"class_type": ..., "inputs": {...}}}`
+
+    早先只读顶层，于是完整节点形态下读什么都拿不到 —— 时长补偿会静默跳过，
+    接续段短 0.9167s 而没有任何报错。
+    """
+    node = params.get(node_id)
+    if not isinstance(node, dict):
+        return None
+    if path in node:
+        return node[path]
+    inputs = node.get("inputs")
+    if isinstance(inputs, dict):
+        return inputs.get(path)
+    return None
+
+
+def _slot_write(params: dict, node_id: str, path: str, value) -> bool:
+    """写契约落点：键在哪一层就写哪一层；两层都没有时按补丁形态写顶层。
+
+    完整节点（带 `class_type`）的输入在 `inputs` 下，往顶层写会被 apply_params
+    当成一个新键丢掉；补丁节点没有 `inputs`，往顶层写才是对的。
+    """
+    node = params.get(node_id)
+    if not isinstance(node, dict):
+        # 没挂参考图时 resource_spec 不会给这个节点留补丁键，得自己建：
+        # 只写落点键、不带 class_type，apply_params 会把它合并到模板里的同号节点。
+        node = {}
+        params[node_id] = node
+    if path in node:
+        node[path] = value
+        return True
+    inputs = node.get("inputs")
+    if isinstance(inputs, dict) and (path in inputs or node.get("class_type")):
+        inputs[path] = value
+        return True
+    node[path] = value
+    return True
 
 
 def _ref_node(ref) -> str:
@@ -221,12 +357,18 @@ def _ref_node(ref) -> str:
 # --------------------------------------------------------------------- 内部
 
 def _context_name(request: dict) -> str:
-    """接续源在请求里的位置：画布补丁层写 params["900"].file，契约通道写 vars.context_video。"""
+    """接续源在请求里的位置：画布补丁层写 params["900"].file，契约通道写 vars.context_video。
+
+    两种 params 形态都要认：补丁层写的是扁平 `{"file": "x.mp4"}`（走 apply_params 合并），
+    模板自带锚点链的提交体里是完整节点 `{"class_type": "LoadVideo", "inputs": {"file": ...}}`。
+    早先只认前一种，于是「模板自带锚点链」那条路上风格锚永远拿不到源文件名。
+    """
     params = request.get("params") if isinstance(request.get("params"), dict) else {}
     for key, value in params.items():
         if not isinstance(value, dict):
             continue
-        name = str(value.get("file") or "").strip()
+        inputs = value.get("inputs") if isinstance(value.get("inputs"), dict) else {}
+        name = str(value.get("file") or inputs.get("file") or "").strip()
         if name and str(key).isdigit():
             stem = str(key)
             # 只认接续源那台 LoadVideo 的落点：契约里它叫 context_video，没契约的老模板

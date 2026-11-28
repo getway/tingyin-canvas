@@ -14846,6 +14846,15 @@ def c253_image_edit_defaults_to_source_ratio():
     assert "n.imgLong = toEdit ? 0 : 1024" in canvas_js and "n.imgLong = toEdit ? 0 : 1024" in dock_js, \
         "模型族切换没同步清晰度默认（编辑=原图 / 文生图=1024）"
 
+    # 4b) 另一条建节点通道：资产桥（资产角标「编辑」/「+」端口菜单「新建图片编辑」/
+    #     详情「加入画布」）也必须默认原图。以前它跟文生图共用 bridgeDefaults 的
+    #     「目录第一档」，于是这条路上新建的编辑节点还是 16:9 / 1024。
+    bridge_js = (ROOT / "static/js/canvas-asset-bridge.js").read_text(encoding="utf-8")
+    assert "editAspect: '原图'," in bridge_js and "editLong: 0" in bridge_js, \
+        "资产桥 bridgeDefaults 没给编辑节点单独一套原图默认"
+    assert "imageModel: d.edit, aspectRatio: d.editAspect, imgLong: d.editLong" in bridge_js, \
+        "资产桥 addImageEditNode 还在吃文生图的画幅默认"
+
     # 5) 用浏览器真实新建两类节点，断言默认值（环境没 playwright 就跳过）
     helper = r"""
     const path = require('path');
@@ -14880,11 +14889,15 @@ def c253_image_edit_defaults_to_source_ratio():
         };
         return { editAR: e.aspectRatio, editLong: e.imgLong,
                  genAR: g.aspectRatio, genLong: g.imgLong,
+                 bridgeAR: (window.__ab ? window.__ab.addImageEditNode({nodes:[]}, {x:0,y:0}) : {}).aspectRatio,
+                 bridgeLong: (window.__ab ? window.__ab.addImageEditNode({nodes:[]}, {x:0,y:0}) : {}).imgLong,
                  to4k: pick(4096), backToSrc: pick(0),
                  hasSrcLong: !!pop.querySelector('[data-long="0"]') };
       });
       assert.strictEqual(r.editAR, '原图', '新建编辑节点默认比例不是原图');
       assert.strictEqual(r.editLong, 0, '新建编辑节点默认清晰度不是原图');
+      assert.strictEqual(r.bridgeAR, '原图', '资产桥新建的编辑节点默认比例不是原图');
+      assert.strictEqual(r.bridgeLong, 0, '资产桥新建的编辑节点默认清晰度不是原图');
       assert.strictEqual(r.genAR, '16:9', '新建文生图节点默认比例被改了');
       assert.strictEqual(r.genLong, 1024, '新建文生图节点默认清晰度被改了');
       assert.ok(r.hasSrcLong, 'popover 清晰度区缺原图档');

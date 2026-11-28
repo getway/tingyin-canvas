@@ -1,5 +1,5 @@
 /* canvas-img-context.js —— 图片节点 / 图片素材卡的右键菜单
- * （下载 / 复制图片 / 复制链接 / 复制节点 / 裁剪 / 旋转 / 翻转 / 删除节点）
+ * （下载 / 复制 / 复制链接 / 裁剪 / 旋转 / 翻转 / 删除节点）
  *
  * 背景（2026-11-08 第十八轮，图片操作只保留本项目支持的）：
  *   选中图片卡后有底部工具条 + 右键菜单，其中本地管线能对上的只有三项
@@ -11,9 +11,11 @@
  *   2026-11-10 补「保存到我的资产」：同理，上游那条入口也被接管掉了——生成的图
  *   有提示词却进不了库。入库走 __h3.saveNodeToAssets（同一条 capture 通道，
  *   带这一版的提示词与生成参数 meta.gen）。
- *   2026-11-28 补「复制节点」：同上，上游 Ctrl+C /「复制节点」也被本菜单接管挡掉 ——
- *   图片节点只能「复制图片」（像素进系统剪贴板），没法像其它节点那样整卡复制、粘到
- *   别的画布/窗口。这里复用 __h3.copyNode 的同一份实现（含上游素材、localStorage + 服务端）。
+ *   2026-11-28 补「复制节点」，随后按用户要求与「复制图片」合并成一条「复制」：
+ *   上游 Ctrl+C /「复制节点」被本菜单接管挡掉，图片节点原先只能「复制图片」（像素进
+ *   系统剪贴板），没法整卡粘到别的画布/窗口。现在一条「复制」同时做两件事——图片像素
+ *   写系统剪贴板，整卡借 __h3.copyNode 写节点剪贴板（含上游素材、localStorage + 服务端）；
+ *   toast 只报一条，不让两个剪贴板各弹一次。
  *
  * 实现：
  *   · document capture 阶段拦 contextmenu：命中「含 <img> 且无 <video> 的节点卡」
@@ -330,20 +332,17 @@
       {
         label: '下载图片', onClick: function () { download(abs, fname); }
       },
+      /* 2026-11-28 用户「复制节点和复制图片合并，默认就是复制就行」：
+         一条「复制」同时做两件事——图片像素写系统剪贴板（粘到微信/文档），
+         整卡写节点剪贴板（Ctrl+V 粘到别的画布/窗口，带提示词/参数/素材）。
+         不再让用户分「复制图片」「复制节点」；toast 只报一条，别两条打架。 */
       {
-        label: '复制图片', onClick: function () { copyImage(abs); }
+        label: '复制',
+        title: '复制图片 + 整卡：图片粘到外部应用，Ctrl+V 粘到别的画布/窗口（含提示词 / 参数 / 素材）',
+        onClick: function () { copyBoth(target.card, abs); }
       },
       {
         label: '复制图片链接', onClick: function () { copyText(abs, '图片链接已复制'); }
-      },
-      { sep: true },
-      /* 复制整张节点（含提示词/参数/上游素材），与上面的「复制图片」只复制像素不同：
-         它写的是节点剪贴板，Ctrl+V 能粘到别的画布/窗口。上游 nodeContextMenu 的
-         「复制节点」被本菜单接管挡掉，这里复用 __h3.copyNode 同一份实现。 */
-      {
-        label: '复制节点',
-        title: '整卡复制到节点剪贴板（含提示词 / 参数 / 素材），可粘到其他画布或窗口',
-        onClick: function () { copyNode(target.card); }
       },
       { sep: true },
       /* 本地媒体工具收进二级：裁剪 / 旋转 / 翻转 / 重置尺寸 / 放大，主菜单只留高频项。
@@ -557,9 +556,18 @@
     try { fn(id); } catch (e) { toast('保存失败：' + (e && e.message ? e.message : e), true); }
   }
 
-  /* 复制节点：整卡复制到节点剪贴板（含提示词 / 参数 / 上游素材），与「复制图片」
-     只把像素写进系统剪贴板是两回事。上游 Ctrl+C / nodeContextMenu 的「复制节点」
-     被本菜单接管挡掉，这里借 __h3.copyNode 复用同一实现（它自己 toast + 双写剪贴板）。 */
+  /* 复制：一条入口做两件事——图片像素写系统剪贴板（粘到微信/文档等外部应用），
+     整卡写节点剪贴板（Ctrl+V 粘到别的画布/窗口）。上游 Ctrl+C / nodeContextMenu 的
+     「复制节点」被本菜单接管挡掉，整卡那半借 __h3.copyNode 复用同一实现。
+     toast 只由 __h3.copyNode 报一条（它自己说「已复制…可粘贴到其他窗口/画布」），
+     copyImage 传 quiet=true 成功时静默，失败才报错——两条 toast 会打架。 */
+  function copyBoth(card, abs) {
+    copyNode(card);
+    copyImage(abs, true);
+  }
+
+  /* 复制节点：整卡复制到节点剪贴板（含提示词 / 参数 / 上游素材）。
+     借 __h3.copyNode 复用上游同一实现（它自己 toast + 双写 localStorage/服务端）。 */
   function copyNode(card) {
     var id = card && card.getAttribute('data-id');
     var fn = window.__h3 && window.__h3.copyNode;
@@ -643,8 +651,11 @@
     });
   }
 
-  function copyImage(url) {
-    if (!navigator.clipboard || !window.ClipboardItem) { toast('浏览器不支持写图片剪贴板', true); return; }
+  /* quiet=true 时成功不弹 toast（合并进「复制」后由 copyNode 统一报一条）；失败仍要报。 */
+  function copyImage(url, quiet) {
+    if (!navigator.clipboard || !window.ClipboardItem) {
+      toast('浏览器不支持写图片剪贴板', true); return;
+    }
     fetch(url).then(function (r) { if (!r.ok) throw new Error(r.status); return r.blob(); })
       .then(function (blob) {
         /* 剪贴板只认 image/png：jpg/webp 先转画布再导出 */
@@ -665,7 +676,7 @@
           return navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
         });
       })
-      .then(function () { toast('图片已复制到剪贴板'); })
+      .then(function () { if (!quiet) toast('图片已复制到剪贴板'); })
       .catch(function () { toast('复制图片失败（可改用下载）', true); });
   }
 

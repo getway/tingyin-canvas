@@ -15680,5 +15680,67 @@ def c263_listen_host_and_port_live_in_settings():
     assert (E2E_DATA_DIR / "network.json").is_file(), "network.json 没落盘"
 
 
+@case
+def c264_app_health_report_and_repair_endpoints():
+    """工作流体检（2026-11-29）：点生成之前就能说清「缺什么、怎么补」。
+
+    锁五件事：
+    ① 三个接口都在（列表缓存 / 单条检查 / 一键修复），未知模型给 error 而不是 500；
+    ② 检查按执行端节点表逐项核对：假执行端只有几个节点，内置 H3 模板必须报缺节点；
+    ③ 每项都带「能照着做」的东西：步骤、路径、可复制给 AI 的说明；
+    ④ 内置模板的必填项不给自动修复（不改仓库里的模板文件），只给步骤；
+    ⑤ 应用库与画布都挂了同一个组件（列表徽标 + 底栏「排查」）。
+    """
+    apps_js = (ROOT / "static/js/apps.js").read_text(encoding="utf-8")
+    health_js = (ROOT / "static/js/workflow-health.js").read_text(encoding="utf-8")
+    apps_html = (ROOT / "static/apps.html").read_text(encoding="utf-8")
+    h3_html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+    dock_js = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+
+    assert "/api/apps/health" in apps_js, "应用库没取体检状态"
+    assert "healthDotHtml" in apps_js and "healthBlockHtml" in apps_js, "列表/详情缺状态展示"
+    for token in ("__wfHealth", "/health", "/health/repair", "复制给 AI", "一键修复"):
+        assert token in health_js, "体检组件缺：" + token
+    assert "workflow-health.js" in apps_html and "workflow-health.css" in apps_html
+    assert "workflow-health.js" in h3_html, "画布页没加载体检组件"
+    assert 'data-nd="diag"' in dock_js, "底栏失败行没有「排查」入口"
+
+    # ① 列表缓存口径：结构固定，空也必须给 items（前端直接 Object.keys）
+    status, view = api("GET", "/api/apps/health")
+    assert status == 200 and isinstance(view.get("items"), dict), (status, view)
+
+    # ① 未知模型：结论是 error，不是异常
+    status, rep = api("POST", "/api/apps/custom/no-such-app/health", {})
+    assert status == 200, (status, rep)
+    assert rep["level"] == "error" and rep["items"][0]["code"] == "unknown_model", rep
+
+    # ② / ③ 对一条真实内置模板跑完整检查
+    status, rep = api("POST", "/api/apps/builtin/h3-lossless/health", {"force": True})
+    assert status == 200, (status, rep)
+    for key in ("model_id", "level", "items", "counts", "last_run", "executor", "workflow"):
+        assert key in rep, "报告缺字段：" + key
+    assert rep["level"] in ("warn", "error"), rep["level"]
+    codes = {row["code"] for row in rep["items"]}
+    assert "executor_ok" in codes, "假执行端在线却报不可达：%s" % codes
+    assert "node_missing" in codes, "H3 模板在假执行端上必然缺节点：%s" % codes
+    node_row = next(row for row in rep["items"] if row["code"] == "node_missing")
+    assert node_row["level"] == "error" and node_row["detail"], node_row
+    assert node_row["steps"] and any("custom_nodes" in p for p in node_row["paths"]), node_row
+    assert "class_type" in node_row["ai_prompt"] and "ComfyUI" in node_row["ai_prompt"]
+
+    # ④ 内置模板不给自动修复：repair 只回一句说明，不动仓库文件
+    status, out = api("POST", "/api/apps/builtin/h3-lossless/health/repair",
+                      {"action": "fill_defaults"})
+    assert status == 200, (status, out)
+    assert any("内置模板" in line for line in out["changes"]), out["changes"]
+    assert out["report"]["model_id"] == "builtin/h3-lossless"
+
+    # ① 检查过的结论要进列表缓存
+    status, view = api("GET", "/api/apps/health")
+    assert "builtin/h3-lossless" in view["items"], "检查完没写进列表缓存"
+    brief = view["items"]["builtin/h3-lossless"]
+    assert brief["level"] in ("warn", "error") and brief["counts"]["error"] >= 1, brief
+
+
 if __name__ == "__main__":
     sys.exit(main())

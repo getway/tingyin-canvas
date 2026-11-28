@@ -15250,6 +15250,139 @@ class ThirdPartyWorkflowTests(unittest.TestCase):
         self.assertEqual({"1", "2"}, set(workflow_probe.strip_meta(data)))
 
 
+class WorkflowHealthTests(unittest.TestCase):
+    """工作流体检（2026-11-29）：点生成之前就说清「能不能跑、缺什么、怎么补」。
+
+    锁住四条口径，改判定时别破坏：
+
+      · 缺节点/缺模型/缺必填/占位符四类各成一项，逐条带节点号与目标目录；
+      · 执行端连不上时**只报 executor_down**，不把「问不到」当「全缺」（不猜）；
+      · 内置模板不写文件（提交前自动补），只有导入的工作流才给「一键修复」；
+      · 文件或执行端变了，上次的 ok 结论要判过期，不能一直绿灯。
+    """
+
+    def _row(self, wf="imported/demo.json"):
+        return {"id": "custom/demo", "label": "演示", "workflow": wf, "source_kind": "imported"}
+
+    def _info(self):
+        return {
+            "UNETLoader": {"input": {"required": {"unet_name": [["ok.safetensors"], {}]}}},
+            "CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}]}}},
+            "EmptyLatentImage": {"input": {"required": {
+                "width": ["INT", {"default": 512}], "height": ["INT", {"default": 512}]}}},
+        }
+
+    def _graph(self):
+        return {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ok.safetensors"}},
+                "2": {"class_type": "CLIPTextEncode", "inputs": {"text": "hi"}},
+                "3": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "height": 512}}}
+
+    def _run(self, graph=None, info=None, row=None, reachable=True, path=None):
+        from app import comfy as comfy_mod, workflow_health as wh, workflow_models as wm_mod
+        info = self._info() if info is None else info
+        graph = self._graph() if graph is None else graph
+        executor = {"base": "http://127.0.0.1:8188", "id": "", "reachable": reachable,
+                    "nodes": len(info) if reachable else 0,
+                    "error": "" if reachable else "ConnectError: 拒绝连接"}
+        with mock.patch.object(gen_catalog, "model", return_value=row or self._row()), \
+                mock.patch.object(wh, "_load_raw",
+                                  return_value=(graph, path or (TEMP_ROOT / "demo.json"))), \
+                mock.patch.object(wh, "_probe", return_value=(executor, info if reachable else {})), \
+                mock.patch.object(wh, "_last_run", return_value=None), \
+                mock.patch.object(wh, "_cache_write"), \
+                mock.patch.object(wm_mod, "mapping", return_value={}):
+            return wh.check("custom/demo", save=False)
+
+    def _codes(self, report):
+        return [row["code"] for row in report["items"]]
+
+    def test_all_ok_when_nodes_and_models_present(self):
+        report = self._run()
+        self.assertEqual(report["level"], "ok", report)
+        self.assertIn("all_ok", self._codes(report))
+
+    def test_missing_node_reported_with_workflow_path(self):
+        graph = self._graph()
+        graph["9"] = {"class_type": "SomeCustomNode", "inputs": {}}
+        report = self._run(graph=graph)
+        row = next(r for r in report["items"] if r["code"] == "node_missing")
+        self.assertEqual(row["level"], "error")
+        self.assertIn("SomeCustomNode", row["detail"])
+        self.assertIn("custom_nodes", " ".join(row["paths"]))
+        self.assertIn("SomeCustomNode", row["ai_prompt"])
+
+    def test_missing_model_reported_with_target_dir(self):
+        graph = self._graph()
+        graph["1"]["inputs"]["unet_name"] = "Moss\\gone.safetensors"
+        report = self._run(graph=graph)
+        row = next(r for r in report["items"] if r["code"] == "model_missing")
+        self.assertIn("1.unet_name", row["detail"])
+        self.assertIn("models/diffusion_models", " ".join(row["paths"]))
+
+    def test_executor_down_does_not_guess(self):
+        graph = self._graph()
+        graph["9"] = {"class_type": "SomeCustomNode", "inputs": {}}
+        report = self._run(graph=graph, reachable=False)
+        self.assertEqual(self._codes(report), ["executor_down"])
+        self.assertEqual(report["level"], "warn")
+
+    def test_placeholder_names_the_env_key(self):
+        graph = self._graph()
+        graph["1"]["inputs"]["unet_name"] = "h3-base-model.safetensors"
+        report = self._run(graph=graph)
+        row = next(r for r in report["items"] if r["code"] == "placeholder_unmapped")
+        self.assertIn("SIMPLE_MODEL_H3_UNET", row["detail"])
+
+    def test_required_missing_is_auto_fixable_only_for_imported(self):
+        info = self._info()
+        # CLIPTextEncode 的 text 去掉默认值后仍算「必填且无默认」；图里删掉它就报
+        graph = self._graph()
+        del graph["2"]["inputs"]["text"]
+        report = self._run(graph=graph, info=info)
+        row = next(r for r in report["items"] if r["code"] == "required_missing")
+        self.assertTrue(row["fixable"])
+        self.assertEqual(row["fix_kind"], "auto")
+        # 内置模板：同一个问题给步骤，不给自动修复（不改仓库里的模板文件）
+        builtin = self._run(graph=graph, info=info, row=self._row("canvas/WF-13-x.json"))
+        row2 = next(r for r in builtin["items"] if r["code"] == "required_missing")
+        self.assertFalse(row2["fixable"])
+        self.assertEqual(row2["fix_kind"], "none")
+
+    def test_ok_report_goes_stale_when_file_changes(self):
+        from app import workflow_health as wh
+        path = TEMP_ROOT / "stale_demo.json"
+        path.write_text("{}", encoding="utf-8")
+        report = self._run(path=path)
+        self.assertFalse(wh._is_stale(report))
+        path.write_text('{"1": {}}', encoding="utf-8")
+        self.assertTrue(wh._is_stale(report))
+
+    def test_repair_fill_defaults_writes_back_and_keeps_backup(self):
+        from app import comfy as comfy_mod, workflow_health as wh
+        work = TEMP_ROOT / "wfhealth_repair" / "imported"
+        work.mkdir(parents=True, exist_ok=True)
+        target = work / "demo.json"
+        graph = {"4": {"class_type": "EmptyLatentImage", "inputs": {}}}
+        target.write_text(json.dumps(graph), encoding="utf-8")
+        info = self._info()
+        with mock.patch.object(wh, "_load_raw", return_value=(graph, target)), \
+                mock.patch.object(comfy_mod, "object_info", return_value=info):
+            changes = wh._fill_defaults("imported/demo.json")
+        self.assertTrue(changes and "必填" in changes[0])
+        saved = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(saved["4"]["inputs"]["width"], 512)
+        backups = list((work / ".trash").glob("demo.*.json"))
+        self.assertEqual(len(backups), 1)
+
+    def test_unknown_model_is_reported_not_raised(self):
+        from app import workflow_health as wh
+        with mock.patch.object(gen_catalog, "model", return_value=None), \
+                mock.patch.object(wh, "_save", side_effect=lambda r: r):
+            report = wh.check("custom/nope", save=False)
+        self.assertEqual(report["level"], "error")
+        self.assertEqual(report["items"][0]["code"], "unknown_model")
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

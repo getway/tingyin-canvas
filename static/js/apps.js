@@ -15,7 +15,9 @@
   var state = { data: null, ready: false, cat: 'all', tag: '', q: '', src: 'all',
                 vendor: 'all', editing: null, sel: '', models: null,
                 // 左栏批量操作：picked 存 id（对象当集合用），lastPick 给 Shift 连选用
-                picked: {}, lastPick: '' };
+                picked: {}, lastPick: '',
+                // 可用性体检的缓存状态：{model_id: brief}，来自 GET /api/apps/health
+                health: {} };
   /* 深链：?vendor=<厂商> 是新的「按厂商看」，?source=<来源> 保留给
      plugin-manager 的 /apps?source=plugin 老链接（换成厂商筛选后它仍然能用）。
      解析必须放在 state 之后——以前写在 var state 之前，赋值落在 undefined 上，
@@ -38,6 +40,8 @@
   var CAT_NAME = { image: '图片', video: '视频', audio: '音频', text: '文本', multimodal: '多模态' };
   var SOURCE_LABEL = { builtin: '内置', local: '本地', imported: '已接入',
                        cloud: '云端', external: '外部 API' };
+  var RUN_LABEL = { success: '成功', succeeded: '成功', done: '完成', failed: '失败', running: '进行中',
+                    queued: '排队中', cancelled: '已取消', canceled: '已取消' };
   /* 插件应用在目录里通常仍带 imported 来源；列表筛选要用稳定的派生 key，
      才能把「插件提供」和普通「已接入」分开。 */
   function sourceKey(app) {
@@ -142,6 +146,22 @@
 
   /* 列表行与详情卡共用一份「这应用现在是什么状态」的判断，
      避免左边标「内置」右边写「已接入」这种自相矛盾。 */
+  /* 可用性状态点：回答「这条现在能不能跑」。灰点 = 还没检查过（不假装正常），
+     半透明 = 检查结果过期（工作流文件或执行端变了）。点开详情看逐项结论。 */
+  function healthOf(id) { return (state.health || {})[id] || null; }
+
+  function healthDotHtml(app) {
+    if (app.external) return '';
+    var h = healthOf(app.id);
+    if (!h) {
+      return '<span class="wf-dot" title="还没检查过：点开这条，在「可用性」里点检查"></span>';
+    }
+    var text = h.level === 'ok' ? '上次检查：可以跑'
+      : h.level === 'warn' ? '上次检查：能跑但要注意' : '上次检查：有缺失，点开看怎么修';
+    return '<span class="wf-dot lv-' + esc(h.level) + (h.stale ? ' stale' : '') +
+      '" title="' + esc(text + (h.stale ? '（结果已过期）' : '')) + '"></span>';
+  }
+
   function thumbHtml(app) {
     if (app.cover) return '<img src="' + esc(app.cover) + '" alt="">';
     return '<span class="ap-thumb-ph">' + (CAT_ICON[app.category] || CAT_ICON.image) + '</span>';
@@ -186,7 +206,8 @@
       '" data-id="' + esc(app.id) + '">' +
       pickHtml(app) +
       '<span class="ap-row-thumb">' + thumbHtml(app) + '</span>' +
-      '<span class="ap-row-main"><span class="ap-row-title"><b>' + esc(app.label) + '</b>' +
+      '<span class="ap-row-main"><span class="ap-row-title">' + healthDotHtml(app) +
+      '<b>' + esc(app.label) + '</b>' +
       '</span><span class="ap-row-sub">' + sub + '</span></span>' +
       '<span class="ap-row-flags">' + flags + '</span></div>';
   }
@@ -307,6 +328,39 @@
       '</div></div>';
   }
 
+  /* 详情里的可用性块：一句话结论 + 计数 + 「检查可用性」入口。
+     结论来自缓存（GET /api/apps/health），点按钮才现场打执行端逐项核。
+     「一键修复」不在这里重复摆：能自动修的项目在体检弹窗里逐条给。 */
+  function healthBlockHtml(app) {
+    var h = healthOf(app.id);
+    var level = h ? h.level : '';
+    var text = !h ? '还没检查过' : h.stale ? '结果已过期，建议重查'
+      : level === 'ok' ? '可以跑' : level === 'warn' ? '能跑但要注意' : '跑不了';
+    var line = '';
+    if (h) {
+      var c = h.counts || {};
+      var parts = [];
+      if (c.error) parts.push(c.error + ' 处缺失');
+      if (c.warn) parts.push(c.warn + ' 处要注意');
+      if (!parts.length) parts.push('节点、模型都齐');
+      line = parts.join(' · ');
+      if (h.last_run && h.last_run.status) {
+        line += ' · 上次执行：' + (RUN_LABEL[h.last_run.status] || h.last_run.status);
+      }
+    } else {
+      line = '导出、跑片之前建议核一次：缺哪个节点包、缺哪个权重、该放到哪个目录。';
+    }
+    return '<div class="ap-health">' +
+      '<div class="ap-health-head"><b>可用性</b>' +
+      '<span class="wfhealth-tag' + (level ? ' lv-' + esc(level) : '') + '">' +
+      esc(text) + '</span></div>' +
+      '<div class="ap-health-line">' + esc(line) + '</div>' +
+      '<div class="ap-health-acts">' +
+      '<button class="ap-btn primary" data-act="health" data-id="' + esc(app.id) + '">' +
+      (h ? '查看 / 重新检查' : '检查可用性') + '</button>' +
+      '</div></div>';
+  }
+
   function detailHtml(app) {
     if (!app) return detailEmptyHtml();
     var lite = state.data && state.data.mode === 'lite';
@@ -404,6 +458,7 @@
         '</div>' +
       '</div>' +
       '<div class="ap-detail-actions">' + acts.join('') + '</div>' +
+      (app.external ? '' : healthBlockHtml(app)) +
       '<div class="ap-detail-grid">' + cfgHtml + '</div>' +
       '<div id="detailCaps">' + capabilityHtml(app) + '</div>' +
       '<div class="ap-detail-sec"><div class="ap-detail-sec-head"><b>参数与素材</b>' +
@@ -1279,7 +1334,12 @@
   async function reload() {
     try {
       // 统一管控口径：内置 / 云端 / 已接入 / 外部 API 全在应用库
-      state.data = await api('/api/apps?scope=all');
+      var pair = await Promise.all([
+        api('/api/apps?scope=all'),
+        api('/api/apps/health').catch(function () { return { items: {} }; })
+      ]);
+      state.data = pair[0];
+      state.health = (pair[1] && pair[1].items) || {};
       state.models = null;   // 目录可能因增删而变，详情里的参数清单下次渲染重取
       render();
     } catch (e) { toast('读取应用库失败：' + e.message, true); }
@@ -1402,6 +1462,10 @@
     else if (act === 'del') askDelete(app).then(function (ok) { if (ok) doDelete(app); });
     else if (act === 'export') exportApp(app);
     else if (act === 'deps' && window.__depsFromApp) window.__depsFromApp(app.id, app.label || app.id);
+    else if (act === 'health') {
+      if (window.__wfHealth) window.__wfHealth.open(app.id, { label: app.label || app.id });
+      else toast('体检组件没加载（刷新页面再试）', true);
+    }
     else if (act === 'default') setDefault(app);
     else if (act === 'unhide') setHidden(app, false);
   }

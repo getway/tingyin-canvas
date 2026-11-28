@@ -1151,6 +1151,45 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
 选到链上非链头时段只劝一次「改接链头」——逐段相接会把画风漂移一段段累加。
 用例 `AnchorStyleAnchorTests` + `tests/probe_anchor_source.js`（链深/防环/素材不标注）。
 
+### 12.4 工作流可用性体检（workflow_health.py，2026-11-29）
+
+「这条应用现在能不能跑」要在点生成**之前**回答：缺哪个节点包、缺哪个权重、该放到哪个
+目录、怎么验证。三处共用同一份报告，不各写一套：
+
+- 应用库：列表行状态点 + 详情「检查可用性」；
+- 导入：`workflow_import.import_workflow` 落盘后体检一次（结果进报告缓存）；
+- 画布：生成失败时底栏「排查」直接打开同一份，带上这次的实际报错。
+
+| code | 判据 | 一键修复 |
+| --- | --- | --- |
+| `executor_down` | 拿不到 `object_info` | 无，给排查步骤 |
+| `node_missing` | `class_type` 不在节点表 | 无，给「复制给 AI」装节点包 |
+| `model_missing` | **该节点该输入**的候选里没有这个文件 | 无，给目标 `models` 子目录 + 「复制给 AI」 |
+| `required_missing` | 必填、图里没有、声明里也没默认值 | 导入的工作流可补默认值并写回 |
+| `placeholder_unmapped` | `is_placeholder` 且映射表里没有 | 无，给 `.env` 键名与绝对路径 |
+
+四条硬约束：
+
+1. **不猜**。执行端连不上只报 `executor_down`，节点/模型一律不判——「问不到」不等于
+   「全缺」，网络抖一次不该让一屏应用变红。
+2. **占位符只能用 `workflow_models.is_placeholder` 判**。写成「不在映射表里就算占位符」
+   会把真实模型名全报成未映射（没配表的机器上它们都不在表里，2026-11-29 踩过）。
+3. **候选清单按节点按输入取**（`comfy.options_in(info, class_type, input)`），不用
+   `file_options()` 的整表并集：同一个文件不同节点写法可能就不一样。
+4. **一键修复只做确定安全的**：`fill_defaults` 补必填默认值，原文件先挪
+   `imported/.trash` 再写回；内置模板**不改文件**（提交前 `comfy.fill_required_defaults`
+   会自动补，改仓库模板等于改交付物）。
+
+缓存 `data/workflow_health.json`（用户数据，R1 不入库）。判过期看两件事：工作流文件
+mtime+size，或执行端 base 变了——时间只是兜底。导入路径传 `allow_network=False`，
+只吃内存节点表（`cached_info` 绝不走网络），不为体检多等一次超时。
+
+措辞、步骤、AI 说明在 `app/health_advice.py`：判定是逻辑，文案是产品，分开放；
+前端 `static/js/workflow-health.js` 只排版与复制，不再写第二套说法。
+
+接口：`GET /api/apps/health`（批量缓存口径）、`POST /api/apps/{id}/health`（现场检查）、
+`POST /api/apps/{id}/health/repair`。用例 `WorkflowHealthTests` + e2e `c264`。
+
 ## 13. 渠道与模型接入
 
 ### 13.1 渠道：执行来源只有一层
@@ -2282,6 +2321,7 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 | `app/snapshots.py` | 跑片快照：可复现记录、指纹、重跑 |
 | `app/workflows.py` / `workflow_*.py` | 模板读取、三层 spec、变量与自定义参数、模型占位符、契约反推 |
 | `app/inline_compose.py` | 节点自带内嵌工作流、目录里又没有这份模板时，按**图自己的连线**组装入参（素材→加载节点、提示词→文本节点、种子、时长；宽高写死列进 `baked`，见 §12 开头那条） |
+| `app/workflow_health.py` / `health_advice.py` | 工作流可用性体检：逐项核节点/模型/必填/占位符，产出报告与「复制给 AI」的修复说明（§12.4）；文案单独放 `health_advice.py` |
 | `app/workflow_ui.py` | ComfyUI UI 格式（nodes/links）→ API 格式；变量对/旁路/Reroute 穿透 |
 | `app/workflow_import.py` | 导入一条工作流成模型：命名、落盘、反推契约、登记 `gen_catalog`、撤下 |
 | `app/canvas_store.py` | 画布 JSON：原子写、备份（30 份）、回收站（30 天）、命名版本、409、导入导出 |

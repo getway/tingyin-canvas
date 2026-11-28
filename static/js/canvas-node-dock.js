@@ -806,6 +806,7 @@ non_diegetic_music:
       <div class="nd-refbar" hidden></div>
       <div class="nd-error" hidden>
         <span class="nd-error-text"></span>
+        <button type="button" data-nd="diag" title="为什么失败：按执行端的节点表逐项查缺什么，能自动修的给一键修复">排查</button>
         <button type="button" title="复制错误信息">复制</button>
       </div>
       <div class="nd-foot">
@@ -856,6 +857,28 @@ non_diegetic_music:
         const s = st();
         const n = s && (s.nodes || []).find(x => x.id === ndState.host);
         if (n) copyRunError(n);
+      });
+    }
+    /* 排查：把这次失败交给体检弹窗 —— 缺节点 / 缺模型 / 缺必填项逐项列出来，
+       能自动修的当场修，修不了的给步骤和一段可复制给 AI 的说明。
+       整行点击是「复制错误」，这里必须拦一下，否则点一次干两件事。 */
+    const diagBtn = dock.querySelector('[data-nd="diag"]');
+    if (diagBtn) {
+      diagBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const s = st();
+        const n = s && (s.nodes || []).find(x => x.id === ndState.host);
+        if (!n) return;
+        const mid = nodeModelId(n);
+        if (!mid || !window.__wfHealth) {
+          toast('这条节点没有绑定工作流模型，先在参数条里选一个再排查', true);
+          return;
+        }
+        window.__wfHealth.open(mid, {
+          label: (n.customModel && (n.customModel.label || n.customModel.id)) || mid,
+          error: String(n.runError || ''),
+          fromCanvas: true
+        });
       });
     }
     paramPop.addEventListener('pointerdown', e => e.stopPropagation());
@@ -1158,6 +1181,18 @@ non_diegetic_music:
   }
 
   /* 上次失败原因：原来只在完整面板里能看到，合并后挪到提示词框下面一行 */
+  /* 节点现在的模型 id：customModel 是显式绑定；没绑时按模板名反查目录行
+     （`__cmm.spec` 既认 model id 也认 workflow 名），拿不到就返回空 —— 
+     找不到模型时不硬编一个 id，否则体检会报「没有这个应用」。 */
+  function nodeModelId(n) {
+    const cm = n && n.customModel && n.customModel.id;
+    if (cm) return String(cm);
+    const wf = String((n && n.workflow) || '');
+    const spec = wf && window.__cmm && window.__cmm.spec;
+    const row = spec ? window.__cmm.spec(wf) : null;
+    return row ? String(row.id || '') : '';
+  }
+
   function copyRunError(n) {
     const text = String((n && n.runError) || '');
     if (!text) return;

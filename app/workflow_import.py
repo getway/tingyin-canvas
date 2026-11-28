@@ -818,6 +818,14 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
         entry["cover"] = cover_url
     rows = [row for row in rows if row.get("id") != final_id] + [entry]
     _catalog_write(rows)
+    # 接进来就体检一次：用户不必点「检查」才知道缺节点/缺权重。
+    # 只吃内存里已有的节点表（上面 `_model_warnings` 刚拉过），不为体检多等一次网络；
+    # 体检出问题不影响导入结果 —— 它是提示，不是前置条件。
+    try:
+        from . import workflow_health
+        health = workflow_health.check(final_id, save=True, allow_network=False)
+    except Exception:  # noqa: BLE001 - 体检坏了不能让导入失败
+        health = {}
     return {
         "model": entry,
         "workflow": f"imported/{slug}.json",
@@ -825,6 +833,7 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
         "auto": auto_stats,
         "models": _model_warnings(workflow, cfg),
         "report": _safe_report(cfg),
+        "health": health,
         "notes": notes + more,
     }
 

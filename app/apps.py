@@ -22,7 +22,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, File, Form, HTTPException, Response, UploadFile
 
 from . import (app_package, dependency_check, gen_api, model_fetch,
-               workflow_registry)
+               workflow_health, workflow_registry)
 
 router = APIRouter()
 
@@ -394,3 +394,25 @@ def app_dependency_download_cancel(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="没有这个下载任务")
     return job
+
+
+# ---------------------------------------------------------------- 可用性体检
+# 「这条应用现在能不能跑」要在点生成之前就回答：缺哪个节点包、缺哪个权重、
+# 该放到哪个目录、怎么验证。判定在 `workflow_health`，这里只做 HTTP 形状。
+
+@router.get("/api/apps/health")
+def apps_health():
+    """全部应用的体检状态（缓存口径）：列表徽标用，不现场打执行端。"""
+    return workflow_health.brief_all()
+
+
+@router.post("/api/apps/{app_id:path}/health")
+def apps_health_check(app_id: str, payload: dict = Body(default={})):
+    """现场体检一条应用：按执行端的 object_info 逐项核节点、模型、必填、占位符。"""
+    return workflow_health.check(app_id, force_info=bool((payload or {}).get("force")))
+
+
+@router.post("/api/apps/{app_id:path}/health/repair")
+def apps_health_repair(app_id: str, payload: dict = Body(default={})):
+    """一键修复：只做确定安全的动作（补必填默认值），其余仍给步骤。"""
+    return workflow_health.repair(app_id, str((payload or {}).get("action") or ""))

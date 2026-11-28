@@ -2564,86 +2564,200 @@ non_diegetic_music:
       if (!st || st.ok === null || !st.txt) return '';
       return (st.ok ? '可用 · ' : '不可用 · ') + st.txt;
     };
-    const item = (id, name, extra, on, st) => '<button class="ndpp-item' + (on ? ' on' : '')
-      + '" data-ch="' + esc(id) + '"><b>'
-      + (st && st.cls ? '<i class="ndpp-dot ' + st.cls + '"></i>' : '')
-      + esc(name) + '</b>'
-      + (extra ? '<span>' + esc(extra) + '</span>' : '') + '</button>';
-    const draw = () => {
+    /* 左栏 = 渠道厂商（外加「跟随全局 / 随机可用」两档），右栏 = 选中那一家下面的
+       机器范围（2026-11-28 用户：「左侧还是做成相当于渠道厂商，选择后右边的范围变小」）。
+       原来是一条长列表，选谁都得上下翻，而且「这一家有几台机器、哪台在线」没地方看。
+       点左栏只切右栏，不落盘；右栏底部那颗按钮才写 node.channelId —— 换执行端是
+       整条链路的事，不该点错一下就改掉。 */
+    let selId = cur;
+    let placed = false;
+    const hostOf = (u) => String(u || '').replace(/^https?:\/\//, '').replace(/\/+$/, '');
+    const machineRow = (name, sub) => '<div class="ndch-m"><b>' + esc(name) + '</b>'
+      /* 名字和地址是同一串时（有些渠道的节点 label 就是 host）不重复写一遍 */
+      + (sub && sub !== name ? '<span>' + esc(sub) + '</span>' : '') + '</div>';
+    const machinesHtml = (list) => (list && list.length)
+      ? list.map(it => machineRow(it.name || it.label || it.key || '?',
+        it.host || hostOf(it.url))).join('')
+      : '<div class="ndch-m"><b>没有可用节点</b></div>';
+
+    /* 两档特殊项 + 真渠道，统一成 {id, kind, name, dot, short, st, row}：
+       右栏只按 kind 决定「机器清单从哪儿取」，不用写三套渲染。 */
+    const entriesOf = () => {
       const rows = channelRows();
-      const defRow = rows.find(c => c.is_default);
+      const defRow = rows.find(c => c.is_default) || null;
       const defSt = defRow ? stateOf(defRow) : null;
-      let html = '<div class="ndpp-sec"><label>执行渠道<span class="ndpp-hint">'
-        + '在线状态与队列为实时探测</span></label>'
-        + item('', '跟随全局', (chState.defaultName
-          ? '全局默认：' + chState.defaultName : '用渠道页设的全局默认渠道')
-          + (statusText(defSt) ? ' · ' + statusText(defSt) : ''), !cur, defSt);
-      /* 随机可用：不钉渠道，池里哪台闲就给哪台。它和「跟随全局」是两件事——
-         后者钉在全局默认渠道上（那台离线就是离线），前者只要还有一台能用就跑。
-         所以它自己的可用性按**全池**算，不是某个渠道的 health。 */
-      html += item('any', '随机可用',
-        anyText() || '池里哪台闲就用哪台', cur === 'any', stateOf({ health: chState.any }));
-      /* 随机可用不需要选机器，但用户有权知道「现在哪几台在线、会落到谁」——
-         单独一行小字列出来。没探测结果（未提供 available）时不显示，不编数据。 */
-      const anyNodes = anyNodesText();
-      if (anyNodes) html += '<div class="ndpp-any-nodes">' + esc(anyNodes) + '</div>';
-      /* 闲置的排前面：用户点开就是为了「挑一台不排队的」，让他在第一行点到。
+      const anySt = stateOf({ health: chState.any });
+      const busy = chState.any
+        ? (Number(chState.any.queue) || 0) + (Number(chState.any.local) || 0) : 0;
+      const out = [
+        { id: '', kind: 'follow', name: '跟随全局', dot: (defSt && defSt.cls) || '',
+          short: chState.defaultName || '全局默认', st: defSt, row: defRow },
+        { id: 'any', kind: 'any', name: '随机可用', dot: anySt.cls,
+          short: chState.any
+            ? (chState.any.online ? (busy ? '排队 ' + busy : '闲置') : '离线') : '',
+          st: anySt, row: null }
+      ];
+      /* 闲置的排前面：点开就是为了挑一台不排队的，让它在第一屏。
          同档按队列短的在前，离线沉底（仍可选——云实例可能刚在启动）。 */
-      const sorted = rows.slice().sort((a, b) => {
+      rows.slice().sort((a, b) => {
         const ra = stateOf(a), rb = stateOf(b);
         if (ra.rank !== rb.rank) return ra.rank - rb.rank;
         return ((a.health && a.health.queue) || 0) - ((b.health && b.health.queue) || 0);
-      });
-      html += sorted.map(c => {
-        const live = Array.isArray(c.live_nodes) ? c.live_nodes.length : -1;
-        const dead = live === 0;
+      }).forEach(c => {
         const st = stateOf(c);
-        const h = c.health || null;
-        /* 多机渠道部分掉线时把「在线 1/3」摆出来：只看「排队 2」会以为三台都在跑 */
-        const partial = (h && h.nodes > 1 && h.online && h.online_nodes < h.nodes)
-          ? ' · 在线 ' + h.online_nodes + '/' + h.nodes : '';
-        const extra = (Number(c.node_count) || 0) + ' 台'
-          + (statusText(st) ? ' · ' + statusText(st) : '') + partial
-          + (dead ? ' · 节点全部停用' : (c.stale ? ' · 有节点已停用' : ''))
-          + (c.is_default ? ' · 全局默认' : '');
-        /* 全失效的渠道不给选：后端 expand() 会回落本机，选中后任务静默跑在另一台
-           机器上，界面上没有任何迹象。宁可置灰，让人先去渠道页启用节点。 */
-        if (dead) {
-          return '<button class="ndpp-item" disabled><b>' + esc(c.name) + '</b>'
-            + '<span>' + esc(extra) + '</span></button>';
+        const cnt = Number(c.node_count) || 0;
+        /* 全失效的渠道仍可点开看原因，但「用」按钮置灰：后端 expand() 会回落本机，
+           选中后任务静默跑在另一台机器上，界面上没有任何迹象。 */
+        const dead = Array.isArray(c.live_nodes) && c.live_nodes.length === 0;
+        out.push({ id: c.id, kind: 'ch', name: c.name, dot: st.cls, st, row: c, dead,
+          short: dead ? '已停用' : (cnt ? cnt + ' 台' : '') });
+      });
+      return out;
+    };
+
+    const catHtml = (e) => '<button class="ndch-cat' + (e.id === selId ? ' on' : '')
+      + (e.dead ? ' dead' : '') + '" data-ch="' + esc(e.id) + '">'
+      + (e.dot ? '<i class="ndpp-dot ' + e.dot + '"></i>' : '')
+      + '<b>' + esc(e.name) + '</b>'
+      + (e.short ? '<em>' + esc(e.short) + '</em>' : '') + '</button>';
+
+    const detailHtml = (e) => {
+      if (!e) return '';
+      const on = e.id === cur;
+      const stTxt = statusText(e.st);
+      let stLine = '';
+      let sub = '';
+      let machines = '';
+      let meta = '';
+      let note = '';
+      let noteWarn = false;
+      if (e.kind === 'follow') {
+        stLine = e.row
+          ? '跟随渠道页的全局默认：' + e.row.name + (stTxt ? ' · ' + stTxt : '')
+          : '还没有设全局默认渠道，任务会落到本机';
+        if (e.row) {
+          const live = e.row.live_nodes || [];
+          sub = '全局默认这一家下面有 ' + live.length + ' 台';
+          machines = machinesHtml(live);
+          const h = e.row.health || {};
+          meta = (Number(e.row.node_count) || 0) + ' 台 · 在线 '
+            + (Number(h.online_nodes) || 0) + '/' + (Number(h.nodes) || 0)
+            + (Number(h.queue) ? ' · 队列 ' + h.queue : '');
         }
-        return item(c.id, c.name, extra, c.id === cur, st);
-      }).join('');
+        note = '跟随全局会跟着渠道页的默认渠道变。想让这个节点固定在某一家，'
+          + '在左边点它，再点下面那颗按钮。';
+      } else if (e.kind === 'any') {
+        stLine = anyText() || '还没有探测结果';
+        const avail = (chState.any && chState.any.available) || [];
+        sub = '会在这 ' + avail.length + ' 台里挑（按负载升序）';
+        machines = machinesHtml(avail);
+        const h = chState.any || {};
+        meta = '池里 ' + (Number(h.nodes) || 0) + ' 台 · 在线 '
+          + (Number(h.online_nodes) || 0)
+          + (Number(h.queue) ? ' · 队列 ' + h.queue : '');
+        note = '不钉渠道：哪台闲就用哪台，有一台在线就能跑。';
+      } else {
+        stLine = stTxt || '还没有探测结果';
+        const live = e.row.live_nodes || [];
+        sub = '这一家下面有 ' + live.length + ' 台';
+        machines = machinesHtml(live);
+        const h = e.row.health || {};
+        meta = (Number(e.row.node_count) || 0) + ' 台 · 在线 '
+          + (Number(h.online_nodes) || 0) + '/' + (Number(h.nodes) || 0)
+          + (Number(h.queue) ? ' · 队列 ' + h.queue : '');
+        if (e.dead) {
+          note = '节点全部停用：后端会回落本机，任务实际不在这一家跑。'
+            + '先去渠道页启用节点。';
+          noteWarn = true;
+        } else if (e.row.stale) {
+          note = '有节点已停用，调度会跳过它们。';
+          noteWarn = true;
+        }
+      }
+      const label = on ? '正在使用'
+        : (e.kind === 'follow' ? '用「跟随全局」'
+          : e.kind === 'any' ? '用「随机可用」' : '用「' + e.name + '」');
+      return '<div class="ndch-head"><b>' + esc(e.name) + '</b>'
+        + (e.row && e.row.is_default ? '<span class="ndch-badge">全局默认</span>' : '')
+        + '</div>'
+        + '<div class="ndch-st">' + esc(stLine) + '</div>'
+        + (sub ? '<div class="ndch-sub">' + esc(sub) + '</div>' : '')
+        + '<div class="ndch-machines">' + machines + '</div>'
+        + (meta ? '<div class="ndch-meta">' + esc(meta) + '</div>' : '')
+        + (note ? '<div class="ndch-note' + (noteWarn ? ' warn' : '') + '">'
+          + esc(note) + '</div>' : '')
+        + '<div class="ndch-foot"><button class="ndch-use" data-use="' + esc(e.id) + '"'
+        + (on || e.dead ? ' disabled' : '') + '>' + esc(label) + '</button></div>';
+    };
+
+    /* 空 = 删除字段：跟随全局靠「没有这个键」表达，写空串会让老画布多一个
+       无意义字段（读的时候两者等价，但存盘要保持干净）。 */
+    const commit = (id) => {
+      if (id) n.channelId = id; else delete n.channelId;
+      scheduleSaveSafe();
+      paintParams(liveNode(n));
+      closeParamPop();
+      const hit = channelRows().find(c => c.id === id);
+      toast(id
+        ? '执行渠道：' + (id === 'any' ? '随机可用' : ((hit && hit.name) || id))
+        : '执行渠道：跟随全局默认');
+    };
+
+    const draw = () => {
+      paramPop.dataset.act = 'channel';
+      const entries = entriesOf();
+      if (!entries.some(x => x.id === selId)) selId = '';
+      const sel = entries.find(x => x.id === selId) || entries[0];
+      const rows = channelRows();
       /* 一项都没有时要说清是「还在读」还是「读失败/真没有」——
          只留一个「跟随全局」会让人以为渠道列表坏了。 */
+      let tail = '';
       if (!rows.length) {
-        html += chState.failed
-          ? '<button class="ndpp-item" data-retry="1"><b>渠道列表读取失败</b>'
-            + '<span>点这里重试</span></button>'
+        tail = chState.failed
+          ? '<button class="ndch-cat" data-retry="1"><b>渠道列表读取失败</b><em>重试</em></button>'
           : (chState.loading
-            ? '<button class="ndpp-item" disabled><b>正在读取渠道…</b></button>'
-            : '<button class="ndpp-item" disabled><b>没有可用的 ComfyUI 渠道</b>'
-              + '<span>去「渠道」页建一个</span></button>');
+            ? '<button class="ndch-cat" disabled><b>正在读取渠道…</b></button>'
+            : '<button class="ndch-cat" disabled><b>没有可用的 ComfyUI 渠道</b>'
+              + '<em>去「渠道」页建</em></button>');
       }
-      html += '</div>';
-      paramPop.innerHTML = html;
-      popFrame(anchorEl);
-      paramPop.querySelectorAll('[data-ch]').forEach(b => {
+      paramPop.innerHTML = '<div class="ndch">'
+        + '<div class="ndch-cats">'
+        + '<div class="ndch-lab">执行渠道<span class="ndpp-hint">实时探测</span></div>'
+        + entries.filter(x => x.kind !== 'ch').map(catHtml).join('')
+        + (rows.length ? '<div class="ndch-lab">渠道厂商</div>' : '')
+        + entries.filter(x => x.kind === 'ch').map(catHtml).join('')
+        + tail
+        + '</div>'
+        + '<div class="ndch-detail">' + detailHtml(sel) + '</div>'
+        + '</div>';
+      if (!placed) { popFrame(anchorEl); placed = true; }
+      else {
+        /* 换一家时右栏高度会变，弹层可能顶出视口底：只夹 top，不重新居中，
+           免得每次都跳一下。 */
+        const h = paramPop.offsetHeight;
+        const top = parseFloat(paramPop.style.top) || 0;
+        if (top + h > innerHeight - 8) {
+          paramPop.style.top = Math.max(8, innerHeight - h - 8) + 'px';
+        }
+      }
+      paramPop.querySelectorAll('.ndch-cat[data-ch]').forEach(b => {
         b.onclick = e => {
           e.stopPropagation();
           const id = b.dataset.ch || '';
-          /* 空 = 删除字段：跟随全局靠「没有这个键」表达，写空串会让老画布
-             多一个无意义字段（读的时候两者等价，但存盘要保持干净）。 */
-          if (id) n.channelId = id; else delete n.channelId;
-          scheduleSaveSafe();
-          paintParams(liveNode(n));
-          closeParamPop();
-          const hit = rows.find(c => c.id === id);
-          toast(id
-            ? '执行渠道：' + (id === 'any' ? '随机可用' : ((hit && hit.name) || id))
-            : '执行渠道：跟随全局默认');
+          if (id === selId) return;      /* 再点一次不重画，省一次闪 */
+          selId = id;
+          draw();
+        };
+        /* 双击 = 直接确认（挑惯了的人不用再点一次按钮）；已停用的不给过 */
+        b.ondblclick = e => {
+          e.stopPropagation();
+          const ent = entries.find(x => x.id === (b.dataset.ch || ''));
+          if (!ent || ent.dead) return;
+          commit(ent.id);
         };
       });
+      const use = paramPop.querySelector('[data-use]');
+      if (use) use.onclick = e => { e.stopPropagation(); commit(selId); };
       const retry = paramPop.querySelector('[data-retry]');
       if (retry) retry.onclick = e => { e.stopPropagation(); kick(); };
     };

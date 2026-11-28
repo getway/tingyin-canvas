@@ -1187,10 +1187,16 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
   （掉线的端点由 `DEAD_PENALTY` 垫底）。素材上传同理会传遍每一台。
 - `listing(probe=1)` 多返回一份 `any`：和渠道 `health` 同形，另有 `pick`（会落到哪台，
   **优先给渠道名**，端点没挂渠道才给地址）与 `pick_key`。它不属于任何渠道，所以自己算。
-- UI：弹层第一项固定是「跟随全局」，第二项「随机可用」，其余渠道按闲置→排队→离线排；
-  每行状态写成「可用 · 闲置」/「不可用 · 离线」，不只是靠色点——用户问的就是「能不能用」。
+- UI：弹层是**两栏**（2026-11-28 用户：「左侧还是做成相当于渠道厂商，选择后右边的范围变小」）——
+  左栏只放清单（「跟随全局」「随机可用」两档 + 各渠道，按闲置→排队→离线排），右栏只显示
+  **选中那一家**的详情：状态一行写成「可用 · 闲置」/「不可用 · 离线」（不只是靠色点，
+  用户问的就是「能不能用」）、`live_nodes` 的机器清单、台数与在线数、失效提示，底部一颗
+  「用「某渠道」」按钮。**点左栏只切右栏，不落盘**；写 `node.channelId` 只有两条路——
+  那颗按钮或双击左栏（已停用的渠道仍可点开看原因，但按钮置灰、双击被挡，后端会回落本机，
+  不能假装钉住）。宽度挂在 `.nd-param-pop[data-act="channel"]` 上，别的弹层不继承。
   pill 文本「⇄ 随机可用」，tooltip 带当前落点。
-- 用例：`ChannelTests.test_random_available_mode_spans_whole_pool`。
+- 用例：`ChannelTests.test_random_available_mode_spans_whole_pool`、
+  `ChannelPopTwoColumnTests`（两栏结构 / 左栏只预览 / 停用渠道可看不可选）。
 
 #### 13.1.4 图片工具也能选渠道（2026-11-28）
 

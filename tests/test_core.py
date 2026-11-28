@@ -12804,6 +12804,64 @@ class UpscaleDefaultOffTests(unittest.TestCase):
         self.assertNotIn('data-act="upx"', dock)
 
 
+class ChannelPopTwoColumnTests(unittest.TestCase):
+    """执行渠道弹层是「左列渠道厂商 / 右列机器范围」两栏（2026-11-28 用户：
+    「左侧还是做成相当于渠道厂商，选择后右边的范围变小」）。
+
+    原来是一条长列表（跟随全局 → 随机可用 → 各家渠道），选谁都得上下翻，而且
+    「这一家下面有几台机器、哪台在线」根本没地方看。现在左列只放清单，右列只显示
+    选中的那一家。**点左列只切右列，不落盘**——换执行端是整条链路的事，
+    必须点右栏底部那颗按钮（或双击左列）才写 node.channelId。
+    """
+
+    def setUp(self):
+        self.js = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+        self.css = (ROOT / "static/css/canvas-node-dock.css").read_text(encoding="utf-8")
+        self.pop = self.js.split("function openChannelPop")[1].split("function paintParams")[0]
+
+    def test_two_columns_markup(self):
+        self.assertIn("'<div class=\"ndch\">'", self.pop, "弹层要分左右两栏")
+        self.assertIn("ndch-cats", self.pop, "左栏是渠道清单")
+        self.assertIn("ndch-detail", self.pop, "右栏是选中那一家的详情")
+        self.assertIn("detailHtml", self.pop, "右栏内容要按选中项单独渲染")
+        # 宽度 / 两栏比例挂在 data-act 上：别的弹层（比例、参数、历史）不继承这套宽度
+        self.assertIn('paramPop.dataset.act = \'channel\'', self.pop)
+        self.assertIn('.nd-param-pop[data-act="channel"]', self.css)
+        cats = self.css.split(".ndch-cats {")[1].split("}")[0]
+        self.assertIn("width: 148px", cats, "左栏定宽，右栏才收得窄")
+        det = self.css.split(".ndch-detail {")[1].split("}")[0]
+        self.assertIn("flex: 1 1 auto", det, "右栏吃剩余宽度")
+
+    def test_left_click_only_previews(self):
+        handler = self.pop.split(".ndch-cat[data-ch]")[1].split("ondblclick")[0]
+        self.assertIn("selId = id", handler, "点左栏只切选中项")
+        self.assertNotIn("n.channelId", handler, "点左栏不许直接落盘")
+        self.assertNotIn("commit(", handler, "点左栏不提交")
+        # 提交只有一条路径：右栏那颗按钮（双击是快捷方式，仍走同一个 commit）
+        self.assertIn("data-use=", self.pop, "右栏要有一颗「用这个渠道」")
+        self.assertIn("commit(selId)", self.pop, "按钮走唯一提交函数")
+        commit = self.pop.split("const commit = (id) => {")[1].split("const draw =")[0]
+        self.assertIn("if (id) n.channelId = id; else delete n.channelId;", commit,
+                      "空 = 删键（跟随全局靠「没有这个键」表达）")
+
+    def test_dead_channel_readable_but_not_selectable(self):
+        self.assertIn("const dead = Array.isArray(c.live_nodes) && c.live_nodes.length === 0",
+                      self.pop)
+        # 左栏仍可点开看原因（不 disabled），但右栏按钮置灰
+        self.assertIn("(on || e.dead ? ' disabled' : '')", self.pop,
+                      "全停用的渠道不能提交，但仍能点开看原因")
+        self.assertIn("if (!ent || ent.dead) return;", self.pop,
+                      "双击也要挡住已停用的渠道")
+
+    def test_machine_list_is_shown_in_right_column(self):
+        self.assertIn("machinesHtml", self.pop, "右栏要列出这一家的机器")
+        self.assertIn("live_nodes", self.pop, "渠道的机器清单取 live_nodes")
+        self.assertIn("available", self.pop, "随机可用取在线节点清单")
+        # 名字与地址相同时不重复写两遍（有些节点 label 就是 host）
+        row = self.pop.split("const machineRow =")[1].split("const machinesHtml")[0]
+        self.assertIn("sub !== name", row)
+
+
 class DistributionConfigTests(unittest.TestCase):
     """安装包分发配置（app/distribution.py）。
 

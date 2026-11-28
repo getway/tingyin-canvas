@@ -1191,18 +1191,31 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
   右栏必须写出来（`endpointRow` → `.ndch-ep`：`http://… · 并发 1 · 免 Token`）——
   只看渠道名（「本机 ComfyUI」「仙云宫-1」）分不清连的是哪个 ComfyUI，云端那台尤其只能猜
   （2026-11-28 用户：「明确 comfyui 配置」）。`label` 本身就是 host 时不重复写名字。
+- **执行厂商是第一层**（2026-11-28 用户：「执行厂商：comfyui 或 外部API，当选 comfyui 的时候
+  可以设置 是跟随全局 或 随机可用 或指定。然后根据这个策略再进一步筛选可用模型」）：
+  弹层顶部一条 `.ndch-vendor` 两档开关（ComfyUI / 外部 API），下面 `.ndch-main` 才是两栏。
+  ComfyUI 一栏左列是「跟随全局 / 随机可用 / ComfyUI 执行端」，外部 API 一栏左列是各家厂商；
+  **切栏只换右栏，不落盘**，`node.vendor` 只在提交时写（选渠道 → `'comfyui'`，
+  点外部模型 → `pickModel` 写 `'external'`）。老画布没有 `vendor` 字段时用模型反推
+  （`vendorOf()` / `vendorOfNode()`），所以外部模型的节点打开就停在外部 API 那一栏。
+- **模型菜单按厂商收窄**：`vendorOfNode(node) === 'external'` 只列 `source_kind='external'`，
+  否则只列 ComfyUI 能跑的模板；被挡掉的个数写进 `cmm-foot-dim` 脚注（「另有 N 个「外部 API」
+  模型按这个策略已隐藏 —— 要换一类，点参数条上的「⇄」」）。收窄在 `renderTabs` 之前，
+  页签计数 / 搜索 / 折叠一起继承。
 - UI：弹层是**两栏**（2026-11-28 用户：「左侧还是做成相当于渠道厂商，选择后右边的范围变小」）——
-  左栏只放清单（「跟随全局」「随机可用」两档 + 「ComfyUI 执行端」分组 + 「外部 API 厂商」，
-  渠道按闲置→排队→离线排），右栏只显示
+  左栏只放清单（ComfyUI 一栏：「跟随全局」「随机可用」两档 + 「ComfyUI 执行端」分组；
+  外部 API 一栏：各家厂商），渠道按闲置→排队→离线排，右栏只显示
   **选中那一家**的详情：状态一行写成「可用 · 闲置」/「不可用 · 离线」（不只是靠色点，
   用户问的就是「能不能用」）、`live_nodes` 的机器清单（每台下面一行端点配置）、台数与在线数、
   失效提示，底部一颗
   「用「某渠道」」按钮。**点左栏只切右栏，不落盘**；写 `node.channelId` 只有两条路——
   那颗按钮或双击左栏（已停用的渠道仍可点开看原因，但按钮置灰、双击被挡，后端会回落本机，
   不能假装钉住）。宽度挂在 `.nd-param-pop[data-act="channel"]` 上，别的弹层不继承。
-  pill 文本「⇄ 随机可用」，tooltip 带当前落点。
+  pill 文本「⇄ 随机可用」，tooltip 带当前落点；`vendor='external'` 时 pill 写厂商名
+  （还没挑模型就写「外部 API」）。
 - 用例：`ChannelTests.test_random_available_mode_spans_whole_pool`、
-  `ChannelPopTwoColumnTests`（两栏结构 / 左栏只预览 / 停用渠道可看不可选 / 端点配置写全）。
+  `ChannelPopTwoColumnTests`（两栏结构 / 左栏只预览 / 停用渠道可看不可选 / 端点配置写全）、
+  `VendorPolicyTests`（厂商是第一层 / 切栏不落盘 / 菜单按厂商收窄）。
 
 #### 13.1.4 图片工具也能选渠道（2026-11-28）
 

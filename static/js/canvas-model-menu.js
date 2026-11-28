@@ -487,21 +487,40 @@
   function defaultExecLabel() {
     var name = state.channelDefault || '本机 ComfyUI';
     if (state.channelProtocol === 'external') return name + '（外部 API）';
-    return name + '（本机）';
+    /* 写「ComfyUI」而不是「本机」：全局默认可能是云端那台（仙云宫-1），
+       一律标「本机」等于报错地址；厂商二分只有 ComfyUI / 外部 API。 */
+    return name + '（ComfyUI）';
+  }
+
+  /* 执行厂商是第一层（2026-11-28 用户：「执行厂商：comfyui 或 外部API」）：
+     节点上显式写了 vendor 就按它，老画布没有这个字段时用模型反推。 */
+  function vendorOfNode(node) {
+    var v = String((node && node.vendor) || '');
+    if (v === 'comfyui' || v === 'external') return v;
+    var cm = customModelOf(node);
+    if (cm) {
+      var model = modelOf(cm.id);
+      if (model && String(model.source_kind || '') === 'external') return 'external';
+    }
+    return 'comfyui';
+  }
+
+  function vendorNameOf(model) {
+    var pid = String((model && model.provider) || '');
+    return (pid && state.vendorOf[pid]) || (model && model.provider_label) || pid || '外部 API';
   }
 
   /* 「这个节点现在到底跑在哪」——菜单头与外部模型行的提示共用这一句。
      模型是外部 API 时执行厂商由模型决定，画布上钉的 channelId 对这条链路无效；
      这里就不能再把渠道名报出来，否则 Menu 说「仙云宫-1」、pill 说「A2A Fans」。 */
   function execOf(node) {
-    var cm = customModelOf(node);
-    if (cm) {
-      var model = modelOf(cm.id);
-      if (model && String(model.source_kind || '') === 'external') {
-        var pid = String(model.provider || '');
-        return { kind: 'external',
-                 label: (pid && state.vendorOf[pid]) || model.provider_label || pid || '外部 API' };
-      }
+    var vd = vendorOfNode(node);
+    if (vd === 'external') {
+      var cm = customModelOf(node);
+      var model = cm ? modelOf(cm.id) : null;
+      if (model) return { kind: 'external', label: vendorNameOf(model) };
+      /* 厂商切了但还没挑模型：别报渠道名（这条链上它不生效），如实说等模型。 */
+      return { kind: 'external', label: '外部 API · 还没选模型' };
     }
     var cid = String((node && node.channelId) || '');
     if (!cid) return { kind: 'follow', label: '跟随全局 · ' + (state.channelDefault || '本机 ComfyUI') };
@@ -884,6 +903,17 @@
        在 renderTabs 之前收窄：页签计数、搜索、星标、折叠都继承这份兼容子集，
        异类模型连页签都进不去，自然也选不到。没选中节点时不收窄。 */
     rows = rows.filter(function (model) { return fitsKind(model, kind); });
+    /* 执行厂商是更上一层：ComfyUI 的渠道/策略跑的是画布模板，外部 API 模型根本
+       不经过那些机器；反过来，选了外部 API 就不该再混着本地模板。
+       （2026-11-28 用户：「执行厂商：comfyui 或 外部API … 然后根据这个策略再
+       进一步筛选可用模型」）同样放在页签之前，计数与搜索一起收窄。 */
+    var vd = vendorOfNode(node);
+    var hiddenByVendor = 0;
+    rows = rows.filter(function (model) {
+      var isExt = String(model.source_kind || '') === 'external';
+      if ((vd === 'external') !== isExt) { hiddenByVendor += 1; return false; }
+      return true;
+    });
     renderTabs(rows);
 
     // 页签过滤（多模态对任何页签都可见：它本来就是同时吃多种输入）
@@ -978,6 +1008,15 @@
     }
     html.push('<div class="cmm-foot">不同模型开放的参数不一样，选中后底部参数栏会跟着动态变化；' +
       '本地与外部 API 的差异也在每行的标签里写清了。</div>');
+    /* 被厂商策略挡掉的模型要说清「为什么没列、去哪切」：不写的话用户会以为
+       模型丢了（尤其刚在参数条里把厂商切成外部 API 之后）。 */
+    if (hiddenByVendor) {
+      html.push('<div class="cmm-foot cmm-foot-dim">执行厂商是「'
+        + (vd === 'external' ? '外部 API' : 'ComfyUI') + '」，另有 ' + hiddenByVendor
+        + ' 个「' + (vd === 'external' ? '本地/内置' : '外部 API')
+        + '」模型按这个策略已隐藏 —— 要换一类，点参数条上的「⇄」。'
+        + '</div>');
+    }
     body.innerHTML = html.join('');
     placeMenu(menu);
   }
@@ -1126,6 +1165,8 @@
       delete node.customModel;
       delete node.customParams;
       delete node.workflow;
+      /* 回到模板 = 回到 ComfyUI 这一侧（渠道策略随之重新生效）。 */
+      node.vendor = 'comfyui';
     } else if (isLocalTool(model) && kindOf(node) === 'video') {
       /* 视频换内置模板 = 换工作流。走原生 n.workflow：参数条仍是
          「⚒ 短名 | ▭ 比例 · ▣ 清晰度 · ⏱ 时长」，执行也走原来的 compose 通道，
@@ -1136,6 +1177,7 @@
       delete node.customModel;
       node.customParams = kept;
       applyTemplateBaseline(node, model);
+      node.vendor = 'comfyui';
       var at = anchorToolWorkflow();
       if (node.anchor && !node.anchorBuiltin && at && model.workflow !== at) delete node.anchor;
     } else if (isLocalTool(model) && kindOf(node) === 'image' && imageModelKeyOf(id)) {
@@ -1148,6 +1190,7 @@
       if (model.workflow) node.workflow = model.workflow;
       delete node.customModel;
       node.customParams = pruneParams(node, model);
+      node.vendor = 'comfyui';
     } else {
       var kept = carryParams(node, model);
       node.customModel = {
@@ -1156,6 +1199,9 @@
         kind: (model && (model.output_kind || model.mode)) || kindOf(node)
       };
       node.customParams = kept;
+      /* 选外部模型 = 把执行厂商一起切过去；选接进来的本地工作流仍走 ComfyUI。 */
+      node.vendor = (model && String(model.source_kind || '') === 'external')
+        ? 'external' : 'comfyui';
     }
     state.renderedFor = '';
     renderParamsBlock();

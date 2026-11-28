@@ -12892,9 +12892,10 @@ class ChannelPopTwoColumnTests(unittest.TestCase):
         self.assertIn("'换回本地模板并用「'", self.pop)
         self.assertIn("const switchBack = (ent) =>", self.pop)
         self.assertIn("if (mine) switchBack(ent);", self.pop)
-        # 厂商清单是异步拉的：mine 每次 draw 重算，不能在开放时算一次就冻住
+        # 厂商清单是异步拉的：mine 每次 draw 重算，不能在开放时算一次就冻住；
+        # 名单回来时连「执行厂商」那一栏也要纠正到外部 API
         self.assertIn("const syncMine = () =>", self.pop)
-        self.assertIn("syncMine();\n      if (!picked && mine) selId = mine.id;", self.pop)
+        self.assertIn("if (!picked && mine) { vendorTab = 'external'; selId = mine.id; }", self.pop)
 
     def test_machine_list_is_shown_in_right_column(self):
         self.assertIn("machinesHtml", self.pop, "右栏要列出这一家的机器")
@@ -12978,6 +12979,60 @@ class ChannelModelLinkTests(unittest.TestCase):
         self.assertIn("state.channelNames[cid] || cid", self.menu, "钉的渠道要写名字，不是裸 id")
         # 钉了 ComfyUI 渠道却选外部模型：不挡，但要说清会改执行厂商
         self.assertIn("选它会把这个节点的执行厂商换成", self.menu)
+
+
+class VendorPolicyTests(unittest.TestCase):
+    """执行厂商是第一层（2026-11-28 用户：「执行厂商：comfyui 或 外部API，当选 comfyui
+    的时候可以设置 是跟随全局 或 随机可用 或指定。然后根据这个策略再进一步筛选可用模型」）。
+
+    * 弹层顶部是厂商开关（ComfyUI / 外部 API），左栏只列当前厂商的第二层：
+      ComfyUI → 跟随全局 / 随机可用 / 执行端；外部 API → 哪一家；
+    * 切厂商只换栏、不落盘；写 `node.vendor` 只在真正提交时（选渠道 / 点模型）；
+    * 模型菜单按 vendor 收窄候选集，被挡掉的个数写在脚注里，不让人以为模型丢了。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+        cls.menu = (ROOT / "static/js/canvas-model-menu.js").read_text(encoding="utf-8")
+        cls.pop = cls.dock.split("function openChannelPop")[1].split("function paintParams")[0]
+        cls.css = (ROOT / "static/css/canvas-node-dock.css").read_text(encoding="utf-8")
+
+    def test_vendor_switch_is_the_first_level(self):
+        self.assertIn('data-vendor="comfyui"', self.pop)
+        self.assertIn('data-vendor="external"', self.pop)
+        self.assertIn("let vendorTab = vendorOf(n);", self.pop, "打开时停在节点现在那一类厂商上")
+        self.assertIn("function vendorOf(n)", self.dock)
+        # 顶部开关 + 下面两栏：一条横条不能塞进左栏，否则又变成「同级清单」
+        self.assertIn("'<div class=\"ndch-main\">'", self.pop)
+        self.assertIn(".ndch-vendor", self.css)
+        self.assertIn(".ndch-main", self.css)
+
+    def test_switching_vendor_only_previews(self):
+        seg = self.pop.split("querySelectorAll('[data-vendor]')")[1] \
+            .split("querySelectorAll('.ndch-cat[data-ch]')")[0]
+        self.assertIn("vendorTab = v;", seg)
+        self.assertNotIn("n.vendor", seg, "切栏只是预览，不能写节点")
+        commit = self.pop.split("const commit = (id) =>")[1].split("const draw")[0]
+        self.assertIn("n.vendor = 'comfyui';", commit, "ComfyUI 这一栏提交时把厂商一并钉住")
+
+    def test_pill_says_external_when_vendor_is_external(self):
+        # 厂商切到外部 API、还没挑模型：pill 不能继续挂渠道名
+        self.assertIn("if (vendorOf(n) === 'external') return '外部 API';", self.dock)
+        self.assertIn("执行厂商：外部 API", self.dock)
+
+    def test_model_menu_filters_by_vendor(self):
+        self.assertIn("function vendorOfNode(node)", self.menu)
+        self.assertIn("var vd = vendorOfNode(node);", self.menu)
+        self.assertIn("(vd === 'external') !== isExt", self.menu,
+                      "ComfyUI 与外部 API 的模型集必须互斥")
+        self.assertIn("hiddenByVendor", self.menu)
+        self.assertIn("模型按这个策略已隐藏", self.menu)
+        self.assertIn("cmm-foot-dim", self.menu)
+        # pickModel 是唯一写入口：选模型时厂商跟着写
+        pick = self.menu.split("function pickModel(id, forNode)")[1].split("state.renderedFor = ''")[0]
+        self.assertIn("node.vendor = 'comfyui';", pick)
+        self.assertIn("? 'external' : 'comfyui'", pick)
 
 
 class DistributionConfigTests(unittest.TestCase):

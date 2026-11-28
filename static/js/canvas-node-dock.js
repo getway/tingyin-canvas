@@ -2565,9 +2565,22 @@ non_diegetic_music:
   }
   const CAP_NAME = { image: '图片', video: '视频', audio: '音频', text: '文本' };
 
+  /* 第一级决策：执行厂商只有两类 —— ComfyUI（本机/云端执行端，跑画布模板）
+     与外部 API（走 tasks_provider，模型自带厂商）。
+     老画布没有 vendor 字段：用着外部模型就按外部算，其余一律 ComfyUI
+     （2026-11-28 用户：「执行厂商：comfyui 或 外部 API」）。 */
+  function vendorOf(n) {
+    const v = String((n && n.vendor) || '');
+    if (v === 'external' || v === 'comfyui') return v;
+    return extVendorOf(n) ? 'external' : 'comfyui';
+  }
+
   function channelLabel(n) {
     const ext = extVendorOf(n);
     if (ext) return ext.name;
+    /* 厂商已经切到外部 API、但还没挑模型：如实写「外部 API」，别回落到渠道名——
+       渠道 id 在这条链上不生效，写着「本机 ComfyUI」等于骗人。 */
+    if (vendorOf(n) === 'external') return '外部 API';
     const cid = String((n && n.channelId) || '');
     if (!cid) return '跟随';
     if (cid === 'any') return '随机可用';
@@ -2597,6 +2610,12 @@ non_diegetic_music:
     }
     const cid = String((n && n.channelId) || '');
     const name = channelLabel(n);
+    /* 厂商=外部 API 还没选模型：pill 得写成「外部 API」，不然会挂在渠道 id 上 */
+    if (vendorOf(n) === 'external') {
+      return '<span class="nd-nd nd-channel warn" data-act="channel" title="' + esc(
+        '执行厂商：外部 API —— 还没选模型。点开挑一家的模型；换回 ComfyUI 也在同一个弹层里')
+        + '">⇄ ' + esc(name) + '</span>';
+    }
     const dead = /（已停用）$/.test(name);
     const anyMode = cid === 'any';
     const title = anyMode
@@ -2634,18 +2653,19 @@ non_diegetic_music:
       scheduleSaveSafe();
       paintParams(target);
       closeParamPop();
-      if (vendorName) toast('执行渠道：' + vendorName + ' —— 外部模型的厂商跟着模型走');
+      if (vendorName) toast('执行厂商：外部 API · ' + vendorName + ' —— 模型自带厂商');
     };
     const switchBack = (ent) => {
       /* 换回本地模板 = 清 customModel，再钉渠道。pick('') 会重绘参数条与 pill，
          这里随后补 channelId 并再存一次，避免「模板回来了、渠道还是上一条」。 */
       const target = liveNode(n);
       if (window.__cmm && window.__cmm.pick) window.__cmm.pick('', target);
+      target.vendor = 'comfyui';
       if (ent && ent.id) target.channelId = ent.id; else delete target.channelId;
       scheduleSaveSafe();
       paintParams(target);
       closeParamPop();
-      toast('已换回本地模板 · 执行渠道：'
+      toast('已换回本地模板 · 执行厂商：ComfyUI · '
         + (ent && ent.id ? ent.name : '跟随全局默认'));
     };
     /* health 是后端探活结果：online 是否连得上、idle 是否队列空。
@@ -2687,6 +2707,10 @@ non_diegetic_music:
     syncMine();
     /* 外部模型的节点一打开就停在那一家的详情上：这时候「跟随全局 / 随机可用」都不是答案。
        用户手动点过左栏之后就不再自动跳。 */
+    /* 第一级＝执行厂商（ComfyUI / 外部 API），第二级才是 ComfyUI 下的
+       「跟随全局 / 随机可用 / 指定渠道」，或外部 API 下的「哪一家」。
+       打开时停在节点现在用的那一类上；用户自己点过就不再自动跳。 */
+    let vendorTab = vendorOf(n);
     let picked = false;
     let selId = (mine && mine.id) || cur;
     let placed = false;
@@ -2721,8 +2745,9 @@ non_diegetic_music:
       ? list.map(endpointRow).join('')
       : '<div class="ndch-m"><b>没有可用节点</b></div>';
 
-    /* 两档特殊项 + 真渠道 + 外部厂商，统一成 {id, kind, name, dot, short, st, row}：
-       右栏只按 kind 决定「详情从哪儿取」，不用写四套渲染。 */
+    /* 两档特殊项 + 真渠道，统一成 {id, kind, name, dot, short, st, row}：
+       右栏只按 kind 决定「详情从哪儿取」，不用写两套渲染。
+       外部厂商属于另一个「执行厂商」，不混进这份 ComfyUI 清单。 */
     const entriesOf = () => {
       const rows = channelRows();
       const defRow = rows.find(c => c.is_default) || null;
@@ -2753,20 +2778,21 @@ non_diegetic_music:
         out.push({ id: c.id, kind: 'ch', name: c.name, dot: st.cls, st, row: c, dead,
           short: dead ? '已停用' : (cnt ? cnt + ' 台' : '') });
       });
-      /* 外部 API 厂商：没有 ComfyUI 节点，所以没有色点与台数，只有「几个模型」。
-         用户自己接的那家（A2A Fans）就在这儿，不再从清单里消失。
-         okModels 是「与这个节点产物兼容的模型」—— 视频节点上看图片厂商，
-         一行都点不了，得说清是没有视频模型，而不是「按钮坏了」。 */
-      extRows().forEach(c => {
-        const isMine = !!(mine && mine.id === c.id);
-        const cnt = Number(c.model_count) || (c.models || []).length;
-        const okModels = (c.models || []).filter(fitsNode);
-        out.push({ id: c.id, kind: 'ext', name: c.name, dot: '', st: null, row: c, mine: isMine,
-          okModels, firstModel: okModels[0] || null,
-          short: !c.configured ? '缺密钥' : (isMine ? '当前' : (cnt ? cnt + ' 个模型' : '')) });
-      });
       return out;
     };
+
+    /* 外部 API 厂商：没有 ComfyUI 节点，所以没有色点与台数，只有「几个模型」。
+       用户自己接的那家（A2A Fans）就在这儿，不再从清单里消失。
+       okModels 是「与这个节点产物兼容的模型」—— 视频节点上看图片厂商，
+       一行都点不了，得说清是没有视频模型，而不是「按钮坏了」。 */
+    const extEntries = () => extRows().map(c => {
+      const isMine = !!(mine && mine.id === c.id);
+      const cnt = Number(c.model_count) || (c.models || []).length;
+      const okModels = (c.models || []).filter(fitsNode);
+      return { id: c.id, kind: 'ext', name: c.name, dot: '', st: null, row: c, mine: isMine,
+        okModels, firstModel: okModels[0] || null,
+        short: !c.configured ? '缺密钥' : (isMine ? '当前' : (cnt ? cnt + ' 个模型' : '')) };
+    });
 
     const catHtml = (e) => '<button class="ndch-cat' + (e.id === selId ? ' on' : '')
       + (e.dead ? ' dead' : '') + (e.kind === 'ext' ? ' ext' : '')
@@ -2777,7 +2803,9 @@ non_diegetic_music:
 
     const detailHtml = (e) => {
       if (!e) return '';
-      const on = e.id === cur;
+      /* 「正在使用」只对 ComfyUI 这条链成立：节点用着外部模型时，channelId 根本
+         没参与执行，此时把某一档写成「正在使用」是假话，按钮也就点不动了。 */
+      const on = e.id === cur && vendorOf(n) === 'comfyui';
       const stTxt = statusText(e.st);
       let stLine = '';
       let sub = '';
@@ -2838,9 +2866,9 @@ non_diegetic_music:
         meta = c.base ? '地址 ' + c.base : '';
         note = e.mine
           ? '这个节点的模型「' + mineLabel + '」就在这一家：点上面别的模型可以换成同一家的另一个。'
-            + '外部 API 不走 ComfyUI 执行端，执行厂商由模型决定。'
-          : '点上面任一模型，这个节点就改用它 —— 执行厂商跟着模型走，不用再把渠道钉在哪儿。'
-            + '外部 API 的模型不经过 ComfyUI 机器。';
+            + '执行厂商：外部 API —— 外部模型自带厂商，不经过 ComfyUI 机器。'
+          : '点上面任一模型，执行厂商会切到「外部 API」，这个节点随即改用它 —— '
+            + '外部模型自带厂商，不经过 ComfyUI 机器，也不用再把渠道钉在哪儿。';
         if (!c.configured) noteWarn = true;
       } else {
         stLine = stTxt || '还没有探测结果';
@@ -2870,6 +2898,11 @@ non_diegetic_music:
           + (e.kind === 'follow' ? '回到全局默认渠道。' : '落到「' + e.name + '」。');
         noteWarn = true;
       }
+      // 执行厂商的顺序：先定 ComfyUI / 外部 API，再定具体策略。
+      if (e.kind !== 'ext') {
+        note = (note ? note + ' ' : '')
+          + '定下这一档后，参数条上的模型菜单就只列 ComfyUI 能跑的画布模板。';
+      }
       let label;
       let disabled = false;
       if (e.kind === 'ext') {
@@ -2882,7 +2915,8 @@ non_diegetic_music:
         label = '节点全停用，用不了'; disabled = true;
       } else if (backToLocal) {
         label = e.kind === 'follow' ? '换回本地模板并跟随全局'
-          : '换回本地模板并用「' + e.name + '」';
+          : e.kind === 'any' ? '换回本地模板并改为随机可用'
+            : '换回本地模板并用「' + e.name + '」';
       } else {
         label = e.kind === 'follow' ? '用「跟随全局」'
           : e.kind === 'any' ? '用「随机可用」' : '用「' + e.name + '」';
@@ -2908,24 +2942,31 @@ non_diegetic_music:
          外部 API 上；外部模型的节点更不该被这一下改掉。 */
       if (id && extRows().some(c => c.id === id)) return;
       if (mine) return;
+      /* 这一下同时把「执行厂商」钉成 ComfyUI：用户是在 ComfyUI 这一栏里选的渠道，
+         节点原本若不是（理论上不会，外部模型会被上面的 mine 挡住），也一并纠正。 */
+      n.vendor = 'comfyui';
       if (id) n.channelId = id; else delete n.channelId;
       scheduleSaveSafe();
       paintParams(liveNode(n));
       closeParamPop();
       const hit = channelRows().find(c => c.id === id);
       toast(id
-        ? '执行渠道：' + (id === 'any' ? '随机可用' : ((hit && hit.name) || id))
-        : '执行渠道：跟随全局默认');
+        ? '执行厂商：ComfyUI · ' + (id === 'any' ? '随机可用' : ((hit && hit.name) || id))
+        : '执行厂商：ComfyUI · 跟随全局默认');
     };
 
     const draw = () => {
       paramPop.dataset.act = 'channel';
       syncMine();
-      if (!picked && mine) selId = mine.id;
-      const entries = entriesOf();
-      if (!entries.some(x => x.id === selId)) {
-        /* 首帧时外部厂商还没拉回来，selId 会被清掉；等名单到了要能回到这一家。 */
-        selId = (mine && entries.some(x => x.id === mine.id)) ? mine.id : '';
+      /* 节点用着某家的模型时，首帧就停在「外部 API」那一栏（名单异步回来也能纠正）。 */
+      if (!picked && mine) { vendorTab = 'external'; selId = mine.id; }
+      const vendorRows = extEntries();
+      const entries = vendorTab === 'comfyui' ? entriesOf() : vendorRows;
+      if (vendorTab === 'comfyui') {
+        /* ComfyUI 这一栏里，'' = 跟随全局，是合法选中项，不能因为找不到就清成别的 */
+        if (!entries.some(x => x.id === selId)) selId = '';
+      } else if (!entries.some(x => x.id === selId)) {
+        selId = entries.length ? entries[0].id : '';
       }
       const sel = entries.find(x => x.id === selId) || entries[0];
       const rows = channelRows();
@@ -2940,18 +2981,31 @@ non_diegetic_music:
             : '<button class="ndch-cat" disabled><b>没有可用的 ComfyUI 渠道</b>'
               + '<em>去「渠道」页建</em></button>');
       }
-      const exts = entries.filter(x => x.kind === 'ext');
+      /* 左栏按厂商分流：ComfyUI 是「两档策略 + 执行端」，外部 API 是「哪一家」。
+         两栏不是并列的清单，是同一棵树的两层 —— 混在一列里就是上一版的问题：
+         「跟随全局」和「A2A Fans」看着像同级，其实一个是渠道策略、一个是厂商。 */
+      const cats = vendorTab === 'comfyui'
+        ? '<div class="ndch-lab">执行渠道<span class="ndpp-hint">实时探测</span></div>'
+          + entries.filter(x => x.kind !== 'ch').map(catHtml).join('')
+          + (rows.length ? '<div class="ndch-lab">ComfyUI 执行端</div>' : '')
+          + entries.filter(x => x.kind === 'ch').map(catHtml).join('')
+          + tail
+        : '<div class="ndch-lab">外部 API 厂商<span class="ndpp-hint">'
+          + (vendorRows.length ? vendorRows.length + ' 家' : '') + '</span></div>'
+          + (vendorRows.length ? vendorRows.map(catHtml).join('')
+            : '<button class="ndch-cat" disabled><b>还没有接入外部 API</b>'
+              + '<em>去「模型接入」</em></button>');
       paramPop.innerHTML = '<div class="ndch">'
-        + '<div class="ndch-cats">'
-        + '<div class="ndch-lab">执行渠道<span class="ndpp-hint">实时探测</span></div>'
-        + entries.filter(x => x.kind !== 'ch' && x.kind !== 'ext').map(catHtml).join('')
-        + (rows.length ? '<div class="ndch-lab">ComfyUI 执行端</div>' : '')
-        + entries.filter(x => x.kind === 'ch').map(catHtml).join('')
-        + tail
-        + (exts.length ? '<div class="ndch-lab">外部 API 厂商</div>'
-          + exts.map(catHtml).join('') : '')
+        + '<div class="ndch-vendor"><span>执行厂商</span>'
+        + '<button data-vendor="comfyui"' + (vendorTab === 'comfyui' ? ' class="on"' : '')
+        + '><b>ComfyUI</b><em>本机 / 云端执行端，跑画布模板</em></button>'
+        + '<button data-vendor="external"' + (vendorTab === 'external' ? ' class="on"' : '')
+        + '><b>外部 API</b><em>模型自带厂商，不经 ComfyUI</em></button>'
         + '</div>'
+        + '<div class="ndch-main">'
+        + '<div class="ndch-cats">' + cats + '</div>'
         + '<div class="ndch-detail">' + detailHtml(sel) + '</div>'
+        + '</div>'
         + '</div>';
       if (!placed) { popFrame(anchorEl); placed = true; }
       else {
@@ -2963,6 +3017,25 @@ non_diegetic_music:
           paramPop.style.top = Math.max(8, innerHeight - h - 8) + 'px';
         }
       }
+      /* 厂商切换只换栏，不落盘：真正的写入在右栏那颗按钮 / 模型行上。
+         切到 ComfyUI 时把选中项放回节点现在钉的渠道（'' 就是跟随全局）。 */
+      paramPop.querySelectorAll('[data-vendor]').forEach(b => {
+        b.onclick = e => {
+          e.stopPropagation();
+          const v = b.dataset.vendor;
+          if (v === vendorTab) return;
+          vendorTab = v;
+          picked = true;
+          if (v === 'comfyui') {
+            selId = cur;
+          } else {
+            const list = extEntries();
+            selId = (mine && list.some(x => x.id === mine.id)) ? mine.id
+              : (list.length ? list[0].id : '');
+          }
+          draw();
+        };
+      });
       paramPop.querySelectorAll('.ndch-cat[data-ch]').forEach(b => {
         b.onclick = e => {
           e.stopPropagation();

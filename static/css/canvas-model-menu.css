@@ -194,6 +194,8 @@
   border-top: 1px solid #24242c;
 }
 #customModelMenu .cmm-foot a { color: #9db9ff; }
+/* 被执行厂商策略挡掉的那批模型：比常规脚注再淡一级，只作解释，不当提示语。 */
+#customModelMenu .cmm-foot-dim { border-top: 0; padding-top: 0; opacity: .78; }
 #customModelMenu .cmm-empty { padding: 10px 10px 14px; color: #8b8b98; font-size: 11px; }
 
 /* --------------- 面板里的「模型参数」区（跟随画布深色变量） --------------- */

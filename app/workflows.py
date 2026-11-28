@@ -236,7 +236,17 @@ def build_workflow(request: dict) -> tuple[dict, dict]:
                 if not str(name).startswith(workflow_slots.REF_VAR_PREFIX):
                     continue
                 node = workflow.get(str(entry.get("node"))) or {}
-                target = (node.get("inputs") or {}).get(str(entry.get("input")))
+                # autogrow 槽的两种写法都要认：ComfyUI API 导出是**字面量**点分键
+                # （`"ref_images.ref_image_0": ["137", 0]`），UI 转换那条路可能写成
+                # 真嵌套 dict。只按一种取，kept 会漏报或全空。
+                inputs = node.get("inputs") or {}
+                key = str(entry.get("input"))
+                target = inputs.get(key)
+                if target is None:
+                    head, _, sub = key.partition(".")
+                    target = inputs.get(head)
+                    if sub and isinstance(target, dict):
+                        target = target.get(sub)
                 if target:                      # 还接着东西（连线或文件名）才算「保留了原值」
                     kept.append(name)
             meta["spec"]["passthrough"] = True

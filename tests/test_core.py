@@ -15413,13 +15413,15 @@ class ImportedPassthroughTests(unittest.TestCase):
                 "entries": {"ref_image_1": slot("ref_image_1", "30", "image_1"),
                             "ref_image_2": slot("ref_image_2", "30", "image_2")}}
 
-    def _build(self, name):
+    def _build(self, name, wf=None, spec=None):
         import copy
         from unittest import mock
         from app import workflows
-        with mock.patch.object(workflows, "load", lambda _n: copy.deepcopy(self.WF)), \
+        with mock.patch.object(workflows, "load",
+                               lambda _n: copy.deepcopy(wf if wf is not None else self.WF)), \
                 mock.patch.object(workflows, "_load_spec",
-                                  lambda _n, _w, _s: (self._spec(), "")), \
+                                  lambda _n, _w, _s: (copy.deepcopy(
+                                      spec if spec is not None else self._spec()), "")), \
                 mock.patch.object(workflows.workflow_slots, "repair_media_loaders",
                                   lambda _w: []):
             return workflows.build_workflow(
@@ -15445,6 +15447,36 @@ class ImportedPassthroughTests(unittest.TestCase):
         self.assertNotIn("11", out)
         self.assertNotIn("passthrough", meta.get("spec") or {})
         self.assertEqual(["9000", 0], out["30"]["inputs"]["image_1"])
+
+    def test_aggrow_dotted_key_counts_as_kept(self):
+        """API 导出的 autogrow 是**字面量**点分键，kept 也要按它认。
+
+        `"ref_images.ref_image_0": ["137", 0]` 这种不是嵌套 dict；按嵌套取会永远取不到，
+        `kept_default_slots` 就全空，用户看不到「模板里那张参考图还在」。
+        """
+        wf = {
+            "9": {"class_type": "MiniMaxH3", "inputs": {
+                "ref_images.ref_image_0": ["7", 0],
+                "ref_images.ref_image_1": ["8", 0]}},
+            "7": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+            "8": {"class_type": "LoadImage", "inputs": {"image": "b.png"}},
+            "5": {"class_type": "SaveImage", "inputs": {"images": ["8", 0]}},
+        }
+
+        def slot(name, inp):
+            return {"name": name, "kind": "slot", "node": "9", "input": inp,
+                    "scale": None, "def": {"id": name, "slot": {"kind": "image"}}}
+
+        spec = {"version": 1, "locked": [], "entries": {
+            "ref_image_1": slot("ref_image_1", "ref_images.ref_image_0"),
+            "ref_image_2": slot("ref_image_2", "ref_images.ref_image_1")}}
+        out, meta = self._build("imported/aggrow.json", wf=wf, spec=spec)
+        self.assertEqual(["ref_image_2"],
+                         (meta.get("spec") or {}).get("kept_default_slots"))
+        self.assertEqual(["7", 0], out["9"]["inputs"]["ref_images.ref_image_0"])
+        self.assertEqual("new.png", out["7"]["inputs"]["image"])
+        # 点分键必须保持扁平：写成嵌套 dict ComfyUI 认不出来，第 2 张图会静默丢失
+        self.assertNotIn("ref_images", out["9"]["inputs"])
 
 
 if __name__ == "__main__":

@@ -337,7 +337,12 @@ def _any_summary(nodes: list[dict], status: dict[str, dict], reg: dict) -> dict:
         load = int(row.get("queue") or 0) + int(row.get("local") or 0)
         label = str(node.get("label") or node["key"])
         name = _channel_name_of(node["key"], reg) or label
-        available.append({"key": node["key"], "name": name, "load": load})
+        # 端点配置（地址 / 并发 / 要不要 Token）一并带上：弹层里「本机 ComfyUI」
+        # 和云端那个都叫渠道名，只看名字分不清连的是哪个 ComfyUI。
+        available.append({"key": node["key"], "name": name, "load": load,
+                          "label": label, "url": node.get("url") or "",
+                          "concurrency": int(node.get("concurrency") or 0),
+                          "has_token": bool(node.get("has_token"))})
         if best is None or load < best[0]:
             best = (load, node["key"], name)
     available.sort(key=lambda r: (r["load"], r["name"]))

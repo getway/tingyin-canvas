@@ -6563,6 +6563,12 @@ class ChannelTests(Base):
         self.assertEqual(anyh["available"][0]["name"], name)
         self.assertEqual(anyh["available"][0]["key"], keys[0])
         self.assertEqual(anyh["available"][0]["load"], 0)
+        # 端点配置跟着清单走：弹层要写出「连的哪个地址 / 并发几条 / 要不要 Token」，
+        # 不能只有一个渠道名（2026-11-28 用户：「明确 comfyui 配置」）。
+        node = [x for x in self.ch.available_nodes() if x["key"] == keys[0]][0]
+        self.assertEqual(anyh["available"][0]["url"], node["url"])
+        self.assertEqual(anyh["available"][0]["concurrency"], node["concurrency"])
+        self.assertEqual(anyh["available"][0]["has_token"], node["has_token"])
         with mock.patch.object(self.poolmod, "status_many",
                                return_value=status(keys[0], online=False)):
             anyh = self.ch.listing(probe=True)["any"]
@@ -12897,6 +12903,22 @@ class ChannelPopTwoColumnTests(unittest.TestCase):
         # 名字与地址相同时不重复写两遍（有些节点 label 就是 host）
         row = self.pop.split("const machineRow =")[1].split("const machinesHtml")[0]
         self.assertIn("sub !== name", row)
+
+    def test_endpoint_config_is_spelled_out(self):
+        """「明确 comfyui 配置」（2026-11-28 用户）：右栏每个端点要写出
+        地址 / 并发 / 要不要 Token。只看渠道名（本机 ComfyUI、仙云宫-1）分不清
+        连的到底是哪个 ComfyUI，云端那台尤其只能靠猜。"""
+        self.assertIn("const endpointRow = (it) =>", self.pop)
+        self.assertIn("const epText = (it) =>", self.pop)
+        ep = self.pop.split("const epText = (it) =>")[1].split("const endpointRow")[0]
+        for key in ("it.url", "'并发 '", "需 Token", "免 Token"):
+            self.assertIn(key, ep, "端点配置行缺 %s" % key)
+        # 机器行专用 endpointRow（不是给外部模型用的 machineRow）
+        self.assertIn("list.map(endpointRow)", self.pop)
+        # label 就是 host 时不重复写名字（否则上面截断一行、下面完整一行，同一件事两遍）
+        self.assertIn("label !== host", self.pop)
+        # 左栏分组写明这是 ComfyUI 执行端，不是笼统的「渠道厂商」
+        self.assertIn("ComfyUI 执行端", self.pop)
 
 
 class ChannelModelLinkTests(unittest.TestCase):

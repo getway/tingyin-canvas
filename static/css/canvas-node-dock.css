@@ -787,6 +787,7 @@
 .ndch-machines { display: flex; flex-direction: column; gap: 2px; }
 .ndch-m {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;
   padding: 4px 7px;
@@ -811,6 +812,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* ComfyUI 端点的配置行：地址 · 并发 · 要不要 Token。单独占一行、等宽字体、
+   弱化颜色 —— 它要能读清（长域名折行不截断），但不能抢走上面那行名字。 */
+.ndch-ep {
+  flex: 1 0 100%;
+  font-style: normal;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: var(--h3-text-3, #9a9aa2);
+  overflow-wrap: anywhere;
 }
 /* 外部厂商的模型行是可点的（点一下就把节点换成这个模型）：要看起来像控件，
    但仍保持机器清单那种「一行一件事」的密度，不抢右栏标题的层级。 */

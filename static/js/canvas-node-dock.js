@@ -2690,13 +2690,35 @@ non_diegetic_music:
     let picked = false;
     let selId = (mine && mine.id) || cur;
     let placed = false;
-    const hostOf = (u) => String(u || '').replace(/^https?:\/\//, '').replace(/\/+$/, '');
     const machineRow = (name, sub) => '<div class="ndch-m"><b>' + esc(name) + '</b>'
       /* 名字和地址是同一串时（有些渠道的节点 label 就是 host）不重复写一遍 */
       + (sub && sub !== name ? '<span>' + esc(sub) + '</span>' : '') + '</div>';
+    /* ComfyUI 端点的配置本体：连的哪个地址、并发几条、要不要 Token。
+       用户点开「本机 ComfyUI / 仙云宫-1」问的就是这个 —— 以前只写渠道名和台数，
+       云端那台到底连的哪个域名只能靠猜（2026-11-28 用户：「明确 comfyui 配置」）。 */
+    const epText = (it) => {
+      const bits = [];
+      const url = String(it.url || '');
+      if (url) bits.push(url);
+      const cc = Number(it.concurrency) || 0;
+      if (cc > 0) bits.push('并发 ' + cc);
+      if (it.has_token === true) bits.push('需 Token');
+      else if (it.has_token === false) bits.push('免 Token');
+      return bits.join(' · ');
+    };
+    const endpointRow = (it) => {
+      const url = String(it.url || '');
+      /* label 本身就是 host（本机端点几乎都是这样）时不再写一遍名字：
+         上一行是截断的 `bs6wz8…c…`、下一行是完整地址，等于同一件事写两遍。 */
+      const host = url.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+      const label = String(it.label || '');
+      const name = it.name || (label && label !== host ? label : '');
+      const ep = epText(it);
+      return '<div class="ndch-m">' + (name ? '<b>' + esc(name) + '</b>' : '')
+        + (ep ? '<i class="ndch-ep">' + esc(ep) + '</i>' : '') + '</div>';
+    };
     const machinesHtml = (list) => (list && list.length)
-      ? list.map(it => machineRow(it.name || it.label || it.key || '?',
-        it.host || hostOf(it.url))).join('')
+      ? list.map(endpointRow).join('')
       : '<div class="ndch-m"><b>没有可用节点</b></div>';
 
     /* 两档特殊项 + 真渠道 + 外部厂商，统一成 {id, kind, name, dot, short, st, row}：
@@ -2923,7 +2945,7 @@ non_diegetic_music:
         + '<div class="ndch-cats">'
         + '<div class="ndch-lab">执行渠道<span class="ndpp-hint">实时探测</span></div>'
         + entries.filter(x => x.kind !== 'ch' && x.kind !== 'ext').map(catHtml).join('')
-        + (rows.length ? '<div class="ndch-lab">渠道厂商</div>' : '')
+        + (rows.length ? '<div class="ndch-lab">ComfyUI 执行端</div>' : '')
         + entries.filter(x => x.kind === 'ch').map(catHtml).join('')
         + tail
         + (exts.length ? '<div class="ndch-lab">外部 API 厂商</div>'

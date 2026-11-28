@@ -493,6 +493,7 @@
   font-size: 10.5px;
   line-height: 20px;
   white-space: nowrap;
+  flex: none;                          /* 一排塞不下时换行，不要压窄文字 */
   cursor: pointer;
   transition: background .12s, color .12s, border-color .12s;
   font-variant-numeric: tabular-nums;

@@ -2313,6 +2313,10 @@ non_diegetic_music:
 
   function channelPill(n) {
     const cid = String((n && n.channelId) || '');
+    /* 画 pill 时就预拉名单。别指望 channelLabel() 顺带触发：节点没钉渠道时它
+       直接返回「跟随」，压根不查表——结果页面加载后一次都没拉过，
+       第一次点开弹层才发请求，正好撞在「名单还没回来」上，弹层是空的。 */
+    channelRows();
     const name = channelLabel(n);
     const dead = /（已停用）$/.test(name);
     const title = cid

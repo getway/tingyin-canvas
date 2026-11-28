@@ -579,16 +579,48 @@
     });
     imgObs.observe(document.getElementById('nodeLayer') || document.body, { childList: true, subtree: true });
 
-    /* 2. Ctrl+V 贴图：只在剪贴板里有媒体文件时拦截；
-          没有文件就放行给上游 keydown 的 pasteNodeAt（节点剪贴板） */
+    /* 2. Ctrl+V 分流（2026-11-28 修「复制的图片粘贴后成猫」）：
+       上游 h3-canvas.js 的 window keydown 对 Ctrl+V 无条件 preventDefault +
+       pasteNodeAt。Chromium 里 keydown 一旦 preventDefault，paste 事件就不再派发
+       （本机 playwright 实测：拦下后 paste 监听一次都不触发），于是系统剪贴板里的
+       图片永远走不到下面的贴图分支，粘贴的一直是节点剪贴板里上一次复制的节点
+       （现场是「黑色的猫站在墙头上」那张）。
+       修法：window capture 抢在基线 keydown 前拦 Ctrl+V（只拦、不 preventDefault），
+       让 paste 事件能正常到达；输入框里一律放行，保持浏览器原生粘贴文本。
+       合成事件带 __nuxNodePaste 标记，避免被自己再次拦下。 */
+    window.addEventListener('keydown', e => {
+      if (e.__nuxNodePaste) return;
+      if (!(e.ctrlKey || e.metaKey) || String(e.key || '').toLowerCase() !== 'v') return;
+      const ae = document.activeElement;
+      if (ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || '')
+        || ae.isContentEditable || ae.closest?.('[contenteditable="true"], .h3-prompt-editor'))) return;
+      e.stopImmediatePropagation();
+    }, true);
+
+    /* 没有媒体文件时，合成一次 keydown 把节点粘贴交还给上游 pasteNodeAt。
+       基线 keydown 绑在 window 冒泡，合成事件能到（实测）；标记防自拦。 */
+    function forwardNodePaste() {
+      const ev = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true, cancelable: true });
+      ev.__nuxNodePaste = true;
+      window.dispatchEvent(ev);
+    }
+
+    /* 2b. Ctrl+V 贴图：paste 事件里分流——有媒体文件建节点，没有则转发节点粘贴 */
     document.addEventListener('paste', e => {
       const cd = e.clipboardData;
       if (!cd) return;
-      const files = collectImageFiles(cd);
-      if (!files.length) return;   // 纯文本照旧（上游提示词框 paste 也会先到——它绑在元素上）
       const ae = document.activeElement;
       const inField = !!ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || '') || ae.isContentEditable);
-      if (inField) return;         // 输入框里粘贴不建节点
+      if (inField) return;         // 输入框里粘贴不建节点，交给浏览器原生
+      const files = collectImageFiles(cd);
+      if (!files.length) { forwardNodePaste(); return; }  // 节点剪贴板（Ctrl+C 复制的节点）
+      /* 单文件 + 选中可替换媒体节点：让给 canvas-asset-bridge 的「替换」分支
+         （它 register 在本组件之后，两个 paste 监听同在 document capture，
+          stopPropagation 挡不住同节点后续监听器，不避让就会「新建 + 替换」双动作）。 */
+      const s = st();
+      const canReplace = s && s.selId && (s.nodes || []).some(n => n.id === s.selId
+        && (n.type === 'minimax' || (n.type === 'image' && Array.isArray(n.images))));
+      if (files.length === 1 && canReplace) return;
       e.preventDefault();
       e.stopPropagation();
       importExternal(files, lastPointerWorld());

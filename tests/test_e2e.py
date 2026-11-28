@@ -14516,5 +14516,111 @@ def c244_global_agent_stops_and_explains_errors():
     assert "renderLast();" in page[pump_at:pump_at + 1200], "流式又回到整树重绘了"
 
 
+@case
+def c245_system_image_paste_not_stolen_by_node_clipboard():
+    """系统剪贴板的图片粘贴不能被节点剪贴板抢走（2026-11-28「复制的图片粘贴后成猫」）。
+
+    根因：基线 h3-canvas.js 的 window keydown 对 Ctrl+V 无条件 preventDefault +
+    pasteNodeAt。Chromium 里 keydown 一旦 preventDefault，paste 事件就不再派发
+    （playwright 实测：拦下后 paste 监听一次都不触发），于是补丁层的「系统图片
+    建节点」永远轮不到，粘贴走的是节点剪贴板里上一次复制的节点（现场是一只猫）。
+
+    用 node + DOM stub 加载真实 canvas-node-ux.js，验证修复后的四条路径：
+      keydown 只 stopImmediatePropagation 不 preventDefault；无媒体文件转发
+      节点粘贴；有媒体文件建图片节点；输入框里的 Ctrl+V 完全放行。
+    """
+    if not shutil.which("node"):
+        print("       skip（本机没有 node）")
+        return
+    script = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    const listeners = {};
+    const mkEl = () => ({
+      classList:{add(){},remove(){},toggle(){}}, setAttribute(){}, getAttribute(){return null},
+      appendChild(){}, addEventListener(){}, querySelectorAll(){return []}, querySelector(){return null},
+      getBoundingClientRect(){return {left:0,top:0,width:800,height:600}}, style:{}, dataset:{},
+      hidden:false, textContent:'', innerHTML:'', contains(){return false}, closest(){return null},
+      remove(){}, focus(){}
+    });
+    const el = mkEl();
+    function addL(bag){ return (t,f,o)=>{ (bag[t]=bag[t]||[]).push(f); }; }
+    const winL = {}, docL = {};
+    const sandbox = {
+      console, setTimeout, clearTimeout, setInterval:()=>0, clearInterval(){},
+      requestAnimationFrame:()=>0, MutationObserver: class { observe(){} disconnect(){} },
+      URL:{createObjectURL:()=>'blob:x',revokeObjectURL(){}},
+      File: class { constructor(b,n,t){this.name=n;this.type=t;this.size=b.length;} },
+      FormData: class { append(){} }, Blob: class {}, navigator:{},
+      KeyboardEvent: class {
+        constructor(type, init){ this.type=type; Object.assign(this,init||{}); this.defaultPrevented=false; }
+        preventDefault(){this.defaultPrevented=true;} stopPropagation(){this._stopped=true;}
+        stopImmediatePropagation(){this._stopped=true;this._immediate=true;}
+      },
+      fetch: async()=>({ok:true,json:async()=>({files:[{comfy_name:'a.png'}]})}),
+    };
+    sandbox.document = {
+      addEventListener:addL(docL), getElementById:()=>el, querySelector:()=>null,
+      querySelectorAll:()=>[], createElement:()=>mkEl(), body:el, documentElement:el,
+      activeElement:el, readyState:'complete'
+    };
+    sandbox.window = {
+      addEventListener:addL(winL), location:{origin:'http://x'},
+      crypto:{ getRandomValues(a){ for(let i=0;i<a.length;i++) a[i]=i+1; return a; } },
+      dispatchEvent(e){ const l=(winL[e.type]||[]).slice(); for(const f of l){ if(!e._immediate) f(e); } return !e.defaultPrevented; },
+      getSelection:()=>({toString:()=>''}),
+      __h3:{ state:{nodes:[],connections:[],selId:'',canvas:{id:'c1'}}, scheduleSave(){} }
+    };
+    sandbox.window.window = sandbox.window;
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    const W = sandbox.window, D = sandbox.document;
+    const fire = (bag,type,ev)=>{ (bag[type]||[]).forEach(f=>f(ev)); return ev; };
+    const keyEvt = over => Object.assign(
+      new sandbox.KeyboardEvent('keydown',{key:'v',ctrlKey:true,bubbles:true}), over||{});
+    const pasteEvt = files => ({
+      clipboardData:{ files, items:files.map(f=>({kind:'file',getAsFile:()=>f})) },
+      preventDefault(){this.defaultPrevented=true;}, stopPropagation(){this._stopped=true;}
+    });
+
+    // 1) window capture 拦 Ctrl+V，但绝不 preventDefault——否则 paste 事件不派发
+    const k = keyEvt();
+    fire(winL,'keydown',k);
+    assert.strictEqual(k._immediate, true, 'window capture 没拦 Ctrl+V，基线会 preventDefault');
+    assert.strictEqual(k.defaultPrevented, false, '不能 preventDefault，否则 paste 事件不派发');
+
+    // 2) paste 无媒体文件 → 合成 __nuxNodePaste keydown，把节点粘贴交还基线
+    let synth = null;
+    const origDispatch = W.dispatchEvent;
+    W.dispatchEvent = function(e){ synth = e; return origDispatch.call(this,e); };
+    fire(docL,'paste', pasteEvt([]));
+    assert.ok(synth && synth.__nuxNodePaste, '无文件 paste 没转发节点粘贴（Ctrl+C 复制节点会失效）');
+    const k2 = keyEvt({__nuxNodePaste:true});
+    fire(winL,'keydown', k2);
+    assert.strictEqual(k2._immediate, undefined, '合成事件被自己的 capture 再次拦下');
+
+    // 3) paste 有图片 → 建图片节点，且不再转发节点粘贴
+    synth = null;
+    const file = new sandbox.File(['x'],'shot.png','image/png');
+    const pe = pasteEvt([file]);
+    fire(docL,'paste', pe);
+    assert.strictEqual(pe.defaultPrevented, true, '有图片没拦浏览器默认粘贴');
+    assert.strictEqual(synth, null, '有图片不该再走节点剪贴板（这就是贴出猫的 bug）');
+    assert.strictEqual(W.__h3.state.nodes.length, 1, '有图片没建节点');
+    assert.strictEqual(W.__h3.state.nodes[0].nodeKind, 'asset');
+
+    // 4) 输入框里 Ctrl+V 一律放行，保持浏览器原生粘贴文本
+    D.activeElement = {tagName:'TEXTAREA',isContentEditable:false,closest:()=>null};
+    const k3 = keyEvt();
+    fire(winL,'keydown', k3);
+    assert.strictEqual(k3._immediate, undefined, '输入框里的 Ctrl+V 不该被拦');
+    """
+    proc = subprocess.run(["node", "-e", script,
+                           str(ROOT / "static/js/canvas-node-ux.js")],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
 if __name__ == "__main__":
     sys.exit(main())

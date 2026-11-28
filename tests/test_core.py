@@ -14052,6 +14052,32 @@ class NetConfigTests(unittest.TestCase):
         self.assertEqual(self.nc.effective(), ("127.0.0.1", 3200))
 
 
+class DistCheckTests(unittest.TestCase):
+    """发版脚本里「同名包残留」的判定（2026-11-28 踩过：夸克同名上传存成 `(1)`）。"""
+
+    def setUp(self):
+        import importlib.util
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        spec = importlib.util.spec_from_file_location(
+            "dist_check_mod", root / "scripts" / "dist_check.py")
+        self.dc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.dc)
+
+    def test_dupe_suffix_detected(self):
+        name = "TingyinCanvas_0.2.38_x64-setup.exe"
+        self.assertTrue(self.dc._is_dupe_name(name, "TingyinCanvas_0.2.38_x64-setup(1).exe"))
+        self.assertTrue(self.dc._is_dupe_name(name, "TingyinCanvas_0.2.38_x64-setup(12).exe"))
+
+    def test_other_versions_and_odd_suffixes_are_not_dupes(self):
+        name = "TingyinCanvas_0.2.38_x64-setup.exe"
+        for other in ("TingyinCanvas_0.2.38_x64-setup.exe",          # 正主不算残留
+                      "TingyinCanvas_0.2.37_x64-setup(1).exe",       # 别的版本的重名
+                      "TingyinCanvas_0.2.38_x64-setup-x.exe",        # 后缀不是数字
+                      "TingyinCanvas_0.2.38_x64-setup(1).zip"):
+            self.assertFalse(self.dc._is_dupe_name(name, other), other)
+
+
 class DocsContractTests(unittest.TestCase):
     """契约与日志分离：AGENTS.md 只留规矩，日志在 docs/history（§6 / §26）。"""
 

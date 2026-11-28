@@ -134,6 +134,37 @@ def _share_list(url: str, passcode: str, cli: Path) -> list[dict]:
     return out
 
 
+def _cli_json(args: list[str], timeout: int = 180, cwd: Path | None = None) -> dict:
+    """跑一句夸克 CLI，取 stdout 里最后一行 JSON。找不齐 node/CLI 就返回空 dict。
+
+    CLI 会在结果行前后夹带无关输出（授权提示、升级提示、乱码），所以只认最后一行
+    `{` 开头的；调用方一律按「空 = 拿不到」处理，不许把空当成功。
+    """
+    node = shutil.which("node") or shutil.which("node.exe")
+    cli = _cli_path()
+    if not (node and cli):
+        return {}
+    work = cwd or (Path(config.DATA_DIR) / "tmp")
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = subprocess.run([node, str(cli)] + args, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=timeout,
+                              cwd=str(work))
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    for line in reversed(proc.stdout.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
 def _browse_files(fid: str, cli: Path) -> list[dict]:
     """直接列网盘某个目录（--parent-fid 是**网盘 fid**，不是分享内的 fid）。
 
@@ -313,8 +344,65 @@ def write_config(cfg: dict, share_dir: Path | None) -> int:
     return 0
 
 
+ARCHIVE_DIR = "旧版本"
+
+
+def _dir_fid(parent: str, name: str = ARCHIVE_DIR) -> str:
+    """目标目录下某个子目录的 fid，没有就建一个。拿不到返回空串。"""
+    cli = _cli_path()
+    if cli:
+        for item in _browse_files(parent, cli):
+            if (str(item.get("filename") or "") == name
+                    and str(item.get("file_type") or "") == "0"):
+                return str(item.get("fid") or "")
+    data = _cli_json(["create-folder", "--dir-path", name, "--parent-fid", parent])
+    if data.get("code") == 0:
+        return str((data.get("data") or {}).get("fid") or "")
+    return ""
+
+
+def _archive_cloud_file(parent: str, item: dict) -> bool:
+    """把网盘上的一份旧包挪进「旧版本/」，为同名新包腾出正式名。
+
+    为什么必须挪：夸克上传**不覆盖同名文件**，会把新包存成 `xxx(1).exe`
+    （2026-11-28 发 0.2.38 实测）。CLI 又没有删文件的命令，只能先把旧的移走。
+    """
+    fid = str(item.get("fid") or "")
+    if not fid:
+        return False
+    target = _dir_fid(parent)
+    if not target:
+        return False
+    data = _cli_json(["move", fid, "--target-fid", target])
+    return data.get("code") == 0
+
+
+def _is_dupe_name(name: str, other: str) -> bool:
+    """`xxx(1).exe` / `xxx(2).exe` 是不是 `name` 的同名残留（夸克上传不覆盖的产物）。
+
+    只认「同一主名 + 纯数字括号后缀」：0.2.37 的 (1) 不该算作 0.2.38 的重名。
+    """
+    stem, _, tail = name.rpartition(".")
+    stem = stem or name
+    tail = "." + tail if tail else ""
+    if not other.startswith(stem + "(") or not other.endswith(")" + tail):
+        return False
+    return other[len(stem) + 1:len(other) - 1 - len(tail)].isdigit()
+
+
+def _same_name_dupes(fid: str, name: str) -> list[dict]:
+    """同名但带 `(1)` `(2)` 后缀的残留。"""
+    return [item for item in _browse_files(fid, _cli_path())
+            if _is_dupe_name(name, str(item.get("filename") or ""))]
+
+
 def upload_to_cloud(bundle: Path) -> int:
-    """把包推到夸克网盘的分享源目录。fid 由 `--folder-fid` 首次给，之后记住。"""
+    """把包推到夸克网盘的分享源目录。fid 由 `--folder-fid` 首次给，之后记住。
+
+    上传前先看目标目录：同名且尺寸一致就跳过（重复跑不产生第二份）；同名但尺寸
+    不同就先把旧的挪进 `旧版本/`，再传 —— 否则夸克会存成 `名字(1).exe`，配置指的
+    正式名还是旧包，`--share` 立刻报大小对不上。
+    """
     conf = _load_publish()
     fid = str(conf.get("folder_fid") or "").strip()
     node = shutil.which("node") or shutil.which("node.exe")
@@ -325,6 +413,21 @@ def upload_to_cloud(bundle: Path) -> int:
     if not (node and cli):
         print("  （找不到 node 或夸克 CLI，跳过上传）")
         return 1
+
+    size = bundle.stat().st_size
+    existing = _browse_files(fid, cli)
+    same = next((f for f in existing if str(f.get("filename") or "") == bundle.name), None)
+    if same and int(same.get("size") or 0) == size:
+        print(f"  上传                跳过：网盘已有同名同尺寸的包  {bundle.name}")
+        return 0
+    if same:
+        if _archive_cloud_file(fid, same):
+            print(f"  旧包已挪到 {ARCHIVE_DIR}/    {bundle.name}"
+                  f"（{_mb(int(same.get('size') or 0))}）")
+        else:
+            print(f"  同名旧包没挪走，上传会变成 {bundle.name[:-4]}(1).exe —— "
+                  f"建议手动清一下网盘再传")
+
     proc = subprocess.run([node, str(cli), "upload", str(bundle), "--parent-fid", fid],
                           capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=1800)
@@ -340,6 +443,12 @@ def upload_to_cloud(bundle: Path) -> int:
         # 误报成「没返回结果行」（0.2.12 踩过：包已经传上去了，脚本却 return 1）。
         if "code" in data and "result" in (data.get("type"), data.get("action")):
             print(f"  上传                 {data.get('msg')}  {bundle.name}")
+            if data.get("code") == 0:
+                dupes = _same_name_dupes(fid, bundle.name)
+                if dupes:
+                    print(f"  注意：网盘里还有 {len(dupes)} 份重名包"
+                          f"（{dupes[0].get('filename')} 等），正式名不一定指向新包；"
+                          f"把它们挪进 {ARCHIVE_DIR}/ 或删掉")
             return 0 if data.get("code") == 0 else 1
     print("  （上传没有返回结果行，加 --verbose 看细节）")
     return 1

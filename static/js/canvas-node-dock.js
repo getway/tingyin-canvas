@@ -2053,7 +2053,13 @@ non_diegetic_music:
     return '<span class="nd-nd nd-main" data-act="all" title="' + esc(tip) + '">' + body + '</span>';
   }
   function ndAspectGrid(cur) {
-    return '<div class="ndpp-grid g4">' + ndSpec().aspects.map(a => {
+    /* 「保持原图比例」是前端专用档，不进服务端的数值画幅白名单：出图时量底图
+       真实宽高按清晰度档等比换算，仍走 445 latent。图标用虚线框示意「同上」。 */
+    const sourceOpt = '<button class="ndpp-opt' + (cur === '原图' ? ' on' : '')
+      + '" data-aspect="原图" title="保持底图宽高比，只改长边不裁切">'
+      + '<i style="width:16px;height:13px;border:1px dashed currentColor;background:none"></i>'
+      + '<span>原图</span></button>';
+    return '<div class="ndpp-grid g4">' + sourceOpt + ndSpec().aspects.map(a => {
       /* 按比例缩到 18×18 的框里：9:16 得是竖条、21:9 得是扁条，
          一律压成正方形就看不出画幅差别了 */
       const ic = ndAspectIcon(a);

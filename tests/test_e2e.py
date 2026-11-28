@@ -14670,5 +14670,120 @@ def c248_image_context_menu_copy_merges_pixel_and_node():
         "CDP 菜单探针的 MAIN_WANT 没同步成合并后的「复制」"
 
 
+@case
+def c251_nux_bar_yields_to_dock():
+    """节点名字条别压住展开面板的参数行（2026-11-28 截图「名字挡住了提示词框」）。
+
+    根因：.nux-bar（z 118）比 .nd-dock（z 117）高一层，dock 翻到节点上方时
+    标题条正好压住它底部的参数 pill 行。修法沿用「面板/灯箱打开时工具条让位」：
+    overlayOpen() 把 dock 也算进去，dock 显示时藏住标题条。
+    """
+    if not shutil.which("node"):
+        print("       skip（本机没有 node）")
+        return
+    script = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    // 只抽 overlayOpen 的函数体测：整文件 boot 依赖太多 DOM，不值得全 stub
+    const m = src.match(/function overlayOpen\(\) \{([\s\S]*?)\n  \}/);
+    assert.ok(m, 'overlayOpen 没找到');
+    const fn = new Function('document', 'return function overlayOpen(){' + m[1] + '}');
+    let dockHidden = true, panelHidden = true, lbHidden = true;
+    const doc = {
+      getElementById(id) {
+        if (id === 'panel') return { hidden: panelHidden };
+        if (id === 'lightbox') return { hidden: lbHidden };
+        return null;
+      },
+      querySelector(sel) { return sel === '.nd-dock' ? { hidden: dockHidden } : null; }
+    };
+    const overlayOpen = fn(doc);
+    assert.strictEqual(overlayOpen(), false, '三个浮层都关着时不该让位');
+    dockHidden = false;
+    assert.strictEqual(overlayOpen(), true, 'dock 显示时工具条要让位（否则名字压参数行）');
+    dockHidden = true; panelHidden = false;
+    assert.strictEqual(overlayOpen(), true, '完整面板仍要让位（原行为别丢）');
+    panelHidden = true; lbHidden = false;
+    assert.strictEqual(overlayOpen(), true, '灯箱仍要让位（原行为别丢）');
+    console.log('c251 stub PASS');
+    """
+    proc = subprocess.run(["node", "-e", script,
+                           str(ROOT / "static/js/canvas-node-ux.js")],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+@case
+def c252_keep_source_image_ratio():
+    """图片编辑比例加「保持原图比例」（2026-11-28 用户「比例那个最好有一个保持原图比例」）。
+
+    契约白名单（IMAGE_ASPECTS / gen_presets / 目录）全是数值画幅，不能塞非数值项；
+    「原图」只在前端多摆一颗，出图时量底图真实宽高、按清晰度档（长边）等比换算，
+    仍走原有 445 latent + 426 on_true，工作流/契约不动。
+    """
+    canvas_js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+    # 换算函数：imgDims 对「原图」兜底方形（不让 NaN 进 compose），sourceDims 按真实像素算
+    m = re.search(r"function fitDims\(r, L\) \{([\s\S]*?)\n\}[\s\S]*?"
+                  r"function sourceDims\(w, h, longSide\) \{([\s\S]*?)\n\}", canvas_js)
+    assert m, "fitDims / sourceDims 换算函数没找到"
+    # 用 node 跑真实函数体
+    helper = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    // 花括号配对提取函数体：函数里有 if 的 }，正则会提前截断
+    function body(sig) {
+      const i = src.indexOf(sig);
+      assert.ok(i >= 0, '找不到函数 ' + sig);
+      const s = src.indexOf('{', i + sig.length - 1);
+      let d = 0;
+      for (let j = s; j < src.length; j++) {
+        if (src[j] === '{') d++;
+        else if (src[j] === '}' && --d === 0) return src.slice(s + 1, j);
+      }
+      throw new Error('函数括号不配对: ' + sig);
+    }
+    const fitDims = new Function('r','L', body('function fitDims(r, L)'));
+    const sourceDims = new Function('w','h','longSide', body('function sourceDims(w, h, longSide)'));
+    // 竖图 1728×3072（9:16），长边 1024 → 576×1024
+    const d = sourceDims(1728, 3072, 1024);
+    assert.strictEqual(d.w, 576); assert.strictEqual(d.h, 1024);
+    // 横图 3072×1728 → 1024×576
+    const d2 = sourceDims(3072, 1728, 1024);
+    assert.strictEqual(d2.w, 1024); assert.strictEqual(d2.h, 576);
+    // 短边对齐 8 像素：1000×3000，长边 900 → 宽 300（900/3）
+    const d3 = sourceDims(1000, 3000, 900);
+    assert.strictEqual(d3.h, 900); assert.strictEqual(d3.w % 8, 0);
+    // 量不到尺寸回 null；imgDims 对「原图」不产生 NaN
+    assert.strictEqual(sourceDims(0, 0, 1024), null);
+    const imgDims = new Function('ratio','longSide','fitDims',
+                                 body('function imgDims(ratio, longSide)'));
+    const fallback = imgDims('原图', 1024, fitDims);
+    assert.ok(fallback.w === 1024 && fallback.h === 1024 && !isNaN(fallback.w),
+              '非数值画幅要兜底成方形，不能 NaN');
+    console.log('c252 dims PASS');
+    """
+    proc = subprocess.run(["node", "-e", helper, str(ROOT / "static/js/h3-canvas.js")],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+    # 前端两处比例按钮都摆了「原图」，且非数值项不进服务端白名单
+    dock_js = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+    assert 'data-aspect="原图"' in dock_js and "function ndAspectGrid" in dock_js, \
+        "dock 比例区缺「原图」按钮"
+    assert 'ar === \'原图\'' in canvas_js and 'data-ar="原图"' in canvas_js, \
+        "画布 popover 比例区缺「原图」按钮"
+    # runImage 量底图：aspect 为「原图」时 fetchImageSize + sourceDims
+    run = canvas_js[canvas_js.index("async function runImage(n)"):
+                    canvas_js.index("async function runImage(n)") + 3600]
+    assert "aspectOf(n) === '原图'" in run and "fetchImageSize(editSource)" in run, \
+        "runImage 没在「原图」档量底图尺寸"
+    assert "sourceDims(size.w, size.h, imgLongOf(n))" in run, \
+        "量到的底图尺寸没换算成长边约束的 latent 宽高"
+    # 契约 hint 同步（仍是 445 latent，只改了尺寸来源说明）
+    spec = (ROOT / "workflows/_spec/builtin_apps.json").read_text(encoding="utf-8")
+    assert "选「保持原图比例」时改由底图真实宽高比决定" in spec, \
+        "目录声明没同步「保持原图比例」来源"
+
+
 if __name__ == "__main__":
     sys.exit(main())

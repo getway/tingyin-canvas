@@ -188,12 +188,18 @@
   }
 
   /* 节点在跑（有 .running 角标）时工具条让位，避免叠在角标上；
-     完整面板 / 灯箱（双击预览）开着时也让位（同一套遮挡判定） */
+     完整面板 / 灯箱（双击预览）开着时也让位（同一套遮挡判定）。
+     2026-11-28：节点浮框 dock 也加入让位——dock z-index 117，本条 118，
+     dock 翻到节点上方时本条正好压住它底部的参数行（「名字挡住提示词框」）。
+     dock 显隐不派发自定义事件，但每 500ms 的 wakeBar + 显隐时的 pointer 事件
+     都会触发 syncBar，所以这里读 DOM 就能及时藏住。 */
   function overlayOpen() {
     const panel = document.getElementById('panel');
     if (panel && !panel.hidden) return true;
     const lb = document.getElementById('lightbox');
-    return !!(lb && !lb.hidden);
+    if (lb && !lb.hidden) return true;
+    const dock = document.querySelector('.nd-dock');
+    return !!(dock && !dock.hidden);
   }
 
   function syncBar() {

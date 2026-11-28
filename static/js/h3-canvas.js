@@ -1016,13 +1016,27 @@ function h3Pixels(mp) {
   const t = MP_OPTIONS.find(o => Math.abs(o.v - Number(mp)) < 0.001);
   return t ? t.t : Math.round(Number(mp) * 1000) + 'P';
 }
-function imgDims(ratio, longSide) {
-  const [rw, rh] = String(ratio).split(':').map(Number);
-  const L = Number(longSide) || 1024;
-  const r = rw / rh;
+/* 按比例 + 长边换算 latent 宽高（短边对齐 8 像素）。
+   「保持原图比例」是个非 W:H 的特殊值：它不在这里算（要用底图真实尺寸），
+   这里只兜底成方形，避免 NaN 顺着 width/height 传到 compose。真正的换算在
+   runImage 里量到底图后走 sourceDims()。 */
+function fitDims(r, L) {
   return r >= 1
     ? { w: L, h: Math.round(L / r / 8) * 8 }
     : { w: Math.round(L * r / 8) * 8, h: L };
+}
+function imgDims(ratio, longSide) {
+  const L = Number(longSide) || 1024;
+  const [rw, rh] = String(ratio).split(':').map(Number);
+  if (!rw || !rh) return { w: L, h: L };
+  return fitDims(rw / rh, L);
+}
+/* 保持原图比例：用底图真实像素宽高比 + 当前清晰度档（长边）算 latent 宽高。
+   与 imgDims 同一套短边对齐规则，-only 比例来源不同（实测像素 vs 枚举字符串）。 */
+function sourceDims(w, h, longSide) {
+  const sw = Number(w), sh = Number(h);
+  if (!sw || !sh) return null;
+  return fitDims(sw / sh, Number(longSide) || 1024);
 }
 function rectOf(n) {
   return { x: Number(n.x || 0), y: Number(n.y || 0), w: cardSize(n).w, h: cardSize(n).h + 24 };
@@ -5001,11 +5015,18 @@ function renderPopover(n) {
       const d = imgDims(ar, Number(v));
       return !!sizeOverCap[d.w + 'x' + d.h];
     };
+    /* 「保持原图比例」不是契约里的数值画幅（不进 IMAGE_ASPECTS / gen_presets），
+       只在前端多摆一颗：出图时量底图真实宽高、按清晰度档等比换算，仍走 445 latent。
+       ASPECT_ICON 里没有它，图标用等号示意「跟原图一样」。 */
+    const sourceRatioOpt = `<button class="h3-opt h3-ratio${ar === '原图' ? ' on' : ''}" data-ar="原图"
+      title="保持底图的宽高比（只改长边，不裁切）"><i style="width:18px;height:14px;border:1px dashed currentColor;background:none"></i><span>原图</span></button>`;
     pop.innerHTML = `
       <div class="h3-pop-sec"><label>比例</label>
         <div class="h3-pop-grid" style="grid-template-columns:repeat(3,1fr)">
+          ${sourceRatioOpt}
           ${IMAGE_ASPECTS.map(a => {
-      const [w, h] = ASPECT_ICON[a];
+      const ic = ASPECT_ICON[a] || [28, 16];
+      const w = ic[0], h = ic[1];
       return `<button class="h3-opt h3-ratio${a === ar ? ' on' : ''}" data-ar="${a}">
               <i style="width:${Math.min(w, 20)}px;height:${Math.min(h, 20)}px"></i><span>${a}</span></button>`;
     }).join('')}
@@ -6060,7 +6081,7 @@ async function runImage(n) {
     if (el) { el.focus(); el.classList.add('h3-flash'); setTimeout(() => el.classList.remove('h3-flash'), 900); }
     return toast(`提示词里的 ${refIssue0.text}，改完再跑`, true);
   }
-  const d = imgDims(aspectOf(n), imgLongOf(n));
+  let d = imgDims(aspectOf(n), imgLongOf(n));
   const count = clamp(Number(n.imgCount || 1), 1, 4);
   n.runError = '';
   setRunning(n.id, true);
@@ -6079,6 +6100,15 @@ async function runImage(n) {
       const own = finalImageUrl(n);
       editSource = (up.images[0] && up.images[0].url) || own || '';
       if (!editSource) throw new Error(`${model.label} 需要一张底图（先连线或上传）`);
+      /* 「保持原图比例」：量底图真实像素宽高，按当前清晰度档（长边）等比换算。
+         仍走 445 latent 那条通道（426 on_true），契约/工作流不动；量不到尺寸
+         就回退到 imgDims 的方形兜底并提示，不让 NaN 传下去。 */
+      if (aspectOf(n) === '原图') {
+        const size = await fetchImageSize(editSource);
+        const measured = size && sourceDims(size.w, size.h, imgLongOf(n));
+        if (measured) d = measured;
+        else toast('量不到底图尺寸，已按默认方形出图', true);
+      }
     }
     for (let i = 0; i < runs; i++) {
       // 所有图片模型都走 params 通道（旧的 Z-Image 专用分支已移除）

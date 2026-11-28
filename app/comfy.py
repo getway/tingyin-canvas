@@ -2,10 +2,12 @@
 """ComfyUI 客户端：上传、object_info、提交、轮询、下载输出。"""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -163,6 +165,97 @@ def _bound_timeout(key: str, fallback: float) -> float:
 
 class ComfyError(RuntimeError):
     pass
+
+
+class ComfyValidation(ComfyError):
+    """提交被校验拒了，且响应里带着「我这儿有哪些候选」。
+
+    单独一种异常是为了让调用方能**自动修一次**：ComfyUI 的候选清单是它此刻真实
+    认得的那一份，比我们缓存的节点表可信。别的失败（缺节点、连线错）改名没用，
+    照旧抛 `ComfyError`，不让人误以为重试能解决问题。
+    """
+
+    def __init__(self, message: str, body: Optional[dict] = None):
+        super().__init__(message)
+        self.body = body if isinstance(body, dict) else {}
+
+
+_LIST_DETAILS_RX = re.compile(
+    r"([A-Za-z_][\w.\-]*)\s*:\s*(.+?)\s+not in\s+(\[.*\])\s*$", re.S)
+
+
+def value_repairs(body: Optional[dict]) -> list[dict]:
+    """从校验失败响应里挑出「这个名字不在清单内」的条目，连候选清单一起交出来。
+
+    返回 `[{node, class_type, input, value, options}]`。两种响应形态都认：
+    新版把结构化字段放在 `extra_info`（`input_name` / `received_value` /
+    `input_config`），老版只有一句 python 味的 `details`
+    （`vae_name: 'A/b.safetensors' not in ['A\\\\b.safetensors', ...]`）。
+    只认这一类错误 —— 别的校验失败改名也修不好。
+    """
+    found: list[dict] = []
+    if not isinstance(body, dict):
+        return found
+    for node_id, info in (body.get("node_errors") or {}).items():
+        info = info if isinstance(info, dict) else {}
+        for item in info.get("errors") or []:
+            item = item if isinstance(item, dict) else {}
+            kind = str(item.get("type") or "")
+            message = str(item.get("message") or "")
+            if kind != "value_not_in_list" and "not in list" not in message.lower():
+                continue
+            extra = item.get("extra_info") if isinstance(item.get("extra_info"), dict) else {}
+            name = str(extra.get("input_name") or "")
+            value = extra.get("received_value")
+            options = extra.get("input_config")
+            if isinstance(options, list) and options and isinstance(options[0], list):
+                options = options[0]
+            if not name or not isinstance(value, str) or not isinstance(options, list):
+                name, value, options = _repair_from_details(str(item.get("details") or ""))
+            if not name or not isinstance(value, str):
+                continue
+            found.append({
+                "node": str(node_id),
+                "class_type": str(info.get("class_type") or ""),
+                "input": name,
+                "value": value,
+                "options": [str(one) for one in (options or []) if isinstance(one, str)],
+            })
+    return found
+
+
+def _repair_from_details(text: str) -> tuple[str, Any, list]:
+    """从 `输入名: '值' not in [...]` 这句里抠出输入名、值和候选清单。"""
+    hit = _LIST_DETAILS_RX.search(text or "")
+    if not hit:
+        return "", "", []
+    name, raw = hit.group(1), hit.group(2).strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
+        raw = raw[1:-1]
+    options = _loose_list(hit.group(3))
+    return (name, raw, options) if options else ("", "", [])
+
+
+def _loose_list(text: str) -> list:
+    """把 `['a', 'b']` 这种清单文本变成字符串列表。
+
+    先用 `ast.literal_eval`：对面按 repr 输出时反斜杠已经转义过，这是正路
+    （实测 ComfyUI 的 details 就是 `repr` 形态）。对面要是不转义，literal_eval
+    会因为 `\\x` 不是合法转义而炸 —— 那时退回「按逗号切、去引号」，只求把候选名
+    原样拿出来。宁可格式糙一点，也别把一条能自动修的错误变成修不了。
+    """
+    try:
+        options = ast.literal_eval(text)
+        if isinstance(options, list):
+            picked = [one for one in options if isinstance(one, str)]
+            if picked:
+                return picked
+    except (ValueError, SyntaxError):
+        pass
+    body = str(text or "").strip()
+    if body.startswith("[") and body.endswith("]"):
+        body = body[1:-1]
+    return [part.strip().strip("'\"") for part in body.split(",") if part.strip()]
 
 
 def clear_info_cache(disk: bool = True) -> None:
@@ -638,13 +731,8 @@ def free_memory(unload_models: bool = True, free_cache: bool = False,
     return result
 
 
-def input_options(class_type: str, input_name: str) -> list[str]:
-    """从 object_info 提取某节点某输入的下拉候选。"""
-    info = object_info()
-    node = info.get(class_type) or {}
-    spec = ((node.get("input") or {}).get("required") or {}).get(input_name)
-    if spec is None:
-        spec = ((node.get("input") or {}).get("optional") or {}).get(input_name)
+def _spec_options(spec: Any) -> list[str]:
+    """一段输入声明 → 下拉候选。不是枚举声明就返回空。"""
     if not isinstance(spec, (list, tuple)) or not spec:
         return []
     candidates = spec[0]
@@ -657,6 +745,27 @@ def input_options(class_type: str, input_name: str) -> list[str]:
             return [str(item) for item in spec[1].get("options") or []]
         return [candidates]
     return []
+
+
+def options_in(info: Optional[dict], class_type: str, input_name: str) -> list[str]:
+    """从**给定的一份** object_info 里取某节点某输入的下拉候选（纯函数，不走网络）。
+
+    提交前按「这个节点的这个输入」核对模型名时用：整份节点表的文件名并集
+    （`file_options`）里混着别的节点的写法 —— 同一个文件，原生节点按反斜杠列、
+    某个自定义节点按正斜杠列，并集里「认」不等于这个节点认。
+    """
+    node = (info or {}).get(class_type)
+    node = node if isinstance(node, dict) else {}
+    inputs = node.get("input") if isinstance(node.get("input"), dict) else {}
+    spec = (inputs.get("required") or {}).get(input_name)
+    if spec is None:
+        spec = (inputs.get("optional") or {}).get(input_name)
+    return _spec_options(spec)
+
+
+def input_options(class_type: str, input_name: str) -> list[str]:
+    """从 object_info 提取某节点某输入的下拉候选。"""
+    return options_in(object_info(), class_type, input_name)
 
 
 def input_decl(class_type: str, input_name: str) -> dict:
@@ -676,6 +785,19 @@ def input_decl(class_type: str, input_name: str) -> dict:
 
 # 模型文件的后缀：只用来判断「这个字符串是不是一个模型文件名」，不做别的语义
 MODEL_EXTS = (".safetensors", ".pth", ".pt", ".ckpt", ".bin", ".gguf", ".onnx", ".sft")
+
+
+def cached_info() -> dict:
+    """内存里**已经有的**当前执行端节点表；没有就返回空，绝不走网络。
+
+    给「刚刚才经 `file_options()` 拉过一次」的调用方做二次查询用（按节点按输入
+    核对模型名）：那一步已经把表放进缓存了，这里再调 `object_info()` 除了多一次
+    锁什么也得不到；而测试里 `file_options` 常被替换掉，这里要是自己去拉，
+    一跑单测就去连真 ComfyUI。
+    """
+    with _INFO_LOCK:
+        hit = _INFO_CACHE.get(_current_base())
+    return dict(hit["data"]) if hit and isinstance(hit.get("data"), dict) else {}
 
 
 def file_options() -> set[str]:
@@ -732,6 +854,15 @@ def _node_error_text(node_errors: dict) -> str:
     return "ComfyUI 校验失败：" + "；".join(details)[:600]
 
 
+def _json_or_empty(response: httpx.Response) -> dict:
+    """响应体当 JSON 读；读不出来就当空字典（校验失败不因解析再炸一次）。"""
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001 - 非 JSON 的 502 页面也要能报出原文
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 def _error_text(response: httpx.Response) -> str:
     try:
         body = response.json()
@@ -781,6 +912,11 @@ def submit(workflow: dict, client_id: str = "libtvs") -> str:
         with _client(_bound_timeout("request", 30)) as client:
             response = client.post("/prompt", json=payload)
             if response.status_code != 200:
+                body = _json_or_empty(response)
+                # 带着候选清单来的（Value not in list）交给调用方自动修一次；
+                # 别的 4xx/5xx 就是 ComfyError，重试改名没用。
+                if value_repairs(body):
+                    raise ComfyValidation(_error_text(response), body)
                 raise ComfyError(_error_text(response))
             data = response.json()
     except ComfyError:
@@ -791,8 +927,11 @@ def submit(workflow: dict, client_id: str = "libtvs") -> str:
     # 那一支不执行 —— 我们这边只会看到「没有可交付的文件输出」，真因（哪个节点、哪个
     # 输入）全被吞掉。2026-11-21 真机就是这么被坑了一轮：LoadImage 的 image 被写成
     # 连线，校验报 'NoneType' has no attribute 'endswith'，界面上却是「没有文件输出」。
-    bad = _node_error_text(data.get("node_errors") or {})
+    errors = data.get("node_errors") or {}
+    bad = _node_error_text(errors)
     if bad:
+        if value_repairs({"node_errors": errors}):
+            raise ComfyValidation(bad, {"node_errors": errors})
         raise ComfyError(bad)
     prompt_id = str(data.get("prompt_id") or "")
     if not prompt_id:

@@ -17,7 +17,7 @@ import re
 import threading
 import time
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 from . import (comfy, comfy_result, config, diag, error_hints, exec_pool,
                gen_concurrency, preview_inject, progress_hub, snapshots, task_outputs,
@@ -1008,6 +1008,45 @@ def _run_local(task_id: str, request: dict) -> None:
             time.sleep(min(5 * attempt, 15))
 
 
+def _capture_snapshot(task_id: str, request: dict, workflow: dict, meta: dict) -> str:
+    """落一张「吃进 ComfyUI 的那一份」快照；写失败只记一笔，绝不阻断生成。"""
+    try:
+        return snapshots.capture(request, workflow, meta, task_id=task_id)["snapshot_id"]
+    except Exception as exc:  # noqa: BLE001
+        _update(task_id, snapshot_error=str(exc)[:200])
+        return ""
+
+
+def _submit_workflow(task_id: str, workflow: dict, request: dict, meta: dict,
+                     rewrites: Any, snapshot_id: str) -> tuple[str, dict, Any, str]:
+    """提交；只在 ComfyUI 报「这个值不在我的清单里」时按它列的名字改一次再提。
+
+    为什么值得自动做：那条报错本身就把候选清单带回来了（见 `comfy.value_repairs`），
+    而清单是这台机器此刻真实的文件名。以前遇到这种情况只能让任务失败、用户自己去
+    比对反斜杠和正斜杠——2026-11-28 就有一条 `FLUX2-IDEOGRAM4/flux2-vae.safetensors`
+    卡了整张图。
+
+    只改一次，且只改「挑得出唯一候选」的条目（`workflow_models.apply_repairs`）：
+    第二次还被拒就把原始报错抛上去，重试不该变成猜谜。改了什么写进任务的
+    `model_rewrites`，界面上有据可查；快照跟着重落，保证快照=真提交的那一份。
+    """
+    try:
+        return comfy.submit(workflow, client_id="libtvs"), workflow, rewrites, snapshot_id
+    except comfy.ComfyValidation as exc:
+        fixed_wf, fixed = workflow_models.apply_repairs(
+            workflow, comfy.value_repairs(exc.body))
+        if not fixed:
+            raise
+        rewrites = list(rewrites or []) + fixed
+        brief = "、".join("%s→%s" % (row["from"], row["to"]) for row in fixed)[:200]
+        _update(task_id, model_rewrites=rewrites[:20],
+                event="执行端不认 %d 处模型写法，已按它的候选清单改好后重提：%s"
+                      % (len(fixed), brief))
+        fresh = _capture_snapshot(task_id, request, fixed_wf, meta)
+        return (comfy.submit(fixed_wf, client_id="libtvs"), fixed_wf, rewrites,
+                fresh or snapshot_id)
+
+
 def _execute(task_id: str, request: dict, attempt: int = 1) -> None:
     """单次执行：组图 → 快照 → 提交 → 轮询 → 收产物。
 
@@ -1040,11 +1079,7 @@ def _execute(task_id: str, request: dict, attempt: int = 1) -> None:
         workflow_models.ensure_nodes(workflow, endpoint_id)
         # 快照必须在提交前落：这时拿到的就是「吃进 ComfyUI 的那一份」最终 workflow。
         # 快照写失败只记一笔，绝不阻断生成。
-        try:
-            snapshot_id = snapshots.capture(request, workflow, meta, task_id=task_id)["snapshot_id"]
-        except Exception as exc:  # noqa: BLE001
-            snapshot_id = ""
-            _update(task_id, snapshot_error=str(exc)[:200])
+        snapshot_id = _capture_snapshot(task_id, request, workflow, meta)
         _update(task_id, status="submitting", snapshot_id=snapshot_id,
                 workflow_name=meta.get("workflow_name", ""), attempt=attempt,
                 event=("已组图并落快照 %s，正在提交 ComfyUI" % snapshot_id) if snapshot_id
@@ -1053,7 +1088,8 @@ def _execute(task_id: str, request: dict, attempt: int = 1) -> None:
         if _cancel_requested(task_id):
             _close_cancelled(snapshot_id)
             return
-        prompt_id = comfy.submit(workflow, client_id="libtvs")
+        prompt_id, workflow, rewrites, snapshot_id = _submit_workflow(
+            task_id, workflow, request, meta, rewrites, snapshot_id)
         comfy.mark_submitted(prompt_id)
         # 登记步骤计划：WS 读线程按它把各节点的采样进度加权成总百分比。
         # 登记失败不影响生成（快照已落，最坏情况是前端看不到百分比）。

@@ -15479,6 +15479,145 @@ class ImportedPassthroughTests(unittest.TestCase):
         self.assertNotIn("ref_images", out["9"]["inputs"])
 
 
+class WorkflowToUITests(unittest.TestCase):
+    """API 图 → ComfyUI 编辑器能打开的保存格式（AGENTS §17.15）。
+
+    平台内部用 API 格式（喂 /prompt），编辑器用保存格式（坐标 + 控件数组）。两份 JSON
+    字段几乎不重叠，只能按 object_info 重新推。这里用一份手写的最小定义表，不依赖
+    ComfyUI 在线 —— 转换逻辑本身不该因为连不上执行端就没法验证。
+    """
+
+    INFO = {
+        "CheckpointLoaderSimple": {
+            "input": {"required": {"ckpt_name": [["m.safetensors"]]}},
+            "input_order": {"required": ["ckpt_name"]},
+            "output": ["MODEL", "CLIP", "VAE"],
+            "output_name": ["MODEL", "CLIP", "VAE"],
+        },
+        "CLIPTextEncode": {
+            "input": {"required": {"text": ["STRING", {"default": ""}],
+                                   "clip": ["CLIP"]}},
+            "input_order": {"required": ["text", "clip"]},
+            "output": ["CONDITIONING"],
+            "output_name": ["CONDITIONING"],
+        },
+        "EmptyLatentImage": {
+            "input": {"required": {"width": ["INT", {"default": 512}],
+                                   "height": ["INT", {"default": 512}],
+                                   "batch_size": ["INT", {"default": 1}]}},
+            "input_order": {"required": ["width", "height", "batch_size"]},
+            "output": ["LATENT"],
+            "output_name": ["LATENT"],
+        },
+        "KSampler": {
+            "input": {"required": {
+                "model": ["MODEL"], "seed": ["INT", {"default": 0}],
+                "steps": ["INT", {"default": 20}], "cfg": ["FLOAT", {"default": 7.0}],
+                # 新版 ComfyUI 把下拉从「选项数组」改成了 COMBO + options，这条必须覆盖
+                "sampler_name": ["COMBO", {"options": ["euler", "dpmpp_2m"]}],
+                "scheduler": ["COMBO", {"options": ["normal", "karras"]}],
+                "denoise": ["FLOAT", {"default": 1.0}],
+                "positive": ["CONDITIONING"], "negative": ["CONDITIONING"],
+                "latent_image": ["LATENT"]}},
+            "input_order": {"required": ["model", "seed", "steps", "cfg", "sampler_name",
+                                         "scheduler", "denoise", "positive", "negative",
+                                         "latent_image"]},
+            "output": ["LATENT"],
+            "output_name": ["LATENT"],
+        },
+        "VAEDecode": {
+            "input": {"required": {"samples": ["LATENT"], "vae": ["VAE"]}},
+            "input_order": {"required": ["samples", "vae"]},
+            "output": ["IMAGE"],
+            "output_name": ["IMAGE"],
+        },
+        "SaveImage": {
+            "input": {"required": {"images": ["IMAGE"],
+                                   "filename_prefix": ["STRING", {"default": "ComfyUI"}]}},
+            "input_order": {"required": ["images", "filename_prefix"]},
+            "output": [],
+            "output_name": [],
+        },
+    }
+
+    def _workflow(self):
+        return {
+            "1": {"class_type": "CheckpointLoaderSimple",
+                  "inputs": {"ckpt_name": "m.safetensors"}},
+            "2": {"class_type": "CLIPTextEncode",
+                  "inputs": {"text": "a cat", "clip": ["1", 1]}},
+            "3": {"class_type": "EmptyLatentImage",
+                  "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
+            "4": {"class_type": "KSampler",
+                  "inputs": {"model": ["1", 0], "seed": 12345, "steps": 20, "cfg": 7.0,
+                             "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0,
+                             "positive": ["2", 0], "negative": ["2", 0],
+                             "latent_image": ["3", 0]}},
+            "5": {"class_type": "VAEDecode", "inputs": {"samples": ["4", 0], "vae": ["1", 2]}},
+            "6": {"class_type": "SaveImage",
+                  "inputs": {"images": ["5", 0], "filename_prefix": "out"}},
+        }
+
+    def _to_ui(self):
+        from app import workflow_to_ui
+        return workflow_to_ui.to_ui(self._workflow(), info=self.INFO, title="t")
+
+    def test_graph_shape(self):
+        ui, notes = self._to_ui()
+        self.assertEqual(6, len(ui["nodes"]))
+        self.assertEqual(8, len(ui["links"]))
+        self.assertEqual(0.4, ui["version"])
+        self.assertEqual(6, ui["last_node_id"])
+        self.assertEqual([], notes)
+        # 每个节点都要有前端画图必需的字段
+        for node in ui["nodes"]:
+            for key in ("id", "type", "pos", "size", "order", "mode", "inputs",
+                        "outputs", "properties", "widgets_values"):
+                self.assertIn(key, node)
+            self.assertEqual(node["type"], node["properties"]["Node name for S&R"])
+
+    def test_inputs_only_carry_wired_links(self):
+        """控件不进 inputs 数组 —— 进去前端会多画一个连线孔。"""
+        ui, _ = self._to_ui()
+        ksampler = [n for n in ui["nodes"] if n["type"] == "KSampler"][0]
+        self.assertEqual(["model", "positive", "negative", "latent_image"],
+                         [row["name"] for row in ksampler["inputs"]])
+
+    def test_seed_keeps_its_control_slot(self):
+        """seed 后面必须多一格 control_after_generate，否则 steps/cfg 整体左移。"""
+        ui, _ = self._to_ui()
+        ksampler = [n for n in ui["nodes"] if n["type"] == "KSampler"][0]
+        self.assertEqual(7, len(ksampler["widgets_values"]))
+        self.assertEqual([12345, "fixed", 20, 7.0, "euler", "normal", 1.0],
+                         ksampler["widgets_values"])
+        self.assertEqual("euler", ksampler["widgets_values_named"]["sampler_name"])
+
+    def test_round_trip_keeps_every_value(self):
+        """UI → API 转回来必须还是那份图（补默认值的差异不算：语义相同）。"""
+        from app import workflow_ui
+        ui, _ = self._to_ui()
+        back, notes = workflow_ui.to_api(ui, self.INFO)
+        self.assertEqual([], notes)
+        original = self._workflow()
+        for node_id, body in original.items():
+            for key, value in body["inputs"].items():
+                self.assertEqual(value, back[node_id]["inputs"].get(key),
+                                 f"{node_id}.{key} 往返后变了")
+
+    def test_no_graph_raises(self):
+        from app import workflow_to_ui
+        with self.assertRaises(workflow_to_ui.ToUIError):
+            workflow_to_ui.to_ui({"version": 0.4, "nodes": []})
+        with self.assertRaises(workflow_to_ui.ToUIError):
+            workflow_to_ui.to_ui({})
+
+    def test_comfy_file_name_is_stable_and_prefixed(self):
+        from app import workflow_bridge
+        self.assertEqual("LTV_MOSS.json", workflow_bridge.comfy_name("canvas/MOSS.json"))
+        # 只取文件名最后一段：ComfyUI 的 workflows 目录是平铺的
+        self.assertEqual("LTV_b.json", workflow_bridge.comfy_name("imported/a/b.json"))
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

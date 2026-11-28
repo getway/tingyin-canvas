@@ -193,6 +193,16 @@ def _widget_values(node: dict, info: dict) -> dict:
     if isinstance(named, dict) and named:
         if slots:
             out = {name: named[name] for name, _ in slots if name in named}
+            # 定义表没覆盖到的键也要带上：动态下拉（`COMFY_DYNAMICCOMBO_V3`）、
+            # `input_order` 漏项（VHS_VideoCombine 的 pix_fmt / crf）、点分参数
+            # （`selection.tau`）。它们本来就是这张图的输入，按 slots 白名单筛掉
+            # 等于「导进来一次、导出去一次，参数少一半」。
+            for key, value in named.items():
+                if key in out or key in _RUNTIME_KEYS or key == "control_after_generate":
+                    continue
+                # `control_after_generate` 是编辑器多画的下拉，不是节点输入：
+                # 写进 API 会被 ComfyUI 当成 unknown input。
+                out[key] = value
         else:
             out = {str(key): value for key, value in named.items() if key not in _RUNTIME_KEYS}
         return _bare_combos(node, out)

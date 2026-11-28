@@ -2186,6 +2186,46 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 回溯只认「每层唯一被引用」，碰到汇聚点立刻停，与 `_detach_slot_chain` 同一条规矩。
 用例：`ImportedPassthroughTests`（导入不删节点 / 改原链 loader / 内置模板行为不变）。
 
+### 17.15 与 ComfyUI 编辑器互通：双向格式 + 写进它的工作流列表（2026-11-29）
+
+目标：平台的工作流能在 ComfyUI 里打开改，ComfyUI 的工作流能进平台跑，改完能取回。
+
+**协议层不用造东西**。提交本来就是 `POST /prompt`，导入侧也认 API 格式。缺的是「编辑器
+格式」那一半：ComfyUI 前端保存的是 `{"nodes":[...],"links":[...]}`，和 API 图的字段几乎
+不重叠，删字段转不过去 —— 必须按 `object_info` 重新推。所以新增三个模块：
+
+| 模块 | 职责 |
+|---|---|
+| `app/workflow_to_ui.py` | API 图 → 编辑器保存格式（v0.4）。控点顺序、控件数组、输出槽、自动布局 |
+| `app/comfy_userdata.py` | 读写 ComfyUI 的 `/api/userdata/workflows`（编辑器工作流列表背后那份） |
+| `app/workflow_bridge.py` | 导出 / 状态 / 取回三个动作 + `data/comfy_bridge.json` 记指纹 |
+
+**为什么不写磁盘路径**：ComfyUI 桌面版、便携版、`--user-directory` 改过的实例，用户目录
+各不相同；`/api/userdata` 是编辑器自己用的通道，写进去下一秒就出现在它的列表里。
+
+**反推格式的四条硬规矩**（对着一份真实 UI 导出核过，`WorkflowToUITests` 锁住）：
+
+1. `inputs` 数组**只放连线输入**，控件不进数组（进去前端会多画一个连线孔）。
+2. `widgets_values` 顺序 = required → optional；`seed` / `noise_seed` 后面**多占一格**
+   `control_after_generate`，漏掉它 steps/cfg 全部左移。
+3. 判「是不是控件」**只看值，不看类型**：API 里连线一定是 `["7", 0]` 形状，标量就是控件。
+   按类型表认会漏掉新版动态下拉（`COMFY_DYNAMICCOMBO_V3`）和 `input_order` 漏项的节点
+   （`VHS_VideoCombine` 的 pix_fmt / crf）。
+4. `properties["Node name for S&R"]` 必须等于 `type`，否则前端搜索替换失效。
+
+**回读侧的一处补丁**（`workflow_ui._widget_values`）：具名控件里定义表没覆盖的键要保留，
+否则「导进来一次、导出去一次，参数少一半」——`VHS` 的 pix_fmt/crf、点分参数
+`selection.tau` 都是这么丢的。`control_after_generate` 反过来要排除，它不是节点输入。
+
+**同步的身份**：`imported/` 的工作流原地覆盖（同 model_id、同 slug）；`canvas/` 是随版本
+分发的只读模板，改完取回时**新建**一条导入（标题加「（ComfyUI 改）」）——覆盖它等于下次
+升级就把改动冲掉。状态文件记内容指纹不记时间：在 ComfyUI 里点开顺手 Ctrl+S 很常见，
+按 mtime 会一直提示「有新改动」。
+
+**已知边界**：子图不展开；ComfyUI 前端没有稳定的「按名字打开某个工作流」深链，`editor_url`
+只给根地址，靠列表里唯一的 `LTV_` 前缀文件名让人找到；`bgcolor`/`color` 等纯样式字段不写
+（前端有默认值）。
+
 ## 18. 任务、并发与流水线
 
 ### 18.1 生成并发：模式与数量都能在运行期改

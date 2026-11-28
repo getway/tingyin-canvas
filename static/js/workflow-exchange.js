@@ -336,6 +336,38 @@
     }
     // 参数面板两种模式都显示：小白靠下拉简化操作，专家也能直接看到落点
     await loadExportParams(ref);
+    await refreshComfyState();
+  }
+
+  // 当前选的来源 → 平台内部的工作流相对名（`imported/x.json`）。
+  // 「在 ComfyUI 里编辑」要的就是这个：模型条目自带 workflow 字段，原始文件来源直接就是名字。
+  function resolveWorkflowName(ref) {
+    if (!ref) return '';
+    if (ref.kind === 'workflow') return String(ref.name || '');
+    if (ref.kind === 'model' && state.sources) {
+      var hit = (state.sources.models || []).filter(function (x) { return x.id === ref.id; })[0];
+      return hit ? String(hit.workflow || '') : '';
+    }
+    return '';
+  }
+
+  // 状态条：没导出 / 已导出 / ComfyUI 那边有改动。判「有改动」看服务端算的内容指纹，
+  // 不看时间——在 ComfyUI 里点开顺手 Ctrl+S 是常事，按时间会一直提示。
+  async function refreshComfyState() {
+    var el = $('#exComfyState');
+    if (!el) return;
+    var name = resolveWorkflowName(currentRef());
+    if (!name) { el.textContent = '先选一份工作流'; return; }
+    try {
+      var st = await api('/api/gen/workflows/comfy/status?name=' + encodeURIComponent(name));
+      if (!st.ok) { el.textContent = st.detail || '连不上 ComfyUI'; return; }
+      if (!st.exported) el.textContent = '还没导出到 ComfyUI';
+      else if (st.changed) el.textContent = 'ComfyUI 里有改动，点「取回修改」';
+      else if (st.exists) el.textContent = '已同步：' + st.comfy_file;
+      else el.textContent = 'ComfyUI 里的那份文件已被删除';
+    } catch (e) {
+      el.textContent = '连不上 ComfyUI';
+    }
   }
 
   function renderExportNodes(workflow) {
@@ -1458,6 +1490,45 @@
     });
     $('#exSource').addEventListener('change', onSourceChange);
     $('#exRun').addEventListener('click', runExport);
+    $('#exComfyOpen').addEventListener('click', async function () {
+      var name = resolveWorkflowName(currentRef());
+      if (!name) { toast('先选一份工作流', true); return; }
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = '正在写入 ComfyUI…';
+      try {
+        var out = await postJSON('/api/gen/workflows/comfy/export', { name: name });
+        toast(out.message || '已写入 ComfyUI 的工作流列表');
+        // 编辑器另开标签。写盘已经完成，这里打不开也不影响同步。
+        if (out.editor) window.open(out.editor, '_blank', 'noopener');
+        else toast('已写入，但读不到 ComfyUI 地址，请手动打开 ComfyUI', true);
+        await refreshComfyState();
+      } catch (e) {
+        toast(humanize(e.message), true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '写进 ComfyUI 并打开编辑器';
+      }
+    });
+    $('#exComfySync').addEventListener('click', async function () {
+      var name = resolveWorkflowName(currentRef());
+      if (!name) { toast('先选一份工作流', true); return; }
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = '正在取回…';
+      try {
+        var out = await postJSON('/api/gen/workflows/comfy/sync', { name: name });
+        toast(out.message || '已取回改动');
+        // 取回可能新建了一条导入（内置模板走这条路），来源列表要重刷
+        await loadSources();
+        await refreshComfyState();
+      } catch (e) {
+        toast(humanize(e.message), true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '取回我在 ComfyUI 里的修改';
+      }
+    });
     $('#exDownload').addEventListener('click', function () {
       if (state.exportResult) download(state.exportResult.filename, state.exportResult.workflow_json);
     });

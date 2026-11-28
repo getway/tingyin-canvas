@@ -19,7 +19,8 @@ from fastapi.responses import FileResponse
 
 from . import (channel_plugins, comfy, config, export_params, external_api, gen_api,
                gen_standard, param_studio, plugin_roots, preview_frames, snapshots, tasks,
-               workflow_build, workflow_exchange, workflow_import, workflow_spec, workflows)
+               workflow_build, workflow_exchange, workflow_import, workflow_spec,
+               workflow_to_ui, workflows)
 
 router = APIRouter()
 
@@ -198,6 +199,55 @@ def update_imported_model(model_id: str, payload: dict = Body(default={})):
 def imported_workflows():
     rows = workflow_import.imported_models()
     return {"models": rows, "total": len(rows), "broken": workflow_import.catalog_unused()}
+
+
+# ---------------------------------------------------------------- 与 ComfyUI 编辑器互通
+# 为什么走 query/body 而不是 `/api/workflows/{name:path}/comfy/...`：`path` 转换器会把
+# 后面整段都吃进 name（`a/b.json/comfy/status`），路由永远匹配不上。工作流名本来就可能
+# 带斜杠（canvas/、imported/），只能把它放在 query 里。
+
+@router.get("/api/gen/workflows/comfy/status")
+def workflow_comfy_status(name: str = ""):
+    """导出过没有、ComfyUI 那边改过没有。"""
+    from . import workflow_bridge
+    if not name:
+        raise HTTPException(status_code=400, detail="缺少 name")
+    try:
+        return workflow_bridge.status(name)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 连不上 ComfyUI 也要给前端一句人话
+        raise HTTPException(status_code=502, detail=f"读取 ComfyUI 失败：{exc}")
+
+
+@router.post("/api/gen/workflows/comfy/export")
+def workflow_comfy_export(payload: dict = Body(default={})):
+    """把平台工作流写进 ComfyUI 的工作流列表，之后在编辑器里打开就能改。"""
+    from . import comfy, workflow_bridge
+    name = str(payload.get("name") or "")
+    if not name:
+        raise HTTPException(status_code=400, detail="缺少 name")
+    try:
+        return workflow_bridge.export_to_comfy(name)
+    except workflow_to_ui.ToUIError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except comfy.ComfyError as exc:
+        raise HTTPException(status_code=502, detail=f"写入 ComfyUI 失败：{exc}")
+
+
+@router.post("/api/gen/workflows/comfy/sync")
+def workflow_comfy_sync(payload: dict = Body(default={})):
+    """读回 ComfyUI 里的改动，翻成 API 格式重新导入（imported/ 原地覆盖）。"""
+    from . import comfy, workflow_bridge
+    name = str(payload.get("name") or "")
+    if not name:
+        raise HTTPException(status_code=400, detail="缺少 name")
+    try:
+        return workflow_bridge.sync_from_comfy(name)
+    except workflow_import.ImportFailure as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except comfy.ComfyError as exc:
+        raise HTTPException(status_code=502, detail=f"从 ComfyUI 读取失败：{exc}")
 
 
 @router.delete("/api/gen/models/{model_id:path}")

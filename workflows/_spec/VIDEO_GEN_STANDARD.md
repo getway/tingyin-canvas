@@ -38,7 +38,8 @@ H3 的 `ResolutionSelector` 只认 `aspect_ratio` 枚举全文 + `megapixels` �
 
 - `resolution`：`WIDTHxHEIGHT`，由比例 + 档位查标准面得到（如 `16:9 + 720p → 1280x720`）。
   后端 `expand()` 再按模型的 `resolution.targets` 展开；H3 落 `aspect_ratio` + `megapixels`。
-- `duration_seconds`：用户选的秒数（5 / 10）。按帧表达的工作流由后端换算 `total_frames` / `fps`。
+- `duration_seconds`：用户选的秒数（标准档 5 / 10 / 15，可自定义 1–30）。按帧表达的工作流由后端换算 `total_frames` / `fps`。
+  H3 官方单段边界是 4–15s：超过 15s 只在外部模型上才有意义，面板会就地提示。
 - `batch_size` / `n`：模板声明了批处理才提交，1~4 条。
 
 **禁止**把 `quality` 写进 payload：本地引擎画质固定，旧字段会被无契约模板当成节点补丁名，导致运行 400。
@@ -67,7 +68,7 @@ python scripts/video_gen_standardize.py <工作流.config.json> --out new.json #
 python scripts/video_gen_standardize.py new.json                          # 复验
 ```
 
-工具不写死模型名 / 节点号，不改动输入文件；只锁画质采样、收口派生尺寸、把时长档位固定到 5/10、
+工具不写死模型名 / 节点号，不改动输入文件；只锁画质采样、收口派生尺寸、把时长档位固定到 5/10/15（1–30 自定义放滑块与数字框）、
 把批处理释放到标准面并打上 `video_standard` 标记。
 
 ## 6. Demo 样例

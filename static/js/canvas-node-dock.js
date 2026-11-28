@@ -2093,16 +2093,34 @@ non_diegetic_music:
   }
   function ndDurBounds() {
     const d = ((ndSpec().limits || {}).duration) || {};
-    const lo = Number.isFinite(Number(d.min)) ? Number(d.min) : 4;
-    const hi = Number.isFinite(Number(d.max)) ? Number(d.max) : 15;
+    const lo = Number.isFinite(Number(d.min)) ? Number(d.min) : 1;
+    const hi = Number.isFinite(Number(d.max)) ? Number(d.max) : 30;
     return { lo, hi, step: Number(d.step) || 1 };
   }
-  /* 标准时长档 5s / 10s 来自数据层；滑块仍保留，方便 H3 按帧微调。 */
+  /* 标准时长档 5s / 10s / 15s 来自数据层；滑块与数字框负责 1–30s 的自定义值，
+     H3 按帧对齐后实际秒数可能略短（17k+5 网格），帧数写在下面那行注里。 */
   function ndDurationOptions() {
     const spec = ((window.__h3 && window.__h3.uiSpec && window.__h3.uiSpec()) || {});
-    const rows = ((spec.video || {}).duration || {}).options || [5, 10];
+    const rows = ((spec.video || {}).duration || {}).options || [5, 10, 15];
     const b = ndDurBounds();
     return rows.map(Number).filter(v => Number.isFinite(v) && v >= b.lo && v <= b.hi);
+  }
+  /* 执行端是不是本地 H3：外部模型（vendor='external'）自己声明时长档，
+     超 15s 不能按 H3 的边界去提示 */
+  function ndIsLocalH3(n) {
+    if (n && String(n.vendor || '') === 'external') return false;
+    const wf = String((n && n.workflow) || ndVideoTpl() || '');
+    return /h3/i.test(wf);
+  }
+  /* 时长区的唯一读数值文案，三处（档位/滑块/数字框）共用一份，别各写一套 */
+  function ndDurNote(sec, n) {
+    const b = ndDurBounds();
+    const plan = ndFramePlan(sec);
+    let text = '自定义 ' + b.lo + '–' + b.hi + 's · H3 实际 ' + plan.frames + ' 帧 · ' + plan.seconds + 's';
+    /* H3 官方单段是 4–15s：放开到 30s 是给外部模型留的余地，本地超了要说明白，
+       不然用户拖到 25s 只会收到一次莫名其妙的失败 */
+    if (Number(sec) > 15 && ndIsLocalH3(n)) text += ' · 超过 H3 单条 15s 上限，可能跑不动';
+    return text;
   }
   /* 外部 API 的那张卡：比例 / 清晰度 / 画质 / 张数。四块都写 customParams
      （resolution 仍然是 "1024x1024" 这种上游要的值），所以卡上给的是人话，
@@ -2170,7 +2188,6 @@ non_diegetic_music:
          tplRowOf 拿到的是该模型的条目，writes 为空会「全支持」，卡里就铺出三颗假档位 */
       const vis = tplPills(n) || { aspect: true, size: true, duration: true };
       const b = ndDurBounds();
-      const plan = ndFramePlan(p.dur);
       return '<div class="ndpp-all">'
         + (vis.aspect
           ? '<div class="ndpp-sec"><div class="ndpp-h">比例</div>' + ndAspectGrid(p.aspect) + '</div>' : '')
@@ -2185,9 +2202,13 @@ non_diegetic_music:
             + ndDurationOptions().map(v => '<button class="ndpp-opt' + (Math.abs(v - p.dur) < 0.001 ? ' on' : '')
               + '" data-dur-preset="' + v + '"><span>' + v + 's</span></button>').join('')
             + '</div>'
+            + '<div class="ndpp-dur-row">'
             + '<input class="ndpp-slider" type="range" min="' + b.lo + '" max="' + b.hi + '" step="' + b.step
             + '" value="' + p.dur + '" data-dur>'
-            + '<div class="ndpp-note" data-frame-note>H3 实际 ' + plan.frames + ' 帧 · ' + plan.seconds + 's</div></div>' : '')
+            + '<input class="ndpp-dur-num" type="number" min="' + b.lo + '" max="' + b.hi + '" step="' + b.step
+            + '" value="' + p.dur + '" data-dur-num title="自定义 ' + b.lo + '–' + b.hi + ' 秒，回车或失焦生效">'
+            + '<span class="ndpp-dur-unit">s</span></div>'
+            + '<div class="ndpp-note" data-frame-note>' + ndDurNote(p.dur, n) + '</div></div>' : '')
         + '</div>';
     }
     const p = imageParamsOf(n);
@@ -2282,6 +2303,27 @@ non_diegetic_music:
       ? null : window.__cmm.size(n);
     if (vsize) { bindVirtualPop(n); return; }
     const isVideo = n.type === 'minimax';
+    /* 时长只有一个存值点（节点/段的 duration）：档位、滑块、数字框都调它，
+       谁也别自己算夹取范围 —— 三处各写一套就会出现「滑块 30 数字框 15」。 */
+    const applyDur = (raw, live) => {
+      const b2 = ndDurBounds();
+      const v = Math.max(b2.lo, Math.min(b2.hi, Math.round(Number(raw) || b2.lo)));
+      ndSetVideo(n, { dur: v });
+      const val = paramPop.querySelector('[data-dur-val]');
+      if (val) val.textContent = v + 's';
+      const sl2 = paramPop.querySelector('[data-dur]');
+      if (sl2 && Number(sl2.value) !== v) sl2.value = v;
+      const num2 = paramPop.querySelector('[data-dur-num]');
+      if (num2 && Number(num2.value) !== v) num2.value = v;
+      const note = paramPop.querySelector('[data-frame-note]');
+      if (note) note.textContent = ndDurNote(v, n);
+      paramPop.querySelectorAll('[data-dur-preset]').forEach(b =>
+        b.classList.toggle('on', Math.abs(Number(b.dataset.durPreset) - v) < 0.001));
+      /* live=false 用在数字框正在输入的场合：只改读数不重画 pill，
+         否则 paintParams 换掉底部那颗按钮，用户的光标会被打断 */
+      if (live !== false) paintParams(liveNode(n));
+      return v;
+    };
     const sync = () => {
       const p = isVideo ? videoParamsOf(n) : imageParamsOf(n);
       paramPop.querySelectorAll('[data-aspect]').forEach(b => b.classList.toggle('on', b.dataset.aspect === p.aspect));
@@ -2291,8 +2333,10 @@ non_diegetic_music:
         if (val) val.textContent = p.dur + 's';
         const sl = paramPop.querySelector('[data-dur]');
         if (sl && Number(sl.value) !== Number(p.dur)) sl.value = p.dur;
+        const num = paramPop.querySelector('[data-dur-num]');
+        if (num && Number(num.value) !== Number(p.dur)) num.value = p.dur;
         const note = paramPop.querySelector('[data-frame-note]');
-        if (note) { const plan = ndFramePlan(p.dur); note.textContent = 'H3 实际 ' + plan.frames + ' 帧 · ' + plan.seconds + 's'; }
+        if (note) note.textContent = ndDurNote(p.dur, n);
         paramPop.querySelectorAll('[data-dur-preset]').forEach(b =>
           b.classList.toggle('on', Math.abs(Number(b.dataset.durPreset) - p.dur) < 0.001));
       } else {
@@ -2316,13 +2360,7 @@ non_diegetic_music:
       b.onclick = e => { e.stopPropagation(); ndSetVideo(n, { mp: Number(b.dataset.mp) }); sync(); };
     });
     paramPop.querySelectorAll('[data-dur-preset]').forEach(b => {
-      b.onclick = e => {
-        e.stopPropagation();
-        const v = Number(b.dataset.durPreset);
-        const bounds = ndDurBounds();
-        ndSetVideo(n, { dur: Math.max(bounds.lo, Math.min(bounds.hi, v)) });
-        sync();
-      };
+      b.onclick = e => { e.stopPropagation(); applyDur(Number(b.dataset.durPreset)); };
     });
     paramPop.querySelectorAll('[data-long]').forEach(b => {
       b.onclick = e => { e.stopPropagation(); ndSetImage(n, { long: Number(b.dataset.long) }); sync(); };
@@ -2331,16 +2369,28 @@ non_diegetic_music:
       b.onclick = e => { e.stopPropagation(); ndSetImage(n, { count: Number(b.dataset.count) }); sync(); };
     });
     const sl = paramPop.querySelector('[data-dur]');
-    if (sl) sl.addEventListener('input', () => {
-      const b2 = ndDurBounds();
-      const v = Math.max(b2.lo, Math.min(b2.hi, Number(sl.value) || b2.lo));
-      ndSetVideo(n, { dur: v });
-      const val = paramPop.querySelector('[data-dur-val]');
-      if (val) val.textContent = v + 's';
-      const note = paramPop.querySelector('[data-frame-note]');
-      if (note) { const plan = ndFramePlan(v); note.textContent = 'H3 实际 ' + plan.frames + ' 帧 · ' + plan.seconds + 's'; }
-      paintParams(liveNode(n));
-    });
+    if (sl) sl.addEventListener('input', () => { applyDur(sl.value); });
+    /* 数字框：输入中途只跟着动滑块（不夹取、不写节点，免得输 "1" 想打 "15" 时被改成 1），
+       回车 / 失焦才落值。blur 里再夹一次，是因为 type=number 也允许滚轮与粘贴越界值。 */
+    const num = paramPop.querySelector('[data-dur-num]');
+    if (num) {
+      const commit = () => {
+        const b3 = ndDurBounds();
+        const raw = num.value === '' ? videoParamsOf(n).dur : num.value;
+        num.value = Math.max(b3.lo, Math.min(b3.hi, Math.round(Number(raw) || b3.lo)));
+        applyDur(num.value);
+      };
+      num.addEventListener('input', () => {
+        const v = Number(num.value);
+        if (Number.isFinite(v) && v > 0 && sl) sl.value = v;
+      });
+      num.addEventListener('change', commit);
+      num.addEventListener('blur', commit);
+      num.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); commit(); num.blur(); }
+        e.stopPropagation();   // 别让画布的快捷键（Delete 删节点等）吃掉输入
+      });
+    }
   }
 
   /* 参数 pill 行：值变了才重建（换宿主 / 弹层里改完都走这里） */

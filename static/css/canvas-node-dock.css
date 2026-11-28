@@ -643,6 +643,20 @@
   -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
   background: var(--h3-accent, #3d6ce0); margin-top: -5px; cursor: pointer;
 }
+/* 滑块与精确输入同一行：滑块给手拖的粗调，数字框给 1–30s 的准值。
+   数字框固定宽，两三位数都不抖，单位小字贴着它。 */
+.ndpp-dur-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.ndpp-dur-row .ndpp-slider { flex: 1 1 auto; min-width: 0; }
+.ndpp-dur-num {
+  flex: 0 0 44px; width: 44px; height: 22px; padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--h3-text, #000) 16%, transparent);
+  border-radius: 6px; background: transparent; text-align: center;
+  color: var(--h3-text, #3a3a40); font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.ndpp-dur-num:focus { outline: none; border-color: var(--h3-accent, #3d6ce0); }
+.ndpp-dur-num::-webkit-outer-spin-button,
+.ndpp-dur-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.ndpp-dur-unit { flex: 0 0 auto; font-size: 10px; color: var(--h3-text-3, #9a9aa2); }
 .ndpp-slider-row { display: flex; justify-content: space-between; font-size: 10px; color: var(--h3-text-3, #9a9aa2); }
 .ndpp-slider-row b { color: var(--h3-text, #3a3a40); font-size: 11px; }
 .ndpp-note {

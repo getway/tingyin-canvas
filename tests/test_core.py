@@ -7442,6 +7442,48 @@ class ClientDisconnectNoiseTests(unittest.TestCase):
         self.assertNotIn("uvicorn.run(app,", src)
 
 
+class VideoDurationRangeTests(unittest.TestCase):
+    """视频时长：标准档 5 / 10 / 15，自定义 1–30s（用户 2026-11-28 截图）。
+
+    三份数据源必须同口径：`canvas_ui.json` 给画布弹层，`param_standard.json` 给标准面，
+    `video_gen_standard.json` 给对外契约。漏改一处就是「面板能选 15s，提交按 10s 走」。
+    前端的兜底常量（h3-canvas.js 的 DURATION_UI、dock 的档位与边界）也一并锁住——
+    接口没回来时它们才是实际口径。
+    """
+
+    SPEC = ROOT / "workflows/_spec"
+
+    def _json(self, name):
+        return json.loads((self.SPEC / name).read_text(encoding="utf-8"))
+
+    def test_canvas_ui_matches(self):
+        d = self._json("canvas_ui.json")["video"]["duration"]
+        self.assertEqual([int(v) for v in d["options"]], [5, 10, 15])
+        self.assertEqual((int(d["min"]), int(d["max"])), (1, 30))
+        self.assertEqual([int(v) for v in d["clamp"]], [1, 30])
+
+    def test_param_standard_matches(self):
+        facets = self._json("param_standard.json")["kinds"]["video"]["facets"]
+        dur = next(f for f in facets if f.get("id") == "duration")
+        self.assertEqual([int(v) for v in dur["options"]], [5, 10, 15])
+        self.assertEqual((int(dur["min"]), int(dur["max"])), (1, 30))
+
+    def test_contract_matches(self):
+        d = self._json("video_gen_standard.json")
+        self.assertEqual([int(o["value"]) for o in d["duration_options"]], [5, 10, 15])
+        p = d["contract"]["params"]["duration_seconds"]
+        self.assertEqual([int(v) for v in p["options"]], [5, 10, 15])
+        self.assertEqual((int(p["min"]), int(p["max"])), (1, 30))
+
+    def test_frontend_defaults_match(self):
+        dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+        self.assertIn("duration || {}).options || [5, 10, 15]", dock,
+                      "dock 的时长档兜底还是旧的 5/10")
+        h3 = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        self.assertIn("options: [5, 10, 15], clamp: [1, 30]", h3,
+                      "h3 面板的时长兜底常量没跟上 1–30s")
+
+
 class ParamCardTests(unittest.TestCase):
     """参数交互（用户 2026-11-15：「参数优先用这种的交互」+ 截图）。
 
@@ -7483,9 +7525,10 @@ class ParamCardTests(unittest.TestCase):
         for sec in ("比例", "清晰度", "视频时长", "生成数量"):
             self.assertIn(sec, vid, f"合并卡少了「{sec}」区块")
         self.assertIn("data-dur", vid, "合并卡里没有时长滑块")
+        self.assertIn("data-dur-num", vid, "合并卡里没有 1–30s 的自定义输入框")
+        self.assertIn("ndDurNote(p.dur, n)", vid, "时长下面没写 H3 实际帧数与可自定义范围")
         self.assertIn("data-long", vid, "合并卡里没有图片清晰度档")
         self.assertIn("data-count", vid, "合并卡里没有生成数量")
-        self.assertIn("ndFramePlan(p.dur)", vid, "时长下面没写 H3 实际帧数")
 
     def test_card_stays_open_while_adjusting(self):
         blk = self._block("function bindAllPop(", "/* 参数 pill 行：值变了才重建")
@@ -7901,7 +7944,7 @@ class VideoGenStandardTests(unittest.TestCase):
         self.assertTrue(after["ok"], f"改造后应全过：{after['checks']}")
         adapted = mod.adapt(raw)
         self.assertEqual(adapted["video_standard"]["schema"], "video-gen-standard/v1")
-        self.assertEqual(adapted["video_standard"]["duration_options"], [5, 10])
+        self.assertEqual(adapted["video_standard"]["duration_options"], [5, 10, 15])
         self.assertNotIn("quality", {n for n, _ in mod.iter_vars(adapted, "fields")})
 
 

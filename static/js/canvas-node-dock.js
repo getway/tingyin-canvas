@@ -238,7 +238,10 @@
      做法：正文一个字都不改，在框上面盖一层只读覆盖层 ——
        1) 用一份与 textarea 同宽、同字体、同内边距的「镜像」量出每处引用
           在文本流里的确切矩形（同一处折行，量出来的位置才对得上）；
-       2) 把胶囊（缩略图 + P3）画在那个矩形上，正好盖住原来那串文字。
+       2) 把胶囊（缩略图 + P3）画在那个矩形上，**完全遮住**原来那串文字。
+     2026-11-29 用户改口径：「有缩略图了 picture 文字就不用显示，其他同类属性一样」。
+     因此胶囊按文字矩形两侧各多盖一点（镜像与 textarea 的字体渲染差半个字），
+     跨行引用按每一段各画一枚而不是跳过 —— 只要引用画出来了，原文就不许露出来。
      编辑、输入法、Ctrl+Z 仍然全部走原生 textarea，不碰选中与撤销栈。 */
   let ovlMirror = null;
   let ovlTimer = 0;
@@ -283,7 +286,11 @@
     const mr = ovlMirror.getBoundingClientRect();
     const sb = ta.scrollTop || 0;
     const viewH = ta.clientHeight;
-    const CH = 16;                       // 胶囊高（行高 20，留 2px 上下气）
+    /* 镜像无边框、textarea 有；文字坐标要补回这条边框，否则胶囊整体左/上偏 1px。
+       余量按字号取，不写死像素：镜像与 textarea 的字体渲染差半个字时也不会露出原文。 */
+    const borderX = parseFloat(cs.borderLeftWidth) || 0;
+    const borderY = parseFloat(cs.borderTopWidth) || 0;
+    const bleed = Math.max(1, Math.round((parseFloat(cs.fontSize) || 12) * 0.18));
     const spans = ovlMirror.querySelectorAll('.pm-tk');
     let k = 0;
     let html = '';
@@ -293,13 +300,7 @@
       const sp = spans[k++];
       if (!sp) return;
       const rects = sp.getClientRects();
-      if (rects.length !== 1) return;    // 跨行的引用不画：会遮住邻行文字
-      const r = rects[0];
-      const left = r.left - mr.left;
-      /* 行的右边缘：镜像与 textarea 的折行偶尔差半个字，会把胶囊画到框外被切成半截 */
-      if (left < 0 || left + r.width > ta.clientWidth + 1) return;
-      const top = r.top - mr.top - sb + (r.height - CH) / 2;
-      if (top + CH < 0 || top > viewH) return;
+      if (!rects.length) return;
       const url = (t.ref && H.promptRefUrls ? (H.promptRefUrls(n, t.ref) || [])[t.idx - 1] : '') || '';
       const code = (t.ref === 'audio' ? 'A' : t.ref === 'video' ? 'V' : 'P') + t.idx;
       const missing = !url;
@@ -309,11 +310,22 @@
         inner = `<img src="${esc(thumbUrl(url, 48))}" data-src="${esc(url)}" alt="" draggable="false"`
           + ` onerror="this.onerror=null;this.src=this.dataset.src">`;
       } else inner = `<i>${t.ref === 'audio' ? '♪' : '▶'}</i>`;
-      const hi = hits.length;
-      hits.push({ left, top, w: r.width, h: CH, url, code, kind: t.ref });
-      html += `<span class="nd-oc${missing ? ' is-missing' : ''}" data-i="${hi}"`
-        + ` style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;`
-        + `width:${r.width.toFixed(1)}px;height:${CH}px">${inner}<b>${code}</b></span>`;
+      /* 一处引用跨行时逐段画：原来「rects.length !== 1 就跳过」会让那处
+         只剩文字、没有缩略图。编号只在首段出现，续段不重复贴同一个 P3。 */
+      [...rects].forEach((r, seg) => {
+        const left = r.left - mr.left + borderX - bleed;
+        const w = r.width + bleed * 2;
+        const top = r.top - mr.top - sb + borderY;
+        if (left + w < 0 || left > ta.clientWidth || top + r.height < 0 || top > viewH) return;
+        const hi = hits.length;
+        hits.push({ left, top, w, h: r.height, url, code, kind: t.ref });
+        /* 续段常常只剩一两个字符（跨行尾巴），塞缩略图会被裁成一条花边；
+           首段已经有图有编号了，续段只留不透明底色把那几个字盖掉即可。 */
+        const face = seg ? '' : inner + `<b>${code}</b>`;
+        html += `<span class="nd-oc${missing ? ' is-missing' : ''}" data-i="${hi}"`
+          + ` style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;`
+          + `width:${w.toFixed(1)}px;height:${r.height.toFixed(1)}px">${face}</span>`;
+      });
     });
     ndChipHits = hits;
     hideZoom();                        // 胶囊整批重建，旧的悬停高亮/浮层都失效了

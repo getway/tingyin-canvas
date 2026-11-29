@@ -7832,11 +7832,36 @@ class PromptChipOverlayTests(unittest.TestCase):
             self.assertIn(piece, block, "量位置缺 %s：折行/滚动后胶囊会漂" % piece)
         # 字体必须从 textarea 现场抄，改过 dock 样式也不会量偏
         self.assertIn("getComputedStyle(ta)", block)
+        # 镜像拿 clientWidth 当宽度：必须与 textarea 同为 border-box，
+        # content-box 会再吃一次 padding，折行错位、胶囊盖不住原文。
+        css = self._css()
+        mirror = css[css.index(".nd-ovl-mirror {"):]
+        mirror = mirror[:mirror.index("\n}")]
+        self.assertIn("box-sizing: border-box", mirror,
+                      "镜像盒模型与 textarea 不一致，折行量出来的是另一套")
 
-    def test_wrapped_token_is_skipped(self):
-        """跨行的引用不画：胶囊会横跨两行、遮掉邻行文字。"""
+    def test_wrapped_token_is_painted_per_segment(self):
+        """2026-11-29 口径：有缩略图就不许露出 <Picture N> 原文。
+        旧实现跨行直接跳过，那一处只剩文字没有图；现在逐段各画一枚。"""
         js = self._js()
-        self.assertIn("rects.length !== 1", js)
+        start = js.index("function paintPromptChips(")
+        block = js[start:js.index("function schedulePromptChips(", start)]
+        self.assertIn("if (!rects.length) return;", block,
+                      "只有量不到矩形才跳过；有矩形必须画，不能按段数挑着画")
+        self.assertIn("[...rects].forEach", block, "跨行引用没有逐段画胶囊")
+        self.assertIn("seg ? '' :", block, "跨行续段会重复贴同一个编号")
+
+    def test_chip_covers_full_token_rect(self):
+        """胶囊必须盖住整段原文：镜像与 textarea 有边框/字形差，不能量多少画多少。"""
+        js = self._js()
+        start = js.index("function paintPromptChips(")
+        block = js[start:js.index("function schedulePromptChips(", start)]
+        self.assertIn("borderX", block, "没补 textarea 边框，胶囊整体偏 1px")
+        self.assertIn("borderY", block, "没补 textarea 上边框，胶囊整体上移")
+        self.assertRegex(block, r"const w = r\.width \+ bleed \* 2",
+                         "胶囊没比原文宽，字形差会让 <Picture N> 从边上露出来")
+        self.assertIn("height:${r.height.toFixed(1)}px", block,
+                      "胶囊高度没按行高走，原文会从上下露出来")
 
     def test_repaint_on_input_scroll_resize(self):
         js = self._js()
@@ -7930,8 +7955,8 @@ class HoverZoomTests(unittest.TestCase):
         js = self._js()
         start = js.index("function paintPromptChips(")
         block = js[start:js.index("function schedulePromptChips(", start)]
-        self.assertIn("hits.push({ left, top, w: r.width, h: CH, url, code, kind: t.ref })", block,
-                      "没记录胶囊矩形，hover 无处判定")
+        self.assertRegex(block, r"hits\.push\(\{ left, top, w, h: r\.height,",
+                         "没按实际胶囊矩形记录命中区，hover 会判错（跨行尤其）")
         self.assertIn("ndChipHits = hits;", block)
         self.assertIn("ndChipHits = [];", block, "重画时不清旧矩形，会命中到已消失的胶囊")
         self.assertIn("hideZoom();", block, "重画/清空时没收浮层，会留一张孤儿图")

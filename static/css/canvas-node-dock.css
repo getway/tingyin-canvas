@@ -232,7 +232,10 @@
   position: absolute;
   left: -99999px;
   top: 0;
-  box-sizing: content-box;
+  /* 必须与 textarea 同为 border-box：JS 把宽度设成 ta.clientWidth（含 padding、
+     不含 border）。content-box 会再吃一次 padding，镜像文字区比 textarea 宽，
+     折行位置整行错开——缩略图就盖不到 <Picture N> 上，原文从边上露出来。 */
+  box-sizing: border-box;
   visibility: hidden;
   pointer-events: none;
   white-space: pre-wrap;

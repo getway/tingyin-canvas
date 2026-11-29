@@ -150,6 +150,20 @@
      半透明 = 检查结果过期（工作流文件或执行端变了）。点开详情看逐项结论。 */
   function healthOf(id) { return (state.health || {})[id] || null; }
 
+  /* 体检弹窗的回执：重新检查 / 一键修复之后，列表徽标与详情里的结论要跟着变。
+     只读缓存口径（不探测），服务端刚算过，这里拿到的就是最新那份 brief。
+     以前只有打开页面时读一次，检查完徽标还挂着「结果已过期」（2026-11-29 用户）。 */
+  async function refreshHealth() {
+    var groups = $('#groups');
+    var top = groups ? groups.scrollTop : 0;   // 重绘左栏别把用户滚到的位置弹回顶部
+    try {
+      var d = await api('/api/apps/health');
+      state.health = (d && d.items) || {};
+      render();
+      if (groups) groups.scrollTop = top;
+    } catch (e) { /* 体检本身已经给出结论（弹窗里），列表刷新失败不打扰 */ }
+  }
+
   function healthDotHtml(app) {
     if (app.external) return '';
     var h = healthOf(app.id);
@@ -1463,8 +1477,13 @@
     else if (act === 'export') exportApp(app);
     else if (act === 'deps' && window.__depsFromApp) window.__depsFromApp(app.id, app.label || app.id);
     else if (act === 'health') {
-      if (window.__wfHealth) window.__wfHealth.open(app.id, { label: app.label || app.id });
-      else toast('体检组件没加载（刷新页面再试）', true);
+      if (window.__wfHealth) {
+        window.__wfHealth.open(app.id, {
+          label: app.label || app.id,
+          /* 检查完把徽标刷掉：不然「结果已过期，建议重查」会一直挂到下次刷新页面 */
+          onReport: function () { refreshHealth(); }
+        });
+      } else toast('体检组件没加载（刷新页面再试）', true);
     }
     else if (act === 'default') setDefault(app);
     else if (act === 'unhide') setHidden(app, false);

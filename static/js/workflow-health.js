@@ -11,7 +11,8 @@
   'use strict';
 
   var host = null;
-  var state = { id: '', label: '', report: null, error: '', busy: false, fromCanvas: false };
+  var state = { id: '', label: '', report: null, error: '', busy: false, fromCanvas: false,
+                onReport: null };
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -79,6 +80,10 @@
     state.error = String(opts.error || '');
     state.fromCanvas = !!opts.fromCanvas;
     state.report = opts.report || null;
+    /* 检查完要让宿主页把徽标/列表刷新一遍：应用库的「结果已过期，建议重查」
+       原来只在打开页面时读一次，重新检查完还挂着旧结论（2026-11-29 用户：
+       「应用检查完，这个没有更新」）。每次 open 都重置，画布那边不传就没有。 */
+    state.onReport = typeof opts.onReport === 'function' ? opts.onReport : null;
     state.notice = '';
     ensureHost();
     host.hidden = false;
@@ -86,6 +91,13 @@
     if (state.report) paint();
     else paintLoading();
     if (!state.report || opts.force) check(false);
+  }
+
+  /* 报告更新后的回执：宿主页自己决定要不要重新读 /api/apps/health。
+     回调坏掉不许影响弹窗（体检本身已经出结论了）。 */
+  function notify() {
+    if (!state.onReport) return;
+    try { state.onReport(state.report); } catch (err) { /* 宿主页自己的事 */ }
   }
 
   function close() {
@@ -114,6 +126,7 @@
       if (!res.ok) throw new Error((data && data.detail) || ('HTTP ' + res.status));
       state.report = data;
       paint();
+      notify();
     } catch (err) {
       document.getElementById('wfHealthBody').innerHTML =
         '<div class="wfhealth-head"><div><b>' + esc(state.label || state.id) + '</b></div></div>' +
@@ -139,6 +152,7 @@
       state.report = data.report || state.report;
       state.notice = (data.changes || []).join('；');
       paint();
+      notify();
     } catch (err) {
       state.notice = '修复失败：' + err.message;
       paint();

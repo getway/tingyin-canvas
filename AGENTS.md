@@ -1196,6 +1196,12 @@ mtime+size，或执行端 base 变了——时间只是兜底。导入路径传 
 措辞、步骤、AI 说明在 `app/health_advice.py`：判定是逻辑，文案是产品，分开放；
 前端 `static/js/workflow-health.js` 只排版与复制，不再写第二套说法。
 
+**检查完要回执宿主页**：`__wfHealth.open(id, {onReport})` 在检查 / 修复成功后回调，
+应用库据此重读 `GET /api/apps/health` 并重绘（列表点 + 详情结论一起变）。以前只在
+打开页面时读一次缓存，点完「重新检查」徽标还挂着「结果已过期，建议重查」
+（2026-11-29 用户：「应用检查完，这个没有更新」）。回执不带报告以外的约定，
+画布那边不传 `onReport` 就什么也不做。
+
 接口：`GET /api/apps/health`（批量缓存口径）、`POST /api/apps/{id}/health`（现场检查）、
 `POST /api/apps/{id}/health/repair`。用例 `WorkflowHealthTests` + e2e `c264`。
 
@@ -1408,6 +1414,24 @@ mtime+size，或执行端 base 变了——时间只是兜底。导入路径传 
   「会把这个节点的执行厂商换成 X，钉的渠道对这条链路不生效」。
 - 用例：`ChannelModelLinkTests`（模型行可点且只走一个写入口 / 没有兼容模型要说明 /
   换回本地模板 / `__cmm.pick` 暴露 / 菜单写执行归属）。
+
+#### 13.1.8 应用侧下拉也显示可执行状态（2026-11-29）
+
+用户：「应用的执行渠道也没有可执行状态」。应用详情页（`app-exec.js`）与调试运行页
+（`model-app.js`）的下拉以前只有「名字 · N 台」，离线与闲置长得一模一样，选完点运行
+才发现提交不上。
+
+- **判定只有一份**：`static/js/channel-health.js`（`window.ChannelHealth`）——
+  `of()` 出 `{known, ok, cls, text}`、`suffix()` 拼进 `<option>` 文字、`paint()` 画旁边那颗
+  带色状态点。措辞与画布弹层（13.1.2）同口径：在线且队列空=「闲置」、有排队=「排队 N」、
+  连不上=「离线」、节点全停用=「无可用节点」。**不许在页面里另写一套判断。**
+- **按需探活**：`GET /api/app-exec?model_id=…&probe=1` 才给每行带 `health`（与
+  `/api/exec-channels?probe=1` 同一份 `channels._health_of`）。不带 `probe` 零探测——
+  生成链路读的就是这条接口，不能每次提交前都去打一轮执行端。
+- **异步补，不挡首屏**：先出选项（状态未知写「正在探测执行端…」），探回来只补状态；
+  应用详情页探测回来时若 `state.dirty` 或正在新建渠道就不重绘，免得冲掉未保存的选择。
+- 原生 `<select>` 的 option 上不了色，所以选项文字带状态、旁边再补一颗点，两处都不能省。
+- 用例：`ChannelTests.test_app_exec_probe_flag_carries_channel_health` + e2e `c267`。
 
 
 ### 13.2 外部 API 服务商并入渠道

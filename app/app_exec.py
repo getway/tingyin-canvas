@@ -127,9 +127,15 @@ def _writable(data: dict, model_id: str) -> dict:
     return row
 
 
-def _listing() -> dict:
+def _listing(probe: bool = False) -> dict:
+    """渠道清单；``probe=True`` 时每行多带 ``health``（在线 / 队列条数）。
+
+    默认不探：应用详情页、生成链路只要配置，别为每次读都付一轮网络超时。
+    只有「应用侧的执行渠道下拉」要显示可执行状态时才传 True（2026-11-29 用户：
+    「应用的执行渠道也没有可执行状态」）。
+    """
     try:
-        return channels.listing()
+        return channels.listing(probe=probe)
     except Exception:  # noqa: BLE001 - 渠道文件坏不该让应用详情页 500
         return {"channels": [], "default": "", "default_name": "", "nodes": []}
 
@@ -143,11 +149,15 @@ def _external_model(model_id: str) -> Optional[dict]:
         return None
 
 
-def targets_of(model_id: str) -> dict:
-    """应用当前的生效执行端（含渠道 / 全局默认回落），应用页与生成链路共用。"""
+def targets_of(model_id: str, probe: bool = False) -> dict:
+    """应用当前的生效执行端（含渠道 / 全局默认回落），应用页与生成链路共用。
+
+    ``probe=True`` 只给下拉框显示「这条渠道现在能不能跑」用：每行带 ``health``，
+    与画布渠道弹层同一个口径（``channels._health_of``）。生成链路不传，保持零探测。
+    """
     ext = _external_model(model_id)
     if ext is not None:
-        listing = _listing()
+        listing = _listing(probe)
         ch = channels.by_provider(str(ext.get("provider") or ""))
         rows = [c for c in listing.get("channels") or [] if c.get("enabled")]
         return {"model_id": model_id, "kind": "external",
@@ -163,7 +173,7 @@ def targets_of(model_id: str) -> dict:
     row = _lookup(data, model_id)
     if row is None:
         raise AppExecError(f"目录里找不到应用：{model_id}")
-    listing = _listing()
+    listing = _listing(probe)
     rows = [c for c in listing.get("channels") or [] if c.get("enabled")]
     cids = {str(c.get("id") or "") for c in rows}
     global_default = str(listing.get("default") or "")

@@ -115,44 +115,98 @@
 
   /* 调试运行的执行渠道只选本次：选项来自 /api/app-exec（和上一页同一份配置），
      选中值放 state.runChannel，提交时作为 channel_id 带过去，后端临时展开不落盘。
-     刷新页面就回到应用自己的设置；要长期改去上一页保存。 */
+     刷新页面就回到应用自己的设置；要长期改去上一页保存。
+
+     可执行状态（2026-11-29 用户：「应用的执行渠道也没有可执行状态」）：
+     选项文字带上「· 离线 / · 闲置 / · 排队 2」，旁边再补一颗状态点。判定全部来自
+     channel-health.js（与画布弹层同一口径），这里只负责排版。
+     探测要逐台打执行端，不挡首屏：先出选项，`probe=1` 回来再补状态。 */
+  var CH = window.ChannelHealth || {
+    /* 兜底：脚本没加载（离线包 / 老缓存）时页面照样能选渠道，只是不显示状态 */
+    of: function () { return { known: false, ok: null, cls: '', text: '' }; },
+    suffix: function () { return ''; },
+    row: function () { return null; },
+    paint: function () {}
+  };
+
+  var runCh = { rows: [], name: '', effRow: null, probing: false };
+
+  function paintRunHint() {
+    var hint = $('#runChannelHint');
+    var picked = state.runChannel ? CH.row(runCh.rows, state.runChannel) : null;
+    var st = CH.of(picked || runCh.effRow);
+    CH.paint($('#runChannelState'), st);
+    if (!hint) return;
+    var name = picked ? picked.name + ' · ' + picked.node_count + ' 台' : runCh.name;
+    /* 离线要写出后果（「提交会失败」），只说「不可用」用户还是会点运行 */
+    var tail = st.known
+      ? '（' + (st.ok ? '可用' : '不可用') + ' · ' + st.text + (st.ok ? '' : '，现在提交会失败') + '）'
+      : (runCh.probing ? '（正在探测执行端…）' : '（状态没探到，提交时会现试）');
+    hint.textContent = '本次将用：' + name + tail + '，只影响这一次运行。';
+  }
+
+  function paintRunChannels() {
+    var sel = $('#runChannelSelect');
+    if (!sel) return;
+    var opts = ['<option value="">跟随应用设置（' + esc(runCh.name) + '）' +
+      esc(CH.suffix(runCh.effRow)) + '</option>'];
+    runCh.rows.forEach(function (c) {
+      opts.push('<option value="' + esc(c.id) + '">' + esc(c.name) +
+        ' · ' + esc(c.node_count) + ' 台' + esc(CH.suffix(c)) + '</option>');
+    });
+    sel.innerHTML = opts.join('');
+    sel.value = state.runChannel || '';
+    sel.disabled = false;
+    sel.onchange = function () {
+      state.runChannel = sel.value;
+      paintRunHint();
+    };
+    paintRunHint();
+  }
+
+  function applyRunChannels(d) {
+    runCh.rows = (d.channels || []).filter(function (c) {
+      return c.protocol !== 'external';
+    });
+    runCh.name = d.channel_name || d.effective_channel || '应用默认';
+    runCh.effRow = CH.row(runCh.rows, d.effective_channel);
+    paintRunChannels();
+  }
+
   async function loadRunChannels() {
     var sel = $('#runChannelSelect');
-    var hint = $('#runChannelHint');
     if (!sel) return;
     var link = $('#execSaveLink');
     if (link && state.model) {
       link.href = '/apps?focus=' + encodeURIComponent(state.model.id);
     }
     state.runChannel = '';
+    runCh.probing = true;      // 首帧还没探：先说「正在探测」而不是「没探到」
+    var mid = state.model.id;
     try {
-      var d = await api('/api/app-exec?model_id=' + encodeURIComponent(state.model.id));
-      var channels = (d.channels || []).filter(function (c) {
-        return c.protocol !== 'external';
-      });
-      var current = d.channel_name || d.effective_channel || '应用默认';
-      var opts = ['<option value="">跟随应用设置（' + esc(current) + '）</option>'];
-      channels.forEach(function (c) {
-        opts.push('<option value="' + esc(c.id) + '">' + esc(c.name) +
-          ' · ' + esc(c.node_count) + ' 台</option>');
-      });
-      sel.innerHTML = opts.join('');
-      sel.value = '';
-      sel.disabled = false;
-      if (hint) hint.textContent = '本次将用：' + current + '（只影响这一次运行）。';
-      sel.onchange = function () {
-        state.runChannel = sel.value;
-        var picked = channels.filter(function (c) { return c.id === sel.value; })[0];
-        if (hint) {
-          hint.textContent = '本次将用：' +
-            (picked ? picked.name + ' · ' + picked.node_count + ' 台' : current) +
-            '（只影响这一次运行）。';
-        }
-      };
+      var d = await api('/api/app-exec?model_id=' + encodeURIComponent(mid));
+      if (!state.model || state.model.id !== mid) return;   // 期间换了应用
+      applyRunChannels(d);
+      probeRunChannels(mid);
     } catch (e) {
+      runCh.probing = false;
       sel.innerHTML = '<option value="">跟随应用设置</option>';
       sel.disabled = true;
+      var hint = $('#runChannelHint');
       if (hint) hint.textContent = '渠道信息读取失败：' + e.message + '；本次按应用默认执行。';
+    }
+  }
+
+  /* 只补状态，不重选：用户已经挑好的渠道在探测回来时不能被冲掉 */
+  async function probeRunChannels(mid) {
+    try {
+      var d = await api('/api/app-exec?model_id=' + encodeURIComponent(mid) + '&probe=1');
+      if (!state.model || state.model.id !== mid) return;
+      runCh.probing = false;
+      applyRunChannels(d);
+    } catch (e) {
+      /* 探测失败就停在「状态没探到」，不影响提交 */
+      if (state.model && state.model.id === mid) { runCh.probing = false; paintRunHint(); }
     }
   }
 

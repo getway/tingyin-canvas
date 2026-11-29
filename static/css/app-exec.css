@@ -55,6 +55,21 @@
   border: 1px solid var(--line2); border-radius: 8px; outline: none;
 }
 .ap-exec-chan select:focus { border-color: var(--accent); }
+/* 渠道可执行状态点（channel-health.js 渲染）：原生 select 里只能是文字，
+   所以再在它旁边补一颗带色点的状态，扫一眼就知道这条渠道现在能不能跑。 */
+.ap-exec-chan .chstat {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  font-size: 11px; color: var(--text3); white-space: nowrap;
+}
+.ap-exec-chan .chstat i {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--text3); flex: none;
+}
+.ap-exec-chan .chstat.cl-idle { color: var(--ok); }
+.ap-exec-chan .chstat.cl-idle i { background: var(--ok); }
+.ap-exec-chan .chstat.cl-busy { color: var(--accent); }
+.ap-exec-chan .chstat.cl-busy i { background: var(--accent); }
+.ap-exec-chan .chstat.cl-off { color: var(--danger); }
+.ap-exec-chan .chstat.cl-off i { background: var(--danger); }
 .ap-exec-advanced { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
 .ap-exec-advanced summary {
   font-size: 11.5px; color: var(--text3); cursor: pointer; list-style: none;

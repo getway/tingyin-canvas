@@ -24,10 +24,14 @@ def exec_options():
 
 
 @router.get("/api/app-exec")
-def get_app_exec(model_id: str = Query("")):
-    """某个应用当前勾选了哪几台；没存过返回默认端（自动勾选）。"""
+def get_app_exec(model_id: str = Query(""), probe: bool = Query(False)):
+    """某个应用当前勾选了哪几台；没存过返回默认端（自动勾选）。
+
+    ``probe=1`` 给渠道行带上实时 ``health``（在线 / 队列条数），只给下拉框显示
+    「现在能不能跑」用；不传就只读配置，不碰网络（生成链路走的就是这条）。
+    """
     try:
-        return app_exec.targets_of(str(model_id or "").strip())
+        return app_exec.targets_of(str(model_id or "").strip(), probe=probe)
     except app_exec.AppExecError as exc:
         _bad(exc)
 

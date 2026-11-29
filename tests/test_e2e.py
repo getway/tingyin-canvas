@@ -15799,6 +15799,71 @@ def c264_app_health_report_and_repair_endpoints():
     assert "builtin/h3-lossless" in view["items"], "检查完没写进列表缓存"
     brief = view["items"]["builtin/h3-lossless"]
     assert brief["level"] in ("warn", "error") and brief["counts"]["error"] >= 1, brief
+    # 刚查完不许还挂着「结果已过期」——徽标与弹窗必须是同一份结论
+    assert brief["stale"] is False, "刚检查完仍标成过期：%s" % brief
+    assert brief["checked_at"] > 0, brief
+
+    # ⑤ 检查完徽标要跟着变：弹窗把新结论回执给宿主页，宿主页重读列表缓存
+    #    （2026-11-29 用户：「应用检查完，这个没有更新」）
+    assert "onReport" in health_js and "notify()" in health_js, \
+        "体检组件没把「检查完了」回执给宿主页，徽标会一直停在旧结论"
+    assert "onReport" in apps_js and "refreshHealth" in apps_js, \
+        "应用库收到回执后没重读 /api/apps/health，徽标不会更新"
+
+
+@case
+def c267_app_exec_channel_shows_live_status():
+    """执行渠道下拉要能看出「这条现在能不能跑」（2026-11-29 用户：
+    「应用的执行渠道也没有可执行状态」）。
+
+    以前两个页面的下拉只有「名字 · N 台」，离线与闲置长得一模一样，选完点运行
+    才发现提交不上。锁四件事：
+    ① 服务端按需探测：不带 probe 一个网络都不打，`probe=1` 每行才带 health；
+    ② 判定只写一份（channel-health.js）：在线 / 排队 N / 离线 / 无可用节点，
+       应用详情页与调试运行页共用，画布弹层用的是同一口径的 `channels._health_of`；
+    ③ 两页都把状态拼进选项文字，旁边再补一颗带色状态点；
+    ④ 探测是异步补的：先出选项，回来只补状态，不覆盖用户已经改过的选择。
+    """
+    ch_js = (ROOT / "static/js/channel-health.js").read_text(encoding="utf-8")
+    model_js = (ROOT / "static/js/model-app.js").read_text(encoding="utf-8")
+    exec_js = (ROOT / "static/js/app-exec.js").read_text(encoding="utf-8")
+    apps_html = (ROOT / "static/apps.html").read_text(encoding="utf-8")
+    run_html = (ROOT / "static/model-app.html").read_text(encoding="utf-8")
+
+    # ② 判定只在一处，且四档措辞齐全
+    assert "window.ChannelHealth" in ch_js, "渠道状态没有统一实现"
+    for token in ("'离线'", "'无可用节点'", "'闲置'", "'排队 '", "function suffix"):
+        assert token in ch_js, "渠道状态判定缺：" + token
+
+    # ③ 两页都引这一份；下拉旁有状态点，选项文字带状态
+    for name, html in (("apps.html", apps_html), ("model-app.html", run_html)):
+        assert "channel-health.js" in html, name + " 没引渠道状态模块"
+    # 应用详情页的状态点是 app-exec.js 现渲染的，调试页是静态占位
+    assert 'class="chstat"' in exec_js and 'id="apExecChanState"' in exec_js
+    assert 'class="chstat"' in run_html and 'id="runChannelState"' in run_html
+    for name, js in (("app-exec.js", exec_js), ("model-app.js", model_js)):
+        assert "ChannelHealth" in js, name + " 没用统一判定"
+        assert "CH.suffix(" in js, name + " 没把状态拼进下拉选项"
+    assert "apExecChanState" in exec_js and "runChannelState" in model_js
+
+    # ④ 探测异步补，不挡首屏；回来只补状态
+    assert "probe=1" in exec_js and "probe=1" in model_js, "没按需探活"
+    assert "state.dirty" in exec_js.split("async function probe", 1)[1][:600], \
+        "探测回来会把用户未保存的选择冲掉"
+
+    # ① 服务端：默认零探测，probe=1 才带 health
+    status, plain = api("GET", "/api/app-exec?model_id=" + FX_IMAGE)
+    assert status == 200 and plain["channels"], (status, plain)
+    assert all("health" not in c for c in plain["channels"]), \
+        "不探测时不该带 health（生成链路读这条接口，不能每次打执行端）"
+    status, probed = api("GET", "/api/app-exec?model_id=" + FX_IMAGE + "&probe=1")
+    assert status == 200 and probed["channels"], (status, probed)
+    for row in probed["channels"]:
+        assert isinstance(row.get("health"), dict), "probe=1 时每行都要带 health：%s" % row
+        for key in ("online", "queue", "local", "nodes"):
+            assert key in row["health"], "health 缺字段 " + key
+    # 渠道 id / 名字这些跟不探测时一致（探测只是补状态，不许改选择语义）
+    assert [c["id"] for c in probed["channels"]] == [c["id"] for c in plain["channels"]]
 
 
 @case

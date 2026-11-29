@@ -6976,6 +6976,45 @@ class ChannelTests(Base):
         self.assertFalse(health["online"])
         self.assertFalse(health["idle"], "连不上的机器再空也不能算闲置")
 
+    def test_app_exec_probe_flag_carries_channel_health(self):
+        """应用页的渠道下拉要能看出「这条现在能不能跑」（2026-11-29 用户）。
+
+        `targets_of(probe=True)` 才带 health：生成链路读的是同一个接口，不能每次
+        提交前都去逐台打执行端。所以这里同时锁「不加 probe 时一个网络都不打」，
+        以及「探测只补状态，选择语义一个字都不改」。
+        """
+        out = self._create()
+        cid = out["channel"]
+        self.ae.save_channel(self.MID, cid)
+        try:
+            with mock.patch.object(self.poolmod, "status_many",
+                                   side_effect=AssertionError("不探测时不许打执行端")):
+                plain = self.ae.targets_of(self.MID)
+            self.assertTrue(plain["channels"])
+            self.assertTrue(all("health" not in r for r in plain["channels"]),
+                            "默认口径不该带 health")
+
+            def offline(keys, timeout=None):
+                return {k: {"key": k, "online": False, "running": 0, "pending": 0,
+                            "queue": 0, "local": 0, "ms": 0, "detail": "超时"}
+                        for k in keys}
+
+            with mock.patch.object(self.poolmod, "status_many", side_effect=offline):
+                probed = self.ae.targets_of(self.MID, probe=True)
+            for row in probed["channels"]:
+                self.assertIn("health", row, "probe=1 时每行都要带状态")
+            picked = next(r for r in probed["channels"] if r["id"] == cid)
+            self.assertFalse(picked["health"]["online"], "连不上就该报离线")
+            self.assertEqual(probed["channel_id"], plain["channel_id"])
+            self.assertEqual(probed["targets"], plain["targets"])
+
+            got = client.get("/api/app-exec",
+                             params={"model_id": self.MID, "probe": 1})
+            self.assertEqual(got.status_code, 200)
+            self.assertTrue(any("health" in row for row in got.json()["channels"]))
+        finally:
+            self.ae.save_channel(self.MID, "")
+
     def test_random_available_mode_spans_whole_pool(self):
         """「随机可用」不属于任何渠道：展开=全部启用端点，提交时不钉端点。
 

@@ -92,7 +92,11 @@ async def api_view(filename: str, type: str = "input", subfolder: str = "",
 
 
 @router.get("/api/media-preview")
-async def media_preview(url: str, w: int = 512):
+def media_preview(url: str, w: int = 512):
+    """缩略图。**同步 def**：preview_path 里是 PIL 解码 + 视频还要 ffmpeg 抽帧，
+    写成 async def 会在事件循环里同步跑，首屏几十张图能把整站拖到几百毫秒
+    （实测 17 张未缓存预览并发时，一个 3ms 的接口被拖到 653ms）。同步 def 由
+    FastAPI 丢线程池，与同文件 /api/media/frame 一致。"""
     path = media.resolve_local_media(url)
     if not path or not path.is_file():
         raise HTTPException(status_code=404, detail="媒体文件不存在")
@@ -103,7 +107,8 @@ async def media_preview(url: str, w: int = 512):
 
 
 @router.get("/api/media-size")
-async def media_size(url: str):
+def media_size(url: str):
+    """同 media_preview：image_size 是 PIL 打开文件，不能占着事件循环。"""
     path = media.resolve_local_media(url)
     if not path or not path.is_file():
         raise HTTPException(status_code=404, detail="媒体文件不存在")

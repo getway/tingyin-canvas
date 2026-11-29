@@ -357,7 +357,7 @@
          产物仍是新节点 + 连线，原图不动（R2）。这一类都作用在已有像素上，不重新生成画面。 */
       {
         label: '图片基础操作',
-        title: '裁剪 · 旋转 · 翻转 · 重置尺寸 · 放大 · 出图后极清（本地处理，不重新生成画面）',
+        title: '裁剪 · 旋转 · 翻转 · 重置尺寸 · 放大（本地处理，不重新生成画面）',
         children: [
           {
             label: '裁剪图片…', onClick: function () { mediaTool('crop', target.card); }
@@ -401,23 +401,12 @@
           {
             /* 2026-11-22 用户：「图片放大放到这个工具中，替换之前的」——
                放大从「AI 图像工具」挪到本地处理组：它同样是作用在已有像素上的后处理，
-               不生成新画面。一条入口问「放大到多大」，里面再分快速超分与高清修复。 */
+               不生成新画面。一条入口问「放大到多大」，里面再分快速超分与高清修复。
+               2026-11-29 用户撤掉出图后的自动放大（「一律不自己放大」）后，
+               这里成了唯一的放大入口：用户当场看着图点，绝不背着他跑。 */
             label: '放大图片…',
-            title: '快速 4 倍（ESRGAN），或高清修复到 2K / 4K / 6K（VOSR2 + SeedVR2）',
+            title: upscaleTitle(),
             onClick: function () { upscalePick(target.card); }
-          },
-          {
-            /* 2026-11-28 用户：「极清开关还是放到鼠标右键的图片工具里面，看看是不是和
-               之前放大是一样的」——是同一套东西：都走 builtin/upscale-vosr2-seedvr2
-               （同一条组装函数、同一个本地任务通道），差别只在
-                 · 这条：出图后**自动**跑，档位是「原长边 ×2 / ×4」；
-                 · 上面那条：对**已经有的**这张图**现在**跑，档位是「长边到 2048/4096/6144」。
-               所以它不该占参数条（参数条只放比例/清晰度/张数这类「下一次怎么出」的旋钮），
-               收进这一组；默认关，点一下按 关 → ×2 → ×4 → 关 循环，标签上直接写当前状态。 */
-            label: upscaleItemLabel(target.card),
-            title: '出图后自动极清：默认关。和「放大图片…」同一条 VOSR2 + SeedVR2 链路，'
-              + '只是让下一次出图后自动再放一遍（原长边 ×2 / ×4）。点一下切档：关 → ×2 → ×4',
-            onClick: function () { cycleUpscale(target.card); }
           }
         ]
       },
@@ -519,88 +508,107 @@
     studio.open(id, mode);
   }
 
-  /* 超分：不开弹窗，直接送当前这张图去放大。
-     走同一个 __maskstudio，轮询与产物落盘不另写一份。 */
-  function upscale(card) {
-    var id = card && card.getAttribute('data-id');
-    var studio = window.__maskstudio;
-    if (!id || !studio || typeof studio.upscale !== 'function') {
-      toast('超分入口还没加载，刷新后再试', true);
-      return;
-    }
-    studio.upscale(id);
-  }
-
-  /* 出图后自动极清（节点字段 n.upscale / n.upscaleScale）：默认关。
-     与「放大图片…」是同一条 builtin/upscale-vosr2-seedvr2 链路（同一份组装、
-     同一个本地任务通道），差别只有两处：
-       · 跑的时间：这条是「下一次出图之后自动跑」，那条是「现在对这张图跑」；
-       · 档位口径：这条是「原长边 ×2 / ×4」，那条是「长边到 2048 / 4096 / 6144」。
-     2026-11-28 用户要求把开关从参数条挪进右键图片工具 —— 参数条只放比例 /
-     清晰度 / 张数这类「下一次怎么出」的旋钮，后处理归同一组。 */
-  function upscaleLevel(card) {
-    var id = card && card.getAttribute('data-id');
-    var h3 = window.__h3;
-    var n = (id && h3 && h3.nodeById) ? h3.nodeById(id) : null;
-    if (!n || n.upscale !== true) return 0;
-    return Number(n.upscaleScale) === 4 ? 4 : 2;
-  }
-
-  function upscaleItemLabel(card) {
-    var k = upscaleLevel(card);
-    if (!k) return '出图后极清：关（点一下开 ×2）';
-    return '出图后极清：×' + k + '（点一下切 ' + (k === 2 ? '×4' : '关') + '）';
-  }
-
-  function cycleUpscale(card) {
-    var id = card && card.getAttribute('data-id');
-    var h3 = window.__h3;
-    var n = (id && h3 && h3.nodeById) ? h3.nodeById(id) : null;
-    if (!n) { toast('节点还没准备好，刷新后再试', true); return; }
-    var cur = upscaleLevel(card);
-    var next = cur === 0 ? 2 : (cur === 2 ? 4 : 0);
-    if (next) { n.upscale = true; n.upscaleScale = next; }
-    else { delete n.upscale; delete n.upscaleScale; }   // 关掉 = 删键，别留个 false 在画布里
-    try { h3.render(); h3.scheduleSave(); } catch (e) { }
-    toast(next
-      ? '出图后极清 ×' + next + ' 已开：下次出图后在本地再放一遍（原长边 ×' + next + '）'
-      : '出图后极清已关：出图就是成品，不再跑本地放大');
-  }
+  /* 「出图后再自动放一遍」这个开关 2026-11-29 撤掉了（用户：「去掉默认放大开关，一律不自己放大」）。
+     放大只剩「放大图片…」这一条手动入口：用户看着图点，才跑。
+     旧画布上残留的 n.upscale / n.upscaleScale 不再有任何代码读它，出图时也不会被清理
+     —— 不迁移、不动用户数据（R2）。 */
 
   /* 放大图片（2026-11-22 用户：「图片放大放到这个工具中，替换之前的」）：
      入口从「AI 图像工具」挪到「图片基础操作」，两种放大合成一条 —— 用户心里的问题
-     只有一个「放大到多大」，不必先知道哪条模板叫什么。第 0 档是老入口（ESRGAN 4x），
-     后三档是 VOSR2 先放大到目标长边、SeedVR2 再修复细节。
-     长边直接决定耗时（4K 一单几十秒到分钟级），所以先问一句再跑，
-     别让人按一下、等三分钟还不知道在等什么。 */
+     只有一个「放大到多大」，不必先知道哪条模板叫什么。
+     2026-11-29 晚（用户：「这种界面是联动的配置……需要有地方配置，要不然用户也懵，
+     同时用户可以换为自己的」）：档位不再写死在这段代码里，改成读「设置 → 画布工具」
+     的绑定 —— 每一档背后是哪个应用、叫什么，都来自 `workflows/_spec/tool_links.json`
+     与用户的覆盖；用户把自己的工作流导进应用库，就能在这条入口上直接选它。
+     长边直接决定耗时（4K 一单几十秒到分钟级），所以先问一句再跑。 */
+  function appName(binding) {
+    var label = (binding && binding.app && binding.app.label) || '';
+    return label ? label.replace(/^.*[｜|]\s*/, '') : '未命名应用';
+  }
+
+  function tierLabel(side) {
+    var n = Number(side) || 0;
+    if (!n) return '按应用默认';
+    return (Math.round(n / 1024) || 1) + 'K · ' + n;
+  }
+
+  /* 右键里那句说明按当前绑定生成：用户能直接看到「这一档现在调的是哪个应用」，
+     不至于点下去才知道跑的是哪条工作流。绑定还没取到就给一句通用的，
+     点开选档时会现取（upscalePick 里 load()）。 */
+  function upscaleTitle() {
+    var links = window.__toolLinks;
+    var fast = links && links.sync ? links.sync('image.upscale.fast') : null;
+    var hd = links && links.sync ? links.sync('image.upscale') : null;
+    var parts = [];
+    if (fast && fast.bound && !fast.missing) parts.push('×4 快速放大（' + appName(fast) + '）');
+    if (hd && hd.bound && !hd.missing) {
+      var sides = hd.tiers || [];
+      parts.push(sides.length
+        ? '高清修复到 ' + sides.map(tierLabel).join(' / ') + '（' + appName(hd) + '）'
+        : '高清修复（' + appName(hd) + '，按它自己的尺寸）');
+    }
+    if (!parts.length) return '放大这张图（还没有可用的放大应用：设置 → 画布工具）';
+    return parts.join('，') + '。背后用哪个应用可在「设置 → 画布工具」里换';
+  }
+
   function upscalePick(card) {
     var id = card && card.getAttribute('data-id');
-    var studio = window.__maskstudio;
-    if (!id || !studio || typeof studio.upscale !== 'function') {
-      toast('放大入口还没加载，刷新后再试', true);
+    var links = window.__toolLinks;
+    if (!id || !links || typeof links.run !== 'function') {
+      toast('工具配置还没加载，刷新后再试', true);
       return;
     }
-    var ask = window.siteChoose ? window.siteChoose({
-      title: '放大图片',
-      message: '第一项是本地超分，最快；后三项先放大到目标长边再修复细节，越往后越慢。',
-      items: [
-        { label: '×4 快速放大', meta: 'ESRGAN，秒级，只补细节不改构图' },
-        { label: '2048 · 2K', meta: '高清修复，最快' },
-        { label: '4096 · 4K（推荐）', meta: '细节与耗时平衡' },
-        { label: '6144 · 6K', meta: '大图 / 印刷，明显更慢' }
-      ]
-    }) : Promise.resolve(2);      /* 没有站内弹层时按 4K 兜底，不能点了没反应 */
-    ask.then(function (idx) {
-      if (idx === null || idx === undefined) return;
-      if (!idx) { upscale(card); return; }             /* 第 0 档 = 原「超分放大 4x」 */
-      var sides = [0, 2048, 4096, 6144];
-      var side = sides[idx] || 4096;
-      studio.upscale(id, {
-        model: 'builtin/upscale-vosr2-seedvr2',
-        label: '高清修复',
-        resultLabel: '高清修复 · ' + side,
-        long_side: side
+    links.load().then(function () {
+      var items = [];
+      var plan = [];
+      /* 快档：出厂是本地超分，也可被换成用户自己的轻量放大工作流 */
+      var fast = links.get('image.upscale.fast');
+      if (fast && fast.bound && !fast.missing) {
+        items.push({ label: '×4 快速放大 · ' + appName(fast), meta: '本地超分，秒级，只补细节不改构图' });
+        plan.push({ slot: 'image.upscale.fast', resultLabel: '×4 快速放大' });
+      }
+      /* 高清档：问「到多大」；应用没声明长边参数就不问，按它自己的默认出图 */
+      var hd = links.get('image.upscale');
+      if (hd && hd.bound && !hd.missing) {
+        var sides = hd.tiers || [];
+        if (sides.length) {
+          sides.forEach(function (side, i) {
+            var tip = i === 0 ? '最快' : (i === sides.length - 1 ? '大图 / 印刷，明显更慢' : '细节与耗时平衡');
+            items.push({
+              label: tierLabel(side) + ' · ' + appName(hd) + (i === 1 ? '（推荐）' : ''),
+              meta: '高清修复，' + tip
+            });
+            plan.push({ slot: 'image.upscale', long_side: Number(side), resultLabel: '高清修复 · ' + side });
+          });
+        } else {
+          items.push({
+            label: '高清修复 · ' + appName(hd),
+            meta: '这个应用没有「目标长边」参数，按它自己的出图尺寸跑'
+          });
+          plan.push({ slot: 'image.upscale', resultLabel: '高清修复' });
+        }
+      }
+      if (!items.length) {
+        toast('还没有可用的放大工具：去「设置 → 画布工具」给「图片高清修复」选一个应用', true);
+        return;
+      }
+      var ask = window.siteChoose ? window.siteChoose({
+        title: '放大图片',
+        message: '每一档背后是哪个应用都能在「设置 → 画布工具」里换；越往后越慢。',
+        items: items
+      }) : Promise.resolve(plan.length > 1 ? 1 : 0);
+      ask.then(function (idx) {
+        if (idx === null || idx === undefined) return;
+        var pick = plan[idx] || plan[0];
+        links.run(pick.slot, id, {
+          long_side: pick.long_side,
+          resultLabel: pick.resultLabel
+        }).catch(function (err) {
+          toast((err && err.message) || '放大提交失败', true);
+        });
       });
+    }).catch(function (err) {
+      toast('读不到工具配置：' + ((err && err.message) || err), true);
     });
   }
 
@@ -919,6 +927,11 @@
     document.addEventListener('mousedown', onDocDown, true);
     document.addEventListener('wheel', onDocDown, true);
     document.addEventListener('keydown', onKey, true);
+    /* 工具联动先取一次：右键菜单打开时是同步渲染的，等菜单打开再去拉会让
+       「放大图片…」的说明空一拍。取不到不拦（画布照样能用，只是说明显示通用文案）。 */
+    if (window.__toolLinks && window.__toolLinks.load) {
+      try { window.__toolLinks.load().catch(function () { }); } catch (e) { }
+    }
     window.__nicx = {
       version: VERSION,
       imgNodeOf: imgNodeOf,

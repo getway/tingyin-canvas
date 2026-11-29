@@ -27,6 +27,7 @@
   const local = {
     clientId: '', queue: Promise.resolve(), timer: 0,
     pushing: false, connected: false, retries: 0, lastSig: '',
+    connKey: '',                 // 当前这条订阅对应的 canvas_id；'' = 没连或未知
   };
 
   const h3 = () => window.__h3;
@@ -593,6 +594,7 @@
     const url = `${EVENTS}?canvas_id=${encodeURIComponent(id)}&title=${encodeURIComponent(canvasTitle())}`;
     const es = new EventSource(url);
     local.es = es;
+    local.connKey = id;
     ['hello', 'tool_call', 'ping'].forEach((name) => {
       es.addEventListener(name, (evt) => {
         let data = {};
@@ -603,23 +605,54 @@
     es.onerror = () => {
       local.connected = false;
       try { es.close(); } catch (err) { /* 已经关了 */ }
+      /* 只有「还是当前这条」才把引用清掉：不然会把后续新建的连接一起抹掉 */
+      if (local.es === es) { local.es = null; local.connKey = ''; }
       local.retries += 1;
       const wait = Math.min(30000, 1000 * Math.pow(2, Math.min(local.retries, 5)));
-      window.setTimeout(connect, wait);
+      window.setTimeout(() => { if (!document.hidden) ensureConn(); }, wait);
     };
+  }
+
+  /* --------------------------------- 连接生命周期 ---------------------------------
+   * 连接只跟「当前这块画布」绑定，三条规矩：
+   *   1. canvasId 还没就绪（state.canvas 还没拉回来）时不连 —— 那时候连上去订阅到的是
+   *      canvas_id=（空），既收不到本画布的任何 tool_call，又白占一条 HTTP/1.1 长连接。
+   *      同域只有 6 条，开几个标签页就把连接池吃光，页面上所有请求都排队，看起来就是
+   *      「整站卡死」（2026-11-29 实测：服务端全部 200，页面却动不了）。
+   *   2. canvasId 变了（同页内换画布）必须换订阅，否则工具调用还打进上一块画布。
+   *   3. 后台标签页不占连接：看不见的屏本来也接不了「操作你眼前这一屏」的调用。
+   * 统一走 ensureConn()，它按以上三条决定「要不要 (重)连」。 */
+  function ensureConn() {
+    const id = canvasId();
+    if (!id) return;                                  // 规矩 1
+    if (local.es && local.connKey === id) return;     // 已经连着同一块画布
+    connect();                                        // 首次或换画布（规矩 2）
+  }
+
+  function closeConn() {
+    try { if (local.es) local.es.close(); } catch (err) { /* 已经关了 */ }
+    local.es = null;
+    local.connected = false;
+    local.connKey = '';
   }
 
   function boot() {
     if (!h3() || !ab() || !cg()) { window.setTimeout(boot, 400); return; }
     watchToast();
-    connect();
+    ensureConn();                       // 就绪了才连；没就绪就等下面这轮定时器
     local.timer = window.setInterval(() => {
       if (document.hidden) return;
+      ensureConn();                     // 画布刚加载完 / 刚被换掉
       if (!local.connected) return;
       pushState(false);
     }, PUSH_MS);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) pushState(true); });
-    window.addEventListener('beforeunload', () => { try { local.es && local.es.close(); } catch (err) { /* 走了 */ } });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { closeConn(); return; }   // 规矩 3
+      local.retries = 0;
+      ensureConn();
+      pushState(true);
+    });
+    window.addEventListener('beforeunload', () => closeConn());
   }
 
   /* 给排障与自动化用：不用打开面板就能看连接状态、手动推一次快照 */

@@ -9950,6 +9950,119 @@ def c219_agent_mention_image_reaches_the_model():
             api("DELETE", "/api/agents/" + aid)
 
 
+@case
+def c266_tool_links_binding_drives_canvas_tools():
+    """画布工具联动：右键「放大 / 局部重绘 / 视频高清」背后是哪个应用，配置说了算。
+
+    2026-11-29 用户：「这种界面是联动的配置，比如放大，关联工作流或 AI 应用，
+    需要有地方配置，要不然用户也懵，同时用户可以换为自己的」。
+
+    锁三件事：
+    ① 清单只有一处（workflows/_spec/tool_links.json），前端不许再出现应用 id 字面量；
+    ② 设置里有「画布工具」一栏，读的是同一份 /api/tool-links；
+    ③ 运行时按绑定提交：model_id 来自绑定、底图落应用声明的槽、长边只递声明过的参数，
+       产物走 __mt.derive 落新节点（与裁剪 / 蒙版同一套落点）。
+    """
+    import json as _json
+
+    spec_path = ROOT / "workflows/_spec/tool_links.json"
+    assert spec_path.is_file(), "工具联动清单不存在"
+    spec = _json.loads(spec_path.read_text(encoding="utf-8"))
+    assert spec.get("schema") == "tool-links/v1"
+    slots = {row["id"]: row for row in spec["slots"]}
+    for need in ("image.upscale.fast", "image.upscale", "video.upscale",
+                 "image.inpaint", "image.remove", "image.outpaint"):
+        assert need in slots, "清单里缺槽位：" + need
+    assert slots["video.upscale"]["default"] == "", "视频高清出厂不绑定（不给假入口）"
+
+    ctx = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+    studio = (ROOT / "static/js/canvas-mask-studio.js").read_text(encoding="utf-8")
+    for name, text in (("canvas-img-context.js", ctx), ("canvas-mask-studio.js", studio)):
+        for row in spec["slots"]:
+            default = row.get("default") or ""
+            if default:
+                assert "'" + default + "'" not in text, name + " 里又写死了应用 id " + default
+
+    settings = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    assert "{ id: 'tools'" in settings, "设置里没有「画布工具」一栏"
+    assert "/api/tool-links" in settings, "面板没读联动配置"
+
+    # 服务端读到的槽位与默认值，用例直接验一遍（路由已注册）
+    status, live = api("GET", "/api/tool-links")
+    assert status == 200, live
+    live_slots = {row["id"]: row for row in (live or {}).get("slots") or []}
+    assert set(live_slots) == set(slots), "接口与清单不一致"
+    assert live_slots["image.upscale"]["tiers"] == [2048, 4096, 6144], live_slots["image.upscale"]
+    assert live_slots["video.upscale"]["bound"] is False
+
+    if not shutil.which("node"):
+        print("       skip（本机没有 node，静态断言已过）")
+        return
+    script = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    const calls = [];
+    const slots = [{ id: 'image.upscale', label: '图片高清修复', accept: 'image', bound: true,
+      missing: false, app: { id: 'custom/my-upscaler', label: '我的放大' },
+      ref_slot: 'input_image', tiers: [2048, 4096, 6144], tiers_param: 'c_long_side' }];
+    function fakeFetch(url, opts) {
+      calls.push({ url: url, opts: opts });
+      if (url === '/api/tool-links') return Promise.resolve({ ok: true, json: () => Promise.resolve({ slots: slots }) });
+      if (url === '/api/gen/tasks') return Promise.resolve({ ok: true, json: () => Promise.resolve({ task_id: 't1' }) });
+      if (String(url).indexOf('/api/gen/tasks/') === 0) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({
+          task_id: 't1', status: 'succeeded', result: { images: ['/assets/output/o.png'] } }) });
+      }
+      return Promise.resolve({ ok: false, json: () => Promise.resolve({ detail: 'no route' }) });
+    }
+    const node = { id: 'n1', channelId: 'ch-1' };
+    let derived = null;
+    const sandbox = {
+      window: {
+        __h3: { nodeById: (id) => (id === 'n1' ? node : null) },
+        __mt: {
+          finalUrl: () => '/assets/input/i.png',
+          loadImage: () => Promise.resolve({ naturalWidth: 2048, naturalHeight: 1152 }),
+          derive: (host, file, label) => { derived = { host: host.id, url: file.url, kind: file.kind, label: label }; return { id: 'n2' }; },
+          toast: () => {}
+        }
+      },
+      fetch: fakeFetch, console: console, setTimeout: setTimeout, clearTimeout: clearTimeout,
+      Promise: Promise, JSON: JSON, Number: Number, String: String, Object: Object,
+      Array: Array, Error: Error
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    const api = sandbox.window.__toolLinks;
+    api.load()
+      .then(() => api.run('image.upscale', 'n1', { long_side: 4096, resultLabel: '高清修复 · 4096' }))
+      .then(() => {
+        const post = calls.filter((c) => c.url === '/api/gen/tasks')[0];
+        assert.ok(post, '没有提交任务');
+        const body = JSON.parse(post.opts.body);
+        assert.strictEqual(body.model_id, 'custom/my-upscaler', '应用 id 要来自绑定');
+        assert.strictEqual(body.refs.images[0].slot, 'input_image', '底图落应用声明的槽');
+        assert.strictEqual(body.refs.images[0].url, '/assets/input/i.png');
+        assert.strictEqual(body.params.c_long_side, 4096, '长边只递声明过的参数名');
+        assert.strictEqual(body.channel_id, 'ch-1', '渠道取节点上钉的那台');
+        assert.ok(derived && derived.url === '/assets/output/o.png' && derived.kind === 'image',
+          '产物要落新节点：' + JSON.stringify(derived));
+        slots[0].bound = false;
+        slots[0].app = null;
+        return api.run('image.upscale', 'n1', {});
+      })
+      .then(() => { throw new Error('未绑定不该提交'); })
+      .catch((err) => {
+        assert.ok(/设置 → 画布工具/.test(err.message), '未绑定要指路去设置：' + err.message);
+        console.log('工具联动 OK');
+      });
+    """
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static/js/tool-links.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
 def main() -> int:
     # 排错时只跑几条：SIMPLE_E2E_ONLY="c94,c116"（按用例名前缀匹配）
     only = [x.strip() for x in os.getenv("SIMPLE_E2E_ONLY", "").split(",") if x.strip()]
@@ -10628,9 +10741,12 @@ def c163_settings_is_a_layer_not_a_page():
     # 只数 TABS（带 icon）——GROUPS 的分段标题也长成 { id, label }，别一起算进来
     # 2026-11-29 用户口径「配置里的 ComfyUI 和工作流互通合并」：这两栏说的是
     # 同一件事的两半（连哪台机器 / 图怎么进出），并成一栏两段，分类从 7 收到 6。
+    # 同日再加「画布工具」：右键里的放大 / 局部重绘 / 视频高清背后是哪个应用，
+    # 用户既看不见也换不了（用户：「这种界面是联动的配置……需要有地方配置」），
+    # 收成一栏 = 7 条。
     tabs = re.findall(r"\{ id: '([a-z]+)', label: '([^']+)', icon:", modal)
-    assert len(tabs) == 6, "分类数量不对：" + repr(tabs)
-    assert [t[0] for t in tabs] == ["appearance", "general", "comfy", "models",
+    assert len(tabs) == 7, "分类数量不对：" + repr(tabs)
+    assert [t[0] for t in tabs] == ["appearance", "general", "tools", "comfy", "models",
                                     "pipelines", "about"], tabs
     # 合并不是删功能：两段各自还 iframe 载原页面，一个都不许少
     assert "interop" not in [t[0] for t in tabs], "工作流互通不该再单独占一栏"
@@ -13867,9 +13983,12 @@ def c246_mask_studio_channel_picker():
     assert 'id="mksChannel"' in src, "提交区没有执行渠道下拉"
     assert "/api/exec-channels?probe=1" in src, "渠道清单没带实时探测"
     assert "channel_id: channelId || ''" in src, "提交没带 channel_id"
-    assert "submit(mode, params, file.url, prompt, host, channelId)" in src
-    assert "submit(mode, params, assetUrl, prompt, host, channelId)" in src
-    assert "String(node.channelId || '')" in src, "快捷放大没取节点渠道"
+    # 2026-11-29 起 submit 多收一个 binding：模型与底图槽名都来自「设置 → 画布工具」
+    assert "submit(mode, params, file.url, prompt, host, channelId, binding)" in src
+    assert "submit(mode, params, assetUrl, prompt, host, channelId, binding)" in src
+    # 快捷放大搬到联动客户端（应用与档位都由绑定给），渠道仍取节点上钉的那台
+    links = (ROOT / "static/js/tool-links.js").read_text(encoding="utf-8")
+    assert "String(node.channelId || '')" in links, "快捷放大没取节点渠道"
     assert ".mks-select" in css, "渠道下拉没样式"
 
     if not shutil.which("node"):

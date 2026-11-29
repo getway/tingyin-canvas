@@ -2588,13 +2588,49 @@ class GenTaskTests(Base):
         with task_store.LOCK:
             task_store.TASKS.pop(task_id, None)
 
-        old_history, old_queue = comfy_mod.history, comfy_mod.queue_position
+        old_history, old_queue = comfy_mod.history, comfy_mod.queue_state
         comfy_mod.history = lambda pid: None
-        comfy_mod.queue_position = lambda pid: {"state": "queued", "queue_position": 2}
+        comfy_mod.queue_state = lambda pid: "queued"
         try:
             task = task_store.get(task_id)
         finally:
-            comfy_mod.history, comfy_mod.queue_position = old_history, old_queue
+            comfy_mod.history, comfy_mod.queue_state = old_history, old_queue
+            with task_store.LOCK:
+                task_store.TASKS.pop(task_id, None)
+            path.unlink(missing_ok=True)
+        self.assertEqual(task["status"], "running", task)
+        self.assertFalse(task.get("interrupted"), task)
+
+    def test_orphan_with_unreadable_queue_is_not_closed(self):
+        """ComfyUI 问不到 ≠ 任务没了：队列读不到的时候不许判中断。
+
+        2026-11-29 09:21 实测：ComfyUI 的监听 socket 在采样中途坏掉，几次探测全落空，
+        一条 33 秒后跑完、已出 5.8MB 成片的任务被判成「队列与历史都没有」。
+        探不到就继续等（返回 None），最多一直显示运行中，也不能给一个假死讯。
+        """
+        from app import comfy as comfy_mod
+        from app import tasks as task_store
+
+        task_id = "task_orphan_unknown"
+        path = config.TASK_DIR / f"{task_id}.json"
+        config.TASK_DIR.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "id": task_id, "task_id": task_id, "type": "comfy", "provider": "",
+            "model_id": "custom/fx-image", "status": "running",
+            "created_at": time.time(), "updated_at": time.time(),
+            "prompt_id": "pid-unreadable", "snapshot_id": "",
+            "request": {}, "result": None, "error": "",
+        }, ensure_ascii=False), encoding="utf-8")
+        with task_store.LOCK:
+            task_store.TASKS.pop(task_id, None)
+
+        old_history, old_queue = comfy_mod.history, comfy_mod.queue_state
+        comfy_mod.history = lambda pid: None
+        comfy_mod.queue_state = lambda pid: "unknown"
+        try:
+            task = task_store.get(task_id)
+        finally:
+            comfy_mod.history, comfy_mod.queue_state = old_history, old_queue
             with task_store.LOCK:
                 task_store.TASKS.pop(task_id, None)
             path.unlink(missing_ok=True)
@@ -2602,7 +2638,7 @@ class GenTaskTests(Base):
         self.assertFalse(task.get("interrupted"), task)
 
     def test_orphan_missing_in_comfy_is_closed(self):
-        """队列和历史都没有 = ComfyUI 那边也没了：判中断，并带上快照 id 方便复盘。"""
+        """队列和历史都没有 = ComfyUI 那边也没了：两次确认后判中断，并带上快照 id 方便复盘。"""
         from app import comfy as comfy_mod
         from app import tasks as task_store
 
@@ -2619,17 +2655,23 @@ class GenTaskTests(Base):
         with task_store.LOCK:
             task_store.TASKS.pop(task_id, None)
 
-        old_history, old_queue = comfy_mod.history, comfy_mod.queue_position
+        old_history, old_queue = comfy_mod.history, comfy_mod.queue_state
+        old_every = task_store.LOST_CHECK_EVERY
         comfy_mod.history = lambda pid: None
-        comfy_mod.queue_position = lambda pid: None
+        comfy_mod.queue_state = lambda pid: "missing"
+        task_store.LOST_CHECK_EVERY = 0.01   # 真跑时两次确认隔 15 秒，测试里缩到 10 毫秒
         try:
+            first = task_store.get(task_id)
+            time.sleep(0.03)
             task = task_store.get(task_id)
             rows = task_store.list_recent(model_id="custom/fx-image", limit=20)
         finally:
-            comfy_mod.history, comfy_mod.queue_position = old_history, old_queue
+            comfy_mod.history, comfy_mod.queue_state = old_history, old_queue
+            task_store.LOST_CHECK_EVERY = old_every
             with task_store.LOCK:
                 task_store.TASKS.pop(task_id, None)
             path.unlink(missing_ok=True)
+        self.assertEqual(first["status"], "running", "第一次只是记账，不许一票判死")
         self.assertEqual(task["status"], "failed", task)
         self.assertTrue(task.get("interrupted"))
         self.assertIn("ComfyUI", task["error"])
@@ -13512,7 +13554,6 @@ class VOSR2SeedVR2UpscaleTests(unittest.TestCase):
         # 放大归「图片基础操作」（对已有像素做后处理），且两种放大合成一条入口；
         # 「AI 图像工具」只剩会重画画面的局部重绘 / 元素移除 / 扩图。
         self.assertIn("放大图片…", js, "右键基础操作里要有放大入口")
-        self.assertIn("builtin/upscale-vosr2-seedvr2", js, "入口要指向新模板")
         base = js.split("label: '图片基础操作'")[1].split("label: 'AI 图像工具'")[0]
         self.assertIn("放大图片…", base, "放大要挂在基础操作组里")
         self.assertIn("upscalePick", base, "入口要调放大选档")
@@ -13520,10 +13561,16 @@ class VOSR2SeedVR2UpscaleTests(unittest.TestCase):
         self.assertNotIn("超分放大 4x", ai, "AI 图像工具里不该再留放大")
         self.assertNotIn("放大图片", ai, "放大只留基础操作这一处")
         self.assertNotIn("upscaleHd", js, "旧的「极速高清修复」独入口已并入放大选档")
+        # 2026-11-29 起档位不再写死在这里：应用与档位都来自「设置 → 画布工具」的绑定，
+        # 用户能换成自己导进来的工作流。
+        self.assertIn("__toolLinks", js, "放大入口要按联动配置取应用")
+        self.assertIn("image.upscale", js, "放大档位从槽位读")
+        self.assertNotIn("builtin/upscale-vosr2-seedvr2", js,
+                         "应用 id 只许出现在 tool_links.json，不许再写进右键菜单")
         studio = (ROOT / "static/js/canvas-mask-studio.js").read_text(encoding="utf-8")
-        body = studio.split("function upscaleQuick")[1].split("function ensureModels")[0]
-        self.assertIn("opts", body, "放大入口要能接模型与长边")
-        self.assertIn("c_long_side", body, "长边要跟着请求走，不能只用模板默认值")
+        self.assertIn("slot: 'image.inpaint'", studio, "模式表里留槽位 id，不留模型 id")
+        self.assertNotIn("'builtin/qwen21-turbo-inpaint'", studio,
+                         "局部重绘用哪个应用由联动配置决定（注释里讲历史可以）")
 
     def test_canvas_channels_reference_live_tool_ids(self):
         """画布的放大通道必须引用目录里活着的条目（2026-11-25 实测翻车）。
@@ -13555,45 +13602,207 @@ class VOSR2SeedVR2UpscaleTests(unittest.TestCase):
                       "media.upscale 对视频节点要如实拒绝")
 
 
-class UpscaleDefaultOffTests(unittest.TestCase):
-    """出图链路默认不做本地放大（2026-11-28 用户：「超分是默认的吗，可以默认不加吗」）。
+class NoAutoUpscaleTests(unittest.TestCase):
+    """出图链路里不再有「再放大一遍」这一步（2026-11-29 用户：「去掉默认放大开关，一律不自己放大」）。
 
-    以前文生图隐式默认开 SeedVR2 极清放大：选了外部 API 模型，远端那几张图也会被
-    拉回本地 ComfyUI 再跑一遍，任务中心凭空多一条「本地」任务；没装本地 ComfyUI 的
-    节点还要白等一轮失败。现在只有节点上显式写了 `n.upscale === true` 才跑。
-    开关不进参数条（参数条只放比例 / 清晰度 / 张数），按用户 2026-11-28 的第二次要求
-    收进右键「图片基础操作」，紧挨着「放大图片…」—— 两者本来就是同一条
-    `builtin/upscale-vosr2-seedvr2` 链路，只是「出图后自动跑」与「现在手动跑」的区别。
+    演变：2026-11-28 从「文生图隐式默认开」收成「节点显式开」；今天连开关一起撤掉。
+    起因很具体：漏网的旧画布还挂着 `upscale: true`，又拿上一轮的放大产物当底图接回来，
+    于是每轮都再 ×2 —— 3072×1728 的出图被放到 6144×3456，编辑端再顶到 4096 上限、
+    成片 8192，16GB 卡上必 OOM。
+    现在出图就是成品；放大只剩右键「放大图片…」一条手动入口（同一条
+    `builtin/upscale-vosr2-seedvr2` 链路），用户当场看着图点才跑。
     """
 
-    def test_generation_path_needs_explicit_node_switch(self):
+    def test_generation_path_never_upscales(self):
         js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
-        self.assertNotIn("!isEditModel(model)", js,
-                         "不许再按「是不是编辑模型」推出放大开关，那等于默认开")
-        self.assertNotIn("n.upscale === undefined", js,
-                         "没写 upscale 的节点必须当成「不放大」")
-        self.assertGreaterEqual(js.count("n.upscale === true"), 2,
-                                "生成链路与跑片快照都要按节点显式开关判")
+        self.assertNotIn("n.upscale", js, "出图链路不许再读节点上的放大字段")
+        self.assertNotIn("composeUpscaleBody(u,", js, "出图后不许再补跑一次放大")
+        self.assertNotIn("SeedVR2 ${upScale}x", js, "产物名里不该再有放大倍数")
+        self.assertNotIn("gen.upscale", js, "跑片快照不再标注放大倍数")
+        # 手动入口与它依赖的组装、通道必须原样留着
+        self.assertIn("composeUpscaleBody(", js)
+        self.assertIn("builtin/upscale-vosr2-seedvr2", js)
 
-    def test_switch_lives_in_right_click_image_tools(self):
+    def test_switch_removed_from_image_tools(self):
         js = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
-        self.assertIn("出图后极清", js, "右键图片工具里要有这条开关")
-        self.assertIn("function cycleUpscale", js, "开关是三档循环：关 → ×2 → ×4 → 关")
-        body = js.split("function cycleUpscale")[1].split("function upscalePick")[0]
-        self.assertIn("n.upscale !== true) return 0", js, "默认关：没写就是不做")
-        self.assertIn("cur === 0 ? 2 : (cur === 2 ? 4 : 0)", body)
-        self.assertIn("delete n.upscale", body, "关掉要删键，别在画布里留个 false")
-        # 必须挨着「放大图片…」，且在同一组（图片基础操作）里：同一条链路的两入口
+        self.assertNotIn("出图后极清", js, "那条开关已经撤掉，别再挂回右键")
+        self.assertNotIn("cycleUpscale", js)
+        self.assertNotIn("upscaleItemLabel", js)
+        self.assertIn("放大图片…", js, "手动放大入口保留")
+        self.assertIn("upscalePick", js)
         basic = js.split("label: '图片基础操作'")[1].split("label: 'AI 图像工具'")[0]
-        self.assertIn("放大图片…", basic)
-        self.assertIn("upscaleItemLabel(target.card)", basic, "要在图片基础操作组里")
-        self.assertIn("cycleUpscale(target.card)", basic)
-        self.assertLess(basic.index("放大图片…"), basic.index("upscaleItemLabel"),
-                        "排在放大入口之后")
-        # 参数条上不许再有这颗：那是比例/清晰度/张数的位置
-        dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
-        self.assertNotIn("极清", dock, "参数条不放后处理开关")
-        self.assertNotIn('data-act="upx"', dock)
+        self.assertIn("放大图片…", basic, "手动放大仍在图片基础操作组里")
+
+
+class GestureReleaseTests(unittest.TestCase):
+    """拖拽/平移的收尾不许只靠 window 的 mouseup（2026-11-29 用户：「画布经常卡死」）。
+
+    mouseup 会丢：Alt+Tab、点开别的窗口、系统弹窗（选文件 / 确认框）、拖到窗口外松手。
+    丢一次之后 drag 永远非空 —— 鼠标**不按键**也照样平移画布、拖节点，#board 的
+    .panning 也一直挂着。用户看到的就是「画布卡死、自己乱飘、怎么点都不对」，
+    刷新才恢复。实测：blur 之后 view 被无键 mousemove 一路拖走（605→865）。
+
+    修法三条，缺一条就还有漏网场景：
+      ① 窗口失焦（blur）收尾；
+      ② 页面切到后台（visibilitychange → hidden）收尾；
+      ③ mousemove 里发现 buttons=0 还挂着拖拽 → 立刻收尾（真拖拽 buttons 必非 0）。
+    """
+
+    def test_release_is_one_function_wired_to_all_three_sources(self):
+        js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        self.assertIn("function releaseGestures()", js, "手势收尾要有一个统一入口")
+        body = js.split("function releaseGestures()")[1].split("window.addEventListener('blur'")[0]
+        self.assertIn("dragWire = null", body, "连线拖拽要一起收")
+        self.assertIn("cardResize = null", body, "缩放手柄拖拽要一起收")
+        self.assertIn("drag = null", body)
+        self.assertIn("classList.remove('panning')", body, "平移态样式要摘掉，否则光标/命中都不对")
+        self.assertIn("window.addEventListener('blur', releaseGestures)", js, "失焦必须收尾")
+        self.assertIn("visibilitychange", js, "切到后台也要收尾")
+        self.assertIn("releaseGestures()", js.split("visibilitychange")[1][:120])
+        # 丢 mouseup 的通用兜底：没按键却还挂着拖拽
+        self.assertIn("e.buttons === 0) releaseGestures()", js,
+                      "mousemove 要能识别「按键已经松了但事件没来」")
+
+    def test_normal_drag_still_saves(self):
+        """收尾时若真的移动过，位置要落盘 —— 否则「拖完失焦」等于白拖。"""
+        js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        body = js.split("function releaseGestures()")[1].split("window.addEventListener('blur'")[0]
+        self.assertIn("drag.moved", body, "按 moved 判断")
+        self.assertIn("scheduleSave()", body, "真移动过就要保存")
+
+
+class ToolLinksTests(unittest.TestCase):
+    """画布工具联动：每个工具入口背后是哪个应用 / 工作流，要在设置里看得见、换得掉。
+
+    2026-11-29 用户原话：「这种界面是联动的配置，比如放大，关联工作流或 AI 应用，
+    需要有地方配置，要不然用户也懵，同时用户可以换为自己的，图片高清或视频高清
+    工具关联配置」。
+
+    以前「放大图片…」「局部重绘…」背后调哪条模板写死在前端代码里：用户既看不见，
+    也没地方换，导入自己的放大工作流之后画布根本不认。现在：
+      · 清单只有一处 —— `workflows/_spec/tool_links.json`（前端不许再出现应用 id）；
+      · 候选直接问目录（kind + 输入槽），加一个应用不用回来补名单；
+      · 用户改动落数据目录，选回出厂那条就删覆盖；
+      · 参数只递声明过的（执行器对未知参数是 400，不是忽略）；
+      · 视频高清出厂不绑定 —— 没绑就不出现入口，绑了才出现（不给假入口）。
+    """
+
+    def _isolated_data(self):
+        """把用户覆盖写到临时文件，别污染仓库里那份 data/tool_links.json。
+
+        只换 TOOL_LINKS_FILE、不动 DATA_DIR —— 目录（gen_catalog）还要读仓库里的
+        数据，整份换掉会让「候选来自目录」这件事测不出来。
+        """
+        import pathlib
+        import tempfile
+
+        from app import config
+
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="tool-links-")) / "tool_links.json"
+        old = getattr(config, "TOOL_LINKS_FILE", None)
+        config.TOOL_LINKS_FILE = tmp
+        self.addCleanup(lambda: setattr(config, "TOOL_LINKS_FILE", old))
+        return tmp
+
+    def test_spec_is_the_single_list(self):
+        import json as _json
+
+        from app import gen_catalog, tool_links
+
+        raw = _json.loads((ROOT / "workflows/_spec/tool_links.json").read_text(encoding="utf-8"))
+        self.assertEqual(raw["schema"], tool_links.SCHEMA)
+        ids = [row["id"] for row in raw["slots"]]
+        self.assertEqual(len(ids), len(set(ids)), "槽位 id 不许重复")
+        for row in raw["slots"]:
+            self.assertTrue(row.get("label"), row["id"])
+            self.assertTrue(row.get("entry"), f"{row['id']} 要写清这个入口在画布哪儿点")
+            self.assertIn(row.get("accept"), ("image", "video"))
+            default = row.get("default") or ""
+            if default:
+                found = gen_catalog.model(default)
+                self.assertIsNotNone(found, f"{row['id']} 的出厂默认 {default} 在目录里不存在")
+        # 应用 id 只在清单里；前端代码不许再把它当字面量写死（注释里讲历史可以）
+        for name in ("static/js/canvas-img-context.js", "static/js/canvas-mask-studio.js"):
+            js = (ROOT / name).read_text(encoding="utf-8")
+            for default in {row.get("default") for row in raw["slots"] if row.get("default")}:
+                self.assertNotIn(f"'{default}'", js, f"{name} 里又写死了应用 id {default}")
+                self.assertNotIn(f'"{default}"', js, f"{name} 里又写死了应用 id {default}")
+
+    def test_binding_roundtrip_and_reset(self):
+        from app import gen_catalog, tool_links
+
+        tmp = self._isolated_data()
+        before = [s for s in tool_links.payload()["slots"] if s["id"] == "video.upscale"][0]
+        self.assertFalse(before["bound"], "视频高清出厂不绑定：不给假入口")
+
+        # 测试数据目录是空的（自定义应用不在），挑一个随仓库分发的视频应用当「自己的」
+        app_id = "builtin/h3-lossless"
+        after = [s for s in tool_links.set_binding("video.upscale", app_id)["slots"]
+                 if s["id"] == "video.upscale"][0]
+        self.assertTrue(after["bound"])
+        self.assertEqual(after["source"], "user")
+        roles = (gen_catalog.model(app_id) or {}).get("capabilities", {}).get("roles") or {}
+        self.assertIn(after["ref_slot"], roles.get("video") or [],
+                      "素材要落进应用声明的视频槽（槽名可能只写在能力画像里）")
+        self.assertTrue(tmp.is_file(), "改动要落到数据目录的 tool_links.json")
+
+        back = [s for s in tool_links.set_binding("video.upscale", "")["slots"]
+                if s["id"] == "video.upscale"][0]
+        self.assertFalse(back["bound"])
+        self.assertEqual(back["source"], "default", "选回出厂那条要删覆盖，不是记成「用户改过」")
+
+    def test_validation_is_honest(self):
+        from fastapi import HTTPException
+
+        from app import tool_links
+
+        self._isolated_data()
+        with self.assertRaises(HTTPException) as bad_kind:
+            tool_links.set_binding("image.upscale", "builtin/h3-lossless")
+        self.assertEqual(bad_kind.exception.status_code, 400)
+        self.assertIn("输出类型不匹配", str(bad_kind.exception.detail))
+
+        with self.assertRaises(HTTPException) as missing:
+            tool_links.set_binding("image.inpaint", "custom/does-not-exist")
+        self.assertEqual(missing.exception.status_code, 400)
+
+        with self.assertRaises(HTTPException) as no_slot:
+            tool_links.set_binding("nope.nope", "")
+        self.assertEqual(no_slot.exception.status_code, 404)
+
+    def test_tiers_only_when_app_declares_the_param(self):
+        from app import tool_links
+
+        self._isolated_data()
+        hd = [s for s in tool_links.payload()["slots"] if s["id"] == "image.upscale"][0]
+        self.assertEqual(hd["tiers"], [2048, 4096, 6144])
+        self.assertEqual(hd["tiers_param"], "c_long_side")
+
+        # ESRGAN 没有「目标长边」这个参数：换成它就别问档位、也别把参数塞给它
+        rows = tool_links.set_binding("image.upscale", "builtin/upscale-esrgan")["slots"]
+        esr = [s for s in rows if s["id"] == "image.upscale"][0]
+        self.assertEqual(esr["tiers"], [])
+        self.assertEqual(esr["tiers_param"], "")
+
+    def test_canvas_and_settings_read_the_bindings(self):
+        settings = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+        self.assertIn("id: 'tools'", settings, "设置里要有一栏「画布工具」")
+        self.assertIn("/api/tool-links", settings)
+        self.assertIn("smToolList", settings)
+        self.assertIn("恢复默认", settings)
+
+        client = (ROOT / "static/js/tool-links.js").read_text(encoding="utf-8")
+        self.assertIn("/api/tool-links", client)
+        self.assertIn("/api/gen/tasks", client, "与蒙版工作室同一条提交通道")
+        self.assertIn("__mt.derive", client, "产物落新节点走同一份 derive")
+
+        video = (ROOT / "static/js/canvas-media-tools.js").read_text(encoding="utf-8")
+        self.assertIn("video.upscale", video)
+        self.assertIn("!b.bound", video, "没绑定就不出现入口")
+        self.assertIn("runVideoUpscale", video)
+
+        html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+        self.assertIn("tool-links.js", html, "画布页要挂联动客户端")
 
 
 class ChannelPopTwoColumnTests(unittest.TestCase):
@@ -16069,9 +16278,10 @@ class PortPlusMagnetTests(unittest.TestCase):
 class MediaFitBackdropTests(unittest.TestCase):
     """竖图黑边（2026-11-29 用户「竖版的怎么都有大黑边」）。
 
-    9:16 素材塞进 __nodeSpec 的三档横框（443 高是按 3:4 定的），contain 后
-    两侧各露 41px #08080a。框尺寸按 11-15 口径不能改成自由比例，所以走
-    「同图放大模糊铺底 + 主体完整 contain」：不裁图、不改规范、不多拉一张大图。
+    三档时 9:16 塞进按 3:4 定的 443 高框，contain 后两侧各露 41px #08080a。
+    先做「同图放大模糊铺底 + 主体完整 contain」兜住观感；同日用户要常用比例
+    零留白，规范扩成比例清单，9:16 已有自己的 590 高档——模糊层保留，作为
+    清单外比例（如 3:2、2.35:1）落档后的兜底。不裁图、不多拉一张大图。
     """
 
     def _js(self):

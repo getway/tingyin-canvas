@@ -53,6 +53,12 @@ EVENT_LIMIT = 60
 # 模块级常量，测试可以临时改小。
 LOST_CHECK_EVERY = 15.0
 
+# 「查不到」要两次确认：一次探测落空可能只是这一秒问不到 ComfyUI。
+# 键是 ComfyUI 的任务号（prompt_id），值是第一次确认它真的不在队列里的时间。
+# 只在孤儿任务接回（_recover）时用：那条路径由前端轮询触发，没有循环可以重试，
+# 所以把「下一次轮询再确认一次」当成第二探。
+_LOST_PROBES: dict[str, float] = {}
+
 # 本地 ComfyUI 的执行位不再是模块级信号量：容量要能在运行期改（串行 / 并发 N 条），
 # 而 BoundedSemaphore 一建出来就固定了。闸门统一交给 gen_concurrency，这里只做转发。
 # 语义仍是「挡本地执行端、不挡云端 / 外部 API」——后者走的是别人家的算力。
@@ -251,16 +257,25 @@ def _recover(task: dict) -> Optional[dict]:
     except Exception:  # noqa: BLE001 - ComfyUI 可能没起来：查不了 ≠ 判死
         return None
     if not entry:
-        # 历史里没有：先看它是不是还在 ComfyUI 的队列里（正在跑的任务不会进 history）
-        try:
-            queued = comfy.queue_position(prompt_id)
-        except Exception:  # noqa: BLE001
+        # 历史里没有，还得分两种：ComfyUI 里确实没这条，和我们压根问不到它。
+        # 后者（连接被拒 / 读超时 / 正在重启 / 监听 socket 坏掉）一律不能判死。
+        # 2026-11-29 09:21 实测：ComfyUI 的监听 socket 在采样中途坏掉（Accept failed），
+        # 我们两次探测都落空，就把一条 33 秒后跑完、出了 5.8MB 成片的任务判成了
+        # 「队列与历史都没有」。查不了 ≠ 没了，只有 queue_state 明确说 missing 才算数。
+        where = comfy.queue_state(prompt_id)
+        if where != "missing":
+            if where != "unknown":
+                _LOST_PROBES.pop(prompt_id, None)
             return None
-        if queued:
+        # 真不在了也要两次：第一次只记账，隔 LOST_CHECK_EVERY 再确认一次才收尾
+        # （与 _execute 里那个循环同一套语义，别让两条路对「丢了」的定义不一样）。
+        first = _LOST_PROBES.setdefault(prompt_id, time.time())
+        if time.time() - first < LOST_CHECK_EVERY:
             return None
+        _LOST_PROBES.pop(prompt_id, None)
         return _abandon(
             task,
-            "ComfyUI 里查不到这次提交（队列与历史都没有，通常是它重启过），任务已中断，请重新提交")
+            "ComfyUI 的队列和历史里都没有这次提交了（通常是它重启过），任务已中断，请重新提交")
     verdict = comfy_result.judge(entry)
     if verdict["state"] == comfy_result.PENDING:
         # 还在跑（或 history 有条目但 completed=false）。返回 None 表示「下次再查」。

@@ -8,10 +8,12 @@
  * LoadImageGoohai 的口径一致（MASK = 1 - alpha），所以局部重绘 / 元素移除
  * 两条链路拿到就能直接用，不需要额外的蒙版图。
  *
- * 三条模式对应上一轮接进来的 Qwen2.1 Turbo 九步工作流：
- *   inpaint  → builtin/qwen21-turbo-inpaint（选区内按提示词重画）
- *   remove   → builtin/qwen21-turbo-remove（选区物体抹掉、补背景）
- *   outpaint → builtin/qwen21-turbo-outpaint（四边扩/裁，外补灰底）
+ * 三条模式各自对应一个「工具槽位」，**背后跑哪个应用不写在这里**：
+ *   inpaint  → image.inpaint（选区内按提示词重画）
+ *   remove   → image.remove（选区物体抹掉、补背景）
+ *   outpaint → image.outpaint（四边扩/裁，外补灰底）
+ * 槽位 → 应用 的绑定在 workflows/_spec/tool_links.json，用户在「设置 → 画布工具」
+ * 里换（2026-11-29 用户：「这种界面是联动的配置……同时用户可以换为自己的」）。
  *
  * 扩图画板的四边参数写的是契约里的 c_pad_left/right/top/bottom（百分比：
  * 左右按宽、上下按高），负值 = 向内裁 —— 与孤海外补画板节点的口径逐字一致。
@@ -28,23 +30,24 @@
 
   var VERSION = '2026.11.28.1';
 
-  /* 模式表：模型 id 是内置契约 id（builtin_apps.json 注册的那 5 个）。
-     打开时不去猜，提交前问一次 /api/gen/models：缺了就直说缺哪个模型，
-     不让用户涂半天再吃一个 400。拉不到目录（服务端异常）时不拦，交给提交报错。 */
+  /* 模式表：只管界面语义（涂什么、说什么、产物叫什么）。**背后跑哪个应用不在这里**：
+     2026-11-29 起归「设置 → 画布工具」（`workflows/_spec/tool_links.json` 的槽位
+     image.inpaint / image.remove / image.outpaint），用户能换成自己导进来的工作流。
+     这里只留槽位 id —— 换应用不动代码，绑定了但应用被删也由绑定如实报出来。 */
   var modelPromise = null;
   var MODES = {
     inpaint: {
-      label: '局部重绘', model: 'builtin/qwen21-turbo-inpaint', kind: 'mask',
+      label: '局部重绘', slot: 'image.inpaint', kind: 'mask',
       note: '涂出要重画的区域', action: '重绘选区', verb: '重绘',
       prompt: '把选区里的内容按提示重画，保持人物与光影一致'
     },
     remove: {
-      label: '元素移除', model: 'builtin/qwen21-turbo-remove', kind: 'mask',
+      label: '元素移除', slot: 'image.remove', kind: 'mask',
       note: '涂掉要去掉的东西', action: '移除选区', verb: '移除',
       prompt: '移除选区中的物体，自然补全背景与光影'
     },
     outpaint: {
-      label: '扩图画板', model: 'builtin/qwen21-turbo-outpaint', kind: 'pad',
+      label: '扩图画板', slot: 'image.outpaint', kind: 'pad',
       note: '拖图片调整位置，拖四边改画布大小', action: '开始扩图', verb: '扩图',
       prompt: '把画面自然向外延展，保持主体与光影一致'
     }
@@ -1153,50 +1156,70 @@
     toast('生成失败：' + msg, true);
   }
 
+  /* 提交前问一次「这个模式现在绑的是哪个应用」：应用被删 / 被隐藏 / 用户没绑，
+     都在这里说清楚，别让人涂半天再吃一个 400。绑定取不到也不拦（服务端照样会报）。
+     返回 null 表示「别提交」。 */
+  function resolveModeApp(mode) {
+    var links = window.__toolLinks;
+    if (!links || typeof links.load !== 'function') {
+      toast('工具配置还没加载，刷新后再试', true);
+      return Promise.resolve(null);
+    }
+    return links.load().then(function () {
+      var binding = links.get(mode.slot);
+      if (!binding) { toast('工具配置里没有「' + mode.label + '」这条入口，刷新后再试', true); return null; }
+      if (!binding.bound) {
+        toast('「' + mode.label + '」还没关联应用：去「设置 → 画布工具」选一个', true);
+        return null;
+      }
+      if (binding.missing) {
+        toast('「' + mode.label + '」关联的应用已经不在了：去「设置 → 画布工具」重选', true);
+        return null;
+      }
+      if (!binding.ref_slot) {
+        toast('「' + (binding.app.label || binding.app.id) + '」没有声明图片输入槽，换一个应用', true);
+        return null;
+      }
+      return binding;
+    }).catch(function () {
+      toast('读不到工具配置，刷新后再试', true);
+      return null;
+    });
+  }
+
   function run() {
     if (!st || st.busy) return;
     var mode = MODES[st.mode];
     if (!window.__mt || !window.__mt.uploadBlob) { toast('媒体工具还没加载，刷新后再试', true); return; }
     var prompt = $('mksPrompt').value.trim();
     if (!prompt) { toast('先写一句要做什么（提示词不能空）', true); return; }
-    ensureModels().then(function (ids) {
-      if (!st) return;
-      if (ids && !ids[mode.model]) {
-        toast('没找到「' + mode.label + '」模型（' + mode.model + '），先去 AI 应用页确认它已接入', true);
-        return;
-      }
-      proceed(mode, prompt);
+    resolveModeApp(mode).then(function (binding) {
+      if (!st || !binding) return;
+      var modelId = binding.app.id;
+      ensureModels().then(function (ids) {
+        if (!st) return;
+        if (ids && !ids[modelId]) {
+          toast('没找到「' + mode.label + '」关联的应用（' + modelId + '），先去应用库确认它已接入', true);
+          return;
+        }
+        proceed(mode, prompt, binding);
+      });
     });
   }
 
-  /* 图片节点的「放大 / 高清修复」快捷入口：不开蒙版弹窗，直接把当前这张图
-     送去做一道处理。两条放大工作流共用 submit / poll / finish —— 轮询、
-     产物落盘、派生节点只有一份实现，不再为「工具」另写一条通道。
-       builtin/upscale-esrgan         本地 ESRGAN 4x，秒级，纯放大
-       builtin/upscale-vosr2-seedvr2  VOSR2 放大 + SeedVR2 一步修复，按目标长边出图
-     参数由调用方给（opts.long_side），没给就吃模板自己的默认长边。
-     没有界面状态可依赖：setStatus / setBusy 在弹窗未打开时是空操作，
-     进度与结果统一走 toast。 */
-  function upscaleQuick(nodeId, opts) {
-    var o = opts || {};
-    var modelId = o.model || 'builtin/upscale-esrgan';
-    var node = nodeOf(nodeId);
-    if (!node) { toast('找不到这个节点，刷新后再试', true); return null; }
-    var url = nodeImageUrl(node);
-    if (!url) { toast('这个节点还没有图片', true); return null; }
-    return ensureModels().then(function (map) {
-      if (map && !map[modelId]) {
-        toast('目录里还没有这个放大模板，刷新后再试', true);
-        return null;
-      }
-      var params = {};
-      if (o.long_side) params.c_long_side = Number(o.long_side);
-      var label = o.label || '超分';
-      toast(label + '已排队，出图后会自动落成新节点');
-      /* 快捷放大不开弹窗，渠道取节点上钉的那台，不偷偷改用它处的选择 */
-      return submit({ model: modelId, label: label, kind: 'image',
-                      resultLabel: o.resultLabel || '超分 4x' },
-                    params, url, '', node, String(node.channelId || ''));
+  /* 图片节点的「放大 / 高清修复」快捷入口（旧入口，保留给外部脚本）：
+     现在画布右键直接走 __toolLinks.run('image.upscale', …)，档位与应用都来自
+     「设置 → 画布工具」。这里不再写死任何应用 id，只做转发，免得两套放大通道
+     各跑各的（2026-11-29 用户：「用户可以换为自己的」）。 */
+  function upscaleViaLink(nodeId, opts) {
+    var links = window.__toolLinks;
+    if (!links || typeof links.run !== 'function') {
+      toast('工具配置还没加载，刷新后再试', true);
+      return Promise.resolve(null);
+    }
+    return links.run('image.upscale', nodeId, opts || {}).catch(function (err) {
+      toast((err && err.message) || '放大提交失败', true);
+      return null;
     });
   }
 
@@ -1212,7 +1235,7 @@
     return modelPromise;
   }
 
-  function proceed(mode, prompt) {
+  function proceed(mode, prompt, binding) {
     if (!st.img) { toast('底图还在加载，稍等一下再点', true); return; }
     var params = {
       seed: seedValue(),
@@ -1229,7 +1252,7 @@
       setStatus('<i class="mks-spin"></i>正在上传蒙版…', 'run');
       exportComposite()
         .then(function (blob) { return window.__mt.uploadBlob(blob, 'mask-' + Date.now() + '.png'); })
-        .then(function (file) { submit(mode, params, file.url, prompt, host, channelId); })
+        .then(function (file) { submit(mode, params, file.url, prompt, host, channelId, binding); })
         .catch(fail);
     } else {
       var sum = st.pads.left + st.pads.right + st.pads.top + st.pads.bottom;
@@ -1241,18 +1264,19 @@
       setBusy(true);
       setStatus('<i class="mks-spin"></i>正在准备底图…', 'run');
       ensureAssetUrl(st.url)
-        .then(function (assetUrl) { submit(mode, params, assetUrl, prompt, host, channelId); })
+        .then(function (assetUrl) { submit(mode, params, assetUrl, prompt, host, channelId, binding); })
         .catch(fail);
     }
   }
 
-  function submit(mode, params, imageUrl, prompt, hostNode, channelId) {
+  function submit(mode, params, imageUrl, prompt, hostNode, channelId, binding) {
     setStatus('<i class="mks-spin"></i>排队中…', 'run');
     var body = {
-      model_id: mode.model,
+      model_id: (binding && binding.app && binding.app.id) || '',
       prompt: prompt,
       params: params,
-      refs: { images: [{ slot: 'input_image', url: imageUrl }] },
+      /* 槽名跟着绑定走：用户换了自己的工作流，底图该落哪个槽由它的契约决定 */
+      refs: { images: [{ slot: (binding && binding.ref_slot) || '', url: imageUrl }] },
       /* 空串 = 跟随全局默认（后端 app_exec.resolve_run 同一口径） */
       channel_id: channelId || '',
       snapshot: { node_id: (hostNode && hostNode.id) || '', label: mode.label, seed: params.seed }
@@ -1381,7 +1405,7 @@
       modes: Object.keys(MODES),
       padShift: padShift,
       channelOptions: channelOptions,
-      upscale: upscaleQuick
+      upscale: upscaleViaLink
     };
   }
 

@@ -187,6 +187,9 @@ UPDATE_TTL = int(env("UPDATE_TTL", "21600") or 21600)
 GEN_PROVIDERS_FILE = Path(env("GEN_PROVIDERS_FILE") or (DATA_DIR / "gen_providers.json"))
 GEN_CATALOG_FILE = Path(env("GEN_CATALOG_FILE") or (DATA_DIR / "gen_catalog.json"))
 EXTERNAL_MODELS_FILE = Path(env("EXTERNAL_MODELS_FILE") or (DATA_DIR / "external_models.json"))
+# 画布工具联动：<数据目录>/tool_links.json 只存「用户改过的那几条」，
+# 出厂清单在 workflows/_spec/tool_links.json（见 app/tool_links.py）。
+TOOL_LINKS_FILE = Path(env("TOOL_LINKS_FILE") or (DATA_DIR / "tool_links.json"))
 # 本服务的公网基址：外部渠道要把参考素材「发给对方」时，对方得能下载到这个地址。
 # 不配也能跑——素材改为 base64 内联进请求体（多数外部 API 接受，代价是报文变大）。
 PUBLIC_BASE_URL = env("PUBLIC_BASE_URL", "").rstrip("/")

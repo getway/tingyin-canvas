@@ -465,6 +465,23 @@ python scripts\cdp_shot.py --url http://127.0.0.1:3200/<页面> --flow flow.js
 
 修完 UI bug 要补一条 e2e 静态断言锁住它（先例：c67 锁 `#ppWires` 必须显式宽高）。
 
+### 7.5 画布手势：收尾不许只认 window 的 mouseup
+
+2026-11-29 用户报「画布经常卡死」。真因不是画布重（实测这张 34 节点 / 26MB 图的画布
+空闲 60fps、CPU 0.7%、缩放拖动 p95 16.7ms、服务端 55ms/张），而是**手势状态没人收尾**：
+
+- `bindBoard()` 里 `drag` / `dragWire` / `cardResize` 只在 `window` 的 `mouseup` 里清。
+- mouseup 会丢：Alt+Tab、点开别的窗口、系统弹窗（选文件 / 确认框）、拖到窗口外松手。
+- 丢一次之后 `drag` 永远非空 —— 鼠标**不按键**也照样平移画布、拖节点，`#board` 的
+  `.panning` 也一直挂着。用户看到的就是「卡死、自己乱飘、怎么点都不对」，只有刷新才恢复。
+  实测复现：`blur` 之后无键 `mousemove` 把 view 从 605 一路拖到 865。
+
+规矩：**收尾只有一个入口**（`releaseGestures()`），三个来源都要接：
+① `window` 的 `blur`；② `visibilitychange` → hidden；③ `mousemove` 里 `e.buttons === 0`
+却还挂着拖拽（真拖拽 buttons 必非 0，所以不会误伤）。收尾时若 `drag.moved` 为真还要
+`scheduleSave()`，否则「拖完就切窗口」等于白拖。`GestureReleaseTests` 锁这三条。
+新增任何「按下—移动—松开」的交互，照这个收尾，别再加一个只听 mouseup 的。
+
 ## 8. 静态资源与主题
 
 ### 8.1 版本戳只有一处：源码不写版本，出口统一注入
@@ -2321,18 +2338,56 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 - **放大只有一个活条目** `builtin/upscale-vosr2-seedvr2`：目标长边 = 原长边 × 倍数
   （`fetchImageSize` 量原图），64 步长取整夹 1024–8192。`up/vosr2-*` / `up/seedvr2-image` 已随模板
   占位化删除，不许再被引用。
-- **出图链路不默认放大**（2026-11-28 用户：「超分是默认的吗，可以默认不加吗」）：`runImage` 与跑片
-  快照只认节点上显式写的 `n.upscale === true`，不写就是不做。以前是「文生图默认开、编辑默认关」的
-  隐式默认 —— 选了外部 API 模型也会把远端出的图拉回本地 ComfyUI 再跑一遍 SeedVR2，任务中心凭空多
-  一条「本地」任务，没装本地 ComfyUI 的节点还要白等一轮失败。
-- **这颗开关在右键「图片基础操作」里**（用户同第二轮：「放到右键的图片工具里面，看看是不是和之前
-  放大是一样的」）：它与「放大图片…」本来就是同一条 `builtin/upscale-vosr2-seedvr2` 链路，区别只有
-  「出图后自动跑（原长边 ×2/×4）」与「现在对这张图跑（长边到 2048/4096/6144）」。所以**参数条不放
-  它**（参数条只放比例 / 清晰度 / 张数），菜单里标签直接写当前档：`出图后极清：关 / ×2 / ×4`，
-  点一下按 关 → ×2 → ×4 → 关 循环，关掉是删键不是写 `false`。`UpscaleDefaultOffTests` 锁这两处。
-- **视频放大没有工具**：菜单不给假入口，`media.upscale` 对视频节点如实报错。
+- **出图链路里没有放大这一步**（2026-11-29 用户：「去掉默认放大开关，一律不自己放大」）：
+  `runImage` 出图就是成品，跑片快照也不记倍数。演变史：2026-11-28 先把「文生图默认开、编辑
+  默认关」的隐式默认收成「节点显式写 `n.upscale === true` 才跑」，同一天又把这颗开关收进右键
+  「图片基础操作」；11-29 连开关一起撤掉 —— 起因是漏网的旧画布还挂着 `upscale: true`，又把上一轮的
+  放大产物当底图接回来，每轮再 ×2：3072×1728 的出图放到 6144×3456，编辑端顶到 4096 上限、成片
+  8192，16GB 卡必 OOM。
+- **放大只剩一条手动入口**：右键「图片基础操作 → 放大图片…」（`upscalePick`）。用户当场看着图点
+  才跑。旧画布上残留的 `n.upscale` / `n.upscaleScale` **不迁移、不清理、也没有代码再读**（R2）。
+  `NoAutoUpscaleTests` 锁这两条。
+- **这条入口背后用哪个应用归「画布工具」配置**（§18.4）：2026-11-29 起菜单不再写死
+  `builtin/upscale-vosr2-seedvr2` —— 档位（2K/4K/6K 与快档）× 应用都从绑定读，提交走
+  `__toolLinks.run` → `/api/gen/tasks`（model_id + refs），与蒙版工作室同一条通道。
+  `composeUpscaleBody` / `submitVosr2` 只留给 agent 通道（`media.upscale`）。
+- **视频放大出厂没有工具，但可以绑**：`video.upscale` 槽位出厂 `default` 为空 → 视频右键里
+  **不出现**这条（不给假入口）；用户在「设置 → 画布工具」绑了自己的视频放大应用之后才出现，
+  跑通了就落新视频节点。没绑时 `media.upscale` 对视频节点仍如实报错。
 - 提交后必须后台启动 `finishVosr2` 收尾（等任务 → 落新节点 → 清 pending，`localStorage` 兜底、
   刷新由 `resumeVosr2Pending` 接回）—— 没有这一步，agent 提交的任务 succeeded 后产物永远不落画布。
+
+### 18.4 工具联动：入口 → 应用，看得见也换得掉
+
+2026-11-29 用户原话：「这种界面是联动的配置，比如放大，关联工作流或 AI 应用，需要有地方配置，
+要不然用户也懵，同时用户可以换为自己的，图片高清或视频高清工具关联配置」。
+
+以前右键「放大图片…」「局部重绘…」背后调哪条模板写死在前端代码里：用户既看不见跑的是谁，
+导入自己的放大工作流之后画布也不认。现在拆成三层：
+
+- **清单只有一处**：`workflows/_spec/tool_links.json`（`schema: tool-links/v1`）。
+  一个槽位一行：`id / label / entry（画布上在哪儿点）/ accept / kinds / needs / default / tiers`。
+  加一个工具入口只改这里，代码不动。槽位现状：
+  `image.upscale.fast`、`image.upscale`、`video.upscale`、`image.inpaint`、`image.remove`、
+  `image.outpaint`。
+- **用户覆盖**：`<数据目录>/tool_links.json`（`config.TOOL_LINKS_FILE`，只存被改过的那几条）。
+  选回出厂那条 = **删键**，不是写个一样的值；想关掉某条入口 = 写空串（`video.upscale` 出厂就是这样）。
+- **候选不另抄名单**：`app/tool_links.py::options()` 直接问目录 —— kind 在槽位 `kinds` 里、
+  且真的声明了对应输入槽（`inputs.videos.slots` → 能力画像 `capabilities.roles.video` →
+  只有 max 时的兜底）的应用才列出来。当前绑定即使被隐藏/不再满足，也会出现在候选里并标
+  `unavailable`（不然下拉框里空着一个值，用户不知道现在指的是谁）。
+- **API**：`GET /api/tool-links`（全部槽位 + 当前绑定 + 候选 + 运行配方）、
+  `POST /api/tool-links {slot, app}`（`app: ""` = 关掉这条入口）。校验如实拒绝：应用不存在、
+  停用、kind 不匹配、没有对应输入槽都是 400，并说清原因。
+- **运行配方由后端给**：`ref_slot`（素材落哪个槽，优先契约 `roles.source`）、`tiers`
+  （只有应用真声明了 `tiers.param` 才给，例如 VOSR2 的 `c_long_side`，否则不问、也不传 ——
+  执行器对未知参数是 400 不是忽略）。
+- **前端三处读同一份绑定**：`static/js/tool-links.js`（客户端：`load/get/run`）、
+  `canvas-img-context.js`（放大档位与右键说明）、`canvas-mask-studio.js`（三个模式只留槽位 id）、
+  `canvas-media-tools.js`（视频菜单按绑定追加「高清放大」）。运行时**不许再出现应用 id 字面量**。
+- **配置入口**：设置 →「画布工具」（`settings-modal.js` 的 `tools` 栏）。每条入口一行，
+  下拉直接换、一键恢复默认，并写明「现在跑哪个应用」「出图前会问哪几档长边」。
+  `ToolLinksTests` 锁清单唯一性、覆盖落盘/复位、校验、档位只在参数声明时出现。
 
 ## 19. AI 助手
 

@@ -578,3 +578,25 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 @media (max-width: 760px) {
   .mcp-row { grid-template-columns: 1fr; gap: 6px; }
 }
+
+/* ------------------------------------------------------- 画布工具（联动配置）
+   一条入口一张小卡：左边名字与「在画布哪儿点」，右边下拉选背后那个应用。
+   说明行单独一块 —— 用户最想知道的不是「槽位 id」，而是「现在到底跑哪条工作流」。 */
+.sm-tl-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.sm-tl {
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card2);
+}
+.sm-tl-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.sm-tl-head b { font-size: 13.5px; color: var(--text); }
+.sm-tl-entry { font-size: 11.5px; color: var(--text3); }
+.sm-tl-row { display: flex; gap: 8px; align-items: center; margin-top: 9px; flex-wrap: wrap; }
+.sm-tl-sel {
+  flex: 1 1 260px; min-width: 0; height: 32px; padding: 0 9px;
+  border: 1px solid var(--line2); border-radius: 8px;
+  background: var(--card); color: var(--text); font-size: 12.5px;
+}
+.sm-tl-sel option { background: var(--card); color: var(--text); }
+.sm-tl-note { margin: 8px 0 0; font-size: 11.5px; line-height: 1.65; color: var(--text3); }
+.sm-tl-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sm-tl-top h3 { margin: 0; }

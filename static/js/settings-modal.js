@@ -65,6 +65,11 @@
   var TABS = [
     { id: 'appearance', label: '外观', icon: 'palette', group: 'app' },
     { id: 'general', label: '常规', icon: 'slider', group: 'app' },
+    /* 2026-11-29 用户：「这种界面是联动的配置，比如放大，关联工作流或 AI 应用，
+       需要有地方配置，要不然用户也懵，同时用户可以换为自己的」——画布右键里的
+       「放大图片…」「局部重绘…」「视频高清…」背后调哪条工作流，原本写死在前端代码里，
+       用户既看不见也换不了。收成一栏：一条入口一行，下拉就换，恢复默认一键回出厂。 */
+    { id: 'tools', label: '画布工具', icon: 'swap', group: 'app' },
     /* 2026-11-29 用户口径「配置里的 ComfyUI 和工作流互通合并」：这两栏本来
        说的是同一件事的两半——「连的是哪台机器」和「这台机器上的图怎么进出」。
        分成两个入口时，用户要知道自己去哪儿找，还得先分清这两件事。
@@ -92,6 +97,8 @@
                 status: null, lastFocus: null, built: false,
                 auth: null, net: null,
                 agents: null, agDraft: null,
+                /* 画布工具联动：槽位清单 + 是否已挂过事件（重渲染不该重复挂） */
+                toolLinks: [], tlWired: false,
                 /* 「拉取模型」拉回来的清单：只活在内存里，保存助手时不带它 */
                 agCatalog: [], agShowAll: false };
 
@@ -358,6 +365,27 @@
      /pipelines。理由：用户问「DS-flash 在哪配」——它其实是一条助手记录，配置入口
      以前只在画布面板的齿轮里，任务台/设置里都只能选不能改。现在收进设置弹窗，
      与 ComfyUI、模型接入并列；步骤/技能那套仍在 /pipelines，底部留一个链接。 */
+  /* 画布工具（2026-11-29 用户：联动配置要有地方配、也要能换成自己的）。
+     「入口 → 应用」的绑定由后端 `/api/tool-links` 给：槽位清单在
+     `workflows/_spec/tool_links.json`，候选直接问目录，所以这里不抄任何应用 id，
+     用户导入了新工作流，下拉里就自动多一条。 */
+  function toolsHtml() {
+    return ''
+      + '<div class="sm-tab" data-tab="tools" hidden>'
+      + '  <div class="sm-sec">'
+      + '    <div class="sm-tl-top">'
+      + '      <h3>画布工具</h3>'
+      + '      <a class="btn ghost" href="/apps" target="_blank" rel="noopener">应用库</a>'
+      + '    </div>'
+      + '    <p class="sm-hint">右键里的「放大图片…」「局部重绘…」「视频高清…」只是入口，真正干活的'
+      + '       是一个应用 / 工作流。这里就是那条连线：每条入口现在指向谁、可以换成谁，一目了然。</p>'
+      + '    <p class="sm-hint">想用自己的：到「应用库」把 ComfyUI 工作流导进来（它就成了一个应用），'
+      + '       回这里在下拉里选它。改完立刻生效，画布刷新即用；「恢复默认」回出厂那条。</p>'
+      + '    <div class="sm-tl-list" id="smToolList"><p class="sm-hint">读取中…</p></div>'
+      + '  </div>'
+      + '</div>';
+  }
+
   function agentsHtml() {
     return ''
       + '<div class="sm-tab" data-tab="pipelines" hidden>'
@@ -573,7 +601,7 @@
       });
     });
 
-    var panes = generalHtml() + appearanceHtml() + agentsHtml();
+    var panes = generalHtml() + appearanceHtml() + agentsHtml() + toolsHtml();
     /* 有 page 的载单页，有 subs 的载多子页——两种都是 iframe 栏，共用 frameHtml */
     TABS.forEach(function (t) { if (t.page || subsOf(t).length) panes += frameHtml(t); });
     panes += aboutHtml();
@@ -739,6 +767,7 @@
     if (id === 'general') { loadNet(); loadMcp(); loadAuth(); }
     else if (id === 'appearance') { renderThemes(); loadWinSize(); }
     else if (id === 'pipelines') loadAgents();
+    else if (id === 'tools') loadToolLinks();
     else if (id === 'about') loadAbout();
     else ensureFrame(id);
   }
@@ -1372,6 +1401,127 @@
         + '<button class="sm-mini" type="button" data-ag-del="' + esc(a.id) + '">删除</button>'
         + '</div></div>';
     }).join('');
+  }
+
+  /* ------------------------------------------------------------ 画布工具 */
+
+  function tlKindLabel(kind) {
+    switch (String(kind || '')) {
+      case 'image': return '图片';
+      case 'upscale': return '放大 / 高清';
+      case 'video-generic': return '视频';
+      case 'video-h3': return '视频（H3）';
+      case 'audio': return '音频';
+      default: return kind || '应用';
+    }
+  }
+
+  async function loadToolLinks() {
+    var box = $('smToolList');
+    if (!box) return;
+    if (!(state.toolLinks || []).length) box.innerHTML = '<p class="sm-hint">读取中…</p>';
+    try {
+      var d = await api('/api/tool-links');
+      state.toolLinks = (d && d.slots) || [];
+      renderToolLinks();
+    } catch (err) {
+      if (box) box.innerHTML = '<p class="sm-hint">读取失败：' + esc(err.message) + '</p>';
+    }
+  }
+
+  function tlOptionHtml(row, item) {
+    var current = (row.app && row.app.id) || '';
+    var extra = [];
+    if (item.kind) extra.push(tlKindLabel(item.kind));
+    if (item.provider) extra.push(item.provider);
+    if (item.unavailable) extra.push(item.unavailable);
+    var tail = extra.length ? ' · ' + extra.join(' · ') : '';
+    return '<option value="' + esc(item.id) + '"' + (item.id === current ? ' selected' : '') + '>'
+      + esc(item.label) + esc(tail) + '</option>';
+  }
+
+  function tlRowHtml(row) {
+    var app = row.app || {};
+    var opts = '<option value=""' + (row.bound ? '' : ' selected') + '>未绑定（画布上不出现这条入口）</option>';
+    (row.options || []).forEach(function (item) {
+      if (!item || !item.id) return;
+      opts += tlOptionHtml(row, item);
+    });
+    var notes = [];
+    if (!row.bound) {
+      notes.push('未绑定：画布上不会出现这个入口。用自己的工作流就选它（先导进应用库）。');
+    } else if (row.missing) {
+      notes.push('⚠ 关联的应用「' + (app.id || '') + '」已经不在了（被删或改名）：选一个，或恢复默认。');
+    } else if (app.unavailable) {
+      notes.push('⚠ 现在指向的「' + (app.label || app.id) + '」' + app.unavailable
+        + '：仍按它会跑，但建议换一个或恢复默认。');
+    } else {
+      notes.push('现在跑：' + (app.label || app.id) + '（' + tlKindLabel(app.kind) + ' · ' + (app.id || '') + '）');
+    }
+    if (row.tiers && row.tiers.length) {
+      notes.push('出图前会问目标长边：' + row.tiers.map(function (n) { return n + 'px'; }).join(' / ')
+        + '（落到应用的 ' + row.tiers_param + ' 参数）');
+    }
+    if (row.bound && row.source === 'user') {
+      notes.push('这条是你改过的；出厂默认：' + (row.default || '不绑定'));
+    }
+    return ''
+      + '<div class="sm-tl" data-tl="' + esc(row.id) + '">'
+      + '  <div class="sm-tl-head"><b>' + esc(row.label) + '</b>'
+      + '    <span class="sm-tl-entry">' + esc(row.entry || '') + '</span></div>'
+      + '  <div class="sm-tl-row">'
+      + '    <select class="sm-tl-sel" data-tl-slot="' + esc(row.id) + '" aria-label="'
+      + esc(row.label) + ' 关联应用">' + opts + '</select>'
+      + '    <button class="btn ghost" type="button" data-tl-reset="' + esc(row.id) + '"'
+      + '      title="回出厂默认：' + esc(row.default || '未绑定') + '">恢复默认</button>'
+      + '  </div>'
+      + '  <p class="sm-tl-note">' + notes.map(esc).join('<br>') + '</p>'
+      + '</div>';
+  }
+
+  function renderToolLinks() {
+    var box = $('smToolList');
+    if (!box) return;
+    var rows = state.toolLinks || [];
+    if (!rows.length) {
+      box.innerHTML = '<p class="sm-hint">这份配置里没有工具联动清单（workflows/_spec/tool_links.json）。</p>';
+      return;
+    }
+    box.innerHTML = rows.map(tlRowHtml).join('');
+    if (state.tlWired) return;
+    state.tlWired = true;
+    box.addEventListener('change', function (ev) {
+      var sel = ev.target && ev.target.closest ? ev.target.closest('[data-tl-slot]') : null;
+      if (!sel) return;
+      saveToolLink(sel.getAttribute('data-tl-slot'), sel.value);
+    });
+    box.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-tl-reset]') : null;
+      if (!btn) return;
+      saveToolLink(btn.getAttribute('data-tl-reset'), null);
+    });
+  }
+
+  /* appId 传 null = 恢复出厂（后端按「删掉覆盖」处理，不是写空串关掉入口）。 */
+  async function saveToolLink(slotId, appId) {
+    var row = (state.toolLinks || []).filter(function (x) { return x.id === slotId; })[0] || {};
+    var want = appId;
+    if (appId === null) want = row.default || '';
+    try {
+      var d = await api('/api/tool-links', 'POST', { slot: slotId, app: want || '' });
+      state.toolLinks = (d && d.slots) || state.toolLinks;
+      renderToolLinks();
+      /* 画布那边有一份缓存：不刷新的话，同一个页面里右键还是旧的说明 */
+      if (window.__toolLinks && window.__toolLinks.refresh) {
+        try { window.__toolLinks.refresh().catch(function () { }); } catch (e) { }
+      }
+      toast(appId === null
+        ? '「' + (row.label || slotId) + '」已恢复默认'
+        : (want ? '「' + (row.label || slotId) + '」已换成 ' + want : '「' + (row.label || slotId) + '」已关闭'));
+    } catch (err) {
+      toast('没改成：' + err.message, true);
+      loadToolLinks();
+    }
   }
 
   async function loadAgents() {

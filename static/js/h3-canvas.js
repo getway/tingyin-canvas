@@ -363,8 +363,31 @@ function toast(msg, isErr) {
   toast._t = setTimeout(() => t.classList.remove('show'), isErr ? 4200 : 2200);
 }
 
+/* 默认请求超时。**必须存在**：boot() 是串行 await，浏览器侧任何一个请求被挂住
+ * （连接池被视频 range 占满、杀软/代理拦截、服务半死）都会让页面永久停在
+ * 「载入中… 同步画布…」，而且因为 fetch 不 reject，连 catch 都进不去 —— 表现就是
+ * 「画布加载中」无限转。超时把这种情况变成可 catch 的失败，boot 才能给出可见提示。
+ * 可覆盖：window.__apiTimeoutMs，或每次调用传 opt.timeoutMs。 */
+const API_TIMEOUT_MS = Number(window.__apiTimeoutMs) || 20000;
 async function jsonFetch(url, opt = {}) {
-  const res = await fetch(url, opt);
+  const ms = Number(opt.timeoutMs) > 0 ? Number(opt.timeoutMs) : API_TIMEOUT_MS;
+  /* 调用方自己给了 signal 就不抢：那是有意取消（例如切画布），不该被超时掩盖 */
+  const ctl = (opt.signal || typeof AbortController === 'undefined') ? null : new AbortController();
+  const timer = ctl ? setTimeout(() => ctl.abort(), ms) : null;
+  const init = ctl ? { ...opt, signal: ctl.signal } : opt;
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (e && e.name === 'AbortError' && ctl) {
+      const t = new Error(`请求超时 ${Math.round(ms / 1000)}s：${url}`);
+      t.timeout = true;
+      throw t;
+    }
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   if (!res.ok) {
     let detail = '';
     try { const d = await res.json(); detail = typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail || d); } catch (_) { }
@@ -3539,6 +3562,27 @@ function scheduleFrame(o) {
 function bindBoard() {
   const board = $('#board');
 
+  /* 手势收尾只认 window 的 mouseup —— 但 mouseup 会丢：Alt+Tab / 点开别的窗口 /
+     系统弹窗（选文件、确认框）/ 拖到窗口外松手。丢一次之后 drag 永远非空，
+     接下来鼠标**不按键**也照样平移画布、拖节点，用户看到的就是「画布卡死/自己乱飘」，
+     怎么点都不对（2026-11-29 用户：「画布经常卡死」；实测 blur 后 view 被一路拖走，
+     #board 的 .panning 也一直挂着）。
+     三个来源都要收：窗口失焦、页面切到后台、以及「mousemove 报 buttons=0 却还挂着拖拽」。 */
+  function releaseGestures() {
+    const wasMoved = !!(drag && drag.moved);
+    if (dragWire) {
+      dragWire = null;
+      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      renderWires();
+    }
+    cardResize = null;
+    drag = null;
+    board.classList.remove('panning');
+    if (wasMoved) scheduleSave();    // 已经拖到新位置了，别让它留在内存里
+  }
+  window.addEventListener('blur', releaseGestures);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseGestures(); });
+
   board.addEventListener('mousedown', e => {
     if (e.button !== 0) return;
     const nodeEl = e.target.closest('.h3-node');
@@ -3579,6 +3623,9 @@ function bindBoard() {
   });
 
   window.addEventListener('mousemove', e => {
+    /* 没有按键却还挂着拖拽 = 收尾那次 mouseup 丢了（见 releaseGestures 的注释）。
+       真拖拽时 buttons 一定非 0，所以这里不会误伤正常拖动。 */
+    if ((drag || dragWire || cardResize) && e.buttons === 0) releaseGestures();
     lastWorld = screenToWorld(e.clientX, e.clientY);
     if (dragWire) {
       const n = nodeById(dragWire.from);
@@ -3945,8 +3992,8 @@ function upscaleLongSide(w, h, scale) {
   return Math.min(8192, Math.max(1024, target));
 }
 
-/* 量原图 → 组装放大请求体（submitVosr2 与文生图后的「极清放大」共用一份） */
-/* 量原图 → 组装放大请求体（submitVosr2 与文生图后的「极清放大」共用一份）
+/* 量原图 → 组装放大请求体（右键「放大图片…」与画布工具 media.upscale 共用一份） */
+/* 量原图 → 组装放大请求体（右键「放大图片…」与画布工具 media.upscale 共用一份）
    `n` 只是用来取节点上选的渠道：放大是新任务，得跟原节点打同一台机器。 */
 async function composeUpscaleBody(url, scale, n) {
   const comfyName = await uploadToComfy(url, n);
@@ -4234,9 +4281,8 @@ function genParamsOf(n, media) {
       count: clamp(Number(n.imgCount || 1), 1, 4),
       seed
     });
-    // 放大是节点上显式开的后处理：默认没有，开了才在快照里标注倍数
-    const upOn = n.upscale === true;
-    if (upOn) gen.upscale = Number(n.upscaleScale || 2) === 4 ? 4 : 2;
+    /* 跑片快照里不再记放大倍数：出图链路已经没有这一步（2026-11-29 撤掉自动放大）。
+       历史快照里留着的 upscale 字段不动，它记录的是当时真发生过的事。 */
   }
   Object.keys(gen).forEach(k => {
     const v = gen[k];
@@ -6272,41 +6318,18 @@ async function runImage(n) {
       if (!imgs.length) throw new Error('没有返回图片');
       // 一次批量只收用户要的张数：工作流多挂了并行保存路也不该把版本池撑爆
       if (batchInWorkflow) imgs = imgs.slice(0, count);
-      /* 极清放大（本地 SeedVR2/VOSR2）默认不做，只有节点上显式开了才跑。
-         以前是「文生图默认开、编辑默认关」——选了外部 API 模型也会把远端出的图
-         拉回本地 ComfyUI 再跑一遍，任务中心凭空多一条本地任务（2026-11-28 用户
-         实测：「选了外部模型被本地执行了」），没装本地 ComfyUI 的还要白等一轮失败。
-         开关在参数条那颗「⇗ 极清」上，写节点字段 n.upscale / n.upscaleScale。 */
-      const upOn = n.upscale === true;
-      const upScale = Number(n.upscaleScale || 2) === 4 ? 4 : 2;
-      if (upOn) {
-        const upscaled = [];
-        for (const u of imgs) {
-          try {
-            // 极清放大与右键放大共用一条组装通道（builtin/upscale-vosr2-seedvr2，
-            // 目标长边按原图 × upscaleScale 现算），不再引用旧的前缀 id
-            const upPlan = await composeUpscaleBody(u, upScale, n);
-            upPlan.body.client_id = CLIENT_ID;
-            const upTask = await jsonFetch('/api/canvas-comfy-tasks', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(upPlan.body)
-            });
-            const upRes = await waitTask(upTask.task_id);
-            const outs = pickOutputs(upRes, 'image');
-            upscaled.push(outs[0] || u);
-          } catch (e) {
-            console.warn('SeedVR2 放大失败，保留原图', e);
-            upscaled.push(u);
-          }
-        }
-        imgs = upscaled;
-      }
+      /* 出图就是成品，链路里没有任何「再放大一遍」的步骤（2026-11-29 用户：
+         「去掉默认放大开关，一律不自己放大」）。要放大走右键「放大图片…」，
+         那是用户当场看着图点的，同一条 builtin/upscale-vosr2-seedvr2。
+         历史：2026-11-28 从「文生图默认开」改成「节点显式开」；今天连开关一起撤掉——
+         旧画布上残留的 upscale 字段照旧被忽略（不迁移、不改用户数据），
+         否则接一张放大过的底图当输入，每轮都再 ×2，编辑端顶到 4096 上限、成片 8192。 */
       n.images = Array.isArray(n.images) ? n.images : [];
       n.history = Array.isArray(n.history) ? n.history : [];
       const ts = Date.now();
       imgs.forEach((u, idx) => {
         const seed = seeds[idx] ?? seeds[seeds.length - 1] ?? '';
-        const nm = `${model.label}${upOn ? ` · SeedVR2 ${upScale}x` : ` · ${d.w}×${d.h}`}`;
+        const nm = `${model.label} · ${d.w}×${d.h}`;
         // 版本池：旧版一张都不删，新的一版往后追加（卡片显示「最终版」，历史里都在）
         n.images.push({
           url: u, kind: 'image', name: nm, ts, prompt,
@@ -7080,8 +7103,28 @@ async function boot() {
     resumeVosr2Pending();
     landFromAppPage();
   } catch (err) {
-    toast('画布载入失败：' + err.message, true);
+    /* 画布 JSON 没拿到：顶栏必须给结论，不能留在「载入中…」让人以为还在转。
+     * 这里的 err 现在包含超时（见 jsonFetch），所以「服务半死」也有机会走到这。 */
+    showBootFailure(err);
   }
+}
+
+/* 载入失败的可见态：顶栏写结果 + 点击整页重试。
+ * 不做自动重试——服务半死时自动重试只会刷一串失败，用户反而看不出该修什么。 */
+function showBootFailure(err) {
+  const meta = $('#canvasMeta');
+  const title = $('#canvasTitle');
+  const save = $('#saveState');
+  const msg = (err && err.message) ? String(err.message) : String(err || '未知错误');
+  if (title) title.value = '画布载入失败';
+  if (save) save.textContent = '';
+  if (meta) {
+    meta.textContent = '载入失败 · 点击重试';
+    meta.style.cursor = 'pointer';
+    meta.title = msg;
+    meta.onclick = () => location.reload();
+  }
+  toast('画布载入失败：' + msg, true);
 }
 
 /* 应用页「去画布使用」深链（/h3/<id>?model=<model_id>）的落点引导：

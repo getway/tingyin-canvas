@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -219,11 +220,74 @@ def _video_poster(path: Path, width: int) -> Optional[Path]:
                 pass
 
 
-def preview_path(source: Path, width: int) -> Optional[Path]:
-    """返回 webp 缩略图路径（带磁盘缓存）。视频用 ffmpeg 抽首帧。"""
+def preview_target(source: Path, width: int) -> Path:
+    """缩略图缓存文件的位置。key 只由「源文件 + 宽度 + mtime」决定：
+    源文件一改 mtime 就变，旧缓存自然失效，所以这条路径可以放心长期缓存。
+
+    **单一实现**：preview_path 与 preview_cached 都走这里，两处各写一遍 key
+    迟早会出现「以为命中、其实另存了一份」。
+    """
     width = max(64, min(2048, int(width or 512)))
     key = hashlib.sha1(f"{source}|{width}|{source.stat().st_mtime_ns}".encode("utf-8", "ignore")).hexdigest()
-    target = config.PREVIEW_DIR / f"{key}.webp"
+    return config.PREVIEW_DIR / f"{key}.webp"
+
+
+def preview_cached(source: Path, width: int) -> bool:
+    """这个档位是否已生成过。预热脚本用它区分「要生成」和「已就绪」，不触发计算。"""
+    try:
+        return preview_target(source, width).is_file()
+    except OSError:
+        return False
+
+
+# 前端 `thumbUrlFor(url, w)` 实际用到的档位（卡片主图 / 列表缩略 / chip）。
+# 这是产品参数，可用环境变量覆盖：同一张图被请求其中一档时，其余档位在后台补齐，
+# 这样「新画布第一次打开慢 3 秒」不会在每张新图上重演。置 SIMPLE_PREVIEW_WARM=0 可关。
+_DEFAULT_WARM_WIDTHS = (88, 96, 260, 420, 640)
+_warm_started: set[str] = set()
+_warm_lock = threading.Lock()
+
+
+def _declared_widths() -> tuple[int, ...]:
+    raw = os.environ.get("SIMPLE_PREVIEW_WIDTHS", "").strip()
+    if not raw:
+        return _DEFAULT_WARM_WIDTHS
+    out = [int(p) for p in raw.replace("，", ",").split(",") if p.strip().isdigit()]
+    return tuple(out) or _DEFAULT_WARM_WIDTHS
+
+
+def _warm_siblings_async(source: Path, skip_width: int) -> None:
+    """某个档位刚生成完，后台把同一源文件的其它声明档位也算好。
+
+    只影响「下一次谁要这一档」，不改变任何返回内容；daemon 线程 + 每源文件只起
+    一次，出问题最多是缓存没补齐，不会阻塞请求，也不会拖住进程退出。
+    """
+    if os.environ.get("SIMPLE_PREVIEW_WARM", "1") == "0":
+        return
+    todo = [w for w in _declared_widths() if w != skip_width]
+    if not todo:
+        return
+    key = str(source)
+    with _warm_lock:
+        if key in _warm_started:
+            return
+        _warm_started.add(key)
+
+    def run() -> None:
+        for w in todo:
+            try:
+                if not preview_cached(source, w):
+                    preview_path(source, w)
+            except Exception:      # noqa: BLE001 - 预热失败不影响任何请求
+                continue
+
+    threading.Thread(target=run, name="preview-warm", daemon=True).start()
+
+
+def preview_path(source: Path, width: int) -> Optional[Path]:
+    """返回 webp 缩略图路径（带磁盘缓存）。视频用 ffmpeg 抽首帧。"""
+    target = preview_target(source, width)
+    width = max(64, min(2048, int(width or 512)))
     if target.is_file():
         return target
 
@@ -262,6 +326,7 @@ def preview_path(source: Path, width: int) -> Optional[Path]:
                 img.save(target, format="WEBP", quality=80, method=1)
             else:
                 img.convert("RGB").save(target, format="WEBP", quality=80, method=1)
+        _warm_siblings_async(source, width)   # 顺手把其它档位算好，下次不用再等
         return target
     except Exception:
         return None

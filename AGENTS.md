@@ -408,6 +408,17 @@ curl http://127.0.0.1:3200/api/status
 的版本详情/脚注复用它补「用时」。顺带给基线「N 个版本对比」窗口（`openCompare`，
 视频版脚注只有「v3 · 10.0s」）按 `data-cmp-item` 反查补时间。
 CSS 在 `h3.html` 静态引入（与 `canvas-node-stack.css` 同一种做法），js 加一行 defer。
+（2026-11-29 追加 `canvas-pan-middle.js`：滚珠（中键）按住也能拖动画布 —— 用户
+「鼠标左键拖动画布 增加一个 鼠标滚珠按住也能拖动」。基线 `bindBoard` 的入口是
+`if (e.button !== 0) return`（R3 不改基线），补丁层在 `#board` 上 **capture** 接管
+`button === 1`：`mousedown` 立刻 `preventDefault`（否则 Chromium 开自动滚动圆盘，
+松手后页面自己还在滚＝用户眼里的「画布卡死」）；平移只写 `state.view.x/y` +
+`__h3.applyView()`，与左键同一条通道，不自己算 transform；**不碰选中态**
+（中键是「挪一下看看」，不清 `selId`、不收面板，左键拖空白才清）。收尾认三处：
+`mouseup(1)`、`mousemove` 里 `buttons & 4 === 0`、`blur`/`visibilitychange` ——
+上游 `releaseGestures` 只管它自己的 drag，补丁层漏一处就会「不按键也一直跟着飘」。
+面板 / 菜单 / 顶栏里的中键原样放行；补丁层弹窗挂在 body 上，压根不进 `#board`。
+用例 `c268`（真浏览器：位移 140/90 精确跟手、松手收干净、选中态保留、左键平移没被带坏）。）
 上面的清单是 §4.2 既有口径，完整引入顺序一律以 `h3.html` 为准。）
 
 - `h3.html` 只静态引入 `canvas-node-ux.css` 与 `canvas-boot-boost.css`，其余 `canvas-*.css`

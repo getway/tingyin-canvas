@@ -16041,5 +16041,139 @@ def c265_unknown_image_model_never_runs_as_another():
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
+@case
+def c268_middle_button_drags_canvas():
+    """滚珠（中键）按住也能拖动画布（2026-11-29 用户：「鼠标左键拖动画布
+    增加一个 鼠标滚珠按住也能拖动」）。
+
+    基线 bindBoard 的入口是 `if (e.button !== 0) return`（R3 不改基线），
+    所以补丁层 canvas-pan-middle.js 接管 button === 1，平移仍走同一条通道
+    （写 state.view + __h3.applyView()）。锁四件事：
+      ① 中键 mousedown 必须 preventDefault —— 不拦的话浏览器会开自动滚动圆盘，
+         松手后页面自己还在滚，用户会当成「画布卡死」；
+      ② 真拖：view 要跟手走同样的位移，松手后 panning 类与拖拽状态都要收干净；
+      ③ 中键是「挪一下看看」，不许把当前选中 / 打开的面板弄没；
+      ④ 收尾认 mouseup / buttons 掉 0 / 失焦三处，否则会「不按键也一直跟着飘」。
+    """
+    js = (ROOT / "static/js/canvas-pan-middle.js").read_text(encoding="utf-8")
+    html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+
+    # ① 入口与拦截：只认中键、capture 阶段先拿到、mousedown 就 preventDefault
+    assert "canvas-pan-middle.js" in html, "画布页没引中键平移补丁"
+    assert "BTN_MIDDLE = 1" in js and "e.button !== BTN_MIDDLE" in js, "没按中键判定"
+    assert "b.addEventListener('mousedown', onDown, true)" in js, \
+        "mousedown 要 capture 且提前拦，才拦得住自动滚动"
+    assert "e.preventDefault();" in js.split("function onDown", 1)[1][:400], \
+        "中键 mousedown 没有 preventDefault（浏览器自动滚动会接管）"
+    # ② 平移走基线同一条通道，不自己写 transform
+    assert "h.state.view.x = pan.ox" in js and "h.state.view.y = pan.oy" in js, \
+        "平移没写 state.view（会与缩放/网格错位）"
+    assert "__h3" in js and "applyView" in js, "平移没走 __h3.applyView"
+    assert "translate3d" not in js, "补丁层不该自己算 transform"
+    # ③ 不碰选中态（锁赋值，不锁注释里的说法）
+    assert "selId =" not in js and "closePanel(" not in js, \
+        "中键拖动不该清选中 / 收面板"
+    # ④ 三处收尾
+    for token in ("window.addEventListener('mouseup', onUp, true)",
+                  "!(e.buttons & MASK_MIDDLE)",
+                  "window.addEventListener('blur', stop)",
+                  "visibilitychange"):
+        assert token in js, "收尾缺 " + token
+
+    # 真浏览器：中键拖动，看 view 有没有跟着走、松手后有没有收干净
+    base = "http://127.0.0.1:%d" % STATE["port"]
+    helper = r"""
+    const path = require('path');
+    const assert = require('assert');
+    let pw = null;
+    try { pw = require('playwright'); } catch (e) {}
+    if (!pw) {
+      const cand = path.join(process.env.APPDATA || '', 'npm', 'node_modules',
+                             '@playwright', 'cli', 'node_modules', 'playwright-core');
+      try { pw = require(cand); } catch (e) {}
+    }
+    if (!pw || !pw.chromium) { console.log('SKIP: playwright 不可用'); process.exit(0); }
+    const BASE = process.argv[1];
+    (async () => {
+      const b = await pw.chromium.launch({ headless: true });
+      const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
+      const errs = [];
+      p.on('pageerror', e => errs.push(String(e)));
+      await p.goto(BASE + '/static/h3.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => !!(window.__h3 && window.__h3.state && window.__panMid),
+                              { timeout: 20000 });
+      await p.waitForTimeout(1200);
+
+      // 找一块没被节点/面板/顶栏盖住的空白
+      const spot = await p.evaluate(() => {
+        const el = document.getElementById('board');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        for (let gy = 0.9; gy > 0.15; gy -= 0.08) {
+          for (let gx = 0.12; gx < 0.92; gx += 0.08) {
+            const x = Math.round(r.left + r.width * gx);
+            const y = Math.round(r.top + r.height * gy);
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || !hit.closest('#board')) continue;
+            if (hit.closest('.h3-node, .h3-panel, .h3-pop, .h3-top, .h3-side, .h3-fab')) continue;
+            return { x, y };
+          }
+        }
+        return null;
+      });
+      assert.ok(spot, '画布上找不到一块可拖的空白');
+
+      // 放一个选中态进去：中键拖动不该把它弄没
+      await p.evaluate(() => { window.__h3.state.selId = 'keep-me'; });
+
+      const before = await p.evaluate(() => ({
+        x: window.__h3.state.view.x, y: window.__h3.state.view.y,
+        sel: window.__h3.state.selId
+      }));
+      await p.mouse.move(spot.x, spot.y);
+      await p.mouse.down({ button: 'middle' });
+      await p.mouse.move(spot.x + 140, spot.y + 90, { steps: 8 });
+      const mid = await p.evaluate(() => ({
+        panning: document.getElementById('board').classList.contains('panning'),
+        active: window.__panMid.active()
+      }));
+      await p.mouse.up({ button: 'middle' });
+      await p.waitForTimeout(120);
+      const after = await p.evaluate(() => ({
+        x: window.__h3.state.view.x, y: window.__h3.state.view.y,
+        sel: window.__h3.state.selId,
+        panning: document.getElementById('board').classList.contains('panning'),
+        active: window.__panMid.active()
+      }));
+
+      assert.ok(mid.panning && mid.active, '按下中键没进入平移态：' + JSON.stringify(mid));
+      assert.ok(Math.abs((after.x - before.x) - 140) <= 2,
+                '中键拖动位移不对：dx=' + (after.x - before.x));
+      assert.ok(Math.abs((after.y - before.y) - 90) <= 2,
+                '中键拖动位移不对：dy=' + (after.y - before.y));
+      assert.ok(!after.panning && !after.active, '松手后没收干净：' + JSON.stringify(after));
+      assert.strictEqual(after.sel, 'keep-me', '中键拖动把选中态清掉了');
+
+      // 左键拖动仍要能平移（别为了中键把原来那条弄坏）
+      const l0 = await p.evaluate(() => ({ x: window.__h3.state.view.x }));
+      await p.mouse.move(spot.x, spot.y);
+      await p.mouse.down();
+      await p.mouse.move(spot.x - 60, spot.y, { steps: 5 });
+      await p.mouse.up();
+      await p.waitForTimeout(80);
+      const l1 = await p.evaluate(() => ({ x: window.__h3.state.view.x }));
+      assert.ok(Math.abs((l1.x - l0.x) + 60) <= 2,
+                '左键平移被中键补丁影响了：dx=' + (l1.x - l0.x));
+
+      assert.deepStrictEqual(errs, [], '画布页报错：' + errs.join(' | '));
+      await b.close();
+      console.log('c268 browser PASS');
+    })().catch(e => { console.error(e); process.exit(1); });
+    """
+    proc = subprocess.run(["node", "-e", helper, base], capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=180)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -376,6 +376,7 @@ app.include_router(routes_taskcenter.router)   # 任务中心：所有渠道共�
 app.include_router(routes_studio.router)
 app.include_router(routes_node_pack.router)     # 节点类型包：上传/卸载自己的节点类型
 app.include_router(routes_canvas_tools.router)  # 画布工具包：本地 ffmpeg 合成工具（不依赖 ComfyUI）
+app.include_router(routes_reveal.router)  # 画布素材「打开文件夹」：调起本机文件管理器定位文件
 app.include_router(routes_pipeline_runs.router)  # 流水线执行：整跑 / 跑一段 / 只跑一步 + 确认点
 
 # 上次进程还在跑的流水线，开机先收尾成「中断」——

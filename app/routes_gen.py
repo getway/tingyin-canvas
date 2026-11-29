@@ -222,11 +222,30 @@ def workflow_comfy_status(name: str = ""):
 
 @router.post("/api/gen/workflows/comfy/export")
 def workflow_comfy_export(payload: dict = Body(default={})):
-    """把平台工作流写进 ComfyUI 的工作流列表，之后在编辑器里打开就能改。"""
-    from . import comfy, workflow_bridge
+    """把平台工作流写进 ComfyUI 的工作流列表，之后在编辑器里打开就能改。
+
+    两种给法：`{"name": <工作流相对路径>}`，或与参数面板同一套的
+    `{"ref": {"kind": "model"|"workflow"|"canvas_node", ...}}`。
+    后者走 `source_document` 解析「这份来源对应哪个工作流文件」——参数面板上
+    那个「在 ComfyUI 里打开」按钮就不用前端自己拼路径。前端拼就会把
+    「模型目录 → 文件」的规则复制一份到 JS 里，那是后端才知道的事。
+    """
+    from . import comfy, workflow_bridge, workflow_exchange
     name = str(payload.get("name") or "")
+    ref = payload.get("ref")
+    if not name and isinstance(ref, dict) and ref.get("kind"):
+        try:
+            _doc, meta = workflow_exchange.source_document(ref)
+        except workflow_exchange.ExchangeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        name = str(meta.get("workflow") or "")
+        if not name:
+            raise HTTPException(
+                status_code=400,
+                detail="这份图是画布节点里内嵌的，没有独立文件；先在「工作流互通」里"
+                       "导出成文件，再写进 ComfyUI")
     if not name:
-        raise HTTPException(status_code=400, detail="缺少 name")
+        raise HTTPException(status_code=400, detail="缺少 name 或 ref")
     try:
         return workflow_bridge.export_to_comfy(name)
     except workflow_to_ui.ToUIError as exc:

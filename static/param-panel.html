@@ -66,6 +66,13 @@
       <button class="btn ghost" id="ppReload" title="重新读取这份工作流">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 12a8 8 0 11-2.3-5.6M20 4v4h-4"/></svg>刷新
       </button>
+      <!-- 和 ComfyUI 的那条线：把这份工作流写进 ComfyUI 的工作流列表并在编辑器里打开
+           （复用互通页那条导出通道，不在参数面板里另写一套）。只在有独立工作流文件时
+           露出——画布节点里内嵌的图没有文件可写，给个点了就报错的按钮只会更迷惑。 -->
+      <button class="btn ghost" id="ppComfy" hidden
+        title="把这份工作流写进 ComfyUI 的列表并在编辑器里打开；改完回这边点「刷新」">
+        在 ComfyUI 里打开
+      </button>
       <button class="btn primary" id="ppSave">保存到契约</button>
     </header>
 

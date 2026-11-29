@@ -11,11 +11,34 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
 from typing import Optional
 from urllib.parse import quote
 
+import httpx
+
 # ComfyUI 前端的工作流都放在 userdata 的 workflows 目录下
 DIR = "workflows"
+
+
+@contextmanager
+def _client(timeout: float):
+    """统一的 ComfyUI 连接：连不上 / 超时翻成 ComfyError。
+
+    为什么不在每个函数里各写一遍 try：漏一处就是一个 500。2026-11-29 实测
+    ComfyUI 没启动时，`httpx.ConnectError` 直接冒到路由，前端拿到的是
+    「Internal Server Error」而不是「连不上 ComfyUI」——用户根本不知道该去开它。
+    只兜 TransportError（连不上/超时），HTTP 状态码错误照原样往上抛，
+    那是「服务器回话了但拒绝了」，不能混成同一句话。
+    """
+    from . import comfy
+
+    try:
+        with comfy._client(timeout) as client:
+            yield client
+    except httpx.TransportError as exc:
+        raise comfy.ComfyError(
+            "连不上 ComfyUI（" + exc.__class__.__name__ + "），先确认它已经启动") from exc
 
 
 def ensure_json(name: str) -> str:
@@ -38,9 +61,8 @@ def _path(name: str) -> str:
 
 def list_files() -> list[str]:
     """ComfyUI 工作流列表（相对 workflows 目录的文件名）。连不上就抛，调用方决定怎么报。"""
-    from . import comfy
 
-    with comfy._client(10) as client:
+    with _client(10) as client:
         response = client.get("/api/userdata",
                               params={"dir": DIR, "recurse": "true", "split": "false"})
         response.raise_for_status()
@@ -54,7 +76,7 @@ def read(name: str) -> dict:
     """读回一份工作流原文。JSON 坏了也照实抛，别静默返回空图。"""
     from . import comfy
 
-    with comfy._client(15) as client:
+    with _client(15) as client:
         response = client.get(_path(name))
         response.raise_for_status()
         text = response.text
@@ -72,7 +94,7 @@ def write(name: str, payload: dict) -> str:
     from . import comfy
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    with comfy._client(20) as client:
+    with _client(20) as client:
         response = client.post(_path(name), content=body,
                                headers={"Content-Type": "application/json"})
         if response.status_code not in (200, 201, 204):
@@ -82,9 +104,7 @@ def write(name: str, payload: dict) -> str:
 
 
 def delete(name: str) -> bool:
-    from . import comfy
-
-    with comfy._client(10) as client:
+    with _client(10) as client:
         response = client.delete(_path(name))
         return response.status_code in (200, 204)
 
@@ -92,9 +112,7 @@ def delete(name: str) -> bool:
 def fingerprint(name: str) -> str:
     """内容指纹。用来判断「用户在 ComfyUI 里改过没有」——比 mtime 可靠，
     编辑器保存一次不一定改内容（点开会顺手 Ctrl+S 的情况很多）。"""
-    from . import comfy
-
-    with comfy._client(15) as client:
+    with _client(15) as client:
         response = client.get(_path(name))
         if response.status_code == 404:
             return ""
@@ -119,11 +137,9 @@ def add_bookmark(name: str) -> bool:
     （一个 favorites 数组，元素是工作流的相对路径），不是猜内部数据结构。
     别人的收藏原样保留，我们这份挪到最前。
     """
-    from . import comfy
-
     target = f"{DIR}/{ensure_json(name)}"
     doc: dict = {}
-    with comfy._client(10) as client:
+    with _client(10) as client:
         response = client.get(_path(INDEX))
         if response.status_code == 200:
             try:
@@ -155,12 +171,10 @@ def editor_url(name: Optional[str] = None) -> str:
     真正让人两秒内找到那份文件靠的是前端那一步：把 `comfy_file` 送进剪贴板，
     在 ComfyUI 左侧「工作流」的搜索框粘一下就只剩一条。
     """
-    from . import comfy
-
     try:
         # 走 _client 而不是 current_target()：后者是线程局部的，请求线程之外取不到，
         # 会稳定返回空串（前端拿到空地址就打不开编辑器了）。
-        with comfy._client(5) as client:
+        with _client(5) as client:
             base = str(client.base_url)
     except Exception:  # noqa: BLE001
         return ""

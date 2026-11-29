@@ -15901,6 +15901,55 @@ class ComfyLocateTests(unittest.TestCase):
         self.assertEqual({"favorites": ["workflows/LTV_b.json"]}, saved["body"])
 
 
+class ModelLookupTests(Base):
+    """节点上的模型 id 查不到时只能如实报，不许换成清单里的另一个。
+
+    2026-11-29 实测：存量画布里有节点存着 `krea2-2`，目录里早就没有这条了。
+    服务端一直在报 tool_unknown，是前端按 id 查不到就回退到 `IMAGE_MODELS[0]`，
+    点「生成」静默跑成 qwen21-turbo-t2i，产物上写着错的 modelKey —— 界面说 A、
+    执行做 B，事后从产物都查不出来。所以两件事都要锁住：
+      ① 服务端必须把「目录里没有这个 id」报成 error，且报的是节点上那个原值；
+      ② 前端按 id 查目录只走一个入口（modelByKey → pickImageModel），
+         这个入口不许回退，否则换一个模型名就行、锁不住。
+    """
+
+    def test_unknown_model_is_reported_with_original_id(self):
+        from app import resource_spec
+
+        out = resource_spec.resolve_canvas([{"id": "n1", "type": "image",
+                                             "imageModel": "no-such-model-xyz"}])
+        row = out["resources"]["n1"]
+        codes = [c.get("code") for c in row["conflicts"]]
+        self.assertIn("tool_unknown", codes, "目录里没有的 id 没被报出来")
+        self.assertTrue(any(c.get("level") == "error" for c in row["conflicts"]),
+                        "报是报了，但不是 error 级，卡片上不会红")
+        self.assertIn("no-such-model-xyz", str(row["tool"].get("reason") or ""),
+                      "报的原因里没有原始 id，用户不知道该换哪个")
+        self.assertEqual(1, out["summary"]["errors"])
+
+    def test_no_model_chosen_is_not_an_unknown_model(self):
+        """「没选模型」与「选了但目录里没有」是两回事，别混成一个错。"""
+        from app import resource_spec
+
+        out = resource_spec.resolve_canvas([{"id": "n2", "type": "image"}])
+        codes = [c.get("code") for c in out["resources"]["n2"]["conflicts"]]
+        self.assertNotIn("tool_unknown", codes)
+
+    def test_frontend_looks_up_models_through_one_helper(self):
+        src = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+
+        def body_of(name: str) -> str:
+            at = src.index(f"function {name}(")
+            return src[at:at + 400]
+
+        self.assertIn("function modelByKey(", src, "按 id 查目录的单一入口没了")
+        self.assertIn("return pickImageModel(", body_of("imageModelOf"),
+                      "取节点模型没走统一入口，又多出一条解析路径")
+        for name in ("imageModelOf", "pickImageModel"):
+            self.assertNotIn("IMAGE_MODELS[0]", body_of(name),
+                             f"{name} 又把「查不到」换成了清单首项")
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

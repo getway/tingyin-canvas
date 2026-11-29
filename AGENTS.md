@@ -93,7 +93,7 @@ OpenAPI 标题、README / NOTICE 的产品名位置。
 | --- | --- |
 | R1 | `data/`、`assets/`、`logs/`、`tmp_*`、`.env`、`*.db` 一律不进版本库；长期部署用 `SIMPLE_HOME` 把运行数据搬到仓库外 |
 | R2 | 用户数据只增不毁：删除只能软删（`deleted_at`）或显式 `purge`；写盘先 `tmp + os.replace` |
-| R3 | `static/js/h3-canvas.js`、`static/css/h3-canvas.css` 与完整版共用同一份基线（SHA-256 前缀 `DA3F5D2889FD357F` / `F720C69FD3354F73`），**默认不改**；确需改动要两个仓库同步提交、在 §26 的日志里登记并重跑门禁 |
+| R3 | `static/js/h3-canvas.js`、`static/css/h3-canvas.css` 与完整版共用同一份基线，**默认不改**；指纹**现算**（`python scripts/baseline_fingerprint.py`），文档里不写死哈希（写过的都过期了）。确需改动要两个仓库同步提交、在 §7.1 登记偏移并重跑门禁 |
 | R4 | URL 契约不变：`/assets/<input\|output>/<rel>`、`/api/view?filename=&type=&subfolder=`；画布 JSON 的 `format` 与 `sourceType`（含 `'libtv'` 这个枚举值）不得改名，改了旧画布全废 |
 | R5 | 依赖白名单：`fastapi` `uvicorn` `python-multipart` `pillow` `httpx` `mcp`（测试再加 `pytest`）。新增包必须：宽松许可（MIT/BSD/Apache-2.0/ISC）、写进 `requirements.txt`、在 `NOTICE` 与 `LICENSING.md` 第 3 节各补一行 |
 | R6 | 安全面不放宽：CORS 不许 `*`，默认只绑 `127.0.0.1`，不新增无鉴权的外部监听；`SIMPLE_ALLOW_REMOTE=1` 只允许用户自己打开。访问鉴权（设置 → 常规 → 「访问鉴权」，HTTP Basic，`app/auth_guard.py`）**默认必须关闭**——保证 clone 即用、零配置能进来；开启由用户自己设账号密码，密码只存 PBKDF2 派生值。设置里的「服务监听」允许改 host/port，但**改非回环地址前必须先开鉴权**（`net_config.update` 硬拦，400），且默认值仍是回环 |
@@ -336,9 +336,11 @@ curl http://127.0.0.1:3200/api/status
 ### 7.1 基线（与完整版共用，默认不改）
 
 
-`static/js/h3-canvas.js`（SHA 前缀 `8361B96C8344C847`）、`static/css/h3-canvas.css`（`F720C69FD3354F73`）。
-改动必须两个仓库同步提交，并在 §26 的日志里登记。
-**本仓库当前有三处基线偏移**：
+`static/js/h3-canvas.js`、`static/css/h3-canvas.css`。
+指纹现算：`python scripts/baseline_fingerprint.py`。**不要把数字抄进文档** ——
+这里曾经同时躺着两个互相矛盾的哈希、真实值又是第三个，校验意义归零。
+改动必须两个仓库同步提交，并在 §7.1 登记偏移。
+**本仓库当前有四处基线偏移**：
 
 1. （2026-11-09）`runImage` / `runVoice` 的提交体各加了一个 `snapshot`
    （`canvas_id` / `node_id` / `label` / `seed`），让补丁层能认出「这条请求是哪个
@@ -349,8 +351,15 @@ curl http://127.0.0.1:3200/api/status
 3. （2026-11-13）`deleteNode` 的确认改走 `window.siteConfirm`（站内深色弹窗），删除动作
    拆出 `removeNodeAt(id)`；**只认这个别名、不依赖 `__dlg`**，弹层没加载时回退原生
    `confirm`。非删除类 confirm 未动（插六段式骨架 / 导入画布 / 恢复版本）。
+4. （2026-11-29）图片模型的目录查找收成一个入口：`modelByKey` → `pickImageModel` →
+   `imageModelOf`。原来 `imageModelOf` 查不到就 `|| IMAGE_MODELS[0]`、`addImageGenNodeAt`
+   查不到就 `|| defaultImageModel()`，节点上存着一个目录里没有的 id（下架 / 改过 id /
+   老画布）时会换成别的模型**静默跑**，产物带着错的 `modelKey` 落库。现在查不到 →
+   `unknownModel(key)` 占位（label 用原值），提交前拦住并提示，右键菜单顶部如实写
+   「当前 · X（目录里没有，选一个替换）」。`scripts/hardcode_audit.py` 加了 `fallback`
+   规则，`|| X_MODELS[0]` / `|| defaultXxxModel()` 再出现就门禁红。
 
-完整版仓库合并时要带上这三处，否则 SHA 对不上。
+完整版仓库合并时要带上这四处，否则指纹对不上。
 
 ### 7.2 补丁层（本仓库整套持有）
 

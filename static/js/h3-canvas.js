@@ -63,9 +63,33 @@ let VIDEO_SEED_MAX = 4294967295;
  * 的目录条目填进来。参数落点见 app/gen_catalog.py 每个条目的 request 声明。 */
 const IMAGE_MODELS = [];
 
+/* 按 id 在目录里取条目：查不到就如实说查不到，绝不换成列表里的第一个。
+ * 换成别的模型跑出来的产物会带着错的 modelKey 写进版本池，事后查不出是哪一步换的
+ * （2026-11-29 用户口径：通用方案不按具体值兜底）。返回 {model, key, missing}：
+ *   missing=true            → 节点上存着一个目录里没有的 id（下架 / 改过 id / 老画布）
+ *   model=null, missing=false → 根本没指定（新建节点走默认） */
+function modelByKey(list, key) {
+  const id = String(key == null ? '' : key);
+  if (!id) return { model: null, key: '', missing: false };
+  const hit = (Array.isArray(list) ? list : []).find(m => m && m.key === id);
+  return hit ? { model: hit, key: id, missing: false } : { model: null, key: id, missing: true };
+}
+/* 目录里没有这个 id 时的占位：label 用原值，卡片与角标照实说「目录里没有 X」，
+ * 不要显示成另一个模型的名字 —— 那会让人以为选中的就是它。 */
+function unknownModel(key) {
+  const id = String(key == null ? '' : key);
+  return { key: id, label: id, missing: true };
+}
+/* 取图片节点的模型：显式指定优先，没指定才用默认。指定了但目录里没有 → 返回
+ * missing 占位（提交前会被挡住），不静默替换。 */
+function pickImageModel(key) {
+  const hit = modelByKey(IMAGE_MODELS, key);
+  if (hit.missing) return unknownModel(hit.key);
+  /* hardcode-ok: model 为 null 表示「节点上压根没指定」，走默认；「指定了但查不到」在上面已拦掉 */
+  return hit.model || defaultImageModel();
+}
 function imageModelOf(n) {
-  const key = (n && n.imageModel) || defaultImageModel().key;
-  return IMAGE_MODELS.find(m => m.key === key) || IMAGE_MODELS[0] || {};
+  return pickImageModel(n && n.imageModel);
 }
 const isEditModel = m => !!m && m.mode === 'edit';
 /* 要不要底图。目录下发的条目带 needsSource（来自工具 request 里的 source 落点），
@@ -77,7 +101,7 @@ function needsSourceOf(m) {
 function defaultImageModel() {
   return IMAGE_MODELS.find(m => m.default)
     || IMAGE_MODELS.find(m => !needsSourceOf(m))
-    || IMAGE_MODELS[0] || {};
+    || IMAGE_MODELS[0] || {};   // hardcode-ok: 清单没声明默认时才取首项，这里不存在「指定了 id 却查不到」
 }
 /* 节点此刻的资源状态（模式 / 工具 / 冲突）由服务端算一份：/api/canvas/resources/resolve，
  * 补丁层 canvas-node-standard.js 把它存在 __nodeStd 里。卡片上的字必须跟着它说 ——
@@ -6148,8 +6172,15 @@ async function runImage(n) {
   let d = imgDims(aspectOf(n), imgLongOf(n));
   const count = clamp(Number(n.imgCount || 1), 1, 4);
   n.runError = '';
-  setRunning(n.id, true);
+  /* 节点上存的模型 id 目录里没有（下架 / 改过 id / 老画布）时不许换一个跑：
+   * 产物会带着错的 modelKey，界面与结果对不上。如实报，让用户自己选一个存在的。 */
   const model = imageModelOf(n);
+  if (model.missing) {
+    n.runError = `目录里没有「${model.key}」，换一个模型再跑`;
+    toast(n.runError, true);
+    return;
+  }
+  setRunning(n.id, true);
   /* 工作流契约认 batch_size 时，张数一次交给它（真张数、真分辨率一次出齐）；
    * 不认的老模板保持「循环 N 次、每次 1 张」，别因为前端改造反而少出图。 */
   const batchInWorkflow = !!model.batchSupported;
@@ -6361,7 +6392,8 @@ function addAudioNode() { $('#fileAudio').click(); }
 
 /* 图片生成 / 图片编辑节点：都是本地 ComfyUI 工作流，生成前不需要先上传素材 */
 function addImageGenNodeAt(wx, wy, modelKey) {
-  const model = IMAGE_MODELS.find(m => m.key === modelKey) || defaultImageModel();
+  /* 传了 id 就按它建（目录里没有也照原样存，卡片会照实报缺），不传才用默认 */
+  const model = pickImageModel(modelKey);
   const n = {
     id: uid(isEditModel(model) ? 'edit' : 'img'),
     type: 'image',
@@ -6898,10 +6930,16 @@ async function boot() {
       return;
     }
     if (cardKind(n) !== 'image') return;
-    const cur = (n.imageModel || defaultImageModel().key || '');
+    /* 当前模型：目录里没有时 cur 保留节点上存的原 id（不换成清单首项），清单里没有
+       一条会带 ✓，所以下面单独补一行把「目录里没有」说出来，别让人以为已经选中了谁。 */
+    const pickedCur = pickImageModel(n.imageModel);
+    const cur = pickedCur.key || '';
+    const head = pickedCur.missing
+      ? [{ label: `⚠ 当前 · ${cur}（目录里没有，选一个替换）`, onClick: () => { } }, { sep: true }]
+      : [];
     /* 清单来自目录（syncImageTools），这里只标「当前 / 要不要底图 / 能不能跑」，
        不再自己判断模型能力 —— 判断散在两边迟早对不上。 */
-    openContextMenu(r.left, r.bottom + 6, IMAGE_MODELS.map(m => ({
+    openContextMenu(r.left, r.bottom + 6, head.concat(IMAGE_MODELS.map(m => ({
       label: (m.key === cur ? '✓ ' : '') + m.label
         + (needsSourceOf(m) ? ' · 需底图' : ''),
       title: `${m.workflow} · ${needsSourceOf(m) ? '图生图（需要一张底图）' : '文生图'} · ComfyUI 工作流（执行端在提交时选）`,
@@ -6923,7 +6961,7 @@ async function boot() {
         scheduleSave();
         toast((needsSourceOf(m) ? '图片编辑：' : '图片生成：') + m.label);
       }
-    })));
+    }))));
   };
 
   $('#fabBtn').onclick = e => { e.stopPropagation(); $('#fabMenu').classList.toggle('open'); };
@@ -7065,8 +7103,9 @@ window.__h3 = {
   //（绑定后要立刻重绘，否则卡片上的模型徽标要等下一次 render 才出现）
   addImageGenNodeAt, addVideoNodeAt, addVoiceNodeAt, boardCenter, render,
   // 图片工具：清单以目录为准（imageModels 就是被替换过的那一份），
-  // 执行靠服务端 compose 组装 —— 补丁层/测试要能直接看当前清单
-  imageModels: IMAGE_MODELS, imageModelOf, needsSourceOf, defaultImageModel,
+  // 执行靠服务端 compose 组装 —— 补丁层/测试要能直接看当前清单。
+  // pickImageModel 也导出去：排障时要能直接验证「未知 id 返回 missing 而不是换一个」
+  imageModels: IMAGE_MODELS, imageModelOf, pickImageModel, needsSourceOf, defaultImageModel,
   syncImageTools, applyImageTools, buildImageBody,
   // 卡片空态文案读服务端算出的模式/冲突（__nodeStd），不按模型再猜一遍
   resolvedOf, imageEmptyHint,

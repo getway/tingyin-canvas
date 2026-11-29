@@ -15787,5 +15787,61 @@ def c264_app_health_report_and_repair_endpoints():
     assert brief["level"] in ("warn", "error") and brief["counts"]["error"] >= 1, brief
 
 
+@case
+def c265_unknown_image_model_never_runs_as_another():
+    """节点上的图片模型 id 目录里没有时，只能如实报，不许换一个跑（2026-11-29）。
+
+    存量画布里有节点存着 `krea2-2`，目录里早就没有这条了。以前的写法是
+    `IMAGE_MODELS.find(m => m.key === key) || IMAGE_MODELS[0]`：卡片（服务端 resolve）
+    报 tool_unknown，点「生成」却按清单首项提交，产物带着 `modelKey: qwen21-turbo-t2i`
+    落库 —— 界面说 A、执行做 B，事后从产物都查不出来。
+
+    这里锁三件事：① 按 id 查目录只有一个入口且它不替换；② 提交前拦住；
+    ③ 浏览器里真跑一遍：未知 id 拿到 missing + 原值，没指定才算「走默认」。
+    """
+    canvas_js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+    assert "function modelByKey(list, key)" in canvas_js, "按 id 查目录的单一入口没了"
+    assert "function pickImageModel(key)" in canvas_js, "取节点模型的统一入口没了"
+    assert "if (model.missing)" in canvas_js, "提交前没拦「目录里没有这个模型」"
+
+    helper = r"""
+    const path = require('path');
+    const assert = require('assert');
+    let pw = null;
+    try { pw = require('playwright'); } catch (e) {}
+    if (!pw) {
+      const cand = path.join(process.env.APPDATA || '', 'npm', 'node_modules',
+                             '@playwright', 'cli', 'node_modules', 'playwright-core');
+      try { pw = require(cand); } catch (e) {}
+    }
+    if (!pw || !pw.chromium) { console.log('SKIP: playwright 不可用'); process.exit(0); }
+    (async () => {
+      const b = await pw.chromium.launch({headless:true});
+      const p = await b.newPage();
+      await p.goto('http://127.0.0.1:3200/static/h3.html', {waitUntil:'domcontentloaded'});
+      await p.waitForTimeout(1200);
+      const r = await p.evaluate(() => {
+        const h = window.__h3;
+        const unknown = h.imageModelOf({imageModel: 'no-such-model-xyz'});
+        const picked = h.pickImageModel('no-such-model-xyz');
+        const blank = h.imageModelOf({});
+        return { uMissing: unknown.missing === true, uKey: unknown.key, uLabel: unknown.label,
+                 pMissing: picked.missing === true,
+                 bMissing: blank.missing === true, bKey: blank.key || '' };
+      });
+      assert.strictEqual(r.uMissing, true, '未知 id 没被标成「目录里没有」');
+      assert.strictEqual(r.uKey, 'no-such-model-xyz', '未知 id 被换成了别的模型');
+      assert.strictEqual(r.uLabel, 'no-such-model-xyz', 'label 没保留节点上的原值');
+      assert.strictEqual(r.pMissing, true, 'pickImageModel 对未知 id 没标 missing');
+      assert.strictEqual(r.bMissing, false, '「没指定模型」被当成了「目录里没有」');
+      assert.ok(r.bKey, '没指定模型时没落到默认条目');
+      await b.close();
+      console.log('c265 browser PASS');
+    })().catch(e => { console.error(e); process.exit(1); });
+    """
+    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -16083,6 +16083,90 @@ class MediaFitBackdropTests(unittest.TestCase):
             self.assertNotIn(gone, fit, "写死的三档阈值又回来了")
 
 
+class RevealFileTests(unittest.TestCase):
+    """画布「打开文件夹」（2026-11-29 用户「生成节点以及素材增加下载或打开文件夹」）。
+
+    浏览器不能开本机目录，服务端接 /api/reveal 用平台命令选中文件。
+    锁行为：只认本地白名单 URL、拒绝穿越/远程/不存在、命令列表不含 shell 拼接。
+    """
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            from app import routes_reveal
+        finally:
+            sys.path.pop(0)
+        self.mod = routes_reveal
+
+    def test_command_uses_list_and_select_flag(self):
+        path = ROOT / "assets" / "output" / "x y.png"
+        cmd = self.mod.reveal_command(path)
+        self.assertIsInstance(cmd, list)
+        self.assertTrue(any(str(path) in arg for arg in cmd),
+                        "路径整体当一个参数传，不许拆开拼命令")
+        if self.mod.IS_WINDOWS:
+            self.assertEqual(cmd, ["explorer", "/select," + str(path)])
+        elif self.mod.IS_MACOS:
+            self.assertEqual(cmd, ["open", "-R", str(path)])
+        else:
+            self.assertEqual(cmd, ["xdg-open", str(path.parent)])
+
+    def test_rejects_remote_traversal_and_missing(self):
+        from fastapi import HTTPException
+        cases = ["", "http://evil/x.png", "//evil/x", "/assets/../etc/passwd",
+                 "/assets/evil/x.png", "/assets/output/not-exist.png"]
+        for bad in cases:
+            with self.subTest(bad=bad):
+                with self.assertRaises(HTTPException):
+                    self.mod.reveal_file(bad)
+
+    def test_local_asset_reveals_without_shell(self):
+        from unittest.mock import patch
+        from app import config
+        sample = config.OUTPUT_DIR / "reveal_probe.png"
+        sample.parent.mkdir(parents=True, exist_ok=True)
+        sample.write_bytes(b"\x89PNG\r\n\x1a\n")
+        try:
+            with patch.object(self.mod.subprocess, "Popen") as popen:
+                res = self.mod.reveal_file("/assets/output/" + sample.name)
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["name"], sample.name)
+                popen.assert_called_once()
+                self.assertFalse(popen.call_args.kwargs.get("shell", False),
+                                 "不许 shell=True，路径会被当命令解析")
+        finally:
+            sample.unlink(missing_ok=True)
+
+
+class RevealMenuEntryTests(unittest.TestCase):
+    """三个入口（生成节点菜单 / 图片右键菜单 / 选中工具条）都要有，且共用 TingyinSave.reveal。"""
+
+    def test_img_context_menu_has_reveal(self):
+        js = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+        self.assertIn("label: '打开文件夹'", js)
+        self.assertIn("TingyinSave.reveal", js)
+
+    def test_generation_menu_has_download_and_reveal(self):
+        js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        at = js.index("function nodeContextMenu")
+        block = js[at:js.index("function wireContextMenu", at)]
+        self.assertIn("label: '下载素材'", block, "生成节点右键菜单缺下载")
+        self.assertIn("label: '打开文件夹'", block, "生成节点右键菜单缺打开文件夹")
+        self.assertIn("TingyinSave.reveal", block)
+
+    def test_toolbar_has_folder_button(self):
+        js = (ROOT / "static/js/canvas-node-ux.js").read_text(encoding="utf-8")
+        self.assertIn('data-nux="folder"', js)
+        self.assertIn("act === 'folder'", js)
+
+    def test_save_file_reveal_rejects_cross_origin(self):
+        js = (ROOT / "static/js/save-file.js").read_text(encoding="utf-8")
+        at = js.index("reveal: function")
+        block = js[at:at + 1400]
+        self.assertIn("u.origin !== location.origin", block, "异源地址不能发给本机接口")
+        self.assertIn("fetch('/api/reveal'", block)
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

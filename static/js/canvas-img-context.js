@@ -332,6 +332,14 @@
       {
         label: '下载图片', onClick: function () { download(abs, fname); }
       },
+      /* 2026-11-29 用户「生成节点以及素材增加下载或打开文件夹，方便快速找到资源」：
+         浏览器不能开本机目录，走 /api/reveal 让服务端调起文件管理器并选中这个文件。
+         只接本地 URL，远程素材点了会如实提示。 */
+      {
+        label: '打开文件夹',
+        title: '在本机文件管理器里定位这张图（选中所在文件）',
+        onClick: function () { reveal(abs); }
+      },
       /* 2026-11-28 用户「复制节点和复制图片合并，默认就是复制就行」：
          一条「复制」同时做两件事——图片像素写系统剪贴板（粘到微信/文档），
          整卡写节点剪贴板（Ctrl+V 粘到别的画布/窗口，带提示词/参数/素材）。
@@ -698,6 +706,15 @@
       document.body.appendChild(a); a.click(); a.remove();
       toast('已用浏览器下载', true);
     });
+  }
+
+  /* 在文件管理器里定位素材：统一走 TingyinSave.reveal（后端 /api/reveal）。
+     传 abs（含 origin）也没关系，reveal 会用 indexOf('/assets/') 命中并只把相对路径发出去。 */
+  function reveal(abs) {
+    if (window.TingyinSave && window.TingyinSave.reveal) {
+      window.TingyinSave.reveal(abs); return;
+    }
+    toast('打开文件夹能力未加载，请刷新页面', true);
   }
 
   /* quiet=true 时成功不弹 toast（合并进「复制」后由 copyNode 统一报一条）；失败仍要报。 */

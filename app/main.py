@@ -42,7 +42,8 @@ from . import routes_home
 from . import routes_live
 from . import routes_node_pack
 from . import routes_canvas_tools
-from . import tasks, workflow_registry
+from . import routes_reveal
+from . import tasks, tool_links, workflow_registry
 from . import pipeline_runners, pipeline_runs
 
 APP_VERSION = __version__
@@ -364,6 +365,7 @@ app.include_router(routes_gen.router)
 app.include_router(routes_import_simple.router)  # 极简导入：选类型 + 拖文件，参数按类型自动配好
 app.include_router(workflow_registry.router)
 app.include_router(apps.router)
+app.include_router(tool_links.router)          # 画布工具联动：入口 → 应用 / 工作流的配置
 app.include_router(routes_plugins.router)
 app.include_router(routes_plugin_host.router)
 app.include_router(routes_plugin_roots.router)  # 插件管理：执行端 / 并发 / 调度

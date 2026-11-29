@@ -4070,6 +4070,32 @@ function nodeContextMenu(id, cx, cy) {
       }
     });
   }
+  /* 2026-11-29 用户「生成节点以及素材增加下载或打开文件夹，方便快速找到资源」。
+     生成节点的成片在 videoResultOf（视频）/ primaryMedia（图片），不在 nodeImages[0]；
+     统一取一次，两处入口共用。下载走 TingyinSave（系统另存为），定位走 /api/reveal。 */
+  const resultMedia = (kind === 'video' && isVideoGen(n)) ? videoResultOf(n) : (media || primaryMedia(n));
+  if (resultMedia && resultMedia.url) {
+    items.push({ sep: true });
+    items.push({
+      label: '下载素材',
+      title: '把这条节点的结果存到本地（弹系统另存为）',
+      onClick: () => {
+        const ext = (resultMedia.kind || guessKind(resultMedia.url)) === 'video' ? '.mp4'
+          : (resultMedia.kind || guessKind(resultMedia.url)) === 'audio' ? '.mp3' : '.png';
+        const name = (nodeTitle(n) || 'media').replace(/[\\/:*?"<>|]/g, '_') + ext;
+        if (window.TingyinSave) window.TingyinSave.url(resultMedia.url, name);
+        else toast('下载能力未加载，请刷新页面', true);
+      }
+    });
+    items.push({
+      label: '打开文件夹',
+      title: '在本机文件管理器里定位这个素材文件',
+      onClick: () => {
+        if (window.TingyinSave && window.TingyinSave.reveal) window.TingyinSave.reveal(resultMedia.url);
+        else toast('打开文件夹能力未加载，请刷新页面', true);
+      }
+    });
+  }
   /* 放大入口只挂图片：目录里的放大模板（builtin/upscale-vosr2-seedvr2 /
      builtin/upscale-esrgan）都只吃图片，视频没有放大工具，菜单不给假入口。 */
   const upMedia = (kind === 'video' && isVideoGen(n)) ? videoResultOf(n) : (media || null);

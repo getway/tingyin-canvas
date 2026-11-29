@@ -7797,14 +7797,40 @@ class ImageModelPickTests(unittest.TestCase):
 
     def test_compose_uses_the_model_that_will_actually_run(self):
         js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        # 窗口取「整个函数」，不数字数：以前写死前 2200 字，函数里加一段注释就把
+        # 后面的断言挤出窗口，测试变成「锁函数长度」而不是锁行为（2026-11-29 实测）。
         start = js.index("async function buildImageBody(")
-        block = js[start:start + 2200]
+        end = js.index("function withStyle(", start)
+        block = js[start:end]
         self.assertIn("customModel", block, "组装时没看节点上真正执行的模型")
         self.assertIn("toolId", block)
         self.assertIn("/^(builtin|imported|local)\\//", block,
                       "只该对本地工具改口，外部模型的 provider 不变")
         self.assertIn("res.body.filled = res.filled", block,
                       "没把语义名回执带给补丁层，它只能按节点号猜")
+
+    def test_image_edit_sends_every_upstream_pic_through_refs(self):
+        """上游连了几张图就送几张：落哪个槽由契约的 request.refs 决定。
+
+        2026-11-29 实测：以前只把第 1 张当 values.source 送，模板里其余图片槽
+        （431/447）永远留着模板自带样图，提示词里的 <image2> 指着一张样图，
+        「人物替换怎么都不生效」。这里钉住结构性质：① 上游图整体取，不截断；
+        ② 组装时走 refs 通道（不是再发明一个字段）；③ 不按模型名分流。
+        """
+        js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        start = js.index("async function runImage(")
+        nxt = re.search(r"\n(?:async\s+)?function\s", js[start + 10:])
+        end = start + 10 + nxt.start()
+        run = js[start:end]
+        self.assertRegex(run, r"refPics\s*=\s*up0\.images\.map",
+                         "上游图被截断了（只取第 1 张就会让多图编辑失效）")
+        self.assertNotRegex(run, r"up\.images\[0\]",
+                            "别再按「第 1 张」取上游图")
+        bstart = js.index("async function buildImageBody(")
+        bend = js.index("function withStyle(", bstart)
+        body = js[bstart:bend]
+        self.assertIn("compose.refs = refs", body,
+                      "上游素材没走 refs 通道，服务端无从按契约铺满槽位")
 
     def test_rewrite_prefers_filled_receipt(self):
         js = (ROOT / "static/js/canvas-model-menu.js").read_text(encoding="utf-8")

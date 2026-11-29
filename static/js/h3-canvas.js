@@ -6183,7 +6183,7 @@ function createOutputFor(gen) {
  * request 声明决定，服务端组装不出来就如实报 missing，不会静默丢参数。
  */
 async function buildImageBody(n, model, ctx) {
-  const { prompt, seed, d, editSource, count } = ctx;
+  const { prompt, seed, d, editSource, count, refPics } = ctx;
   if (model.fromCatalog) {
     /* 组装用哪个工具，必须和「实际会执行的那个」一致：节点上接了内置/本地导入的
        模型（customModel）时，执行链是补丁层按 customModel 重写的，参数落点也只能
@@ -6197,13 +6197,27 @@ async function buildImageBody(n, model, ctx) {
     // 没声明 batch_size 的工具会忽略这个值，行为与改造前完全一致。
     const values = { prompt, seed, width: d.w, height: d.h,
                      batch_size: clamp(Number(count || 1), 1, 4) };
-    if (needsSourceOf(model)) {
+    /* 上游素材全部走 refs 通道，第几张落哪个槽由契约的 request.refs 声明
+       （和视频 runVideo 同一条路，那边从一开始就是全送）。以前这里只送
+       values.source 一张，模板里另外几个图片槽（431/447）就永远留着模板自带
+       样图：用户明明连了脸源图，提示词里的 <image2> 指的却是一张样图，
+       「人物替换怎么都不生效」（2026-11-29 实测）。这里不认模型名、不数张数：
+       模板声明几个槽就铺几个，只连一张时剩下的槽连同加载链一起摘掉。 */
+    const pics = Array.isArray(refPics) ? refPics.filter(Boolean) : [];
+    let refs = null;
+    if (pics.length) {
+      refs = { images: await Promise.all(pics.map(url => uploadToComfy(url, n))) };
+    } else if (needsSourceOf(model)) {
+      // 没有上游素材：节点自己上传过 / 有最终版的，仍按底图送（单图编辑的老路径）
       if (!editSource) throw new Error(`${model.label} 需要一张底图（先连线或上传）`);
       values.source = await uploadToComfy(editSource, n);
     }
+    const compose = { class: 'image', tool: toolId, node: n,
+                      ref_convert: refConvertOn(), values };
+    if (refs) compose.refs = refs;
     const out = await jsonFetch('/api/canvas/resources/compose', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ class: 'image', tool: toolId, node: n, ref_convert: refConvertOn(), values })
+      body: JSON.stringify(compose)
     });
     const res = out || {};
     if (res.missing && res.missing.length) {
@@ -6268,10 +6282,12 @@ async function runImage(n) {
   try {
     // 编辑模式需要一张底图：优先上游参考，其次节点自己当前的「最终版」
     let editSource = '';
+    /* 上游图片顺序 = 提示词里的 P1..Pn（面板缩略图编号同序），整体交给 refs 通道，
+       前端不再截成一张：截断的那一下就是「多图编辑永远只有第一张生效」的根因。 */
+    const refPics = up0.images.map(item => item.url);
     if (needsSourceOf(model)) {
-      const up = upstreamMedia(n.id);
       const own = finalImageUrl(n);
-      editSource = (up.images[0] && up.images[0].url) || own || '';
+      editSource = refPics[0] || own || '';
       if (!editSource) throw new Error(`${model.label} 需要一张底图（先连线或上传）`);
       /* 「保持原图比例」/「清晰度原图」：量底图真实像素，比例取底图宽高比
          （比例选了具体画幅就按那个画幅），长边取底图本身（清晰度选了档位就按档位）。
@@ -6302,7 +6318,7 @@ async function runImage(n) {
       const seed = Math.floor(Math.random() * (VIDEO_SEED_MAX || 4294967295));
       seeds.push(seed);
       const body = await buildImageBody(n, model,
-        { prompt: withStyle(n, prompt), seed, d, editSource,
+        { prompt: withStyle(n, prompt), seed, d, editSource, refPics,
           count: batchInWorkflow ? count : 1 });
       /* 节点号给补丁层认人：接了「接入模型」就靠它把请求改写成 /api/gen/tasks，
          不接时 snapshot 只是落一份跑片快照，与原行为一致 */
@@ -6351,7 +6367,8 @@ async function runImage(n) {
         model: model.label,
         seed: seeds[0] ?? '',
         outputs: imgs.slice(),
-        refs: editSource ? [editSource] : [],
+        // 日志里的参考素材：上游连了几张就是几张（不再只记第一张）
+        refs: refPics.length ? refPics.slice() : (editSource ? [editSource] : []),
         runMs: ts - startedAt,
         nodeType: 'image',
         unit: '图片'

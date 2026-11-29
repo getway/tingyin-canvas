@@ -15975,6 +15975,58 @@ class ModelLookupTests(Base):
                              f"{name} 又把「查不到」换成了清单首项")
 
 
+class PortPlusMagnetTests(unittest.TestCase):
+    """节点两侧 + 号（2026-11-29 参考 liblib.tv）：贴边吸附 + 磁吸反馈 + 滚动跟随。
+
+    旧实现圆钮离节点边缘 21px、像飘在旁边；滚轮惯性阶段只跟 2 帧就睡，
+    按钮落在半路。这组只锁结果特征，不锁用哪个变量名：
+      · 圆钮贴边（<=20px），热区仍留在边缘外，不截原生端口拖线；
+      · 磁吸只写 CSS 变量，不碰 rAF 管的 left/top；
+      · wheel 唤醒帧数覆盖惯性滚动；
+      · 端口菜单候选超出高度时自身可滚动。
+    """
+
+    def _js(self):
+        return (ROOT / "static/js/canvas-asset-bridge.js").read_text(encoding="utf-8")
+
+    def _css(self):
+        return (ROOT / "static/css/canvas-asset-bridge.css").read_text(encoding="utf-8")
+
+    def test_button_hugs_edge_but_hotzone_stays_outside_port(self):
+        js = self._js()
+        edge = re.search(r"PLUS_EDGE\s*=\s*(\d+)", js)
+        self.assertTrue(edge, "没有圆钮贴边距离声明，又回到飘在节点旁边")
+        self.assertLessEqual(int(edge.group(1)), 20, "圆钮离节点太远，没有吸附感")
+        hot = re.search(r"const lx = r\.left - (\d+), rx = r\.right \+ (\d+)", js)
+        self.assertTrue(hot, "热区中心声明丢了")
+        # 热区 44px 见方，内缘到节点边缘至少留 8px 才不截 .h3-port
+        self.assertGreaterEqual(int(hot.group(1)) - 22, 8, "热区盖住原生端口，会吃掉拖线")
+        self.assertIn("pointer-events: none", self._css(), "圆钮会挡住点击/选中")
+
+    def test_magnet_writes_only_css_vars(self):
+        js, css = self._js(), self._css()
+        self.assertIn("--ab-mx", js)
+        self.assertIn("--ab-my", js)
+        self.assertIn("translate(var(--ab-mx", css, "磁吸变量没接到 transform 上")
+        start = js.index("function applyMagnet(")
+        block = js[start:js.index("let lastLinkedSig", start)]
+        self.assertNotIn("putAt(", block, "磁吸改了 left/top，会和 rAF 定位互相覆盖")
+
+    def test_wheel_wake_covers_inertia(self):
+        js = self._js()
+        self.assertIn("'wheel'", js, "wheel 没进唤醒事件列表")
+        m = re.search(r"wakePlus\(t === 'wheel' \? (\d+)", js)
+        self.assertTrue(m, "wheel 没有独立唤醒帧数")
+        self.assertGreaterEqual(int(m.group(1)), 8, "惯性滚动阶段 + 号会从节点上掉队")
+
+    def test_port_menu_can_scroll(self):
+        css = self._css()
+        start = css.index(".ab-menu-grid {")
+        block = css[start:css.index("}", start)]
+        self.assertIn("max-height", block, "候选变多后菜单会长到屏幕外")
+        self.assertIn("overflow-y: auto", block, "菜单内容超出时不能滚动")
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

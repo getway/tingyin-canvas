@@ -524,22 +524,36 @@
 .ab-plus {
   position: fixed;
   z-index: 117;
-  width: 22px;
-  height: 22px;
+  width: 24px;                   /* 与 JS 的 PLUS_SIZE 同值 */
+  height: 24px;
   padding: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--h3-accent, #3d6ce0);
+  border: 1.5px solid var(--h3-accent, #3d6ce0);
   border-radius: 50%;
   background: var(--h3-panel, #fff);
   color: var(--h3-accent, #3d6ce0);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1;
   pointer-events: none;          /* 事件由 .ab-plus-zone 统一接 */
-  box-shadow: 0 1px 6px rgba(0, 0, 0, .16);
-  transition: transform .16s ease, background .16s ease, color .16s ease, box-shadow .16s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
+  /* 磁吸位移、缩放、入场滑动各占一条通道：rAF 只写 left/top，互不覆盖 */
+  transform: translate(var(--ab-mx, 0px), var(--ab-my, 0px)) scale(var(--ab-scale, 1));
+  transition: transform .14s cubic-bezier(.2, .8, .2, 1), background .16s ease, color .16s ease, box-shadow .16s ease;
+  animation: ab-plus-in .2s cubic-bezier(.2, .8, .3, 1.15) both;
+}
+/* 从节点边缘「吸」出来：左侧向右滑入、右侧向左滑入 */
+.ab-plus-l { animation-name: ab-plus-in-l; }
+.ab-plus-r { animation-name: ab-plus-in-r; }
+@keyframes ab-plus-in-l {
+  from { opacity: 0; translate: 10px 0; }
+  to   { opacity: 1; translate: 0 0; }
+}
+@keyframes ab-plus-in-r {
+  from { opacity: 0; translate: -10px 0; }
+  to   { opacity: 1; translate: 0 0; }
 }
 .ab-plus-zone {
   position: fixed;
@@ -556,15 +570,15 @@
 .ab-plus[hidden], .ab-plus-zone[hidden] { display: none; }
 
 /* 已连边 / 起点 / 有效落点（三态） */
-.ab-plus.is-linked { border-color: #2fa36b; box-shadow: 0 0 0 3px rgba(47, 163, 107, .16), 0 1px 6px rgba(0, 0, 0, .16); }
+.ab-plus.is-linked { border-color: #2fa36b; color: #2fa36b; box-shadow: 0 2px 8px rgba(47, 163, 107, .22); }
 .ab-plus.is-active {
   background: var(--h3-accent, #3d6ce0);
   color: #fff;
-  transform: scale(1.12);
+  --ab-scale: 1.12;
   box-shadow: 0 0 0 5px rgba(90, 130, 255, .22);
 }
 .ab-plus.is-linked.is-active { border-color: var(--h3-accent, #3d6ce0); }
-.ab-plus.is-hover { transform: scale(1.18); }
+.ab-plus.is-hover { --ab-scale: 1.16; }
 
 /* ---- 拖线模式：ghost 线 / 顶部提示 / 目标高亮 ---- */
 .ab-ghost {
@@ -667,6 +681,10 @@ body.ab-connecting-mode { cursor: crosshair; }
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+  /* 候选随后续扩展变多时可滚动，标题固定；别让菜单长到屏幕外 */
+  max-height: min(52vh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .ab-menu-grid button {
   height: 54px;

@@ -16027,6 +16027,60 @@ class PortPlusMagnetTests(unittest.TestCase):
         self.assertIn("overflow-y: auto", block, "菜单内容超出时不能滚动")
 
 
+class MediaFitBackdropTests(unittest.TestCase):
+    """竖图黑边（2026-11-29 用户「竖版的怎么都有大黑边」）。
+
+    9:16 素材塞进 __nodeSpec 的三档横框（443 高是按 3:4 定的），contain 后
+    两侧各露 41px #08080a。框尺寸按 11-15 口径不能改成自由比例，所以走
+    「同图放大模糊铺底 + 主体完整 contain」：不裁图、不改规范、不多拉一张大图。
+    """
+
+    def _js(self):
+        return (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+
+    def _css(self):
+        return (ROOT / "static/css/h3-canvas.css").read_text(encoding="utf-8")
+
+    def test_backdrop_layer_uses_same_thumbnail_url(self):
+        js = self._js()
+        self.assertIn('class="h3-fit-bg"', js, "媒体卡没铺模糊底")
+        # 图片与视频两条分支都要铺；背景层必须复用缩略图，不能用原图再拉一张
+        for anchor in ("data-full=", "loop playsinline"):
+            at = js.index(anchor)
+            start = js.rfind('class="h3-fit-bg"', 0, at)
+            self.assertGreater(start, 0, f"{anchor} 所在卡片没铺模糊底")
+            block = js[start:at]
+            self.assertIn("thumbUrlFor" if anchor == "data-full=" else "poster", block,
+                          "模糊底用了原图，会多下一张大图")
+
+    def test_image_background_transparent_and_blurred(self):
+        css = self._css()
+        rule = re.search(r"\.h3-media img,\.h3-media video\{[^}]*\}", css)
+        self.assertTrue(rule, "媒体元素样式丢了")
+        self.assertIn("background:transparent", rule.group(0),
+                      "图片自带黑底，会盖住模糊铺底")
+        self.assertIn("object-fit:contain", rule.group(0), "主体被裁切了")
+        bg = re.search(r"\.h3-fit-bg\{[^}]*\}", css)
+        self.assertTrue(bg, "模糊铺底样式丢了")
+        self.assertIn("filter:blur", bg.group(0))
+        self.assertIn("background-size:cover", bg.group(0))
+
+    def test_overlays_stay_above_image(self):
+        css = self._css()
+        for cls in (".h3-tag{", ".h3-playbar{"):
+            rule = re.search(re.escape(cls) + r"[^}]*\}", css)
+            self.assertTrue(rule, f"{cls} 样式丢了")
+            self.assertIn("z-index:2", rule.group(0),
+                          f"{cls} 被 z-index:1 的图片盖住，角标/播放条点不到")
+
+    def test_three_tier_spec_unchanged(self):
+        """11-15 的整齐口径不能被这次视觉修复顺手推翻。"""
+        fit = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
+        self.assertIn("tall: { h: 443", fit)
+        self.assertIn("square: { h: 332", fit)
+        self.assertIn("wide: { h: 187", fit)
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

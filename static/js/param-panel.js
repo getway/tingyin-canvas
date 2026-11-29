@@ -1125,13 +1125,21 @@
       state.drag = { x: ev.clientX, y: ev.clientY,
                      sl: graph.scrollLeft, st: graph.scrollTop };
       state.dragged = false;
-      try { graph.setPointerCapture(ev.pointerId); } catch (e) { /* 老浏览器不拦 */ }
+      /* 这里**不能** setPointerCapture：一旦捕获，随后浏览器补发的 click 的
+         target 会变成 graph 自己，卡片上的 .pp-node / .pp-card-row 永远
+         closest 不到——表现就是「点节点没反应、右栏不联动」（2026-11-29 实测：
+         真实鼠标点击 target=ppGraph，合成 click 则一切正常）。
+         等 pointermove 确认真的在拖了再捕获，那时已经不需要 click 了。 */
     });
     graph.addEventListener('pointermove', function (ev) {
       if (!state.drag) return;
       var dx = ev.clientX - state.drag.x, dy = ev.clientY - state.drag.y;
       if (!state.dragged && Math.abs(dx) + Math.abs(dy) < 4) return;
-      state.dragged = true;
+      if (!state.dragged) {
+        state.dragged = true;
+        // 拖出画布范围还要继续跟手，才需要捕获
+        try { graph.setPointerCapture(ev.pointerId); } catch (e) { /* 老浏览器不拦 */ }
+      }
       graph.classList.add('drag');
       graph.scrollLeft = state.drag.sl - dx;
       graph.scrollTop = state.drag.st - dy;

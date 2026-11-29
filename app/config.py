@@ -172,11 +172,12 @@ NODE_GUARD = env("NODE_GUARD", "1") not in ("0", "false", "False", "off")
 
 # 版本更新检查：只查「有没有新版本」，不下载、不安装、不替换任何文件。
 # 默认开；离线部署或不想让本机发外部请求时 SIMPLE_UPDATE_CHECK=off 整块关掉。
-# URL 可指向自建清单（形状见 app/update_check.py），国内环境可换镜像。
+# 默认指向自建的清单服务（`<域名>/hub/v1/latest`，形状见 app/update_check.py），
+# 它同时提供公告。自己另建发布渠道的，用 UPDATE_URL 覆盖这一个变量即可。
 UPDATE_CHECK = env("UPDATE_CHECK", "1").lower() not in {"0", "false", "off", "no"}
 UPDATE_URL = env(
     "UPDATE_URL",
-    "https://api.github.com/repos/getway/storyboard-canvas-lite/releases/latest",
+    "https://oneops.top/hub/v1/latest",
 ).strip()
 # 检查是短请求，超时给短一点：宁可这次没查成，也不要在设置页上转五秒以上。
 UPDATE_TIMEOUT = float(env("UPDATE_TIMEOUT", "5") or 5)

@@ -551,8 +551,8 @@ html[data-h3-theme="aurora"]{
      条纹要在色带下面，水面要在星云上面。
      强度是调出来的：透明度低于 .15 的层在 1440×900 上几乎看不出（第一版就是这么死的）。 */
   --ct-sky:
-    radial-gradient(ellipse 138% 106% at 50% 36%,transparent 44%,rgba(0,0,0,.46) 100%),
-    linear-gradient(180deg,rgba(2,5,12,.46) 0%,rgba(3,7,14,.12) 38%,transparent 60%),
+    radial-gradient(ellipse 140% 108% at 50% 34%,transparent 48%,rgba(0,0,0,.4) 100%),
+    linear-gradient(180deg,rgba(2,5,12,.38) 0%,rgba(3,7,14,.1) 38%,transparent 60%),
     conic-gradient(from 196deg at 26% -18%,transparent 0deg,rgba(94,234,212,.20) 7deg,transparent 14deg,rgba(120,255,236,.12) 19deg,transparent 26deg,rgba(120,190,255,.16) 33deg,transparent 42deg,rgba(150,120,255,.12) 50deg,transparent 60deg),
     repeating-linear-gradient(101deg,rgba(140,255,240,.075) 0 3px,transparent 3px 34px),
     linear-gradient(112deg,transparent 8%,rgba(94,234,212,.24) 26%,rgba(170,255,240,.32) 38%,rgba(96,190,255,.24) 49%,transparent 67%),

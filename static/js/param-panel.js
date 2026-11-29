@@ -744,7 +744,11 @@
     var rows = visibleFields();
     $('#ppList').innerHTML = rows.length ? rows.map(rowHtml).join('') :
       '<div class="pp-empty">没有匹配的变量。清掉搜索或点节点卡片取消筛选。</div>';
-    $('#ppVarCount').textContent = state.design.order.length;
+    /* 计数跟着筛选走：聚焦节点/搜索时显示「3 / 22」。
+       只写总数的话，右栏明明只剩三行、标题还写着 22，用户会以为联动没生效
+       ——这正是「点了节点什么都没变」的错觉来源之一（2026-11-29 用户反馈）。 */
+    var total = state.design.order.length;
+    $('#ppVarCount').textContent = rows.length === total ? total : rows.length + ' / ' + total;
     var s = stats();
     $('#ppFixedCount').textContent = s.fixed;
     $('#ppQuota').innerHTML =

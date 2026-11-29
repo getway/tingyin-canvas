@@ -603,6 +603,9 @@ def models(kind: str = "", provider: str = "", capability: str = "",
 # 目录缓存：按「数据源签名」失效，见 models() 的说明。
 _MODELS_LOCK = threading.Lock()
 _MODELS_CACHE: dict[str, Any] = {"sig": None, "rows": []}
+# 上次构建时引用到的模板 / 契约文件：request 是从它们推出来的，改了模板就得重建。
+# 由 _build_models 填充，_source_paths 只读 —— 免得每次 models() 都去扫一遍目录。
+_WORKFLOW_FILES: list = []
 
 
 def _source_paths() -> list:
@@ -615,6 +618,7 @@ def _source_paths() -> list:
     paths = [config.GEN_CATALOG_FILE, config.EXTERNAL_MODELS_FILE,
              provider_store.path(), workflow_builtin.spec_path(),
              capability_profile.spec_path()]
+    paths.extend(_WORKFLOW_FILES)
     try:
         paths.append(workflow_registry._file())
     except Exception:  # noqa: BLE001 - 取不到路径只是少一个失效条件，不该让目录 500
@@ -670,8 +674,21 @@ def _build_models() -> list[dict]:
     # 插件停用 / 卸载时只把条目标记 enabled=False（不删文件，R2）；带归属的条目
     # 在这里统一挡掉，/api/gen/models、/api/apps 与画布选模型就都看不到它。
     # 不带归属的 disabled 条目是老语义（应用页仍显示，只是标灰），保持原样。
-    return [enrich(row) for row in rows
-            if not (row.get("owner_appid") and row.get("enabled") is False)]
+    from . import request_sync  # 延迟导入：它反过来读 workflow_import → config
+    synced = [enrich(request_sync.sync(row)) for row in rows
+              if not (row.get("owner_appid") and row.get("enabled") is False)]
+    # 记下这次用到的模板与契约文件，让「改了模板」能立刻反映到下一次目录重建。
+    files = []
+    for row in synced:
+        for key in ("workflow", "contract"):
+            rel = str(row.get(key) or "").strip()
+            if rel:
+                path = config.WORKFLOW_DIR / rel
+                if path.is_file():
+                    files.append(path)
+    if files:
+        _WORKFLOW_FILES[:] = files
+    return synced
 
 
 def model(model_id: str) -> Optional[dict]:

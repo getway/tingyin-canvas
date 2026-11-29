@@ -7129,6 +7129,65 @@ class ChannelTests(Base):
         self.assertIn(b"app-exec.js?v=", apps.content)
 
 
+class RequestSyncTests(unittest.TestCase):
+    """目录行 request 的校准：契约是真相，落盘那份只是导入当时的快照。
+
+    代码升级（参数别名补全、多槽不再压成单槽）之后老条目不会自己变好：应用页能改
+    的参数在画布上连胶囊都不出现，首尾帧模板挂第二张图直接被「最多 1 张」挡住。
+    这里锁的是**只补不覆盖**的合并规则本身，不依赖某个具体模板。
+    """
+
+    def setUp(self):
+        from app import request_sync
+        self.rs = request_sync
+        self._fresh = request_sync._fresh
+        request_sync.invalidate()
+
+    def tearDown(self):
+        self.rs._fresh = self._fresh
+        self.rs.invalidate()
+
+    def _row(self, request, **extra):
+        return {"id": "custom/fx-sync", "workflow": "imported/fx-sync.json",
+                "contract": "imported/fx-sync.config.json",
+                "request": request, **extra}
+
+    def test_bigger_capacity_wins_and_template_facts_kept(self):
+        old = {"params": {"prompt": "138.value", "seed": "129.noise_seed"},
+               "refs": {"images": {"slot": "136.first_frame", "max": 1,
+                                   "loader": {"class_type": "LoadImage",
+                                              "input": "image", "id_base": 149}},
+                        "videos": {"slot": "136.ref_videos.ref_video_{i}", "max": 3,
+                                   "via": {"class_type": "GetVideoComponents"}}},
+               "clear_refs": ["images"]}
+        fresh = {"params": {"prompt": "1.value", "megapixels": "115.megapixels"},
+                 "refs": {"images": {"slot": "136.first_frame", "max": 2,
+                                     "slots": ["136.first_frame", "136.last_frame"],
+                                     "loader": {"class_type": "LoadImage",
+                                                "input": "image", "id_base": 149}}},
+                 "clear_refs": ["images"]}
+        self.rs._fresh = lambda *a, **k: fresh
+        row = self.rs.sync(self._row(old))
+        refs = row["request"]["refs"]
+        self.assertEqual(refs["images"]["max"], 2)
+        self.assertEqual(refs["images"]["slots"], ["136.first_frame", "136.last_frame"])
+        self.assertEqual(refs["videos"]["via"]["class_type"], "GetVideoComponents",
+                         "模板事实（via/via 这类）不能被校准删掉")
+        params = row["request"]["params"]
+        self.assertEqual(params["megapixels"], "115.megapixels", "缺的落点要补上")
+        self.assertEqual(params["prompt"], "138.value", "现存值优先，不覆盖用户/清单显式写的")
+        self.assertEqual(row["request"]["clear_refs"], ["images", "videos"],
+                         "每个 refs 桶都要清：不清的桶会把上一次的素材留在模板里")
+
+    def test_skips_builtin_and_rows_without_contract(self):
+        fresh = {"params": {"prompt": "1.value"}, "refs": {}}
+        self.rs._fresh = lambda *a, **k: fresh
+        builtin = self._row({}, source_kind="builtin")
+        self.assertEqual(self.rs.sync(builtin), builtin)
+        self.assertFalse(builtin.get("request"), "内置条目由清单现算，这里不碰")
+        plain = {"id": "custom/fx-plain", "workflow": "imported/fx-plain.json"}
+        self.assertEqual(self.rs.sync(plain), plain)
+
 
 class ExternalChannelTests(Base):
     """外部 API 服务商 = 渠道：同一列表、同一默认、应用固定归属（AGENTS 13.2）。

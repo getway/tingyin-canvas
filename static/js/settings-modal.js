@@ -518,6 +518,20 @@
     return s ? s.page : (tab.page || '');
   }
 
+  /* 子页 id → { tab, sub }：深链 `?tab=<子页id>` 与外部 open() 都靠它认栏。
+     有了这个，加一段只改 TABS，不用回头补一条「按 id 写死的 if」——那种写法
+     每加一段就得再写一条，漏一条就是一个「打开就空白」的深链。 */
+  function subsOwner(subId) {
+    if (!subId) return null;
+    for (var i = 0; i < TABS.length; i++) {
+      var subs = subsOf(TABS[i]);
+      for (var j = 0; j < subs.length; j++) {
+        if (subs[j].id === subId) return { tab: TABS[i], sub: subs[j] };
+      }
+    }
+    return null;
+  }
+
   function frameHtml(tab) {
     var subs = subsOf(tab);
     if (!subs.length) {
@@ -697,9 +711,11 @@
 
   function showTab(id) {
     if (!state.built) build();
-    /* 老深链 /settings?tab=interop 仍然要能用：合并前列是独立一栏，用户可能
-       收藏过。落到合并后的 ComfyUI 栏，并且直接展开互通那一段。 */
-    if (id === 'interop') { state.sub.comfy = 'interop'; id = 'comfy'; }
+    /* 深链可以直接给子页 id（/settings?tab=interop，合并前「工作流互通」是
+       独立一栏，用户可能收藏过）：认出来就落到它所属的栏并展开那一段。
+       识别走 subsOwner()，不在这里列白名单——以后再并一段不用改这里。 */
+    var hit = subsOwner(id);
+    if (hit) { state.sub[hit.tab.id] = hit.sub.id; id = hit.tab.id; }
     if (!paneOf(id)) id = 'general';
     state.tab = id;
     Array.prototype.forEach.call(document.querySelectorAll('#smPane .sm-tab'), function (el) {
@@ -733,11 +749,12 @@
     if (!state.built) build();
     /* 从外面「打开设置到某一栏」时回到该栏的第一段：画布上的执行端入口
        （canvas-exec-source.js 调 open('comfy')）要的是执行端，不是上次停的
-       互通。弹窗内部左右横跳（showTab）则保留子页，那是用户自己的上下文。 */
+       互通。传的要是子页 id（open('interop')），就落到它所属的栏并展开那段。
+       弹窗内部左右横跳（showTab）则保留子页，那是用户自己的上下文。 */
     if (tab) {
-      var base = tab === 'interop' ? 'comfy' : tab;
-      state.sub[base] = null;
-      state.tab = tab;
+      var hit = subsOwner(tab);
+      if (hit) { state.sub[hit.tab.id] = hit.sub.id; state.tab = hit.tab.id; }
+      else { state.sub[tab] = null; state.tab = tab; }
     }
     var root = $('smRoot');
     if (root.hidden) {

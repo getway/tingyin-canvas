@@ -10617,8 +10617,11 @@ def c163_settings_is_a_layer_not_a_page():
     assert "'/comfy-simple'" in modal and "'/workflow-exchange'" in modal, \
         "合并后两段的页面都还要在"
     assert "subs:" in modal and "data-sm-sub" in modal, "ComfyUI 一栏要分两段"
-    # 老深链 /settings?tab=interop（合并前是独立一栏）不能失效
-    assert "id === 'interop'" in modal, "老的互通深链要落到合并后的那一栏"
+    # 老深链 /settings?tab=interop（合并前是独立一栏）不能失效。但识别必须走
+    # 通用解析 subsOwner()——写死 `id === 'interop'` 的话，以后每并一段都得回来
+    # 补一条，漏一条就是一个「打开就空白」的深链。
+    assert "function subsOwner" in modal, "子页深链没走通用解析"
+    assert "id === 'interop'" not in modal, "深链不该再靠写死的 if 兜"
     # 4.36：插件撤栏。渠道插件是后台能力，本机 ComfyUI 已内置，ComfyUI 那一栏就是
     # 它的配置入口；单列一栏只会让人以为「插件得自己配」。
     assert "plugins" not in [t[0] for t in tabs], "插件不该再占一栏"

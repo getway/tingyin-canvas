@@ -446,8 +446,22 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 /* iframe 分类：右栏整块交给页面。刷新 / 新标签打开在弹窗头部右侧
    （.smodal-acts），所以这里不画第二条工具条——页面自己的顶栏就是工具栏。 */
 .smodal-pane.has-frame { padding: 0; overflow: hidden; }
-.smodal-pane.has-frame .sm-tab { height: 100%; }
-.sm-frame { width: 100%; height: 100%; border: 0; background: var(--bg); display: block; }
+/* 一栏多子页（ComfyUI = 执行端 + 工作流互通）：纵向弹性布局，段切换条固定高度，
+   下面的 iframe 吃掉余下全部高度。段条不复用 .smodal-acts——后者在弹窗头部，
+   是「这一栏的操作」，这里是「这一栏内部的页签」。 */
+.smodal-pane.has-frame > .sm-tab { height: 100%; display: flex; flex-direction: column; }
+.sm-frame { width: 100%; flex: 1 1 auto; min-height: 0; border: 0; background: var(--bg); display: block; }
+.sm-seg { display: flex; align-items: center; gap: 5px; flex: none;
+  padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--card); }
+.sm-seg button {
+  height: 27px; padding: 0 12px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+  border: 1px solid var(--line2); background: transparent; color: var(--text2);
+  font: inherit; font-size: 11.8px; line-height: 1;
+  transition: background .14s, color .14s, border-color .14s;
+}
+.sm-seg button:hover { background: var(--card2); color: var(--text); }
+.sm-seg button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+.sm-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .smodal-acts { display: flex; align-items: center; gap: 6px; }
 .smodal-acts .btn { height: 27px; padding: 0 10px; font-size: 11.5px; }
 

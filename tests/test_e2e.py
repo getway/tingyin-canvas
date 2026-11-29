@@ -10606,10 +10606,19 @@ def c163_settings_is_a_layer_not_a_page():
     # 2026-11-21 加「AI 流程」：步骤、技能、厂商要能换，且换完对下一轮对话生效，
     # 属于接入类配置（和模型接入同一层），所以挂在 link 段、排在模型接入之后。
     # 只数 TABS（带 icon）——GROUPS 的分段标题也长成 { id, label }，别一起算进来
+    # 2026-11-29 用户口径「配置里的 ComfyUI 和工作流互通合并」：这两栏说的是
+    # 同一件事的两半（连哪台机器 / 图怎么进出），并成一栏两段，分类从 7 收到 6。
     tabs = re.findall(r"\{ id: '([a-z]+)', label: '([^']+)', icon:", modal)
-    assert len(tabs) == 7, "分类数量不对：" + repr(tabs)
+    assert len(tabs) == 6, "分类数量不对：" + repr(tabs)
     assert [t[0] for t in tabs] == ["appearance", "general", "comfy", "models",
-                                    "pipelines", "interop", "about"], tabs
+                                    "pipelines", "about"], tabs
+    # 合并不是删功能：两段各自还 iframe 载原页面，一个都不许少
+    assert "interop" not in [t[0] for t in tabs], "工作流互通不该再单独占一栏"
+    assert "'/comfy-simple'" in modal and "'/workflow-exchange'" in modal, \
+        "合并后两段的页面都还要在"
+    assert "subs:" in modal and "data-sm-sub" in modal, "ComfyUI 一栏要分两段"
+    # 老深链 /settings?tab=interop（合并前是独立一栏）不能失效
+    assert "id === 'interop'" in modal, "老的互通深链要落到合并后的那一栏"
     # 4.36：插件撤栏。渠道插件是后台能力，本机 ComfyUI 已内置，ComfyUI 那一栏就是
     # 它的配置入口；单列一栏只会让人以为「插件得自己配」。
     assert "plugins" not in [t[0] for t in tabs], "插件不该再占一栏"
@@ -12181,8 +12190,11 @@ def c196_settings_frame_carries_asset_version():
     """
     modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
     assert "function frameUrl" in modal, "缺统一的 iframe URL 拼装函数"
-    assert "frameUrl(tab.page)" in modal, "首次加载没走带戳 URL"
-    assert "frameUrl(rt.page)" in modal, "刷新按钮没走带戳 URL"
+    # 2026-11-29 一栏多子页之后，地址不再只来自 tab.page：当前段由 curPage()
+    # 统一取（多子页取当前段、单页取 page）。所以这里锁「所有赋值都经过
+    # frameUrl」而不是锁某个变量名——两处（首次加载 / 刷新）一处都不能漏。
+    assert modal.count("fr.src = frameUrl(") >= 2, "首次加载或刷新没走带戳 URL"
+    assert "function curPage" in modal, "多子页/单页的地址没统一取"
     # 刷新不能再是 fr.src = fr.src —— 那会命中缓存，拿不到新 JS
     assert "fr.src = fr.src" not in modal, "刷新还在用无戳 URL，会吃缓存里的旧 JS"
     # 戳来自 HTML 注入的全局，跟页内其它 /static/ 引用同一个值

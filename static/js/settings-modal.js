@@ -65,19 +65,30 @@
   var TABS = [
     { id: 'appearance', label: '外观', icon: 'palette', group: 'app' },
     { id: 'general', label: '常规', icon: 'slider', group: 'app' },
-    { id: 'comfy', label: 'ComfyUI', icon: 'comfy', page: '/comfy-simple', count: 'navComfy', group: 'link' },
+    /* 2026-11-29 用户口径「配置里的 ComfyUI 和工作流互通合并」：这两栏本来
+       说的是同一件事的两半——「连的是哪台机器」和「这台机器上的图怎么进出」。
+       分成两个入口时，用户要知道自己去哪儿找，还得先分清这两件事。
+       现在一栏两个子页（subs），左栏少一条，进来默认执行端，要导图/调参切
+       「工作流互通」，都在同一个 ComfyUI 里，不用再猜是哪个入口。 */
+    { id: 'comfy', label: 'ComfyUI', icon: 'comfy', count: 'navComfy', group: 'link',
+      subs: [
+        { id: 'server', label: '执行端', page: '/comfy-simple' },
+        { id: 'interop', label: '工作流互通', page: '/workflow-exchange' }
+      ] },
     { id: 'models', label: '模型接入', icon: 'box', page: '/model-providers', count: 'navProviders', group: 'link' },
     /* 2026-11-28 用户口径「助手配置放到配置 UI 里」：这一栏从「iframe 载 /pipelines」
        改成弹窗内直接管理助手（新建 / 编辑 / 删除 / 测连接）。/pipelines 那页（步骤、
        技能、厂商）仍在，入口收在本栏底部一个链接里——两件事别混成一件。 */
     { id: 'pipelines', label: 'AI 助手', icon: 'flow', group: 'link' },
-    { id: 'interop', label: '工作流互通', icon: 'swap', page: '/workflow-exchange', group: 'link' },
     { id: 'about', label: '关于', icon: 'info', group: 'other' }
   ];
 
   /* 默认落在外观：打开设置第一眼是选主题（高频），MCP 留在常规那一栏（低频）。
      深链 /settings?tab=xxx 与侧栏 data-settings-tab 仍可覆盖它。 */
   var state = { tab: 'appearance', mcp: null, tokenShown: false, plain: '', frames: {},
+                /* 一栏多子页时记住每栏停在哪一段（键是栏 id，值是子页 id）；
+                   不落盘：重新打开设置回到该栏的默认段，不做半年前的记忆。 */
+                sub: {},
                 status: null, lastFocus: null, built: false,
                 auth: null, net: null,
                 agents: null, agDraft: null,
@@ -484,11 +495,47 @@
       + '</div>';
   }
 
+  /* --------------------------------------------------- 一栏多子页（subs） */
+
+  /* 合并后的「ComfyUI」一栏是两段：执行端 / 工作流互通。两段各用各的 iframe，
+     切段只换显示，不重建——互通里填了一半的导入表单不该被切段冲掉。
+     单页的栏（模型接入等）没有 subs，下面这些函数对它们退化成原样。 */
+  function subsOf(tab) { return (tab && tab.subs) || []; }
+
+  function curSub(tab) {
+    var subs = subsOf(tab);
+    if (!subs.length) return null;
+    var want = state.sub[tab.id];
+    for (var i = 0; i < subs.length; i++) if (subs[i].id === want) return subs[i];
+    return subs[0];
+  }
+
+  /* 这一栏当前该载/该打开的地址：多子页取当前段，单页取 page。
+     刷新、「新标签打开」、iframe src 都从这里取，别各自再判断一次。 */
+  function curPage(tab) {
+    if (!tab) return '';
+    var s = curSub(tab);
+    return s ? s.page : (tab.page || '');
+  }
+
   function frameHtml(tab) {
-    return ''
-      + '<div class="sm-tab" data-tab="' + tab.id + '" hidden>'
-      + '  <iframe class="sm-frame" title="' + esc(tab.label) + '" hidden></iframe>'
-      + '</div>';
+    var subs = subsOf(tab);
+    if (!subs.length) {
+      return ''
+        + '<div class="sm-tab" data-tab="' + tab.id + '" hidden>'
+        + '  <iframe class="sm-frame" title="' + esc(tab.label) + '" hidden></iframe>'
+        + '</div>';
+    }
+    var seg = '<div class="sm-seg" role="tablist">';
+    var frames = '';
+    subs.forEach(function (s) {
+      seg += '<button type="button" role="tab" data-sm-sub="' + tab.id + ':' + s.id + '">'
+        + esc(s.label) + '</button>';
+      frames += '<iframe class="sm-frame" data-sub="' + s.id + '" hidden'
+        + ' title="' + esc(tab.label + ' · ' + s.label) + '"></iframe>';
+    });
+    seg += '</div>';
+    return '<div class="sm-tab" data-tab="' + tab.id + '" hidden>' + seg + frames + '</div>';
   }
 
   function build() {
@@ -513,7 +560,8 @@
     });
 
     var panes = generalHtml() + appearanceHtml() + agentsHtml();
-    TABS.forEach(function (t) { if (t.page) panes += frameHtml(t); });
+    /* 有 page 的载单页，有 subs 的载多子页——两种都是 iframe 栏，共用 frameHtml */
+    TABS.forEach(function (t) { if (t.page || subsOf(t).length) panes += frameHtml(t); });
     panes += aboutHtml();
 
     var root = document.createElement('div');
@@ -554,9 +602,11 @@
 
   /* ------------------------------------------------------------- 分类切换 */
 
-  function frameOf(id) {
-    var tab = paneOf(id);
-    return tab ? tab.querySelector('iframe') : null;
+  function frameOf(id, subId) {
+    var pane = paneOf(id);
+    if (!pane) return null;
+    if (subId) return pane.querySelector('iframe[data-sub="' + subId + '"]');
+    return pane.querySelector('iframe');
   }
   function paneOf(id) {
     return document.querySelector('#smPane .sm-tab[data-tab="' + id + '"]');
@@ -576,12 +626,57 @@
 
   function ensureFrame(id) {
     var tab = TABS.filter(function (t) { return t.id === id; })[0];
-    if (!tab || !tab.page) return;
-    var fr = frameOf(id);
+    var page = curPage(tab);
+    if (!page) return;
+    var sub = curSub(tab);
+    var fr = frameOf(id, sub && sub.id);
     if (!fr || fr.getAttribute('data-loaded')) return;
-    fr.src = frameUrl(tab.page);
+    fr.src = frameUrl(page);
     fr.setAttribute('data-loaded', '1');
     fr.hidden = false;
+  }
+
+  /* 段的状态（哪一段高亮、哪个 iframe 露出来）单独抽出来：切栏和切段
+     都要走同一套，别在 showTab 里写一遍、在 showSub 里再写一遍。 */
+  function paintSub(tab) {
+    var subs = subsOf(tab);
+    if (!subs.length) return;
+    var pane = paneOf(tab.id);
+    if (!pane) return;
+    var on = curSub(tab);
+    Array.prototype.forEach.call(pane.querySelectorAll('[data-sm-sub]'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-sm-sub') === tab.id + ':' + on.id);
+    });
+    Array.prototype.forEach.call(pane.querySelectorAll('iframe[data-sub]'), function (fr) {
+      fr.hidden = fr.getAttribute('data-sub') !== on.id;
+    });
+  }
+
+  /* 弹窗头部右侧那两个按钮跟着当前段走：切到互通，「新标签打开」就该是
+     /workflow-exchange，而不是还指着执行端。 */
+  function paintActs(id) {
+    var cur = TABS.filter(function (t) { return t.id === id; })[0] || {};
+    var page = curPage(cur);
+    var acts = $('smActs');
+    if (!acts) return;
+    if (!page) {
+      acts.innerHTML = '';
+      acts.hidden = true;
+      return;
+    }
+    acts.innerHTML = '<button class="btn ghost" type="button" data-frame-reload="' + id + '">刷新</button>'
+      + '<a class="btn ghost" href="' + esc(page) + '" target="_blank" rel="noopener">新标签打开</a>';
+    acts.hidden = false;
+  }
+
+  function showSub(key) {
+    var parts = String(key || '').split(':');
+    var tab = TABS.filter(function (t) { return t.id === parts[0]; })[0];
+    if (!tab || !subsOf(tab).length) return;
+    state.sub[tab.id] = parts[1];
+    paintSub(tab);
+    ensureFrame(tab.id);
+    paintActs(tab.id);
   }
 
   /* 「下面还有」提示：右栏内容超出一屏时，底部浮一层渐隐；滚到底自动收掉。
@@ -602,6 +697,9 @@
 
   function showTab(id) {
     if (!state.built) build();
+    /* 老深链 /settings?tab=interop 仍然要能用：合并前列是独立一栏，用户可能
+       收藏过。落到合并后的 ComfyUI 栏，并且直接展开互通那一段。 */
+    if (id === 'interop') { state.sub.comfy = 'interop'; id = 'comfy'; }
     if (!paneOf(id)) id = 'general';
     state.tab = id;
     Array.prototype.forEach.call(document.querySelectorAll('#smPane .sm-tab'), function (el) {
@@ -616,21 +714,12 @@
        「刷新 / 新标签打开」放在弹窗头部右侧——它属于这一栏，不属于页面内容。 */
     if (pane) {
       pane.scrollTop = 0;
-      pane.classList.toggle('has-frame', !!cur.page);
+      pane.classList.toggle('has-frame', !!curPage(cur));
     }
     if (window.requestAnimationFrame) requestAnimationFrame(syncFade);
     else syncFade();
-    var acts = $('smActs');
-    if (acts) {
-      if (cur.page) {
-        acts.innerHTML = '<button class="btn ghost" type="button" data-frame-reload="' + id + '">刷新</button>'
-          + '<a class="btn ghost" href="' + esc(cur.page) + '" target="_blank" rel="noopener">新标签打开</a>';
-        acts.hidden = false;
-      } else {
-        acts.innerHTML = '';
-        acts.hidden = true;
-      }
-    }
+    paintSub(cur);
+    paintActs(id);
     if (id === 'general') { loadNet(); loadMcp(); loadAuth(); }
     else if (id === 'appearance') { renderThemes(); loadWinSize(); }
     else if (id === 'pipelines') loadAgents();
@@ -642,7 +731,14 @@
 
   function open(tab) {
     if (!state.built) build();
-    if (tab) state.tab = tab;
+    /* 从外面「打开设置到某一栏」时回到该栏的第一段：画布上的执行端入口
+       （canvas-exec-source.js 调 open('comfy')）要的是执行端，不是上次停的
+       互通。弹窗内部左右横跳（showTab）则保留子页，那是用户自己的上下文。 */
+    if (tab) {
+      var base = tab === 'interop' ? 'comfy' : tab;
+      state.sub[base] = null;
+      state.tab = tab;
+    }
     var root = $('smRoot');
     if (root.hidden) {
       state.lastFocus = document.activeElement;
@@ -1798,6 +1894,9 @@
       var tabBtn = t.closest('[data-sm-tab]');
       if (tabBtn) { showTab(tabBtn.getAttribute('data-sm-tab')); return; }
 
+      var subBtn = t.closest('[data-sm-sub]');
+      if (subBtn) { showSub(subBtn.getAttribute('data-sm-sub')); return; }
+
       var th = t.closest('[data-sm-theme]');
       if (th) { applyTheme(th.getAttribute('data-sm-theme')); return; }
 
@@ -1810,13 +1909,12 @@
       var reload = t.closest('[data-frame-reload]');
       if (reload) {
         var rid = reload.getAttribute('data-frame-reload');
-        var fr = frameOf(rid);
+        var rt = TABS.filter(function (t2) { return t2.id === rid; })[0];
+        var rs = curSub(rt);
+        var fr = frameOf(rid, rs && rs.id);
         // 重建带戳 URL：单纯把 src 赋回自身会命中浏览器缓存，改过的 JS 不生效，
         // 用户会继续拿旧逻辑删模型 / 测连接（2026-11-18 实测踩过）。
-        if (fr && fr.getAttribute('data-loaded')) {
-          var rt = TABS.filter(function (t2) { return t2.id === rid; })[0];
-          fr.src = rt && rt.page ? frameUrl(rt.page) : fr.src;
-        }
+        if (fr && fr.getAttribute('data-loaded')) fr.src = frameUrl(curPage(rt));
         return;
       }
 

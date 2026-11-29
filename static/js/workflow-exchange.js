@@ -335,6 +335,9 @@
       }
     }
     // 参数面板两种模式都显示：小白靠下拉简化操作，专家也能直接看到落点
+    // 换了来源就把上一次的定位块收起来，免得名字和当前这份对不上。
+    var locate = $('#exComfyLocate');
+    if (locate) locate.hidden = true;
     await loadExportParams(ref);
     await refreshComfyState();
   }
@@ -368,6 +371,21 @@
     } catch (e) {
       el.textContent = '连不上 ComfyUI';
     }
+  }
+
+  // 写进 ComfyUI 之后展开「怎么一下找到它」。
+  // ComfyUI 1.59 的前端没有 URL 深链：不读 query、不读 hash（`?workflow=` 只是前瞻，
+  // 认不认在它），工作流的「下次打开还在」靠浏览器 localStorage 里的 LastActivePath。
+  // 能做到的是把这份顶进侧栏 Bookmarks（收藏）第一条 —— 打开左边就看得到。
+  function showComfyLocate(file, favorited) {
+    var box = $('#exComfyLocate');
+    if (!box || !file) return;
+    $('#exComfyLocateName').textContent = file;
+    $('#exComfyLocateHow').innerHTML = favorited
+      ? '打开 ComfyUI 后点左边的 <b>Workflows</b>，顶上的 <b>Bookmarks</b> 第一条就是它，点一下即开。' +
+        '<br>打开过一次之后编辑器会记住这份，下次打开直接就是它。'
+      : '在 ComfyUI 左边点 <b>Workflows</b>，搜索框里粘一下这个文件名（已复制）就能定位到它。';
+    box.hidden = false;
   }
 
   function renderExportNodes(workflow) {
@@ -1493,22 +1511,46 @@
     $('#exComfyOpen').addEventListener('click', async function () {
       var name = resolveWorkflowName(currentRef());
       if (!name) { toast('先选一份工作流', true); return; }
+      // 先同步开一个空白标签占位：await 之后再 window.open 会被弹窗拦截器挡掉，
+      // 用户看到的就是「点了没反应」。同样因为要先占位，这里不能带 noopener
+      // （带了拿不到 window 句柄），改成拿到后手动断开 opener。
+      var tab = window.open('about:blank', '_blank');
+      if (tab) { try { tab.opener = null; } catch (e) { /* 跨域前设不了就算了 */ } }
       var btn = this;
       btn.disabled = true;
       btn.textContent = '正在写入 ComfyUI…';
       try {
         var out = await postJSON('/api/gen/workflows/comfy/export', { name: name });
-        toast(out.message || '已写入 ComfyUI 的工作流列表');
-        // 编辑器另开标签。写盘已经完成，这里打不开也不影响同步。
-        if (out.editor) window.open(out.editor, '_blank', 'noopener');
-        else toast('已写入，但读不到 ComfyUI 地址，请手动打开 ComfyUI', true);
+        showComfyLocate(out.comfy_file, out.favorited);
+        // 复制要在切标签之前做：切过去以后本页失焦，剪贴板写入会被浏览器拒。
+        // 收藏写成功时只是兜底（侧栏第一条就能看见），失败时就是唯一线索。
+        var copied = false;
+        try { await copyText(out.comfy_file); copied = true; } catch (e) { copied = false; }
+        if (out.editor) {
+          if (tab) tab.location.href = out.editor;
+          else window.open(out.editor, '_blank', 'noopener');
+          toast(out.favorited
+            ? '已写进 ComfyUI，并放到侧栏 Bookmarks 第一条'
+            : (copied ? '已写进 ComfyUI 列表，文件名已复制 —— 搜索框粘一下就定位'
+                      : '已写进 ComfyUI 列表，在搜索框输入这个文件名即可定位'));
+        } else {
+          if (tab) tab.close();
+          toast('已写入 ' + out.comfy_file + '，但读不到 ComfyUI 地址，请手动打开 ComfyUI', true);
+        }
         await refreshComfyState();
       } catch (e) {
+        if (tab) tab.close();
         toast(humanize(e.message), true);
       } finally {
         btn.disabled = false;
         btn.textContent = '写进 ComfyUI 并打开编辑器';
       }
+    });
+    $('#exComfyCopyName').addEventListener('click', async function () {
+      var file = $('#exComfyLocateName').textContent || '';
+      if (!file) return;
+      try { await copyText(file); toast('已复制 ' + file); }
+      catch (e) { toast('复制失败，手动选中文件名复制', true); }
     });
     $('#exComfySync').addEventListener('click', async function () {
       var name = resolveWorkflowName(currentRef());

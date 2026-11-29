@@ -15618,6 +15618,82 @@ class WorkflowToUITests(unittest.TestCase):
         self.assertEqual("LTV_b.json", workflow_bridge.comfy_name("imported/a/b.json"))
 
 
+class ComfyLocateTests(unittest.TestCase):
+    """「写进 ComfyUI 之后怎么一眼找到它」的两处约定。
+
+    ComfyUI 1.59 的前端不读 URL 的 query/hash（`?workflow=` 认不认在它），工作流的
+    「下次打开还在」靠浏览器 localStorage，所以没有「按名字打开某个工作流」的深链。
+    能把它放到用户第一眼位置的只有侧栏的 Bookmarks（收藏）—— 前端每次启动都从
+    `workflows/.index.json` 的 favorites 读，写这个文件才有效。
+    """
+
+    BASE = "http://127.0.0.1:8188/"
+
+    def _client(self, index_doc, saved):
+        """假的 httpx 客户端：GET 返回索引文件，POST 把落盘内容记下来。"""
+        from app import comfy_userdata
+
+        client = mock.MagicMock()
+        client.base_url = self.BASE
+        client.__enter__.return_value = client
+        client.__exit__.return_value = False
+
+        resp = mock.MagicMock()
+        resp.status_code = 200 if index_doc is not None else 404
+        resp.json.return_value = index_doc if index_doc is not None else {}
+        client.get.return_value = resp
+
+        def _post(path, content=None, headers=None, **kwargs):
+            saved["path"] = path
+            saved["body"] = json.loads(content.decode("utf-8")) if content else None
+            ok = mock.MagicMock()
+            ok.status_code = 200
+            return ok
+
+        client.post.side_effect = _post
+        self.assertEqual("workflows/.index.json", comfy_userdata._path(comfy_userdata.INDEX)
+                         .replace("%2F", "/").replace("/api/userdata/", ""))
+        return client
+
+    def test_editor_url_carries_workflow_ahead_of_compat(self):
+        """根地址照旧；给了文件名就带上 `?workflow=`。
+
+        这个参数当前的前端不认（未匹配路由只认路径，多一个 query 没有副作用），
+        但它是「哪天前端支持就自动生效」的那一半，别在重构时顺手删掉。
+        """
+        from app import comfy, comfy_userdata
+        client = self._client(None, {})
+        with mock.patch.object(comfy, "_client", return_value=client):
+            self.assertEqual(self.BASE, comfy_userdata.editor_url())
+            self.assertEqual(self.BASE + "?workflow=workflows%2FLTV_a.json",
+                             comfy_userdata.editor_url("LTV_a.json"))
+            # 带目录前缀的名字只取最后一段，和写入时的文件名一致
+            self.assertEqual(self.BASE + "?workflow=workflows%2FLTV_a.json",
+                             comfy_userdata.editor_url("canvas/LTV_a.json"))
+
+    def test_bookmark_keeps_others_and_jumps_to_front(self):
+        """收藏要保留别人的，我们这份挪到最前 —— 排在末尾等于还得往下翻。"""
+        from app import comfy, comfy_userdata
+        saved = {}
+        client = self._client({"favorites": ["workflows/别人的.json", "workflows/LTV_a.json"]},
+                              saved)
+        with mock.patch.object(comfy, "_client", return_value=client):
+            self.assertTrue(comfy_userdata.add_bookmark("LTV_a.json"))
+        self.assertEqual("workflows/LTV_a.json", saved["body"]["favorites"][0])
+        self.assertIn("workflows/别人的.json", saved["body"]["favorites"])
+        self.assertEqual(2, len(saved["body"]["favorites"]))
+        self.assertEqual("/api/userdata/workflows%2F.index.json", saved["path"])
+
+    def test_bookmark_creates_index_when_absent(self):
+        """还没收藏过任何东西时（索引 404）也要能建起来，不是报错退出。"""
+        from app import comfy, comfy_userdata
+        saved = {}
+        client = self._client(None, saved)
+        with mock.patch.object(comfy, "_client", return_value=client):
+            comfy_userdata.add_bookmark("LTV_b.json")
+        self.assertEqual({"favorites": ["workflows/LTV_b.json"]}, saved["body"])
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

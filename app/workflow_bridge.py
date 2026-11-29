@@ -97,7 +97,7 @@ def status(name: str) -> dict:
         "exported": bool(row),
         "exists": bool(fingerprint),
         "changed": bool(fingerprint) and fingerprint != str(row.get("hash") or ""),
-        "editor": comfy_userdata.editor_url(),
+        "editor": comfy_userdata.editor_url(target if fingerprint else None),
         "exported_at": int(row.get("exported_at") or 0),
     }
 
@@ -111,6 +111,12 @@ def export_to_comfy(name: str) -> dict:
     target = comfy_name(rel)
     saved = comfy_userdata.write(target, ui)
     fingerprint = comfy_userdata.fingerprint(saved)
+    # 顶到侧栏「收藏」里。这一步失败不算导出失败 —— 文件已经写好了，
+    # 用户手动在列表里也能找到，别为了排序把一个成功的写入报成错误。
+    try:
+        favorited = comfy_userdata.add_bookmark(saved)
+    except Exception:  # noqa: BLE001
+        favorited = False
     row = _model_row(rel)
     state = _read_state()
     state[rel] = {
@@ -127,7 +133,8 @@ def export_to_comfy(name: str) -> dict:
         "workflow": rel,
         "comfy_file": saved,
         "hash": fingerprint,
-        "editor": comfy_userdata.editor_url(),
+        "editor": comfy_userdata.editor_url(saved),
+        "favorited": favorited,
         "nodes": len(ui.get("nodes") or []),
         "links": len(ui.get("links") or []),
         "notes": notes,

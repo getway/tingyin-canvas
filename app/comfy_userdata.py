@@ -106,9 +106,55 @@ def exists(name: str) -> bool:
     return bool(fingerprint(name))
 
 
+# ComfyUI 侧栏「收藏」的落盘位置：前端每次启动都从这份索引导出 favorites，
+# 不在浏览器里 —— 所以写它是有效的，而且别人已有的收藏能原样保留。
+INDEX = ".index.json"
+
+
+def add_bookmark(name: str) -> bool:
+    """把工作流顶到 ComfyUI 侧栏「收藏」的第一条。
+
+    为什么不靠 URL 深链：这个版本的前端没有「按名字打开某个工作流」的入口，
+    能把它放到用户第一眼看到的位置，就是收藏区。写的是它自己的索引文件
+    （一个 favorites 数组，元素是工作流的相对路径），不是猜内部数据结构。
+    别人的收藏原样保留，我们这份挪到最前。
+    """
+    from . import comfy
+
+    target = f"{DIR}/{ensure_json(name)}"
+    doc: dict = {}
+    with comfy._client(10) as client:
+        response = client.get(_path(INDEX))
+        if response.status_code == 200:
+            try:
+                loaded = response.json()
+            except ValueError:
+                loaded = None
+            if isinstance(loaded, dict):
+                doc = loaded
+    favorites = [str(x) for x in (doc.get("favorites") or []) if isinstance(x, str)]
+    if target in favorites:
+        favorites.remove(target)
+    # 插到最前：刚写进去的这份应该就是「打开侧栏第一眼看到的那一条」，
+    # 排在末尾等于让用户往下翻，和没做一样。
+    favorites.insert(0, target)
+    doc["favorites"] = favorites
+    write(INDEX, doc)
+    return True
+
+
 def editor_url(name: Optional[str] = None) -> str:
-    """编辑器地址。ComfyUI 前端目前没有稳定的「按名字打开某个工作流」深链，
-    所以这里只给根地址，靠列表里那个唯一文件名让人找到。"""
+    """编辑器地址；给了文件名就顺带带上 `?workflow=`。
+
+    **为什么带的是一个前端还不认的参数**：把 ComfyUI 1.59 的前端包全量扫过一遍，
+    里面没有任何一处读 URL 的 query 或 hash（工作流的「下次打开还在」走的是浏览器
+    localStorage 的 `Comfy.Workflow.LastActivePath`），所以这个版本没有「按名字打开
+    某个工作流」的深链。多带一个它不认的 query 是零副作用（未匹配路由只认路径），
+    哪天前端支持了，这里立刻变成「点开就定位」，不用再动一次代码。
+
+    真正让人两秒内找到那份文件靠的是前端那一步：把 `comfy_file` 送进剪贴板，
+    在 ComfyUI 左侧「工作流」的搜索框粘一下就只剩一条。
+    """
     from . import comfy
 
     try:
@@ -118,4 +164,9 @@ def editor_url(name: Optional[str] = None) -> str:
             base = str(client.base_url)
     except Exception:  # noqa: BLE001
         return ""
-    return base.rstrip("/") + "/"
+    url = base.rstrip("/") + "/"
+    if name:
+        # 斜杠也要编码（workflows%2Fxxx.json）：ComfyUI 的 userdata 路由把整个相对
+        # 路径当成一段。这里跟 _path() 保持一致。
+        url += "?workflow=" + quote(f"{DIR}/{ensure_json(name)}", safe="")
+    return url

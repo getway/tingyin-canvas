@@ -600,3 +600,8 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 .sm-tl-note { margin: 8px 0 0; font-size: 11.5px; line-height: 1.65; color: var(--text3); }
 .sm-tl-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .sm-tl-top h3 { margin: 0; }
+
+/* 背景图一行：两个按钮 + 状态。文件名可能很长，整行允许换行，
+   状态文字自带的 10px 上边距在这里会顶歪基线，覆盖掉。 */
+.sm-wall { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sm-wall .sm-hint { margin: 0; }

@@ -7236,7 +7236,9 @@ def c114_no_stitch_no_star_fab():
     theme = (ROOT / "static/js/canvas-theme.js").read_text(encoding="utf-8")
     for token in ("ctStar", "STAR_ICON", "starBtn", "syncStar"):
         assert token not in theme, "一键星图按钮没删干净：" + token
-    assert "key: 'starmap'" in theme, "星图皮肤本身要保留（主题面板 6 套之一）"
+    registry = (ROOT / "static/js/theme-registry.js").read_text(encoding="utf-8")
+    assert "key: 'starmap'" in registry, "星图皮肤本身要保留（主题面板之一）"
+    assert "__themeRegistry" in theme, "画布主题脚本要从注册表取清单，别再抄第二份"
 
     themes_css = (ROOT / "static/css/canvas-themes.css").read_text(encoding="utf-8")
     assert "ct-star" not in themes_css, "一键星图按下态样式一并删除"
@@ -8045,6 +8047,9 @@ def c132_site_theme_unified_with_canvas():
     for name in pages:
         html = (ROOT / "static" / name).read_text(encoding="utf-8")
         assert re.search(r'src="/static/js/site-theme\.js"', html), "缺全站主题脚本：" + name
+        # 主题清单只有一份，在 theme-registry.js。顺序反了不会报错，只会安静退化成
+        # 「只有原味」——比报错更难查，所以直接在源码里锁住先后。
+        assert html.index("/static/js/theme-registry.js") < html.index("/static/js/site-theme.js"),             "theme-registry.js 必须在 site-theme.js 之前：" + name
         # 这里要锁的是「所有页面用同一个缓存位」，不是「等于某个数字」。钉死数字时，
         # 每改一次样式升版本都会红一片，而真正要防的「漏改某一页」反而查不出来。
         assert 'href="/static/css/shell.css"' in html, "shell.css 没引入：" + name
@@ -8079,7 +8084,11 @@ def c132_site_theme_unified_with_canvas():
     const store = { theme: JSON.stringify({theme:'amber', wire:{shape:'ortho', width:2}}) };
     global.document = {
       readyState: 'loading',
-      documentElement: { setAttribute: (k, v) => { attrs[k] = v; } },
+      documentElement: {
+        setAttribute: (k, v) => { attrs[k] = v; },
+        removeAttribute: (k) => { delete attrs[k]; },
+        style: { setProperty() {}, removeProperty() {} }
+      },
       head: { appendChild() {} },
       querySelector() { return null; },
       createElement() { return { setAttribute() {} }; },
@@ -8087,6 +8096,8 @@ def c132_site_theme_unified_with_canvas():
     };
     global.window = { addEventListener() {} };
     global.location = { search: '' };
+    // 主题清单是共享注册表：页面按 <script> 顺序先加载它，这里照样先 require
+    global.window.__themeRegistry = require(process.argv[2]);
     global.localStorage = {
       getItem: (k) => k === 'libtvs.canvasTheme.v1' ? store.theme : null,
       setItem: (k, v) => { if (k === 'libtvs.canvasTheme.v1') store.theme = v; }
@@ -8099,7 +8110,9 @@ def c132_site_theme_unified_with_canvas():
       throw new Error('切换主题丢了画布连线偏好');
     if (attrs['data-h3-theme'] !== 'paper') throw new Error('切换后没立即应用');
     """
-    proc = subprocess.run(["node", "-e", script, str(ROOT / "static/js/site-theme.js")],
+    proc = subprocess.run(["node", "-e", script,
+                           str(ROOT / "static/js/site-theme.js"),
+                           str(ROOT / "static/js/theme-registry.js")],
                           capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
 
@@ -8107,6 +8120,64 @@ def c132_site_theme_unified_with_canvas():
     assert status == 200 and b"site-theme.js" in body, "线上主页没带共享主题脚本"
     status, _, body = request("GET", "/static/js/site-theme.js")
     assert status == 200 and b"libtvs.canvasTheme.v1" in body, "共享脚本没发出去"
+
+
+@case
+def c133_aurora_theme_and_wallpaper():
+    """极光主题 + 自定义背景（2026-11-30）。
+
+    用户拿着别人做的效果截图要「炫酷主题」：整面会动的大背景 + 玻璃卡片。
+    这里锁三件事，缺一件这套主题就退化成「又一个深蓝主题」：
+      1) 清单只有一份（theme-registry.js），两个主题脚本都从它取；
+      2) 极光在 CSS 里有完整段落，并且被登记进「站点外壳」与「首页」的映射列表
+         （漏登记的后果是：画布好看，主页还是旧配色）；
+      3) 壁纸是通用能力，任何主题都能挂，且只认本站/站外 http(s) 地址。
+    """
+    registry = (ROOT / "static/js/theme-registry.js").read_text(encoding="utf-8")
+    assert "key: 'aurora'" in registry, "注册表里没有极光主题"
+    for field in ("soft:", "wire:", "preset:"):
+        assert field in registry.split("key: 'aurora'", 1)[1][:220], "极光缺连线基调字段：" + field
+
+    css = (ROOT / "static/css/canvas-themes.css").read_text(encoding="utf-8")
+    assert 'html[data-h3-theme="aurora"]{' in css, "极光没有色板段"
+    assert '.h3-board::before' in css.split('html[data-h3-theme="aurora"]{', 1)[1][:6000],         "极光缺天幕层（画布背景全在这层）"
+    shell_map = css.split("站点外壳：与画布共用同一套主题", 1)[1]
+    assert 'html[data-h3-theme="aurora"]{' in shell_map, "极光没登记进站点外壳变量映射"
+    home_map = css.split("首页跟随主题", 1)[1]
+    assert 'html[data-h3-theme="aurora"] .home-shell' in home_map, "极光没登记进首页映射"
+    assert "prefers-reduced-motion" in css.split('@keyframes ctAurora', 1)[1][:400],         "天幕漂移动画要跟随系统「减少动效」"
+
+    # 壁纸：真在 node 里跑一遍 applyWall，别只看字符串
+    script = r"""
+    const attrs = {}, vars = {};
+    global.document = {
+      documentElement: {
+        setAttribute: (k, v) => { attrs[k] = v; },
+        removeAttribute: (k) => { delete attrs[k]; },
+        style: { setProperty: (k, v) => { vars[k] = v; }, removeProperty: (k) => { delete vars[k]; } }
+      }
+    };
+    const api = require(process.argv[1]);
+    api.applyWall('/assets/input/w.png');
+    if (attrs['data-ct-wall'] !== '1') throw new Error('没打上壁纸标记');
+    if (vars['--ct-wall'] !== 'url("/assets/input/w.png")') throw new Error('壁纸变量不对：' + vars['--ct-wall']);
+    api.applyWall('javascript:alert(1)');
+    if (attrs['data-ct-wall']) throw new Error('非法协议不该挂上去');
+    api.applyWall('');
+    if (vars['--ct-wall']) throw new Error('清空时变量要一起撤掉');
+    """
+    proc = subprocess.run(["node", "-e", script, str(ROOT / "static/js/theme-registry.js")],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    site = (ROOT / "static/js/site-theme.js").read_text(encoding="utf-8")
+    canvas = (ROOT / "static/js/canvas-theme.js").read_text(encoding="utf-8")
+    assert "applyWallFromPrefs" in site and "applyWallFromStore" in canvas,         "两个主题脚本都要在开页时把壁纸挂上去"
+    assert "storage" in site and "applyWallFromPrefs" in site.split("addEventListener('storage'", 1)[1][:400],         "别的页面换了壁纸，这一页要跟着换"
+
+    modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    assert "data-wall-pick" in modal and "'/api/upload'" in modal, "设置里缺背景图入口（且要走既有上传接口）"
+    assert "theme-registry.js" in (ROOT / "static/h3.html").read_text(encoding="utf-8")
 
 
 @case

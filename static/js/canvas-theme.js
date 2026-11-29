@@ -53,26 +53,20 @@
   /* 每套主题自带一条连线"基调"。soft 是常态线色、wire 是 hover、accent 是选中。
      三个都要给**半透明**值 —— 这是上一版最大的错：常态线用不透明的高饱和色，
      八十个节点的画布上几百条线叠起来就是一堵青色瀑布，把结构整个盖住。
-     preset 在切主题时套用，用户手动改过任一连线项（wire.manual）之后就不再覆盖。 */
-  const THEMES = [
-    { key: 'default', label: '原味', hint: '深色极简', bg: '#0a0a0b',
-      soft: 'rgba(255,255,255,.22)', wire: 'rgba(255,255,255,.5)', accent: '#5b8cff',
+     preset 在切主题时套用，用户手动改过任一连线项（wire.manual）之后就不再覆盖。
+
+     清单只有一份，在 theme-registry.js（h3.html 里在本脚本之前同步加载）。
+     这里只做读取与降级：注册表缺失时退回「只有原味」，画布照常可用，
+     不会因为少一个 <script> 整页白掉。 */
+  const REGISTRY = (typeof window !== 'undefined' && window.__themeRegistry)
+    || (typeof require === 'function' ? safeRequire() : null);
+  function safeRequire() {
+    try { return require('./theme-registry.js'); } catch (e) { return null; }
+  }
+  const THEMES = (REGISTRY && REGISTRY.THEMES) || [
+    { key: 'default', label: '原味', hint: '深色极简', bg: '#0a0a0b', accent: '#5b8cff',
+      soft: 'rgba(255,255,255,.22)', wire: 'rgba(255,255,255,.5)',
       preset: { width: 1.4, glow: 0, flow: false, shape: 'curve' } },
-    { key: 'paper', label: '简约', hint: '纸白细线', bg: '#f2f3f6',
-      soft: 'rgba(16,20,32,.24)', wire: 'rgba(16,20,32,.55)', accent: '#3b6dff',
-      preset: { width: 1.4, glow: 0, flow: false, shape: 'curve' } },
-    { key: 'starmap', label: '星图', hint: '深空星点', bg: '#04060f',
-      soft: 'rgba(96,208,255,.38)', wire: 'rgba(158,236,255,.8)', accent: '#4fd6ff',
-      preset: { width: 1.2, glow: 1.5, flow: false, shape: 'curve' } },
-    { key: 'neon', label: '霓虹', hint: '紫青发光', bg: '#07030f',
-      soft: 'rgba(255,110,215,.26)', wire: 'rgba(255,160,230,.8)', accent: '#c15bff',
-      preset: { width: 1.3, glow: 2, flow: false, shape: 'curve' } },
-    { key: 'blueprint', label: '蓝图', hint: '工程网格', bg: '#07182b',
-      soft: 'rgba(127,196,255,.3)', wire: 'rgba(190,230,255,.8)', accent: '#7fc4ff',
-      preset: { width: 1.2, glow: 0.5, flow: false, shape: 'ortho' } },
-    { key: 'amber', label: '暖金', hint: '影院暖调', bg: '#120e09',
-      soft: 'rgba(229,185,106,.28)', wire: 'rgba(246,216,166,.8)', accent: '#e5b96a',
-      preset: { width: 1.4, glow: 0.5, flow: false, shape: 'curve' } },
   ];
   const SHAPES = [
     { key: 'curve', label: '曲线' },
@@ -206,6 +200,15 @@
       mergePreset(out.wire, FORCED);
     }
     return out;
+  }
+
+  /* 背景图是「外观附件」，不进 S：normalize 只管主题与连线，壁纸混进去会把画布
+     存档结构带脏。所以这里直接读原始存档，取 wall 字段交给注册表挂上去。 */
+  function applyWallFromStore() {
+    if (!window.__themeRegistry || typeof window.__themeRegistry.applyWall !== 'function') return;
+    let raw = null;
+    try { raw = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { raw = null; }
+    window.__themeRegistry.applyWall(raw && typeof raw.wall === 'string' ? raw.wall : '');
   }
 
   function save() {
@@ -542,6 +545,7 @@
   function boot() {
     injectCss();
     apply();          // 先上主题，避免等 DOM 就绪时闪一下原色
+    applyWallFromStore();
 
     document.addEventListener('click', (e) => {
       if (!panel || panel.hidden) return;
@@ -563,6 +567,7 @@
       S.theme = next.theme;
       S.wire = next.wire;
       apply();
+      applyWallFromStore();   // 别的页面换了壁纸，这一页跟着换
       if (panel) mark();
     });
 

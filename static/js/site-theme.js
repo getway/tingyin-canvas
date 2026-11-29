@@ -14,13 +14,11 @@
 
   var KEY = 'libtvs.canvasTheme.v1';
   var CSS_HREF = '/static/css/canvas-themes.css?v=' + (window.__ASSET_V__ || '');
-  var THEMES = [
-    { key: 'default', label: '原味', hint: '深色极简', bg: '#0a0a0b', accent: '#5b8cff' },
-    { key: 'paper', label: '简约', hint: '纸白细线', bg: '#f2f3f6', accent: '#3b6dff' },
-    { key: 'starmap', label: '星图', hint: '深空星点', bg: '#04060f', accent: '#4fd6ff' },
-    { key: 'neon', label: '霓虹', hint: '紫青发光', bg: '#07030f', accent: '#c15bff' },
-    { key: 'blueprint', label: '蓝图', hint: '工程网格', bg: '#07182b', accent: '#7fc4ff' },
-    { key: 'amber', label: '暖金', hint: '影院暖调', bg: '#120e09', accent: '#e5b96a' }
+  /* 清单只有一份，在 theme-registry.js（本文件之前同步加载）。这里不再抄一遍：
+     加皮肤只改注册表 + canvas-themes.css，两个脚本自动跟上。
+     末尾那一条只是「注册表没加载」时的降级占位，不随主题数量增长。 */
+  var THEMES = (window.__themeRegistry && window.__themeRegistry.THEMES) || [
+    { key: 'default', label: '原味', hint: '深色极简', bg: '#0a0a0b', accent: '#5b8cff' }
   ];
   var ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
     + 'stroke-linecap="round" stroke-linejoin="round">'
@@ -74,6 +72,14 @@
     btn.title = '主题：' + t.label + '（全站统一）';
     var dot = btn.querySelector('.st-dot');
     if (dot) dot.style.background = t.accent;
+  }
+
+  /* 背景图：存在同一个 key 的 wall 字段里，主题脚本只负责开页时挂上去。
+     上传与清除在设置 → 外观里（设置是唯一入口，AGENTS R20）。 */
+  function applyWallFromPrefs() {
+    if (!window.__themeRegistry || typeof window.__themeRegistry.applyWall !== 'function') return;
+    var raw = readRaw();
+    window.__themeRegistry.applyWall(raw && typeof raw.wall === 'string' ? raw.wall : '');
   }
 
   function injectCss() {
@@ -175,9 +181,11 @@
   function boot() {
     injectCss();
     apply(current());
+    applyWallFromPrefs();
     window.addEventListener('storage', function (e) {
       if (FORCED || (e.key && e.key !== KEY)) return;
       apply(current());
+      applyWallFromPrefs();   // 别的页面换了壁纸，这一页跟着换
       render();
     });
     /* 配置台的 ?embed=1 是插件管理页里的 iframe：跟着换色，但不重复挂按钮。 */

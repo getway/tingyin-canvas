@@ -408,11 +408,13 @@
     });
   }
 
-  /* 目录里写「可调 N 项」的那个 N。口径必须和参数区/参数条一致：
-     声明总数里含 prompt（永远归画布提示词框）和素材槽，一律不算 —— 以前菜单数
-     `Object.keys(params).length`、底部数「参数 (N)」，同一条模型两个数（4 vs 3），
-     用户看到的就是「怎么说开放 4 个，点开只有 3 个」。 */
+  /* 卡片上「可调 N 项」的那个 N：**只用后端算好的 `param_count`**。
+     这个数以前在三个地方各数一遍（应用库数声明全集、接入页数 `Object.keys`、
+     这里数「声明 ∩ 真落点」），同一条模型能出 4 / 6 / 7 三个数，用户看到的就是
+     「怎么说开放 6 项，点开只有 4 个」。算法已经收进 gen_catalog（一处），
+     这里只管显示；老响应没有该字段时才退回本地算。 */
   function adjustableOf(model, kind) {
+    if (model && typeof model.param_count === 'number') return model.param_count;
     var slots = slotNames(model);
     return writableDecls(model).filter(function (row) {
       if (row.name === 'prompt') return false;
@@ -1990,11 +1992,18 @@
     return wantsParam(model, name);
   }
 
-  function collectCommon(kind, model, bodyParams, out) {
+  function collectCommon(kind, model, bodyParams, out, given) {
+    /* 画布递上来的**语义值**（body.values）：{prompt, seed, width, height,
+       aspect_ratio, duration, megapixels, batch_size, source}。
+       优先用它，`SOURCES` 的节点号反推只当兜底：那套号位只对内置模板成立，
+       新模板换一套号（不叫 129/132/115/3）就整批猜空，值静默丢、只能吃模板默认。 */
+    var values = (given && typeof given === 'object') ? given : {};
     Object.keys(SOURCES).forEach(function (source) {
       var name = declaredNameFor(model, source);
       if (!name) return;
-      var value = SOURCES[source](kind, bodyParams);
+      var semantic = values[VAR_TO_VALUE[source] || source];
+      var value = (semantic !== undefined && semantic !== null)
+        ? semantic : SOURCES[source](kind, bodyParams);
       if (value !== undefined && value !== null && value !== '') out[name] = value;
     });
     /* 图片节点只有宽高，模型若用 resolution 表达尺寸：能在选项里对上才传。
@@ -2005,8 +2014,8 @@
       var w = out.width, h = out.height;
       if (!w || !h) {
         var latent = bodyParams['3'] || bodyParams['261'] || {};
-        w = w || latent.width;
-        h = h || latent.height;
+        w = w || (values && values.width) || latent.width;
+        h = h || (values && values.height) || latent.height;
       }
       if (w && h) {
         var decl = model.params.resolution || {};
@@ -2180,10 +2189,14 @@
     if (!model) return null;
     var kind = kindOf(node);
     if (!kind) return null;
-    /* 模型产物类型与节点不符时绝不改写：图片产物写不进视频节点，跑完也是白跑 */
+    /* 模型产物类型与节点不符时绝不改写：图片产物写不进视频节点，跑完也是白跑。
+       多产物条目（勾了图片＋视频 → 目录带 outputs/kinds 数组）按 `fitsKind` 判，
+       用单值 `output_kind` 判会把菜单里能选的第二项在这里静默拒掉（能选不能用）。 */
     var outKind = model.output_kind || model.mode || 'image';
     if (cm.kind && cm.kind !== kind) return null;
-    if (outKind !== kind) return null;
+    var multi = (Array.isArray(model.outputs) && model.outputs.length)
+      || (Array.isArray(model.kinds) && model.kinds.length);
+    if (multi ? !fitsKind(model, kind) : outKind !== kind) return null;
 
     var bodyParams = body.params || {};
     /* 接入的模型**就是画布这次用的工具**时，body.params 已经是服务端按工具声明
@@ -2193,7 +2206,8 @@
        声明 width/height —— 按名字过滤时两边对不上，16:9 2K 就退回模板默认
        1024×1024（2026-11-22 实测）。 */
     var sameTool = !!(body.type && cm.id && String(body.type) === String(cm.id));
-    var params = sameTool ? JSON.parse(JSON.stringify(bodyParams)) : collectCommon(kind, model, bodyParams, {});
+    var params = sameTool ? JSON.parse(JSON.stringify(bodyParams))
+      : collectCommon(kind, model, bodyParams, {}, body.values);
     /* 补漏：collectCommon 是按节点号猜的（p['3'].width 这类），换一套模板就猜空。
        compose 回执 filled 里是语义名 → 实际写入值，只补「模型声明了但没猜到」的键，
        已猜到的保持原值，老报文（没有 filled）行为完全不变。 */

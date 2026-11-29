@@ -7189,6 +7189,111 @@ class RequestSyncTests(unittest.TestCase):
         self.assertEqual(self.rs.sync(plain), plain)
 
 
+class SingleValueRefTests(unittest.TestCase):
+    """单值素材通道（接续源 / 驱动音频）：目录要给出上传区，提交要落到契约变量。
+
+    历史坑：`inputs` 只从 `capabilities.ref_slots` 的三段折算，`context_video`
+    进不去；应用页表单上没有这个上传位，而契约里它是必填 —— 点运行必 400
+    「缺少必填素材：接续源视频」。这里锁三件事：目录有桶、前端能按桶名提交、
+    后端按同名变量落点。
+    """
+
+    def setUp(self):
+        from app import gen_catalog, gen_api, workflow_builtin, workflow_spec
+        self.gc, self.ga, self.wb, self.ws = gen_catalog, gen_api, workflow_builtin, workflow_spec
+
+    def test_anchor_exposes_single_bucket_and_reaches_contract_var(self):
+        row = self.gc.model("builtin/h3-anchor")
+        self.assertTrue(row, "内置接续模板不在目录里，用例前提不成立")
+        bucket = (row.get("inputs") or {}).get("context_video")
+        self.assertIsInstance(bucket, dict, "接续源没进 inputs，应用页就没有上传位")
+        self.assertEqual(bucket.get("accept"), "video")
+        self.assertEqual(bucket.get("max"), 1)
+        self.assertTrue(bucket.get("single"), "单值通道要标出来：提交是对象不是数组")
+        self.assertEqual(bucket.get("slots"), ["context_video"])
+        # 提交路径：refs 里用顶层同名键，后端必须落到契约变量
+        req = self.ga._local_request(row, {"refs": {"context_video": {"url": "prev.mp4"}}})
+        self.assertEqual(req.get("vars", {}).get("context_video"), "prev.mp4")
+
+    def test_lipsync_anchor_takes_source_video_and_drive_audio(self):
+        row = self.gc.model("builtin/h3-lipsync-anchor")
+        self.assertTrue(row)
+        self.assertIn("context_video", (row.get("inputs") or {}))
+        req = self.ga._local_request(row, {"refs": {
+            "context_video": {"url": "prev.mp4"}, "audios": [{"url": "voice.wav"}]}})
+        vars_ = req.get("vars") or {}
+        self.assertEqual(vars_.get("context_video"), "prev.mp4")
+        self.assertEqual(vars_.get("drive_audio"), "voice.wav",
+                         "第 1 条音频要进 drive_audio，不是 ref_audios")
+
+    def test_ref_keys_cover_every_single_var(self):
+        """单值键的清单必须由契约推导：手抄一份就会「目录有上传区、提交 400」。"""
+        for var in self.ws.single_vars():
+            self.assertIn(var, self.ga.REF_KEYS, var)
+        self.assertEqual(self.ws.bucket_of_var("context_video"), "videos")
+        self.assertEqual(self.ws.bucket_of_var("drive_audio"), "audios")
+        self.assertEqual(self.ws.bucket_of_var("不是变量"), "")
+
+    def test_var_of_slot_and_dedicated_slot_are_key_name_agnostic(self):
+        """目录里的桶叫 `context` 还是 `context_video` 都不影响识别。"""
+        entries = {"context_video": {"node": "900", "input": "file"},
+                   "ref_image_1": {"node": "136", "input": "ref_images.ref_image_0"}}
+        self.assertEqual(self.ws.var_of_slot(entries, "900.file"), "context_video")
+        self.assertEqual(self.ws.var_of_slot(entries, "999.file"), "")
+        refs = {"images": {"slot": "136.ref_images.ref_image_{i}", "max": 1},
+                "context": {"slot": "900.file", "max": 1, "direct": True}}
+        self.assertEqual(self.ws.dedicated_slot(refs, entries), "900.file")
+        renamed = {"context_video": {"slot": "900.file", "max": 1, "direct": True}}
+        self.assertEqual(self.ws.dedicated_slot(renamed, entries), "900.file",
+                         "换了键名也要认得出来（内置清单写 context、导入反推写变量名）")
+
+    def test_unknown_ref_bucket_is_rejected_not_ignored(self):
+        """目录没声明的单值键不能静默吞掉：报错要能看懂缺哪个槽。"""
+        from app.gen_api import GenError
+        row = self.gc.model("builtin/h3-lossless")
+        with self.assertRaises(GenError):
+            self.ga._local_request(row, {"refs": {"not_a_slot": {"url": "x.mp4"}}})
+
+
+class ParamCountTests(unittest.TestCase):
+    """「N 项参数」只有一个算法：应用库 / 接入页 / 画布都显示同一个数。"""
+
+    def setUp(self):
+        from app import gen_catalog
+        self.gc = gen_catalog
+
+    def test_counts_only_controls_the_form_shows(self):
+        row = {
+            "params": {
+                "prompt": {"type": "text"},
+                "seed": {"type": "number"},
+                "duration_seconds": {"type": "number"},
+                "first_frame": {"type": "file"},          # 素材槽
+                "resolution": {"type": "select"},
+                "brand_new": {"type": "number"},          # panel.hidden
+            },
+            "inputs": {"images": {"slots": ["first_frame"], "max": 1}},
+            "panel": {"hidden": ["brand_new"]},
+        }
+        # prompt / 素材槽 / 隐藏项 / 单值槽名都不算：seed + duration_seconds + resolution
+        self.assertEqual(self.gc._param_count(row), 3)
+
+    def test_builtin_rows_carry_the_field(self):
+        for row in self.gc.models():
+            self.assertIn("param_count", row, row.get("id"))
+            self.assertIsInstance(row["param_count"], int)
+
+    def test_tool_keys_are_unique(self):
+        """同一个工作流既有导入条目又有内置条目时，后一条不能因为短名撞车而选不到。"""
+        from app import resource_spec
+        taken = set()
+        first = resource_spec._unique_key({"id": "custom/moss-t2i"}, taken)
+        second = resource_spec._unique_key({"id": "builtin/moss-t2i"}, taken)
+        self.assertEqual(first, "moss-t2i", "第一条保留短名（老画布存的也是它）")
+        self.assertEqual(second, "builtin/moss-t2i", "撞车时退回完整 id")
+        self.assertEqual(len({first, second}), 2)
+
+
 class ExternalChannelTests(Base):
     """外部 API 服务商 = 渠道：同一列表、同一默认、应用固定归属（AGENTS 13.2）。
 

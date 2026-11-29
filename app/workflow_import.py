@@ -38,11 +38,9 @@ OUT_KIND = {"image": ("image", "image"), "video": ("video-generic", "video"),
             "audio": ("audio", "audio")}
 MEDIA_TYPE = {"image": "images", "video": "videos", "audio": "audios"}
 VAR_PREFIX = {"images": "ref_image_", "videos": "ref_video_", "audios": "ref_audio_"}
-SINGLE_VARS = {
-    "images": ("input_image", "first_frame", "last_frame"),
-    "videos": ("source_video", "context_video"),
-    "audios": ("source_audio", "drive_audio"),
-}
+# 单值素材槽只有一份表：`workflow_spec.SINGLE_SLOT_VARS`。这里以前抄了一份同内容的
+# 常量，加一个变量就得改两处，漏了就是「导入时认得、提交时丢了」。
+SINGLE_VARS = workflow_spec.SINGLE_SLOT_VARS
 
 
 class ImportFailure(ValueError):
@@ -205,6 +203,11 @@ def media_slots(contract: dict) -> dict[str, dict]:
             var = str(item.get("var") or "")
             if not var:
                 continue
+            # 专用通道变量（接续源）**不进**批量桶：它在 `request.refs` 里是独立的
+            # 单值桶，混进 videos 的槽位顺序会让第 1 条参考视频错位一格，而它自己
+            # 永远等不到文件——应用页没有入口，点运行必被契约判「缺必填素材」。
+            if var in workflow_spec.DEDICATED_REF_VARS:
+                continue
             if (var.startswith(prefix) and var[len(prefix):].isdigit()) \
                     or var in SINGLE_VARS[bucket]:
                 slots.append(var)
@@ -214,6 +217,16 @@ def media_slots(contract: dict) -> dict[str, dict]:
                            "max": len(slots),
                            "accept": bucket[:-1],
                            "slots": slots}
+    # 专用通道各成一个上传区（单个文件）。桶名 = 契约变量名，提交时顶层同名键直落。
+    for item in contract.get("standard") or []:
+        var = str(item.get("var") or "")
+        accept = workflow_spec.bucket_of_var(var)
+        if var not in workflow_spec.DEDICATED_REF_VARS or not accept:
+            continue
+        if str(item.get("kind") or "") not in ("", "slot"):
+            continue
+        out[var] = {"label": workflow_spec.SINGLE_SLOT_LABELS.get(var, var),
+                    "max": 1, "accept": accept[:-1], "slots": [var], "single": True}
     return out
 
 
@@ -289,6 +302,8 @@ def request_of(contract: dict, workflow: dict) -> dict:
     # 语义单槽（source_audio / drive_audio）：输入名本身不带下标（`136.drive_audio`），
     # 套不了 ref_image_{i} 那套模板，要记住变量对应的字面落点
     single_slot: dict[str, str] = {}
+    # 专用单值通道（接续源 context_video）：独立成桶、单个文件，写进模板里已有的加载节点
+    dedicated_slot: dict[str, str] = {}
     for item in standard:
         var = str(item.get("var") or "")
         node = str(item.get("node") or "")
@@ -318,6 +333,10 @@ def request_of(contract: dict, workflow: dict) -> dict:
                     # `Audio mode lock_source requires drive_audio`。
                     slot_rows["audios"].append(f"{node}.{inp}")
                     single_slot[var] = f"{node}.{inp}"
+                elif var in workflow_spec.DEDICATED_REF_VARS:
+                    # 接续源这类：既不进批量桶（会让参考视频错位），也不能丢
+                    # （契约里它是必填，模板里那台 LoadVideo 的输出还连着接续输入）。
+                    dedicated_slot[var] = f"{node}.{inp}"
             continue
         by_var[var] = f"{node}.{inp}"
 
@@ -373,10 +392,17 @@ def request_of(contract: dict, workflow: dict) -> dict:
                            "id_base": base + offset + 10, "title": "参考视频帧 {n}"}
         refs[bucket] = spec
 
+    for var, slot in dedicated_slot.items():
+        # 专用单值通道：写进模板里**已经存在**的那台加载节点（direct），不新建节点——
+        # 它的输出还连着接续输入，另建一台等于没接上。
+        refs[var] = {"slot": slot, "max": 1, "direct": True,
+                     "title": workflow_spec.SINGLE_SLOT_LABELS.get(var, var)}
+
     out: dict = {"type": "comfy", "params": params}
     if refs:
         out["refs"] = refs
-        out["clear_refs"] = list(refs)
+        # 专用通道不清槽：它的默认值就是模板自带的接续源，用户没传时不该被抹成 null
+        out["clear_refs"] = [name for name in refs if name not in dedicated_slot]
     # 契约可带 base_lora（基座/LoRA 落点声明）：上传的模板想支持「换基座挂 LoRA」
     # 就写这份，形状与内置模板一致（unet/clip/lora/samplers/match）。
     base_lora = contract.get("base_lora")

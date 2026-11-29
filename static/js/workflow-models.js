@@ -66,7 +66,11 @@
   function rowHtml(model) {
     var off = model.enabled === false;
     var tags = tagsOf(model);
-    var paramCount = countOf(model.params);
+    /* 「N 项参数」用后端算好的 param_count：三处各数一份时同一条模型会出现
+       3 / 6 / 7 三个数（decl 全集、真落点、扣掉素材槽）。没有这个字段
+       （老响应 / 外部拼的临时对象）才退回自己数。 */
+    var paramCount = typeof model.param_count === 'number'
+      ? model.param_count : countOf(model.params);
     var inputCount = countOf(model.inputs);
     var meta = [paramCount ? paramCount + ' 项参数' : '', inputCount ? inputCount + ' 个素材槽' : '']
       .filter(Boolean).join(' · ') || '无可调参数';

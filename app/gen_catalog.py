@@ -449,10 +449,46 @@ def _check_base_lora(req: dict) -> str:
     return ""
 
 
+_PARAM_MEDIA_TYPES = frozenset({"image", "audio", "video", "file", "slot"})
+
+
+def _param_count(row: dict) -> int:
+    """「可调 N 项」的那个 N，全站只算这一份。
+
+    口径 = **应用页/画布参数区真会摆出来的控件数**：`params` 声明里去掉提示词
+    （归提示词框）、素材槽（归上传区）、面板隐藏项（由画布胶囊接管）和素材类型的
+    声明。以前三处各数一份：应用库数 `params` 全集、接入页数 `Object.keys(params)`、
+    画布数另一套过滤，同一条模型三个数（实测 23 条里 17 条对不上），用户看到的就是
+    「这里写 6 项、点开只有 4 个」。前端一律显示这个字段。
+    """
+    from . import workflow_spec
+
+    params = row.get("params") if isinstance(row.get("params"), dict) else {}
+    slots: set[str] = set()
+    for decl in (row.get("inputs") or {}).values():
+        if isinstance(decl, dict):
+            slots.update(str(name) for name in (decl.get("slots") or []))
+    hidden: set[str] = set()
+    panel = row.get("panel")
+    if isinstance(panel, dict):
+        hidden = {str(name) for name in (panel.get("hidden") or [])}
+    # 语义单值槽（context_video / first_frame…）是上传位，不是输入框
+    media = set(workflow_spec.single_vars())
+    count = 0
+    for name, decl in params.items():
+        if name == "prompt" or name in slots or name in hidden or name in media:
+            continue
+        if isinstance(decl, dict) and str(decl.get("type") or "").lower() in _PARAM_MEDIA_TYPES:
+            continue
+        count += 1
+    return count
+
+
 def enrich(row: dict) -> dict:
     """给每条模型补统一元数据（分类 / 来源 / 计费 / 用途 / 标签），不覆盖用户已声明的值。"""
     out = dict(row)
     _check_request(out)
+    out["param_count"] = _param_count(out)
     source = _source_of(out)
     out["capability"] = _capability_of(out)
     out["source_kind"] = source

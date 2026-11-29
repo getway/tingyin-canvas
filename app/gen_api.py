@@ -513,23 +513,34 @@ def _slot_candidates(entries: dict, bucket: str) -> list[str]:
     return workflow_spec.slot_order(entries, bucket)
 
 
-REF_KEYS = {"context_video": "video", "drive_audio": "audio"}
+# 单值素材通道：`context_video`（接续源）/ `drive_audio`（驱动音频）这类契约变量
+# 不是数组，报文里用同名顶层键递一份 `refs.context_video = {url}`。
+# 清单从 `workflow_spec.SINGLE_SLOT_VARS` 现推，不再手抄：两处各写一份的话，新加一个
+# 单值变量会变成「目录里有上传区、提交时 400 说没这个槽」。这里是**全集**（含
+# input_image / first_frame 这类），编号型变量同时还能走批量桶——`setdefault` 保证
+# 批量桶（按契约顺序落槽）优先，单值键只补批量桶没覆盖到的那个变量。
+REF_KEYS = workflow_spec.single_vars()
 # 与契约槽位共用一份定义：两处各写一份，改一处忘一处就会「目录说吃 3 张、
 # 提交按 2 个槽算」这种静默错位。
 SINGLE_VARS = workflow_spec.SINGLE_SLOT_VARS
 
 
-def _assign_refs(entries: dict, payload: dict, variables: dict) -> None:
+def _assign_refs(entries: dict, payload: dict, variables: dict,
+                 model: Optional[dict] = None) -> None:
     """refs → 契约里的素材槽（会先把 URL/路径上传到 ComfyUI input）。
 
     槽位清单必须和目录侧 `_contract_slots` 同源：编号槽/语义槽之外，v1 反推
     出来的 c_image 这类 custom 条目也能兜底当槽——否则目录广告 slots=['c_image']、
     提交却按 0 个算，裸 URL（不带显式 slot）的报文必挂「最多 0 条」。
+
+    桶名两套写法都收：契约变量名（`context_video`，应用页按这个提交）和目录
+    `request.refs` 的桶名（`context`，画布与脚本沿用的旧写法）。两套名字各自
+    有主，靠「落点 → 契约变量」换算，别逼调用方记哪个接口用哪套。
     """
     refs = payload.get("refs") or {}
     if not isinstance(refs, dict):
         raise GenError("refs 必须是对象：{images: [], videos: [], audios: []}")
-    for bucket in ("images", "videos", "audios"):
+    for bucket in workflow_spec.MEDIA_BUCKETS:
         items = refs.get(bucket) or []
         if not isinstance(items, list):
             raise GenError(f"refs.{bucket} 必须是数组")
@@ -556,6 +567,44 @@ def _assign_refs(entries: dict, payload: dict, variables: dict) -> None:
         if key not in entries:
             raise GenError(f"{kind} 槽位不可用：契约里没有 {key}")
         variables.setdefault(key, h3_refs.to_comfy(item, kind))
+    _assign_named_refs(entries, refs, variables, model)
+
+
+def _assign_named_refs(entries: dict, refs: dict, variables: dict,
+                       model: Optional[dict]) -> None:
+    """目录桶名写的单值素材（`refs.context`）→ 对应的契约变量。
+
+    换算走一行数据：桶的 `slot` → 契约里那个变量（`900.file` → `context_video`）。
+    不认识又非空的桶直接 400 并列出可用的：以前静默跳过，用户只看到「传了没生效」。
+    """
+    known = {*workflow_spec.MEDIA_BUCKETS, *REF_KEYS}
+    row_refs = (model or {}).get("request", {}).get("refs") or {}
+    for key, value in refs.items():
+        name = str(key)
+        if not value or name in known:
+            continue
+        spec = row_refs.get(name)
+        slot = ""
+        if isinstance(spec, dict):
+            slot = str(spec.get("slot") or "")
+            if not slot and isinstance(spec.get("slots"), list) and spec["slots"]:
+                slot = str(spec["slots"][0])
+        var = workflow_spec.var_of_slot(entries, slot)
+        bucket = workflow_spec.bucket_of_var(var)
+        if not (var and bucket):
+            raise GenError(f"未知的素材桶：{name}；这个模型收：{', '.join(sorted(known))}")
+        if var not in entries:
+            continue
+        # 单值通道：调用方按数组发（画布/脚本习惯）也收第 1 条，多的报错而不是静默丢
+        item = value
+        if isinstance(value, (list, tuple)):
+            keep = max(1, int((spec or {}).get("max") or 1))
+            if len([one for one in value if one]) > keep:
+                raise GenError(f"refs.{name} 最多 {keep} 条，收到 {len(value)} 条")
+            item = next((one for one in value if one), None)
+            if item is None:
+                continue
+        variables.setdefault(var, h3_refs.to_comfy(item, bucket[:-1]))
 
 
 def _apply_overrides(model: dict, entries: dict, variables: dict) -> None:
@@ -700,7 +749,7 @@ def _local_request(model: dict, payload: dict) -> dict:
             if "prompt" not in entries:
                 raise GenError(f"{_label(model)} 的契约里没有提示词槽，不能用 prompt 传")
             variables.setdefault("prompt", prompt)
-        _assign_refs(entries, payload, variables)
+        _assign_refs(entries, payload, variables, model)
         _apply_overrides(model, entries, variables)
 
     if not variables and not node_patch and entries is None:

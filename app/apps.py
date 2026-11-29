@@ -41,34 +41,15 @@ CATEGORIES: list[dict] = [
 CATEGORY_IDS = {item["id"] for item in CATEGORIES}
 
 # 应用页（model-app.js renderParams）不渲染成控件的参数种类：
-# 素材槽归左侧上传区、prompt 独占提示词框、panel.hidden 是设计器隐藏项。
-# 卡片上的「N 参数」必须和真正能调的项数一致，否则新用户会以为参数没生效。
-_SLOT_TYPES = frozenset({"image", "audio", "video", "file", "slot"})
-
-
+# 「N 项参数」只有一个算法，在 `gen_catalog._param_count`（目录构建时算好挂在
+# 每条模型上）。这里只留一个取数入口，不再自己数一遍：三处各数一份的后果就是
+# 同一条模型三个数（应用库 6、接入页 7、画布 4）。
 def _visible_param_count(model: dict) -> int:
-    """只数应用页会摆出来的可调参数，口径与 model-app.js renderParams 对齐。"""
-    params = model.get("params")
-    if not isinstance(params, dict):
-        return 0
-    slot_names: set[str] = set()
-    inputs = model.get("inputs")
-    if isinstance(inputs, dict):
-        for decl in inputs.values():
-            if isinstance(decl, dict):
-                slot_names.update(str(s) for s in (decl.get("slots") or []))
-    hidden = set()
-    panel = model.get("panel")
-    if isinstance(panel, dict):
-        hidden = {str(x) for x in (panel.get("hidden") or [])}
-    count = 0
-    for name, decl in params.items():
-        if name == "prompt" or name in slot_names or name in hidden:
-            continue
-        if isinstance(decl, dict) and str(decl.get("type") or "").lower() in _SLOT_TYPES:
-            continue
-        count += 1
-    return count
+    """应用页会摆出来的可调参数个数（委托给目录那唯一一份算法）。"""
+    from . import gen_catalog
+    if model.get("param_count") is None:
+        return int(gen_catalog._param_count(model))
+    return int(model.get("param_count") or 0)
 
 
 def _category_of(model: dict) -> str:
@@ -151,7 +132,7 @@ def _app_of(model: dict, promoted: set[str], slots: dict[str, str] | None = None
         "io": model.get("io") or {},
         "io_label": str(model.get("io_label") or ""),
         "multimodal": bool(model.get("multimodal")),
-        "params_count": _visible_param_count(model),
+        "params_count": int(model.get("param_count") or 0),
         "enabled": model.get("enabled") is not False,
         "promoted": mid in promoted,
         # 能力槽位：有 slot 才能在应用库直接「设为默认」；外部模型没有本地工作流，留空

@@ -14,7 +14,11 @@
     ['t2i', '生图'], ['edit', '多图编辑'], ['inpaint', '局部重绘'],
     ['remove', '元素移除'], ['outpaint', '扩图']
   ];
-  var SLOT_BUCKETS = ['images', 'videos', 'audios'];
+  /* 批量桶的显示顺序（界面偏好，不是能力清单）。真正的桶清单从
+     `model.inputs` 的键来：目录声明几个上传区就渲染几个，接续源这种单值通道
+     （`context_video`）也在其中——写死三个桶的话它永远没有入口，而契约里它是必填。 */
+  var BUCKET_ORDER = ['images', 'videos', 'audios'];
+  var ACCEPT_TYPE = { image: 'image/*', video: 'video/*', audio: 'audio/*' };
   /* 产物格式不一样，必须分类渲染：视频/图片/音频各自有播放器，文本与其余文件给出处。 */
   var RESULT_GROUPS = [
     { key: 'videos', label: '视频' },
@@ -305,18 +309,40 @@
     $('#pageBody').hidden = false;
   }
 
+  /* 目录声明的上传区顺序：三个批量桶在前（用户熟悉的位置），其余按声明顺序跟在后面。
+     除了这层排序，这里不认识任何具体桶名。 */
+  function slotBuckets(inputs) {
+    var keys = Object.keys(inputs || {}).filter(function (key) {
+      return inputs[key] && typeof inputs[key] === 'object';
+    });
+    var head = BUCKET_ORDER.filter(function (key) { return keys.indexOf(key) >= 0; });
+    return head.concat(keys.filter(function (key) { return head.indexOf(key) < 0; }));
+  }
+
+  /* 一个上传区收什么：目录显式写的 accept 优先，缺省按批量桶名推单个类型。 */
+  function acceptOf(bucket, decl) {
+    var accept = (decl && decl.accept) || '';
+    if (ACCEPT_TYPE[accept]) return accept;
+    if (ACCEPT_TYPE[bucket]) return bucket.slice(0, -1);
+    return 'image';
+  }
+
   function renderSlots(inputs) {
     var box = $('#slotBlocks');
     var html = '';
     var notes = [];
-    SLOT_BUCKETS.forEach(function (bucket) {
+    slotBuckets(inputs).forEach(function (bucket) {
       var decl = inputs[bucket];
-      if (!decl) return;
+      /* 单值通道（接续源这类）只有一份文件，`single` 由目录声明：
+         提交时走顶层同名键（refs.context_video = {url}），不是数组。 */
+      var single = !!decl.single;
+      var kind = acceptOf(bucket, decl);
       /* 目录带 slots 就用真实槽名；空数组 = 模板没有契约，不能让用户白传；
          没带 slots（引擎/云端）则按 max 渲染，提交时不带 slot，由执行端按契约顺序接入。 */
       var declared = Array.isArray(decl.slots) ? decl.slots : null;
       if (declared && !declared.length) {
-        notes.push((decl.label || SLOT_LABEL[bucket]) + '：模板未声明素材槽，上传不会生效，请到「模型接入」补契约');
+        notes.push((decl.label || SLOT_LABEL[bucket] || bucket) +
+          '：模板未声明素材槽，上传不会生效，请到「模型接入」补契约');
         return;
       }
       /* 旁路节点（云端标了 bypassed）的槽位照旧渲染：工作流里本来就占位，
@@ -324,16 +350,19 @@
       var off = Array.isArray(decl.bypassed) ? decl.bypassed.map(String) : [];
       var list = declared
         ? declared.map(function (name) { return { slot: name, off: off.indexOf(String(name)) >= 0 }; })
-        : implicitSlots(bucket, decl);
+        : implicitSlots(bucket, decl, single);
+      var label = decl.label || SLOT_LABEL[bucket] || bucket;
       list.forEach(function (item, index) {
         var key = bucket + '#' + (index + 1);
         html += '<div class="form-block' + (item.off ? ' is-bypassed' : '') + '"><div class="fb-head">' +
-          '<strong>' + esc(decl.label || bucket) + ' ' + (index + 1) + '</strong>' +
+          '<strong>' + esc(label) + (single ? '' : ' ' + (index + 1)) + '</strong>' +
           '<small>' + esc(slotText(item.slot)) +
           (item.off ? '（离线节点，本次不生效）' : '') + '</small></div>' +
           '<div class="slot-row"><div class="slot-up" data-key="' + esc(key) + '"' +
-          ' data-slot="' + esc(item.slot) + '" data-accept="' + bucket + '">' +
-          esc(slotPlaceholder(bucket)) + '</div></div></div>';
+          ' data-slot="' + esc(item.slot) + '" data-bucket="' + esc(bucket) + '"' +
+          ' data-label="' + esc(label) + '"' + ' data-kind="' + esc(kind) + '"' +
+          ' data-single="' + (single ? '1' : '0') + '">' +
+          esc(slotPlaceholder(label, single)) + '</div></div></div>';
       });
     });
     if (notes.length) {
@@ -346,12 +375,12 @@
 
   /* 槽位占位文案：首次渲染 / 移除后 / 上传失败回退三处共用，
      否则失败一次就退成「点击或拖入素材」，参考图/参考视频的字样丢了。 */
-  function slotPlaceholder(accept) {
-    return '点击或拖入' + (SLOT_LABEL[accept] || '素材') + '（可选）';
+  function slotPlaceholder(label, single) {
+    return '点击或拖入' + (label || '素材') + (single ? '' : '（可选）');
   }
 
-  function implicitSlots(bucket, decl) {
-    var count = Math.max(1, Math.min(Number(decl.max || 1), 9));
+  function implicitSlots(bucket, decl, single) {
+    var count = single ? 1 : Math.max(1, Math.min(Number(decl.max || 1), 9));
     var out = [];
     for (var i = 1; i <= count; i++) out.push({ slot: '' });
     return out;
@@ -362,8 +391,7 @@
       var input = document.createElement('input');
       input.type = 'file';
       input.hidden = true;
-      input.accept = zone.dataset.accept === 'images' ? 'image/*'
-        : zone.dataset.accept === 'videos' ? 'video/*' : 'audio/*';
+      input.accept = ACCEPT_TYPE[zone.dataset.kind] || 'image/*';
       zone.parentNode.appendChild(input);
       zone.addEventListener('click', function () { input.click(); });
       input.addEventListener('change', function () {
@@ -392,24 +420,26 @@
       var item = (out.files || out.results || [])[0] || {};
       var url = item.url || '';
       if (!url) throw new Error(item.error || '上传失败');
+      var kind = zone.dataset.kind || 'image';
       state.slots[zone.dataset.key] = {
-        url: url, accept: zone.dataset.accept, slot: zone.dataset.slot || ''
+        url: url, bucket: zone.dataset.bucket, kind: kind,
+        single: zone.dataset.single === '1', slot: zone.dataset.slot || ''
       };
       zone.classList.add('has-file');
       zone.innerHTML = '';
       /* 参考素材传完就能确认内容：图片缩略，音/视频直接给播放器（别只显示文件名，
          用户得再去猜传的是哪一段）。控件点击不冒泡到槽位，否则点播放会把选文件弹窗带出来。 */
-      if (zone.dataset.accept === 'images') {
+      if (kind === 'image') {
         var img = document.createElement('img');
         img.src = url;
         img.alt = '参考图预览';
         zone.appendChild(img);
-      } else if (zone.dataset.accept === 'videos' || zone.dataset.accept === 'audios') {
-        var media = document.createElement(zone.dataset.accept === 'videos' ? 'video' : 'audio');
+      } else {
+        var media = document.createElement(kind === 'video' ? 'video' : 'audio');
         media.src = url;
         media.controls = true;
         media.preload = 'metadata';
-        if (zone.dataset.accept === 'videos') media.playsInline = true;
+        if (kind === 'video') media.playsInline = true;
         media.addEventListener('click', function (ev) { ev.stopPropagation(); });
         zone.appendChild(media);
       }
@@ -419,11 +449,11 @@
         ev.stopPropagation();
         delete state.slots[zone.dataset.key];
         zone.classList.remove('has-file');
-        zone.innerHTML = esc(slotPlaceholder(zone.dataset.accept));
+        zone.innerHTML = esc(slotPlaceholder(zone.dataset.label, zone.dataset.single === '1'));
       });
     } catch (e) {
       zone.classList.remove('has-file');
-      zone.textContent = slotPlaceholder(zone.dataset.accept);
+      zone.textContent = slotPlaceholder(zone.dataset.label, zone.dataset.single === '1');
       toast(e.message, true);
     }
   }
@@ -1351,19 +1381,26 @@
     if (resVars) {
       Object.keys(resVars).forEach(function (name) { params[name] = resVars[name]; });
     }
-    var refs = { images: [], videos: [], audios: [] };
+    var refs = {};
     Object.keys(state.slots).forEach(function (key) {
       var item = state.slots[key];
-      if (!refs[item.accept]) return;
+      var bucket = item.bucket || '';
+      if (!bucket) return;
       /* 有真实槽名就带 slot；引擎/云端模型不带，交给执行端按契约顺序接入 */
-      refs[item.accept].push(item.slot
-        ? { slot: item.slot, url: item.url } : { url: item.url });
+      var one = item.slot ? { slot: item.slot, url: item.url } : { url: item.url };
+      if (item.single) {
+        /* 单值通道（接续源 / 驱动音频）：顶层同名键递一份，后端按契约变量落点。
+           塞进数组会被当成「第 N 条参考素材」，落点全错。 */
+        refs[bucket] = one;
+        return;
+      }
+      (refs[bucket] = refs[bucket] || []).push(one);
     });
     var payload = { model_id: state.model.id, params: params, snapshot: { label: '模型应用' } };
     // 调试页选的渠道只作用于本次提交；后端临时展开，不写应用配置
     if (state.runChannel) payload.channel_id = state.runChannel;
     if (prompt) payload.prompt = prompt;
-    if (refs.images.length || refs.videos.length || refs.audios.length) payload.refs = refs;
+    if (Object.keys(refs).length) payload.refs = refs;
     return payload;
   }
 

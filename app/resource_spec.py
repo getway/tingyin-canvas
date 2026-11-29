@@ -633,6 +633,21 @@ def _image_size_over_cap(row: dict) -> dict:
         return {}
 
 
+def _unique_key(row: dict, taken: set) -> str:
+    """一条目录行在下拉里的短名，保证同一次响应内不重复（重复 = 后面那条选不到）。
+
+    优先别名，其次 id 尾巴；已被占用就退到完整 id。完整 id 一定能解析回来
+    （`gen_catalog.model()` 先按 id 匹配），所以「第二个同名工具」终于可选了。
+    """
+    base = str(next(iter(row.get("aliases") or []), "")
+               or str(row.get("id") or "").split("/")[-1])
+    key = base
+    if key in taken:
+        key = str(row.get("id") or base)
+    taken.add(key)
+    return key
+
+
 def tools_for(class_id: str, mode: Optional[dict] = None,
               node: Optional[dict] = None) -> dict:
     """某类节点（或某个具体节点）可以挑哪些工具，按「能不能干当前活」排序。"""
@@ -650,6 +665,7 @@ def tools_for(class_id: str, mode: Optional[dict] = None,
     need = [str(m) for m in (mode or {}).get("needs_model_modes") or []]
     current = tool_status(node or {}, class_id, mode)
     out = []
+    taken: set[str] = set()
     for row in rows:
         caps = tool_modes(row)
         ok = not need or not caps["modes"] or bool(set(caps["modes"]) & set(need))
@@ -657,8 +673,12 @@ def tools_for(class_id: str, mode: Optional[dict] = None,
             "id": str(row.get("id") or ""),
             # 画布节点里存的是短名（imageModel: "krea2"）而不是目录 id，换工具时
             # 前端要把短名写回字段；这里把短名一并给出，前端不用自己拆 id 猜。
-            "key": str(next(iter(row.get("aliases") or []), "")
-                       or str(row.get("id") or "").split("/")[-1]),
+            #
+            # 短名会撞车：同一个工作流既能以 `custom/x` 导入、又有同尾巴的内置条目
+            # （moss-t2i 两条都没有 aliases，key 都算成 moss-t2i），下拉是「先到先得」，
+            # 后一条永远选不到、看起来像「模型重复了」。撞车时改用完整 id ——
+            # `gen_catalog.model()` 按 id 优先解析，存进画布也认得回来。
+            "key": _unique_key(row, taken),
             "name": str(row.get("label") or row.get("id") or ""),
             "provider": str(row.get("provider_label") or row.get("provider") or ""),
             "kind": str(row.get("kind") or ""), "source_kind": str(row.get("source_kind") or ""),
@@ -784,26 +804,38 @@ def _slot_at(template: str, index: int) -> str:
     return str(template).replace("{i}", str(index))
 
 
-def _promote_context(refs_spec: dict, files: dict) -> None:
-    """接续类模板（段间锚点）的 context 是必填的「接续源视频」，但画布前端只递
+def _promote_context(refs_spec: dict, files: dict, entries: Optional[dict] = None) -> None:
+    """接续类模板（段间锚点）的接续源是必填的**单个文件**，但画布前端只递
     images / videos / audios 三个桶 —— 它不该为每个模板各写一套通道。
 
     不在这里提升，WF-15 / WF-16 的 `900.file` 永远是 null：LoadVideo 拿不到文件名，
-    ComfyUI 直接甩一句执行错误，而画布上看不出「少填了什么」。第 1 条视频当接续源，
-    剩下的才进 ref_videos（参考视频），同一条素材不会既当接续源又当参考。
+    ComfyUI 直接甩一句执行错误，而画布上看不出「少填了什么」。对应类型桶里的第 1
+    条当接续源，剩下的才进参考槽，同一条素材不会既当接续源又当参考。
+
+    哪个桶算接续源**不看键名**：拿落点回查契约变量（`workflow_spec.dedicated_slot`
+    的同一套判据），内置清单写 `context`、导入反推写 `context_video`，两种都认。
     """
-    spec = refs_spec.get("context")
-    if not isinstance(spec, dict) or files.get("context"):
-        return
-    videos = files.get("videos") or []
-    if isinstance(videos, str):
-        videos = [videos]
-    videos = [_ref_name(v)[0] for v in videos if _ref_name(v)[0]]
-    if not videos:
-        return
-    keep = max(1, int(spec.get("max") or 1))
-    files["context"] = videos[:keep]
-    files["videos"] = videos[keep:]
+    for key, spec in (refs_spec or {}).items():
+        if key in workflow_spec.MEDIA_BUCKETS or not isinstance(spec, dict):
+            continue
+        if files.get(key):
+            continue
+        slot = str(spec.get("slot") or "")
+        var = workflow_spec.var_of_slot(entries or {}, slot)
+        if var not in workflow_spec.DEDICATED_REF_VARS:
+            continue
+        pool_key = workflow_spec.bucket_of_var(var)
+        if not pool_key:
+            continue
+        items = files.get(pool_key) or []
+        if isinstance(items, str):
+            items = [items]
+        items = [_ref_name(v)[0] for v in items if _ref_name(v)[0]]
+        if not items:
+            continue
+        keep = max(1, int(spec.get("max") or 1))
+        files[key] = items[:keep]
+        files[pool_key] = items[keep:]
 
 
 def _ref_paths(spec: dict) -> list[str]:
@@ -1141,7 +1173,7 @@ def build_request(class_id: str, tool: str, values: Optional[dict] = None,
         _write(params, at, value)
         filled[name] = value
     ref_files = {str(k): v for k, v in (refs or {}).items() if v}
-    _promote_context(req.get("refs") or {}, ref_files)
+    _promote_context(req.get("refs") or {}, ref_files, entries)
     # values 已经写好的落点（qwen 编辑的 source = 425.image 就是第 1 个素材槽）：
     # 清槽与铺图都要避开它，否则「清空未提供槽」会把用户的主图也清掉。
     written = {f"{node_id}.{field}" for node_id, body in params.items()

@@ -5419,9 +5419,14 @@ def c100_promote_success_guide_and_params_count():
     assert "'/settings?focus='" not in js, "不该再跳退役的配置页"
     assert ".ap-done-lead" in css and ".ap-done-check" in css, "缺成功卡样式"
     # ③ 后端：可见参数数口径 + slot 透出 + 素材槽默认值清理
-    for token in ("_visible_param_count", "_slot_map", '"slot":',
-                  "panel.get(\"hidden\")", "decl.get(\"slots\")"):
+    # 计数算法（含 panel.hidden / inputs.slots / 素材类型 / 单值槽的过滤）只有一份，
+    # 在 gen_catalog；apps 只取那条模型上的 param_count。
+    for token in ("_visible_param_count", "param_count", "_slot_map", '"slot":'):
         assert token in backend, "应用库后端缺：" + token
+    catalog_src = (ROOT / "app/gen_catalog.py").read_text(encoding="utf-8")
+    for token in ("def _param_count", "panel.get(\"hidden\")", "decl.get(\"slots\")",
+                  "single_vars()"):
+        assert token in catalog_src, "参数计数口径缺：" + token
     assert "_strip_slot_defaults" in importer, "导入时没清素材槽遗留文件名"
 
     # ④ 真实接口：导入一条带素材槽的工作流，卡片数 == 应用页可见控件数
@@ -7448,8 +7453,12 @@ def c118_model_app_upload_slot_contract():
     const imgs = () => created.filter(el => el.tag === 'img');
 
     function makeZone() {
+      /* 渲染出来的上传位带着桶名（data-bucket）与素材类型（data-kind）两件事：
+         桶名是提交时的键（images / context_video…），类型只决定收什么文件。
+         以前只有一个 data-accept 兼做两用，加一个非批量桶就分不清了。 */
       return {
-        dataset: { key: 'images#1', accept: 'images', slot: 'c_image' },
+        dataset: { key: 'images#1', bucket: 'images', kind: 'image',
+                   label: '参考图', single: '0', slot: 'c_image' },
         textContent: '', innerHTML: '', hidden: false,
         classList: { added: [], add(c) { this.added.push(c); }, remove() {} },
         appended: [],
@@ -11971,7 +11980,9 @@ def c184_app_package_roundtrip_e2e():
     assert status == 200, status
     row = next((a for a in listed["apps"] if a["id"] == FX_VIDEO), None)
     assert row and row["packable"] is True, row
-    assert row["params_count"] == len(before["params"]), row
+    # 卡片上的「N 项参数」= 目录算好的可调项数，不是 params 声明总数（后者含素材槽）。
+    from app import gen_catalog as _gc
+    assert row["params_count"] == _gc._param_count(before), row
 
     # ④ 坏包要说人话：不是 zip / 缺 app.json / 后缀不对，三种各一句中文
     status, _, payload = post("false", b"not a zip at all")
@@ -12765,9 +12776,28 @@ def c211_anchor_context_and_agent_compose_node():
     """
     spec = (ROOT / "app/resource_spec.py").read_text(encoding="utf-8")
     assert "def _promote_context" in spec, "缺接续源提升，锚点模板的 900.file 会一直是 null"
-    assert "_promote_context(req.get(\"refs\") or {}, ref_files)" in spec, \
-        "提升函数没接进 build_request"
-    assert 'files["videos"] = videos[keep:]' in spec, "第 1 条以外没留作参考视频"
+    # 接线只看行为：拿接续模板的目录条目真组装一次，第 1 条视频必须落到接续源槽。
+    # 以前这里断言调用点的字面参数表，改一次签名就误报（不是产品坏了）。
+    sys.path.insert(0, str(ROOT))
+    from app import gen_catalog, resource_spec, workflow_spec
+    anchor = next((row for row in gen_catalog.models(kind="video-h3")
+                   if (row.get("capabilities") or {}).get("anchor")), {})
+    assert anchor, "目录里没有接续模板，用例前提不成立"
+    entries = workflow_spec.load(str(anchor.get("workflow") or "")).get("entries") or {}
+    slot = workflow_spec.dedicated_slot((anchor.get("request") or {}).get("refs") or {}, entries)
+    assert slot, "接续模板的目录条目没声明接续源落点"
+    plan = resource_spec.build_request("video", anchor["id"], values={"prompt": "接续"},
+                                       node={}, refs={"videos": ["prev.mp4", "ref.mp4"]})
+    node_id, _, field = slot.partition(".")
+    got = ((plan.get("body") or {}).get("params") or {}).get(node_id) or {}
+    assert got.get(field) == "prev.mp4", \
+        f"提升没接进 build_request：{slot} = {got.get(field)!r}"
+    # 第 1 条当接续源之后，剩下的仍要作为「参考视频」进 ref_videos（同一条素材
+    # 不能既当接续源又当参考，也不能被提升整段吃掉）
+    assert (plan.get("refs_used") or {}).get("videos") == 1, \
+        f"第 1 条以外没留作参考视频：{plan.get('refs_used')}"
+    assert "ref.mp4" in json.dumps((plan.get("body") or {}).get("params") or {},
+                                   ensure_ascii=False), "参考视频没进模板"
 
     agent = (ROOT / "static/js/canvas-agent.js").read_text(encoding="utf-8")
     assert "args.type_id" in agent, "助手建不了自定义类型节点"

@@ -52,6 +52,72 @@ SINGLE_SLOT_VARS = {
 # `ref_videos.ref_video_1`；裸数组则整个视频桶往后错一格）。
 DEDICATED_REF_VARS = {"context_video"}
 SLOT_NUMBER_PREFIX = {"images": "ref_image_", "videos": "ref_video_", "audios": "ref_audio_"}
+# 目录里「批量素材桶」的三个名字：一个桶 = 一个可放多份素材的上传区/数组。
+MEDIA_BUCKETS = ("images", "videos", "audios")
+# 单值素材槽的显示名。只在这里写一份：内置清单、导入反推、应用页标签都从这里取，
+# 换个说法要改的只有这一行（以前三处各写一份中文，谁漏了就显示成变量名）。
+SINGLE_SLOT_LABELS = {
+    "input_image": "底图",
+    "first_frame": "首帧",
+    "last_frame": "尾帧",
+    "source_video": "源视频",
+    "context_video": "接续源视频",
+    "source_audio": "源音频",
+    "drive_audio": "驱动音频",
+}
+
+
+def bucket_of_var(var: str) -> str:
+    """单值素材变量属于哪个批量桶（images/videos/audios）；不是单值变量返回空串。
+
+    有了它，「这个上传区该收图片还是视频」不用再按变量名写 if：表是同一份
+    `SINGLE_SLOT_VARS`，加一个变量只改那张表。
+    """
+    name = str(var or "")
+    for bucket, names in SINGLE_SLOT_VARS.items():
+        if name in names:
+            return bucket
+    return ""
+
+
+def single_vars() -> dict[str, str]:
+    """单值素材变量 → 素材类型（image/video/audio）。"""
+    return {name: bucket[:-1] for bucket, names in SINGLE_SLOT_VARS.items()
+            for name in names}
+
+
+def var_of_slot(entries: dict, slot: str) -> str:
+    """`节点号.输入名` → 契约变量名；契约里没有这个落点返回空串。
+
+    反着查这一步是「落点 ↔ 变量」唯一的换算入口：目录里存的是落点（900.file），
+    应用页要的是变量（context_video），两边各猜一次必错位。
+    """
+    node, _, inp = str(slot or "").partition(".")
+    if not (node and inp):
+        return ""
+    for name, item in (entries or {}).items():
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("node") or "") == node and str(item.get("input") or "") == inp:
+            return str(name)
+    return ""
+
+
+def dedicated_slot(refs: dict, entries: dict) -> str:
+    """专用单值素材通道的落点（接续源这类）：返回第一个非批量桶解析出的槽位。
+
+    目录里这个桶叫什么不再重要（内置清单写 `context`、导入反推写变量名），
+    认的是「落点对应的契约变量是不是专用单值变量」，键名换了也不会静默失效。
+    """
+    for key, spec in (refs or {}).items():
+        if key in MEDIA_BUCKETS or not isinstance(spec, dict):
+            continue
+        slot = str(spec.get("slot") or "")
+        if not slot and isinstance(spec.get("slots"), list) and spec["slots"]:
+            slot = str(spec["slots"][0])
+        if var_of_slot(entries, slot) in DEDICATED_REF_VARS:
+            return slot
+    return ""
 
 
 def slot_order(entries: dict, bucket: str) -> list[str]:

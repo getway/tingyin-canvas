@@ -93,7 +93,7 @@ OpenAPI 标题、README / NOTICE 的产品名位置。
 | --- | --- |
 | R1 | `data/`、`assets/`、`logs/`、`tmp_*`、`.env`、`*.db` 一律不进版本库；长期部署用 `SIMPLE_HOME` 把运行数据搬到仓库外 |
 | R2 | 用户数据只增不毁：删除只能软删（`deleted_at`）或显式 `purge`；写盘先 `tmp + os.replace` |
-| R3 | `static/js/h3-canvas.js`、`static/css/h3-canvas.css` 与完整版共用同一份基线（SHA-256 前缀 `DA3F5D2889FD357F` / `F720C69FD3354F73`），**默认不改**；确需改动要两个仓库同步提交、在 §26 的日志里登记并重跑门禁 |
+| R3 | `static/js/h3-canvas.js`、`static/css/h3-canvas.css` 与完整版共用同一份基线，**默认不改**；指纹**现算**（`python scripts/baseline_fingerprint.py`），文档里不写死哈希（写过的都过期了）。确需改动要两个仓库同步提交、在 §7.1 登记偏移并重跑门禁 |
 | R4 | URL 契约不变：`/assets/<input\|output>/<rel>`、`/api/view?filename=&type=&subfolder=`；画布 JSON 的 `format` 与 `sourceType`（含 `'libtv'` 这个枚举值）不得改名，改了旧画布全废 |
 | R5 | 依赖白名单：`fastapi` `uvicorn` `python-multipart` `pillow` `httpx` `mcp`（测试再加 `pytest`）。新增包必须：宽松许可（MIT/BSD/Apache-2.0/ISC）、写进 `requirements.txt`、在 `NOTICE` 与 `LICENSING.md` 第 3 节各补一行 |
 | R6 | 安全面不放宽：CORS 不许 `*`，默认只绑 `127.0.0.1`，不新增无鉴权的外部监听；`SIMPLE_ALLOW_REMOTE=1` 只允许用户自己打开。访问鉴权（设置 → 常规 → 「访问鉴权」，HTTP Basic，`app/auth_guard.py`）**默认必须关闭**——保证 clone 即用、零配置能进来；开启由用户自己设账号密码，密码只存 PBKDF2 派生值。设置里的「服务监听」允许改 host/port，但**改非回环地址前必须先开鉴权**（`net_config.update` 硬拦，400），且默认值仍是回环 |
@@ -249,15 +249,20 @@ python scripts\placeholderize_workflows.py --apply   :: 只在需要清债务时
 ## 5. 分支与提交
 
 
-**`master` 只接收合并进来的改动，不接受直接提交。** 日常提交落在 `dev`，阶段性合并回 `master`。
+**`master` 只接收合并进来的改动，不接受直接提交。** 日常提交落在 `dev`；**合并 `master` 必须由用户显式授权**
+（2026-11-29 用户定），AI 不许在改完代码后自行 `merge` / `push master`——先把改动提交到 `dev`、报清状态、等一句
+「合吧」再动手。没等到授权就一直停在 `dev`，堆多少个提交都没关系。
 
 ```
-git switch dev                      # 日常就在这里改
+git switch dev                      # 日常就在这里改、在这里提交
 git switch -c feat/口型贴轨          # 单个功能可以再拉短分支
-git switch master
+# —— 到这里停手，向用户报告改了什么、门禁数字，等授权 ——
+git switch master                   # 仅当用户明确说「合并 / 合 master / 发版」时
 git merge --no-ff dev               # 合并（--no-ff 保留分支痕迹）
 git push origin master
 ```
+
+授权是**单次**的：这一次允许合，不代表下一次也允许；用户说「以后都合」才按那个来。
 
 两条 hook 强制这个流程，脚本在 `.githooks/`（入库、团队共用，不在 `.git/` 里）：
 
@@ -331,9 +336,11 @@ curl http://127.0.0.1:3200/api/status
 ### 7.1 基线（与完整版共用，默认不改）
 
 
-`static/js/h3-canvas.js`（SHA 前缀 `8361B96C8344C847`）、`static/css/h3-canvas.css`（`F720C69FD3354F73`）。
-改动必须两个仓库同步提交，并在 §26 的日志里登记。
-**本仓库当前有三处基线偏移**：
+`static/js/h3-canvas.js`、`static/css/h3-canvas.css`。
+指纹现算：`python scripts/baseline_fingerprint.py`。**不要把数字抄进文档** ——
+这里曾经同时躺着两个互相矛盾的哈希、真实值又是第三个，校验意义归零。
+改动必须两个仓库同步提交，并在 §7.1 登记偏移。
+**本仓库当前有四处基线偏移**：
 
 1. （2026-11-09）`runImage` / `runVoice` 的提交体各加了一个 `snapshot`
    （`canvas_id` / `node_id` / `label` / `seed`），让补丁层能认出「这条请求是哪个
@@ -344,8 +351,15 @@ curl http://127.0.0.1:3200/api/status
 3. （2026-11-13）`deleteNode` 的确认改走 `window.siteConfirm`（站内深色弹窗），删除动作
    拆出 `removeNodeAt(id)`；**只认这个别名、不依赖 `__dlg`**，弹层没加载时回退原生
    `confirm`。非删除类 confirm 未动（插六段式骨架 / 导入画布 / 恢复版本）。
+4. （2026-11-29）图片模型的目录查找收成一个入口：`modelByKey` → `pickImageModel` →
+   `imageModelOf`。原来 `imageModelOf` 查不到就 `|| IMAGE_MODELS[0]`、`addImageGenNodeAt`
+   查不到就 `|| defaultImageModel()`，节点上存着一个目录里没有的 id（下架 / 改过 id /
+   老画布）时会换成别的模型**静默跑**，产物带着错的 `modelKey` 落库。现在查不到 →
+   `unknownModel(key)` 占位（label 用原值），提交前拦住并提示，右键菜单顶部如实写
+   「当前 · X（目录里没有，选一个替换）」。`scripts/hardcode_audit.py` 加了 `fallback`
+   规则，`|| X_MODELS[0]` / `|| defaultXxxModel()` 再出现就门禁红。
 
-完整版仓库合并时要带上这三处，否则 SHA 对不上。
+完整版仓库合并时要带上这四处，否则指纹对不上。
 
 ### 7.2 补丁层（本仓库整套持有）
 
@@ -450,6 +464,23 @@ python scripts\cdp_shot.py --url http://127.0.0.1:3200/<页面> --flow flow.js
   DPR 由 `Emulation.setDeviceMetricsOverride` 设。
 
 修完 UI bug 要补一条 e2e 静态断言锁住它（先例：c67 锁 `#ppWires` 必须显式宽高）。
+
+### 7.5 画布手势：收尾不许只认 window 的 mouseup
+
+2026-11-29 用户报「画布经常卡死」。真因不是画布重（实测这张 34 节点 / 26MB 图的画布
+空闲 60fps、CPU 0.7%、缩放拖动 p95 16.7ms、服务端 55ms/张），而是**手势状态没人收尾**：
+
+- `bindBoard()` 里 `drag` / `dragWire` / `cardResize` 只在 `window` 的 `mouseup` 里清。
+- mouseup 会丢：Alt+Tab、点开别的窗口、系统弹窗（选文件 / 确认框）、拖到窗口外松手。
+- 丢一次之后 `drag` 永远非空 —— 鼠标**不按键**也照样平移画布、拖节点，`#board` 的
+  `.panning` 也一直挂着。用户看到的就是「卡死、自己乱飘、怎么点都不对」，只有刷新才恢复。
+  实测复现：`blur` 之后无键 `mousemove` 把 view 从 605 一路拖到 865。
+
+规矩：**收尾只有一个入口**（`releaseGestures()`），三个来源都要接：
+① `window` 的 `blur`；② `visibilitychange` → hidden；③ `mousemove` 里 `e.buttons === 0`
+却还挂着拖拽（真拖拽 buttons 必非 0，所以不会误伤）。收尾时若 `drag.moved` 为真还要
+`scheduleSave()`，否则「拖完就切窗口」等于白拖。`GestureReleaseTests` 锁这三条。
+新增任何「按下—移动—松开」的交互，照这个收尾，别再加一个只听 mouseup 的。
 
 ## 8. 静态资源与主题
 
@@ -976,6 +1007,25 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
 | `POST /api/canvas-comfy-tasks` | 旧格式：`{workflow_json, params, type, snapshot}`（画布 inline 拼好） | `h3-canvas.js`（不改前端也能跑） |
 | `POST /api/gen/tasks` | 窄接口：`{model_id, prompt, params, refs, snapshot}` | 新代码、外部调用方 |
 
+- **内嵌工作流（节点自带的 `workflowInline`）跟模型走，工作流与入参是两层**（2026-11-28）。
+  节点上同一时刻只有「当前模板」的那张图：换模板由 `gg-inline-workflow.js::rebind()` 把旧图
+  寄存在 `workflowInlineByWorkflow[旧模板名]` 下，换回同一个模板再取回，**不删**。
+  换工作流一个字节都不动素材入参（连线、提示词、种子、比例）—— 这条是用户拍板的口径，
+  别再把「图」和「落点」绑死。
+  - 目录里**没有**这份模板（导入的复刻画布：图在节点上、`workflows/canvas/` 里没有文件）时，
+    `POST /api/canvas/resources/compose` 回落到 `app/inline_compose.py`：按**图自己的连线**
+    组装入参 —— 素材填 `LoadImage`/`LoadAudio`/`LoadVideo`（多槽按 `ref_*.N` 槽号排序）、
+    提示词填消费者 `prompt` 上游的文本节点、种子填 `RandomNoise.noise_seed` + 字面量 `seed`、
+    时长填 `length` 上游那颗浮点旋钮。宽高/清晰度是图里写死的，列进 `baked` 由前端提示，
+    不假装应用。只在 `tool_unknown` 时兜底，目录里有的模板照旧走契约。
+  - 老数据（没进过菜单、也没有寄存记录的节点）靠提交时那道体检兜底：补丁往图里**已有**的
+    节点上写了它不声明的输入就是旧图（实测事故：通用参考换成口型锁源，`136.drive_audio`
+    落到 `MiniMaxH3ReferenceToVideo` 上，送到执行端才报 `unexpected keyword argument`，
+    连挂三次）。前端 `staleTargets` 判出旧图就不走内嵌、原请求原样放行并提醒一次；后端
+    `workflow_slots.unknown_patch_inputs` 按执行端 object_info 复核，对不上直接 400 并说明
+    「节点换过模型」，拿不到节点表就不判。autogrow 加槽、整节点定义、值为 null、
+    图里没有的节点号都不算。用例 `InlineComposeTests` + `InlinePatchGuardTests` +
+    `tests/probe_gg_inline_stale.js`。
 - 目录：`GET /api/gen/providers`（provider + 是否已配置，key 只回显「配没配」）、
   `GET /api/gen/models`（模型 + `params` 声明，前端照渲染，加模型只加数据不改代码）。
 - provider 三种：`h3`（引擎组装）、`comfy-local`（本地工作流，需节点补丁或 `vars` 标准变量）、
@@ -1100,7 +1150,77 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
 - **只对视频镜头节点生效**：图片节点（runImage）的请求体里没有 snapshot（拦不到节点号）。
   菜单里注明了这一点；要支持图片节点，先让上游请求带上 snapshot，而不是在补丁里猜。
 - 补丁与 `gg-inline-workflow.js` 是链式 fetch 包装，customModel 优先（加载顺序在后）。
+  节点带 `workflowInline` 时换模板一律走 `rebind(node, 新模板名)`（菜单 `parkInline`、
+  底栏 `ndParkInline`）：旧图寄存、新图取回，**素材入参不动**。别在 pickModel 里删内嵌图
+  （换回原模板要用），也别指望"换个模板顺手把素材也重挂一遍"——素材从来是独立的一层。
 - 关闭方式：节点上删掉 customModel（菜单里「恢复内置模板」），或 `__canvasModelMenu.off = true`。
+
+### 12.3 锚点接续的提交前补偿（anchor_overlap.py，2026-11-28 补风格锚）
+
+接续模板（`WF-15` / `WF-16`）在契约里用 `anchor_window` 声明自己怎么接，提交前由
+`app/anchor_overlap.py::compensate` 就地改请求。三条各管一件事，**别混在一起**：
+
+| 声明 | 做什么 | 不做的后果 |
+|---|---|---|
+| `frames` / `fps` | 请求时长 += 窗长（22 帧 = 0.9167s），生成完 `920` 裁掉开头同长 | 成片短 0.9167s |
+| `overlap_audio` | 源片尾音拼到驱动音前，裁窗后音画同回本段起点 | 口型整体晚 0.9167s |
+| `style_anchor` | 本段**一张参考图都没挂**时，抽接续源尾帧补成 `ref_image_0` | 零参考段画风重抽，接完整条变日漫 |
+
+`style_anchor` 的边界（有意如此）：用户挂了图就完全不动（不在他的素材上做加法）；
+补的是**尾帧**（接着演的那一画面，带上一段真实影调）；抽帧/上传失败只让
+`anchor_window.style_anchor` 为空，**不许阻断出片**；同源片按文件指纹复用，不重复解码。
+模板自带锚点链的提交体里 `900` 是完整节点（`inputs.file`），画布补丁写的是扁平
+`{file}` —— 读值/写值一律走 `_slot_value` / `_slot_write`，只读顶层会让时长补偿
+和风格锚在完整节点形态下**静默失效**。
+
+前端配套（`h3-anchor-source.js`）：候选列表标「链头 / 第 N 段」（`chainInfo` / `chainTag`），
+选到链上非链头时段只劝一次「改接链头」——逐段相接会把画风漂移一段段累加。
+用例 `AnchorStyleAnchorTests` + `tests/probe_anchor_source.js`（链深/防环/素材不标注）。
+
+### 12.4 工作流可用性体检（workflow_health.py，2026-11-29）
+
+「这条应用现在能不能跑」要在点生成**之前**回答：缺哪个节点包、缺哪个权重、该放到哪个
+目录、怎么验证。三处共用同一份报告，不各写一套：
+
+- 应用库：列表行状态点 + 详情「检查可用性」；
+- 导入：`workflow_import.import_workflow` 落盘后体检一次（结果进报告缓存）；
+- 画布：生成失败时底栏「排查」直接打开同一份，带上这次的实际报错。
+
+| code | 判据 | 一键修复 |
+| --- | --- | --- |
+| `executor_down` | 拿不到 `object_info` | 无，给排查步骤 |
+| `node_missing` | `class_type` 不在节点表 | 无，给「复制给 AI」装节点包 |
+| `model_missing` | **该节点该输入**的候选里没有这个文件 | 无，给目标 `models` 子目录 + 「复制给 AI」 |
+| `required_missing` | 必填、图里没有、声明里也没默认值 | 导入的工作流可补默认值并写回 |
+| `placeholder_unmapped` | `is_placeholder` 且映射表里没有 | 无，给 `.env` 键名与绝对路径 |
+
+四条硬约束：
+
+1. **不猜**。执行端连不上只报 `executor_down`，节点/模型一律不判——「问不到」不等于
+   「全缺」，网络抖一次不该让一屏应用变红。
+2. **占位符只能用 `workflow_models.is_placeholder` 判**。写成「不在映射表里就算占位符」
+   会把真实模型名全报成未映射（没配表的机器上它们都不在表里，2026-11-29 踩过）。
+3. **候选清单按节点按输入取**（`comfy.options_in(info, class_type, input)`），不用
+   `file_options()` 的整表并集：同一个文件不同节点写法可能就不一样。
+4. **一键修复只做确定安全的**：`fill_defaults` 补必填默认值，原文件先挪
+   `imported/.trash` 再写回；内置模板**不改文件**（提交前 `comfy.fill_required_defaults`
+   会自动补，改仓库模板等于改交付物）。
+
+缓存 `data/workflow_health.json`（用户数据，R1 不入库）。判过期看两件事：工作流文件
+mtime+size，或执行端 base 变了——时间只是兜底。导入路径传 `allow_network=False`，
+只吃内存节点表（`cached_info` 绝不走网络），不为体检多等一次超时。
+
+措辞、步骤、AI 说明在 `app/health_advice.py`：判定是逻辑，文案是产品，分开放；
+前端 `static/js/workflow-health.js` 只排版与复制，不再写第二套说法。
+
+**检查完要回执宿主页**：`__wfHealth.open(id, {onReport})` 在检查 / 修复成功后回调，
+应用库据此重读 `GET /api/apps/health` 并重绘（列表点 + 详情结论一起变）。以前只在
+打开页面时读一次缓存，点完「重新检查」徽标还挂着「结果已过期，建议重查」
+（2026-11-29 用户：「应用检查完，这个没有更新」）。回执不带报告以外的约定，
+画布那边不传 `onReport` 就什么也不做。
+
+接口：`GET /api/apps/health`（批量缓存口径）、`POST /api/apps/{id}/health`（现场检查）、
+`POST /api/apps/{id}/health/repair`。用例 `WorkflowHealthTests` + e2e `c264`。
 
 ## 13. 渠道与模型接入
 
@@ -1311,6 +1431,24 @@ config/defaults.json  config/workflows/*.json  config/panel/*.config.json  READM
   「会把这个节点的执行厂商换成 X，钉的渠道对这条链路不生效」。
 - 用例：`ChannelModelLinkTests`（模型行可点且只走一个写入口 / 没有兼容模型要说明 /
   换回本地模板 / `__cmm.pick` 暴露 / 菜单写执行归属）。
+
+#### 13.1.8 应用侧下拉也显示可执行状态（2026-11-29）
+
+用户：「应用的执行渠道也没有可执行状态」。应用详情页（`app-exec.js`）与调试运行页
+（`model-app.js`）的下拉以前只有「名字 · N 台」，离线与闲置长得一模一样，选完点运行
+才发现提交不上。
+
+- **判定只有一份**：`static/js/channel-health.js`（`window.ChannelHealth`）——
+  `of()` 出 `{known, ok, cls, text}`、`suffix()` 拼进 `<option>` 文字、`paint()` 画旁边那颗
+  带色状态点。措辞与画布弹层（13.1.2）同口径：在线且队列空=「闲置」、有排队=「排队 N」、
+  连不上=「离线」、节点全停用=「无可用节点」。**不许在页面里另写一套判断。**
+- **按需探活**：`GET /api/app-exec?model_id=…&probe=1` 才给每行带 `health`（与
+  `/api/exec-channels?probe=1` 同一份 `channels._health_of`）。不带 `probe` 零探测——
+  生成链路读的就是这条接口，不能每次提交前都去打一轮执行端。
+- **异步补，不挡首屏**：先出选项（状态未知写「正在探测执行端…」），探回来只补状态；
+  应用详情页探测回来时若 `state.dirty` 或正在新建渠道就不重绘，免得冲掉未保存的选择。
+- 原生 `<select>` 的 option 上不了色，所以选项文字带状态、旁边再补一颗点，两处都不能省。
+- 用例：`ChannelTests.test_app_exec_probe_flag_carries_channel_health` + e2e `c267`。
 
 
 ### 13.2 外部 API 服务商并入渠道
@@ -1970,7 +2108,8 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
   那是配置要回答的问题，这里只回答「这个名字 ComfyUI 认不认」。
 - `workflow_models.ensure_known()`：跟着 `ensure_resolved` 在 `tasks.py::_execute` 里跑，
   列出「哪个值、`.env` 里哪条占位符、最接近的候选」。拉不到 `object_info` 就跳过
-  （查不了 ≠ 配错了），开关是 `SIMPLE_MODEL_GUARD`（默认开；接假 ComfyUI 的测试关掉）。
+  （查不了 ≠ 配错了）。开关是 `SIMPLE_MODEL_GUARD`，**默认关**（见 17.13）；接假
+  ComfyUI 的测试也关着。
 - `scripts/check_model_map.py`：一次看全部。按「生成目录里有没有工具用它」分级 ——
   目录里的工具缺文件才算挡路（退出码 1），其余只是陈旧条目。
   接错时最典型的一句是 `文件名里混进了 U+FFFD（编码坏了，原字已经丢了）`：
@@ -1990,8 +2129,8 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 | # | 层 | 在哪 | 作用 |
 | --- | --- | --- | --- |
 | 1 | 端点表不通配本机 | `model_maps.table(..., local=True)` + `channels.is_local_url` | 通配项 `"*"` 只给云机；本机端点只吃精确条目 |
-| 2 | 按端点清单对齐写法 | `workflow_models.normalize_to_pool` | 分隔符/子目录层数不同，按该节点该输入的清单反查唯一候选 |
-| 3 | 提交前拦 | `ensure_resolved` → `ensure_known` → `ensure_nodes` | 报「哪个值、哪条占位符、最接近什么、该改哪」 |
+| 2 | 按端点清单对齐写法 | `workflow_models.align_models` → `normalize_to_pool` | 分隔符/子目录层数不同，按该节点该输入的清单反查唯一候选；**默认不做**（17.13） |
+| 3 | 提交前拦 | `ensure_resolved` → `ensure_known` → `ensure_nodes` | 报「哪个值、哪条占位符、最接近什么、该改哪」；`ensure_known` 默认关（17.13） |
 | 4 | 被拒后自愈一次 | `ComfyValidation` + `comfy.value_repairs` + `workflow_models.apply_repairs`（`tasks._submit_workflow`） | 按对面**当场**列的候选改一次再提，改写进 `model_rewrites`、快照重落 |
 
 - **本机不吃通配的理由**：`"*"` 描述的是「同一镜像 clone 出来的云机」——端点 id 每次
@@ -2017,6 +2156,125 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 `test_rejected_name_is_repaired_from_endpoint_own_list`、
 `test_submit_carries_candidate_list_for_auto_repair`、
 `test_task_retries_once_after_repairing_names`。
+
+### 17.13 以用户工作流原值为准（2026-11-29 拍板，优先级高于 17.11/17.12 的前置拦截）
+
+**提交前不改名、不预判模型名对错。** 用户工作流里写的是什么文件名，就原样提交什么。
+
+为什么推翻 17.11 的默认开：
+
+- 对齐靠的是**我们缓存的节点表**（`comfy.cached_info()`），它可能是另一台机器、另一个
+  节点包版本的清单。拿它给用户的工作流改名＝替用户换模型，而且改完还看不出来。
+- 预检（`ensure_known`）会在生成前抛一条长报错，把用户指去改 `.env` 的
+  `SIMPLE_MODEL_MAP`。用户反馈：这条提示比 ComfyUI 原话更难处理，而且他要的只是
+  「按我这份工作流跑」。
+- 真错的模型名，ComfyUI 在提交时一定会拒，且**当场带候选清单**（`value_not_in_list`），
+  这比任何缓存都准。第 4 道闸（`_submit_workflow`）只按那份清单改**同名文件**一次，
+  挑不出唯一就保持原样报错——不换权重、不连环猜。
+
+落地：
+
+- `config.MODEL_GUARD` 默认 `0`；`ensure_known` 与新增的 `workflow_models.align_models`
+  都看这个开关，关着时直接原样返回。
+- `tasks._execute` 里 `normalize_to_pool` 换成 `align_models`；链路其余不变
+  （`ensure_resolved` 仍只管占位符——内置模板非它不可；`ensure_nodes` 仍拦真缺节点）。
+- 排查对齐逻辑：`SIMPLE_MODEL_GUARD=1` 临时打开，测完关掉。
+- 用例：`AlignModelsTests`（关＝原样；开＝仍能对齐）。
+
+### 17.14 第三方工作流走通用面，不按内置模板的名字办事（2026-11-29 审计）
+
+用户导入的是**别人的工作流**：节点类、保存节点、提示词输入名、导出格式都可能不是我们
+内置模板那一套。这一轮把「只有自家模板才成立」的写法逐条改成按节点表/名字关键词判定：
+
+- **保存节点名单只有一份**（`workflow_probe.SAVE_NODE_TYPES`，`comfy.save_nodes` 引用它）。
+  以前两处各写一份：`SaveWEBM` / `SaveAnimatedWEBP` / `DecodeAndSaveVideo` /
+  `easy imageSave` 在保存名单里、却不在产物映射里 —— 导入这类模板后 `outputs` 判空，
+  目录把视频模型标成图片（画布视频节点上选不到）。`output_kind_of` 现在按
+  「名单 + 名字关键词」定类型（动图 webp/png 仍归图片），名单外保留前缀兜底。
+- **提示词别名补全**：`positive_prompt` / `negative_prompt`（WanVideo 系）。`negative_prompt`
+  早就在 `strong_aliases` 里、却不在 `aliases` 里 —— `match_var` 先查 aliases，等于永不命中。
+  另外正负提示词接到**同一个文本节点**时（Flux / 单文本模板），`decide_fields` 合并
+  `scan_nodes` 的字典推导会让 `negative_prompt` 覆盖 `prompt`，正向槽整条消失；现在
+  正向优先占键、负向退让。
+- **UI 格式自带控件名就不看节点表**：`widgets_values_named` / 具名 `widgets_values` /
+  `inputs[].widget` 任一存在即视为可解析。以前这三个都不算，`class_type` 不在
+  `object_info` 就判「缺定义」—— 新版前端导出的图在 ComfyUI 没开时也导不进来。
+- **缺控件名的两种原因分开说**：节点表是空 → 没连上 ComfyUI；表在但没这个类 →
+  本机没装该自定义节点。以前一律「离线时无法对齐，请联网后重试」，在线缺节点的用户
+  会照着反复重试。
+- **子图（`definitions.subgraphs`）明确拒绝**，不静默转成 `class_type=UUID` 的坏图；
+  话术给出两条出路（API 格式导出 / 先解组）。API 导出夹带 `definitions`/`extra` 等
+  顶层元数据时仍按 API 格式认，并 `strip_meta` 后再走后续流程（无元数据时返回原对象，
+  保持「干净 API 图原样透传」）。
+
+已知限制（未做，遇到时按这个口径回答）：子图不展开；老版 UI 导出（无控件名）首次导入
+需要 ComfyUI 在线一次；`custom_quota` 仍是 2、`steps/cfg/denoise` 仍默认固定（要放开走
+「参数映射」）；画布参考视频通道写死 `LoadVideo` + `GetVideoComponents`；单文件 8 MB。
+
+### 17.14 第三方导入的图原样直通：不裁节点，素材改在原链上（2026-11-29 拍板）
+
+「直接用 ComfyUI 工作流 API」这件事**协议层早就做了**：提交就是 ComfyUI 原生的
+`POST /prompt {prompt: <api 图>, client_id, partial_execution_targets}`，没有任何私有封装；
+导入侧也早就认 API 格式（`is_api_format` 命中即原样透传，不做 UI→API 转换）。所以
+「兼容性差」的根因不在格式，在**组图层动过别人的图**。
+
+按目录分流（`workflows.build_workflow` 里 `imported = workflow_name.startswith("imported/")`；
+`import_workflow` 只往 `imported/` 写，内置模板在 `canvas/`）：
+
+| 步骤 | 自家模板（`canvas/`） | 第三方导入（`imported/`） |
+|---|---|---|
+| `prune_unprovided`（摘没传的素材槽；`_detach_slot_chain` 沿唯一使用者一路删节点） | 做 | **不做** |
+| `prune_defaults`（摘仍等于契约占位值的槽） | 做 | **不做** —— 那里的默认素材是作者的设计，不是占位符 |
+| `_reuse_loader` 找不到直连 loader 时 | 另插 9000 号 loader，原链变孤儿 | **沿唯一上游回溯 ≤4 层**，改原链 `LoadImage` 的文件名 |
+| 值写回 / `enforce_locked` / `repair_media_loaders` | 做 | 做（只改值，属修复不属裁剪） |
+
+代价与配套：不裁剪意味着「本次没填的素材槽会按模板原值一起提交」。这在自家模板里是
+事故（H3-02 大圣事件），在别人的图里是原意。所以 `meta["spec"]` 记
+`passthrough` / `kept_default_slots` / `kept_default_count`，`tasks._execute` 提交前发一条
+任务事件把槽名念出来，不让用户对着结果猜。
+
+回溯只认「每层唯一被引用」，碰到汇聚点立刻停，与 `_detach_slot_chain` 同一条规矩。
+用例：`ImportedPassthroughTests`（导入不删节点 / 改原链 loader / 内置模板行为不变）。
+
+### 17.15 与 ComfyUI 编辑器互通：双向格式 + 写进它的工作流列表（2026-11-29）
+
+目标：平台的工作流能在 ComfyUI 里打开改，ComfyUI 的工作流能进平台跑，改完能取回。
+
+**协议层不用造东西**。提交本来就是 `POST /prompt`，导入侧也认 API 格式。缺的是「编辑器
+格式」那一半：ComfyUI 前端保存的是 `{"nodes":[...],"links":[...]}`，和 API 图的字段几乎
+不重叠，删字段转不过去 —— 必须按 `object_info` 重新推。所以新增三个模块：
+
+| 模块 | 职责 |
+|---|---|
+| `app/workflow_to_ui.py` | API 图 → 编辑器保存格式（v0.4）。控点顺序、控件数组、输出槽、自动布局 |
+| `app/comfy_userdata.py` | 读写 ComfyUI 的 `/api/userdata/workflows`（编辑器工作流列表背后那份） |
+| `app/workflow_bridge.py` | 导出 / 状态 / 取回三个动作 + `data/comfy_bridge.json` 记指纹 |
+
+**为什么不写磁盘路径**：ComfyUI 桌面版、便携版、`--user-directory` 改过的实例，用户目录
+各不相同；`/api/userdata` 是编辑器自己用的通道，写进去下一秒就出现在它的列表里。
+
+**反推格式的四条硬规矩**（对着一份真实 UI 导出核过，`WorkflowToUITests` 锁住）：
+
+1. `inputs` 数组**只放连线输入**，控件不进数组（进去前端会多画一个连线孔）。
+2. `widgets_values` 顺序 = required → optional；`seed` / `noise_seed` 后面**多占一格**
+   `control_after_generate`，漏掉它 steps/cfg 全部左移。
+3. 判「是不是控件」**只看值，不看类型**：API 里连线一定是 `["7", 0]` 形状，标量就是控件。
+   按类型表认会漏掉新版动态下拉（`COMFY_DYNAMICCOMBO_V3`）和 `input_order` 漏项的节点
+   （`VHS_VideoCombine` 的 pix_fmt / crf）。
+4. `properties["Node name for S&R"]` 必须等于 `type`，否则前端搜索替换失效。
+
+**回读侧的一处补丁**（`workflow_ui._widget_values`）：具名控件里定义表没覆盖的键要保留，
+否则「导进来一次、导出去一次，参数少一半」——`VHS` 的 pix_fmt/crf、点分参数
+`selection.tau` 都是这么丢的。`control_after_generate` 反过来要排除，它不是节点输入。
+
+**同步的身份**：`imported/` 的工作流原地覆盖（同 model_id、同 slug）；`canvas/` 是随版本
+分发的只读模板，改完取回时**新建**一条导入（标题加「（ComfyUI 改）」）——覆盖它等于下次
+升级就把改动冲掉。状态文件记内容指纹不记时间：在 ComfyUI 里点开顺手 Ctrl+S 很常见，
+按 mtime 会一直提示「有新改动」。
+
+**已知边界**：子图不展开；ComfyUI 前端没有稳定的「按名字打开某个工作流」深链，`editor_url`
+只给根地址，靠列表里唯一的 `LTV_` 前缀文件名让人找到；`bgcolor`/`color` 等纯样式字段不写
+（前端有默认值）。
 
 ## 18. 任务、并发与流水线
 
@@ -2070,6 +2328,9 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 - 旋转 / 翻转 / 裁剪 / 截帧 / 插帧 / 放大六类能力只在 `__mt`（`canvas-media-tools.js`）与
   `h3-canvas` 实现一份，`canvas-agent.js::runTool` 只做参数校验与转发。产物一律 = 新派生节点
   + 连线，**原素材一个字节不动**（R2）。
+- **插帧自 2026-11-29 起没有 UI 入口**（用户：「视频两个插帧不要了」）：右键
+  （`canvas-img-context.js::appendVideoTools`）与 dock 的 `VIDEO_ITEMS` 同时撤掉 ×2 / ×3，
+  `interpolate()` 实现与 `media.interpolate` 仍保留给 MCP/助手，别从界面把入口加回来。
 - `media.op`（`rot-l/rot-r/flip-h/flip-v`，仅图片）、`media.crop`（`rect{x,y,w,h}`，坐标换算收敛进
   `__mt.bakeImage` 的 `ops.rect`，裁剪工坊与 agent 共用同一烘焙入口）、`media.frame`
   （`first/last/time`，time 必带 seconds，仅视频）、`media.interpolate`（multiplier 只认 2/3，
@@ -2077,18 +2338,56 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 - **放大只有一个活条目** `builtin/upscale-vosr2-seedvr2`：目标长边 = 原长边 × 倍数
   （`fetchImageSize` 量原图），64 步长取整夹 1024–8192。`up/vosr2-*` / `up/seedvr2-image` 已随模板
   占位化删除，不许再被引用。
-- **出图链路不默认放大**（2026-11-28 用户：「超分是默认的吗，可以默认不加吗」）：`runImage` 与跑片
-  快照只认节点上显式写的 `n.upscale === true`，不写就是不做。以前是「文生图默认开、编辑默认关」的
-  隐式默认 —— 选了外部 API 模型也会把远端出的图拉回本地 ComfyUI 再跑一遍 SeedVR2，任务中心凭空多
-  一条「本地」任务，没装本地 ComfyUI 的节点还要白等一轮失败。
-- **这颗开关在右键「图片基础操作」里**（用户同第二轮：「放到右键的图片工具里面，看看是不是和之前
-  放大是一样的」）：它与「放大图片…」本来就是同一条 `builtin/upscale-vosr2-seedvr2` 链路，区别只有
-  「出图后自动跑（原长边 ×2/×4）」与「现在对这张图跑（长边到 2048/4096/6144）」。所以**参数条不放
-  它**（参数条只放比例 / 清晰度 / 张数），菜单里标签直接写当前档：`出图后极清：关 / ×2 / ×4`，
-  点一下按 关 → ×2 → ×4 → 关 循环，关掉是删键不是写 `false`。`UpscaleDefaultOffTests` 锁这两处。
-- **视频放大没有工具**：菜单不给假入口，`media.upscale` 对视频节点如实报错。
+- **出图链路里没有放大这一步**（2026-11-29 用户：「去掉默认放大开关，一律不自己放大」）：
+  `runImage` 出图就是成品，跑片快照也不记倍数。演变史：2026-11-28 先把「文生图默认开、编辑
+  默认关」的隐式默认收成「节点显式写 `n.upscale === true` 才跑」，同一天又把这颗开关收进右键
+  「图片基础操作」；11-29 连开关一起撤掉 —— 起因是漏网的旧画布还挂着 `upscale: true`，又把上一轮的
+  放大产物当底图接回来，每轮再 ×2：3072×1728 的出图放到 6144×3456，编辑端顶到 4096 上限、成片
+  8192，16GB 卡必 OOM。
+- **放大只剩一条手动入口**：右键「图片基础操作 → 放大图片…」（`upscalePick`）。用户当场看着图点
+  才跑。旧画布上残留的 `n.upscale` / `n.upscaleScale` **不迁移、不清理、也没有代码再读**（R2）。
+  `NoAutoUpscaleTests` 锁这两条。
+- **这条入口背后用哪个应用归「画布工具」配置**（§18.4）：2026-11-29 起菜单不再写死
+  `builtin/upscale-vosr2-seedvr2` —— 档位（2K/4K/6K 与快档）× 应用都从绑定读，提交走
+  `__toolLinks.run` → `/api/gen/tasks`（model_id + refs），与蒙版工作室同一条通道。
+  `composeUpscaleBody` / `submitVosr2` 只留给 agent 通道（`media.upscale`）。
+- **视频放大出厂没有工具，但可以绑**：`video.upscale` 槽位出厂 `default` 为空 → 视频右键里
+  **不出现**这条（不给假入口）；用户在「设置 → 画布工具」绑了自己的视频放大应用之后才出现，
+  跑通了就落新视频节点。没绑时 `media.upscale` 对视频节点仍如实报错。
 - 提交后必须后台启动 `finishVosr2` 收尾（等任务 → 落新节点 → 清 pending，`localStorage` 兜底、
   刷新由 `resumeVosr2Pending` 接回）—— 没有这一步，agent 提交的任务 succeeded 后产物永远不落画布。
+
+### 18.4 工具联动：入口 → 应用，看得见也换得掉
+
+2026-11-29 用户原话：「这种界面是联动的配置，比如放大，关联工作流或 AI 应用，需要有地方配置，
+要不然用户也懵，同时用户可以换为自己的，图片高清或视频高清工具关联配置」。
+
+以前右键「放大图片…」「局部重绘…」背后调哪条模板写死在前端代码里：用户既看不见跑的是谁，
+导入自己的放大工作流之后画布也不认。现在拆成三层：
+
+- **清单只有一处**：`workflows/_spec/tool_links.json`（`schema: tool-links/v1`）。
+  一个槽位一行：`id / label / entry（画布上在哪儿点）/ accept / kinds / needs / default / tiers`。
+  加一个工具入口只改这里，代码不动。槽位现状：
+  `image.upscale.fast`、`image.upscale`、`video.upscale`、`image.inpaint`、`image.remove`、
+  `image.outpaint`。
+- **用户覆盖**：`<数据目录>/tool_links.json`（`config.TOOL_LINKS_FILE`，只存被改过的那几条）。
+  选回出厂那条 = **删键**，不是写个一样的值；想关掉某条入口 = 写空串（`video.upscale` 出厂就是这样）。
+- **候选不另抄名单**：`app/tool_links.py::options()` 直接问目录 —— kind 在槽位 `kinds` 里、
+  且真的声明了对应输入槽（`inputs.videos.slots` → 能力画像 `capabilities.roles.video` →
+  只有 max 时的兜底）的应用才列出来。当前绑定即使被隐藏/不再满足，也会出现在候选里并标
+  `unavailable`（不然下拉框里空着一个值，用户不知道现在指的是谁）。
+- **API**：`GET /api/tool-links`（全部槽位 + 当前绑定 + 候选 + 运行配方）、
+  `POST /api/tool-links {slot, app}`（`app: ""` = 关掉这条入口）。校验如实拒绝：应用不存在、
+  停用、kind 不匹配、没有对应输入槽都是 400，并说清原因。
+- **运行配方由后端给**：`ref_slot`（素材落哪个槽，优先契约 `roles.source`）、`tiers`
+  （只有应用真声明了 `tiers.param` 才给，例如 VOSR2 的 `c_long_side`，否则不问、也不传 ——
+  执行器对未知参数是 400 不是忽略）。
+- **前端三处读同一份绑定**：`static/js/tool-links.js`（客户端：`load/get/run`）、
+  `canvas-img-context.js`（放大档位与右键说明）、`canvas-mask-studio.js`（三个模式只留槽位 id）、
+  `canvas-media-tools.js`（视频菜单按绑定追加「高清放大」）。运行时**不许再出现应用 id 字面量**。
+- **配置入口**：设置 →「画布工具」（`settings-modal.js` 的 `tools` 栏）。每条入口一行，
+  下拉直接换、一键恢复默认，并写明「现在跑哪个应用」「出图前会问哪几档长边」。
+  `ToolLinksTests` 锁清单唯一性、覆盖落盘/复位、校验、档位只在参数声明时出现。
 
 ## 19. AI 助手
 
@@ -2177,6 +2476,8 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 | `app/tasks.py` / `app/tasks_external.py` / `app/tasks_provider.py` / `app/task_outputs.py` | 任务表、外部 REST / 模型接入（协议 v2）两条执行器、产物落盘 |
 | `app/snapshots.py` | 跑片快照：可复现记录、指纹、重跑 |
 | `app/workflows.py` / `workflow_*.py` | 模板读取、三层 spec、变量与自定义参数、模型占位符、契约反推 |
+| `app/inline_compose.py` | 节点自带内嵌工作流、目录里又没有这份模板时，按**图自己的连线**组装入参（素材→加载节点、提示词→文本节点、种子、时长；宽高写死列进 `baked`，见 §12 开头那条） |
+| `app/workflow_health.py` / `health_advice.py` | 工作流可用性体检：逐项核节点/模型/必填/占位符，产出报告与「复制给 AI」的修复说明（§12.4）；文案单独放 `health_advice.py` |
 | `app/workflow_ui.py` | ComfyUI UI 格式（nodes/links）→ API 格式；变量对/旁路/Reroute 穿透 |
 | `app/workflow_import.py` | 导入一条工作流成模型：命名、落盘、反推契约、登记 `gen_catalog`、撤下 |
 | `app/canvas_store.py` | 画布 JSON：原子写、备份（30 份）、回收站（30 天）、命名版本、409、导入导出 |

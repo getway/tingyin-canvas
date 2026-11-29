@@ -17,7 +17,7 @@ from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
-from . import canvas_store, canvas_ui, config, node_spec, resource_spec, transfer
+from . import canvas_store, canvas_ui, config, inline_compose, node_spec, resource_spec, transfer
 
 router = APIRouter()
 
@@ -387,9 +387,32 @@ def compose_resource_request(payload: dict = Body(default={})):
     try:
         out = resource_spec.build_request(class_id, tool, values, node, refs, ref_convert=ref_convert)
     except resource_spec.ResourceSpecError as exc:
-        raise HTTPException(status_code=400, detail={
-            "code": exc.code, "message": exc.message, **exc.extra}) from exc
+        # 目录里没有这份模板、节点却把整份工作流带在身上：按图自己的连线组装入参。
+        # 导入的「复刻画布」就是这种节点 —— 图跟着画布走，workflows/canvas/ 里没有
+        # 那份文件，目录自然没有契约；没有这一步，工作流（图）和入参（落点）就被
+        # 绑死：素材带得过来、落点带不过来，点生成只剩一句「目录里没有 xxx.json」。
+        graph = _inline_graph(node, node_id, body)
+        if exc.code != "tool_unknown" or not graph:
+            raise HTTPException(status_code=400, detail={
+                "code": exc.code, "message": exc.message, **exc.extra}) from exc
+        return {"ok": True, **inline_compose.build(graph, values, node, refs,
+                                                   ref_convert=ref_convert, type_id=tool)}
     return {"ok": True, **out}
+
+
+def _inline_graph(node: dict, node_id: str, body: dict) -> dict:
+    """节点自带的内嵌工作流（前端没带 node 时按 canvas_id + node_id 回查一次）。"""
+    graph = node.get("workflowInline") if isinstance(node, dict) else None
+    if isinstance(graph, dict) and graph:
+        return graph
+    canvas_id = str(body.get("canvas_id") or "").strip()
+    if not node_id or not canvas_id:
+        return {}
+    canvas = canvas_store.load_canvas(canvas_id) or {}
+    row = next((item for item in canvas.get("nodes") or []
+                if isinstance(item, dict) and str(item.get("id") or "") == node_id), {})
+    found = row.get("workflowInline")
+    return found if isinstance(found, dict) else {}
 
 
 @router.get("/api/export/all")

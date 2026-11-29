@@ -744,7 +744,11 @@
     var rows = visibleFields();
     $('#ppList').innerHTML = rows.length ? rows.map(rowHtml).join('') :
       '<div class="pp-empty">没有匹配的变量。清掉搜索或点节点卡片取消筛选。</div>';
-    $('#ppVarCount').textContent = state.design.order.length;
+    /* 计数跟着筛选走：聚焦节点/搜索时显示「3 / 22」。
+       只写总数的话，右栏明明只剩三行、标题还写着 22，用户会以为联动没生效
+       ——这正是「点了节点什么都没变」的错觉来源之一（2026-11-29 用户反馈）。 */
+    var total = state.design.order.length;
+    $('#ppVarCount').textContent = rows.length === total ? total : rows.length + ' / ' + total;
     var s = stats();
     $('#ppFixedCount').textContent = s.fixed;
     $('#ppQuota').innerHTML =
@@ -945,9 +949,19 @@
     renderFixed();
     renderPreview();
     renderGraph();
+    renderComfyBtn();
     syncScrollHints();
     // 字体 / 滚动条落位后再算一次，避免首帧量到的高度偏小
     requestAnimationFrame(syncScrollHints);
+  }
+
+  /* 「在 ComfyUI 里打开」只在有独立工作流文件时露出。
+     画布节点里内嵌的图没有文件可写（契约能带走，图本身带不走），
+     摆一个点了报错的按钮，比不摆更让人以为哪里坏了。 */
+  function renderComfyBtn() {
+    var btn = $('#ppComfy');
+    if (!btn) return;
+    btn.hidden = !(state.cat && state.cat.workflow);
   }
 
   /* 两栏都是固定视口 + 内部滚动；深色底上滚动条不够显眼，
@@ -1125,13 +1139,21 @@
       state.drag = { x: ev.clientX, y: ev.clientY,
                      sl: graph.scrollLeft, st: graph.scrollTop };
       state.dragged = false;
-      try { graph.setPointerCapture(ev.pointerId); } catch (e) { /* 老浏览器不拦 */ }
+      /* 这里**不能** setPointerCapture：一旦捕获，随后浏览器补发的 click 的
+         target 会变成 graph 自己，卡片上的 .pp-node / .pp-card-row 永远
+         closest 不到——表现就是「点节点没反应、右栏不联动」（2026-11-29 实测：
+         真实鼠标点击 target=ppGraph，合成 click 则一切正常）。
+         等 pointermove 确认真的在拖了再捕获，那时已经不需要 click 了。 */
     });
     graph.addEventListener('pointermove', function (ev) {
       if (!state.drag) return;
       var dx = ev.clientX - state.drag.x, dy = ev.clientY - state.drag.y;
       if (!state.dragged && Math.abs(dx) + Math.abs(dy) < 4) return;
-      state.dragged = true;
+      if (!state.dragged) {
+        state.dragged = true;
+        // 拖出画布范围还要继续跟手，才需要捕获
+        try { graph.setPointerCapture(ev.pointerId); } catch (e) { /* 老浏览器不拦 */ }
+      }
       graph.classList.add('drag');
       graph.scrollLeft = state.drag.sl - dx;
       graph.scrollTop = state.drag.st - dy;
@@ -1185,6 +1207,37 @@
     renderGraph();
     toast(action === 'core' ? '已只保留入口参数，其余不暴露' :
           action === 'hide' ? '已全部不暴露（等于恢复模板原样）' : '已按建议重置');
+  }
+
+  /* 写进 ComfyUI 并打开编辑器。这条通道和「工作流互通」页是同一个后端接口，
+     这里只负责把当前来源（ref）递过去——前端不拼工作流路径，
+     模型目录到文件的那层映射是后端的知识。 */
+  function openInComfy(btn) {
+    if (!state.ref) return;
+    /* 先把空白标签同步开出来占位：await 之后再 window.open 会被弹窗拦截器挡掉，
+       用户看到的就是「点了没反应」。地址拿到后导航到这个标签。 */
+    var tab = window.open('about:blank', '_blank');
+    var label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '正在写入…';
+    postJSON('/api/gen/workflows/comfy/export', { ref: state.ref })
+      .then(function (out) {
+        if (tab && out.editor) tab.location.href = out.editor;
+        else if (out.editor) window.open(out.editor, '_blank', 'noopener');
+        else if (tab) tab.close();          // 读不到地址就别留一个空白页给用户
+        /* 后端的 message 是给「工作流互通」页写的（那边有「取回修改」按钮）。
+           这里的下一步是本页的「刷新」，别把用户指到一个不存在的按钮上。 */
+        toast('已写进 ComfyUI：' + (out.comfy_file || out.workflow || '')
+              + '（在 ComfyUI 里改完，回这边点「刷新」）');
+      })
+      .catch(function (e) {
+        if (tab) { try { tab.close(); } catch (err) { /* 已经关了 */ } }
+        toast(humanize(e.message), true);
+      })
+      .then(function () {
+        btn.disabled = false;
+        btn.textContent = label;
+      });
   }
 
   async function save() {
@@ -1260,6 +1313,7 @@
     bindPicker();
     $('#ppReload').addEventListener('click', loadPanel);
     $('#ppSave').addEventListener('click', save);
+    $('#ppComfy').addEventListener('click', function () { openInComfy(this); });
     $('#ppSearch').addEventListener('input', function () {
       state.search = this.value;
       state.hitIdx = -1;

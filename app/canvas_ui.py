@@ -146,7 +146,7 @@ def spec() -> dict:
              or gen_catalog.default_model("video-generic") or {})
     image = gen_catalog.default_model("image") or {}
     anchor = anchor_tool()
-    anchor_slot = (((anchor.get("request") or {}).get("refs") or {}).get("context") or {}).get("slot")
+    anchor_slot = _anchor_slot(anchor)
     video_ui = data.get("video") if isinstance(data.get("video"), dict) else {}
     image_ui = data.get("image") if isinstance(data.get("image"), dict) else {}
     ratio_list = aspects(video_rows + image_rows,
@@ -195,3 +195,21 @@ def anchor_tool() -> dict:
         if (row.get("capabilities") or {}).get("anchor"):
             return row
     return {}
+
+
+def _anchor_slot(row: dict) -> str:
+    """接续源视频的落点（`900.file`）。
+
+    以前直接读 `refs.context.slot`：内置清单写的是 `context`，导入反推写的是变量名
+    `context_video`，换一种写法补丁层就整块失效（还要人肉去查为什么「接续」按钮
+    点了没反应）。这里按「落点 → 契约变量」回查，键名叫什么都不影响。
+    """
+    from . import workflow_spec
+    refs = ((row.get("request") or {}).get("refs") or {})
+    if not refs:
+        return ""
+    try:
+        entries = workflow_spec.load(str(row.get("workflow") or "")).get("entries") or {}
+    except Exception:  # noqa: BLE001 - 模板/契约读不到就当作没有接续槽
+        return ""
+    return workflow_spec.dedicated_slot(refs, entries)

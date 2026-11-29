@@ -15,6 +15,7 @@
   workflow   工作流文件名字面量（换模板要改代码）
   node_id    `'136': {...}` 这种节点号落表（模板改了节点号就静默失效）
   model_list 模型/工具/档位清单（加一条要改代码）
+  fallback   「按 id 查目录，查不到就换成清单首项 / 默认模型」（下架一个模型就静默跑成别的）
   endpoint   写死的本地地址、端口、绝对路径（换机器/换端口就坏）
   port       服务端口字面量
 
@@ -54,6 +55,12 @@ MODEL_LIST_RE = re.compile(r"""(?:const|let|var)\s+([A-Z][A-Z0-9_]{2,})\s*=\s*\[
 PY_TABLE_RE = re.compile(r"^([A-Z][A-Z0-9_]{3,})\s*(?::\s*[^=]+)?=\s*[\[{]", re.M)
 OBJECT_ENTRY_RE = re.compile(r"\{\s*[A-Za-z_'\"\u4e00-\u9fff]+")
 ENDPOINT_RE = re.compile(r"""(?:127\.0\.0\.1|localhost)(?::\d{2,5})?|[A-Za-z]:\\\\|/Users/|/home/""")
+# 「查不到就换成别的」：按 id 在清单里找不到时回退到首项或默认模型。
+# 这不是硬编码某个值，而是把「解析失败」悄悄改成「换一个跑」——产物会带着错的
+# modelKey 落库，用户看到的模型名和真正执行的对不上（2026-11-29 Krea2 → Qwen 实测）。
+# 解析失败要如实上报，不许回退；
+# 真正的「压根没指定，走默认」不在此列（那行没有 .find 也没有用户指定的 id）。
+FALLBACK_RE = re.compile(r"""\|\|\s*(?:[A-Z][A-Z0-9_]*_MODELS\s*\[\s*0\s*\]|default[A-Z]\w*Model\s*\()""")
 
 
 def _walk() -> list[Path]:
@@ -136,6 +143,10 @@ def scan() -> list[dict]:
                     hits.append({"rule": "py_table", "file": rel, "line": no,
                                  "text": f"{hit.group(1)}（{stripped[:80]}）"})
                     continue
+            if is_js and FALLBACK_RE.search(line):
+                hits.append({"rule": "fallback", "file": rel, "line": no,
+                             "text": stripped[:160]})
+                continue
             if is_js and ENDPOINT_RE.search(line) and "location.origin" not in line \
                     and not stripped.startswith(("import", "from")):
                 hits.append({"rule": "endpoint", "file": rel, "line": no,

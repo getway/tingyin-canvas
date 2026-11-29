@@ -34,6 +34,10 @@ _SCHEMA = "builtin-apps/v1"
 # 内置条目的 id 前缀：`_source_of` 侧不再靠前缀判来源（source_kind 显式写），
 # 但 id 前缀要能让人一眼看出「这条不是用户导入的」，删的时候走软删。
 ID_PREFIX = "builtin/"
+# 批量素材桶 → (accept, 显示名)。顺序就是应用页上传区的顺序。
+_BUCKET_TABLE = (("images", "image", "参考图"),
+                 ("videos", "video", "参考视频"),
+                 ("audios", "audio", "参考音频"))
 
 
 def spec_path() -> Path:
@@ -176,6 +180,38 @@ def _mode_of(kind: str) -> str:
     return "image"
 
 
+def _first_slot(spec: dict) -> str:
+    """一个 refs 桶的首个落点：`slot` 模板优先，其次逐条写明的 `slots[0]`。"""
+    slot = str((spec or {}).get("slot") or "")
+    if not slot and isinstance((spec or {}).get("slots"), list) and spec["slots"]:
+        slot = str(spec["slots"][0])
+    return slot
+
+
+def _dedupe_refs(refs: dict) -> dict:
+    """同一个落点只留一个桶：契约自动反推的 `context_video` 与清单显式写的
+    `context` 指的是同一台 LoadVideo。
+
+    两个桶并存最难查：传了文件的那个有值、另一个空着，画布上的上传区有四个，
+    跑起来只有一个生效；执行时谁后写谁赢，还会把接续源顶成空。合并规则是
+    「后写的赢」（清单显式写的在 `auto` 后面），并保留它的 title/上限。
+    """
+    seen: dict[str, str] = {}
+    out: dict[str, dict] = {}
+    for key, spec in (refs or {}).items():
+        if not isinstance(spec, dict):
+            out[key] = spec
+            continue
+        slot = _first_slot(spec)
+        prev = seen.get(slot) if slot else None
+        if prev and prev != key:
+            out.pop(prev, None)
+        if slot:
+            seen[slot] = key
+        out[key] = spec
+    return out
+
+
 def _inputs_of(ref_slots: dict) -> dict:
     """参考槽上限 → 目录的 inputs 声明。
 
@@ -183,16 +219,44 @@ def _inputs_of(ref_slots: dict) -> dict:
     每工具槽位都从这里来），而清单里写的是更好读的 `capabilities.ref_slots`。
     两处各写一份迟早漂，所以在装配时折算一次：0 的桶不写（不写＝不吃这类素材）。
     """
-    table = (
-        ("images", "image", "参考图"),
-        ("videos", "video", "参考视频"),
-        ("audios", "audio", "参考音频"),
-    )
     out: dict[str, dict] = {}
-    for bucket, accept, label in table:
+    for bucket, accept, label in _BUCKET_TABLE:
         limit = int((ref_slots or {}).get(accept) or 0)
         if limit > 0:
             out[bucket] = {"label": label, "max": limit, "accept": accept}
+    return out
+
+
+def _single_inputs(refs: dict, entries: dict) -> dict:
+    """专用单值素材通道（接续源 `refs.context` 这种）→ 目录的 inputs 上传区。
+
+    应用页/画布的「让用户传什么」只看 `inputs`：`request.refs` 里没有对应的桶，
+    表单上就没有入口，而契约里那个变量是必填的 —— 点运行必 400「缺少必填素材」。
+    内置的接续/口型模板正是这样：`inputs` 由 `capabilities.ref_slots` 折算，
+    只有图/视频/音频三个批量桶，`context_video` 进不去。
+
+    桶名取**契约变量名**（`context_video`），提交时 `refs.context_video` 直接落到
+    该变量；素材类型/标签/上限从同一份契约表（`workflow_spec`）推，不另写映射。
+    """
+    from . import workflow_spec
+
+    out: dict[str, dict] = {}
+    for key, spec in (refs or {}).items():
+        if key in workflow_spec.MEDIA_BUCKETS or not isinstance(spec, dict):
+            continue
+        slot = _first_slot(spec)
+        var = workflow_spec.var_of_slot(entries, slot)
+        accept = workflow_spec.bucket_of_var(var)
+        if not (var and accept):
+            continue
+        out[var] = {
+            "label": str(spec.get("title") or workflow_spec.SINGLE_SLOT_LABELS.get(var) or var),
+            "max": max(1, int(spec.get("max") or 1)),
+            "accept": accept[:-1],
+            # 单个文件的通道：前端按 slots[0] 建一个上传位，提交走顶层同名键
+            "slots": [var],
+            "single": True,
+        }
     return out
 
 
@@ -242,17 +306,37 @@ def _clean(item: Any) -> Optional[dict]:
     auto = _request_from_contract(workflow)
     explicit = item.get("request") if isinstance(item.get("request"), dict) else {}
     params = {**(auto.get("params") or {}), **(explicit.get("params") or {})}
-    refs = {**(auto.get("refs") or {}), **(explicit.get("refs") or {})}
+    refs = _dedupe_refs({**(auto.get("refs") or {}), **(explicit.get("refs") or {})})
+    try:
+        from . import workflow_spec
+        entries = workflow_spec.load(workflow).get("entries") or {}
+    except Exception:  # noqa: BLE001 - 契约读不到就不补上传区，别让目录构建挂掉
+        entries = {}
     request: dict = {key: value for key, value in {**auto, **explicit}.items()
                      if key not in ("params", "refs", "clear_refs")}
     if params:
         request["params"] = params
     if refs:
         request["refs"] = refs
-        request["clear_refs"] = sorted({*refs, *(auto.get("clear_refs") or []),
-                                       *(explicit.get("clear_refs") or [])})
+        # clear_refs 只能收 refs 里真有声明的桶，且**不清专用通道**：接续源那台
+        # LoadVideo 的默认值就是模板自带的源，用户没传时抹成 null 只会让它必报错。
+        # 去重时摘掉的桶（被清单的 `context` 顶掉的那个 `context_video`）也别留着，
+        # 留一个不存在的名字，`gen_catalog._check_request` 会把整张 request 判成
+        # 不合规直接摘掉——整条模板就变成「点生成报 tool_no_request」。
+        dedicated = {name for name, spec in refs.items()
+                     if workflow_spec.var_of_slot(
+                         entries, _first_slot(spec)) in workflow_spec.DEDICATED_REF_VARS}
+        request["clear_refs"] = sorted({name for name in
+                                       (*refs, *(auto.get("clear_refs") or []),
+                                        *(explicit.get("clear_refs") or []))
+                                       if name in refs and name not in dedicated})
     if request.get("params") or request.get("refs"):
         row["request"] = request
+    # 批量桶之外的专用单值通道（接续源）也要有上传区，否则应用页没有入口、
+    # 而契约那句「必填」永远满足不了。合并而非覆盖：显式写的 inputs 优先。
+    single = _single_inputs(refs, entries)
+    if single:
+        row["inputs"] = {**single, **row["inputs"]}
     return row
 
 

@@ -1,0 +1,107 @@
+{
+  "schema": "tool-links/v1",
+  "note": "画布工具入口 → 应用/工作流 的联动清单。一处只写一条：加一个工具入口只改这里；用户想换背后那条工作流，改的是数据目录里的 tool_links.json（设置 → 画布工具），不动这份出厂默认。`default` 为空表示这条入口出厂不带实现（例如视频高清：仓库里没有视频放大模板，用户绑了自己的就能用，没绑就如实不显示入口）。",
+  "fields": {
+    "id": "槽位 id，前端按它取绑定；加新入口时新增一条，别在代码里再写一份",
+    "label": "设置页与菜单上显示的名字",
+    "entry": "这个入口在画布上的位置，给设置页当说明（用户不必猜「放大」到底在哪个菜单里）",
+    "accept": "image / video：这个工具吃哪种素材，决定候选应用怎么筛、画布上挂哪个菜单",
+    "kinds": "候选应用的目录 kind 白名单；空数组 = 不限（只按 accept 的输入槽筛）",
+    "needs": "最少要几个输入槽（局部重绘要「底图 + 蒙版」两张，所以是 2）",
+    "default": "出厂绑定的应用 id；空串 = 未绑定",
+    "tiers": "可选。这条入口会在跑之前问一档「目标长边」，param 写落到应用的哪个参数；应用没声明这个参数时不问、也不传（别把不认识的参数硬塞给它）"
+  },
+  "slots": [
+    {
+      "id": "image.upscale.fast",
+      "label": "×4 快速放大",
+      "entry": "图片右键 → 图片基础操作 → 放大图片…（第一档）",
+      "accept": "image",
+      "kinds": [
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/upscale-esrgan"
+    },
+    {
+      "id": "image.upscale",
+      "label": "图片高清修复",
+      "entry": "图片右键 → 图片基础操作 → 放大图片…（2K / 4K / 6K）",
+      "accept": "image",
+      "kinds": [
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/upscale-vosr2-seedvr2",
+      "tiers": {
+        "param": "c_long_side",
+        "sides": [
+          2048,
+          4096,
+          6144
+        ]
+      }
+    },
+    {
+      "id": "video.upscale",
+      "label": "视频高清放大",
+      "entry": "视频右键 → 视频工具 → 高清放大…",
+      "accept": "video",
+      "kinds": [
+        "upscale",
+        "video-generic",
+        "video-h3"
+      ],
+      "needs": {
+        "videos": 1
+      },
+      "default": ""
+    },
+    {
+      "id": "image.inpaint",
+      "label": "局部重绘",
+      "entry": "图片右键 → AI 图像工具 → 局部重绘…",
+      "accept": "image",
+      "kinds": [
+        "image",
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/qwen21-turbo-inpaint"
+    },
+    {
+      "id": "image.remove",
+      "label": "元素移除",
+      "entry": "图片右键 → AI 图像工具 → 元素移除…",
+      "accept": "image",
+      "kinds": [
+        "image",
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/qwen21-turbo-remove"
+    },
+    {
+      "id": "image.outpaint",
+      "label": "扩图",
+      "entry": "图片右键 → AI 图像工具 → 扩图…",
+      "accept": "image",
+      "kinds": [
+        "image",
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/qwen21-turbo-outpaint"
+    }
+  ]
+}

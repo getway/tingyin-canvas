@@ -59,7 +59,8 @@
           <div class="form-block exec-block" id="runChannelBlock">
             <div class="ap-exec-box">
               <div class="ap-detail-sec-head"><b>执行渠道</b><span>只选本次运行，不保存设置</span></div>
-              <div class="ap-exec-chan"><select id="runChannelSelect"></select></div>
+              <div class="ap-exec-chan"><select id="runChannelSelect"></select>
+                <span class="chstat" id="runChannelState"></span></div>
               <p class="ap-exec-hint" id="runChannelHint"></p>
               <div class="exec-save-tip">要改长期默认，去<a id="execSaveLink" href="/apps">应用详情页</a>保存。</div>
             </div>
@@ -132,6 +133,8 @@
 
 <div class="toast" id="toast"></div>
 <script src="/static/js/app-nav.js"></script>
+  <!-- 渠道可执行状态（在线/闲置/离线）在这一份里判，应用页与调试页共用 -->
+  <script src="/static/js/channel-health.js"></script>
   <script src="/static/js/model-app.js"></script>
   <!-- 侧栏版本行的版本号与「网盘下载」都由它填（各页同一份实现） -->
   <script src="/static/js/side-dist.js"></script>

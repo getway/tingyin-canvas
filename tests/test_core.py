@@ -1973,6 +1973,98 @@ class BuiltinCoverOverlayTests(unittest.TestCase):
         self.assertEqual(row["cover"], "/assets/output/keep.png")
 
 
+class ReimportAfterRemovalTests(unittest.TestCase):
+    """撤下模型后再导入同名工作流：孤儿文件不该当成「已有同名模型」。
+
+    2026-11-28 现场：删掉「Krea2 高清生图」再导同一份，提示还是「已经有一个同名模型」。
+    实际撞的是 `remove()` 默认保留的 `imported/<slug>.json` —— 目录里已经没人登记它了。
+    引导模式又没有「覆盖同名模型」勾选框，等于「删过一次就再也导不进来」。
+    """
+
+    TITLE = "重导测试用例"
+
+    WF = {
+        "1": {"class_type": "UNETLoader",
+              "inputs": {"unet_name": "fake.safetensors", "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader",
+              "inputs": {"clip_name": "fake.safetensors", "type": "stable_diffusion"}},
+        "20": {"class_type": "PrimitiveStringMultiline", "inputs": {"value": "a cat"}},
+        "3": {"class_type": "EmptyLatentImage",
+              "inputs": {"width": 512, "height": 288, "batch_size": 1}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": ["20", 0]}},
+        "4": {"class_type": "KSampler",
+              "inputs": {"seed": 7, "steps": 8, "cfg": 6.5, "sampler_name": "euler",
+                         "scheduler": "normal", "denoise": 1.0, "model": ["1", 0],
+                         "positive": ["5", 0], "negative": ["5", 0],
+                         "latent_image": ["3", 0]}},
+        "9": {"class_type": "SaveImage", "inputs": {"images": ["4", 0], "filename_prefix": "t"}},
+    }
+
+    def setUp(self) -> None:
+        from app import workflow_import
+        self.wi = workflow_import
+        self.slug = workflow_import.slug_of(self.TITLE)
+        self.wf = Path(workflow_import.IMPORT_DIR) / f"{self.slug}.json"
+        self.cfg = Path(workflow_import.IMPORT_DIR) / f"{self.slug}.config.json"
+        self.catalog = Path(config.GEN_CATALOG_FILE)
+        self.original = self.catalog.read_bytes() if self.catalog.is_file() else None
+        for path in (self.wf, self.cfg):
+            path.unlink(missing_ok=True)
+
+    def tearDown(self) -> None:
+        for path in (self.wf, self.cfg):
+            path.unlink(missing_ok=True)
+        for path in Path(self.wi.TRASH_DIR).glob(f"{self.slug}.*"):
+            path.unlink(missing_ok=True)
+        if self.original is None:
+            self.catalog.unlink(missing_ok=True)
+        else:
+            self.catalog.write_bytes(self.original)
+        gen_catalog.invalidate()
+
+    def _import(self, **kw):
+        return self.wi.import_workflow(self.WF, title=self.TITLE, **kw)
+
+    def test_orphan_file_does_not_block_reimport(self):
+        """文件还在、目录里没人认领 → 直接覆盖，并把旧文件挪进 .trash。"""
+        self.wf.write_text('{"leftover": true}', encoding="utf-8")
+        out = self._import()
+        self.assertEqual(out["workflow"], f"imported/{self.slug}.json")
+        self.assertIn('"SaveImage"', self.wf.read_text(encoding="utf-8"))
+        self.assertTrue(list(Path(self.wi.TRASH_DIR).glob(f"{self.slug}.*")),
+                        "旧文件应挪进 .trash（R2：不真删）")
+
+    def test_file_owned_by_other_model_still_refused(self):
+        """真被另一个模型用着才算冲突，并且要把那个模型说出来。"""
+        self.wf.write_text("{}", encoding="utf-8")
+        data = json.loads(self.catalog.read_text(encoding="utf-8"))
+        data.setdefault("models", []).append(
+            {"id": "custom/other-owner", "label": "别的模型", "provider": "comfy-local",
+             "workflow": f"imported/{self.slug}.json"})
+        self.catalog.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        gen_catalog.invalidate()
+        with self.assertRaises(self.wi.ImportFailure) as ctx:
+            self._import()
+        self.assertIn("custom/other-owner", str(ctx.exception))
+
+    def test_preview_separates_leftover_from_conflict(self):
+        """预览侧同一把尺子：孤儿报 leftover，被占用才报 conflict。"""
+        self.wf.write_text("{}", encoding="utf-8")
+        model_id = self.wi.MODEL_PREFIX + self.wi.ascii_slug(self.TITLE)
+        out = self.wi._existing(model_id, self.slug)
+        self.assertTrue(out["leftover_file"])
+        self.assertFalse(out["conflict"])
+        data = json.loads(self.catalog.read_text(encoding="utf-8")) if self.catalog.is_file() \
+            else {"models": []}
+        data.setdefault("models", []).append(
+            {"id": "custom/other-owner", "workflow": f"imported/{self.slug}.json"})
+        self.catalog.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        out = self.wi._existing(model_id, self.slug)
+        self.assertEqual(out["file_owner"], "custom/other-owner")
+        self.assertTrue(out["conflict"])
+        self.assertFalse(out["leftover_file"])
+
+
 class ParamStudioTests(Base):
     """参数面板设计器：变量三态、配额降级、契约编译、面板分组。"""
 
@@ -2496,13 +2588,49 @@ class GenTaskTests(Base):
         with task_store.LOCK:
             task_store.TASKS.pop(task_id, None)
 
-        old_history, old_queue = comfy_mod.history, comfy_mod.queue_position
+        old_history, old_queue = comfy_mod.history, comfy_mod.queue_state
         comfy_mod.history = lambda pid: None
-        comfy_mod.queue_position = lambda pid: {"state": "queued", "queue_position": 2}
+        comfy_mod.queue_state = lambda pid: "queued"
         try:
             task = task_store.get(task_id)
         finally:
-            comfy_mod.history, comfy_mod.queue_position = old_history, old_queue
+            comfy_mod.history, comfy_mod.queue_state = old_history, old_queue
+            with task_store.LOCK:
+                task_store.TASKS.pop(task_id, None)
+            path.unlink(missing_ok=True)
+        self.assertEqual(task["status"], "running", task)
+        self.assertFalse(task.get("interrupted"), task)
+
+    def test_orphan_with_unreadable_queue_is_not_closed(self):
+        """ComfyUI 问不到 ≠ 任务没了：队列读不到的时候不许判中断。
+
+        2026-11-29 09:21 实测：ComfyUI 的监听 socket 在采样中途坏掉，几次探测全落空，
+        一条 33 秒后跑完、已出 5.8MB 成片的任务被判成「队列与历史都没有」。
+        探不到就继续等（返回 None），最多一直显示运行中，也不能给一个假死讯。
+        """
+        from app import comfy as comfy_mod
+        from app import tasks as task_store
+
+        task_id = "task_orphan_unknown"
+        path = config.TASK_DIR / f"{task_id}.json"
+        config.TASK_DIR.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "id": task_id, "task_id": task_id, "type": "comfy", "provider": "",
+            "model_id": "custom/fx-image", "status": "running",
+            "created_at": time.time(), "updated_at": time.time(),
+            "prompt_id": "pid-unreadable", "snapshot_id": "",
+            "request": {}, "result": None, "error": "",
+        }, ensure_ascii=False), encoding="utf-8")
+        with task_store.LOCK:
+            task_store.TASKS.pop(task_id, None)
+
+        old_history, old_queue = comfy_mod.history, comfy_mod.queue_state
+        comfy_mod.history = lambda pid: None
+        comfy_mod.queue_state = lambda pid: "unknown"
+        try:
+            task = task_store.get(task_id)
+        finally:
+            comfy_mod.history, comfy_mod.queue_state = old_history, old_queue
             with task_store.LOCK:
                 task_store.TASKS.pop(task_id, None)
             path.unlink(missing_ok=True)
@@ -2510,7 +2638,7 @@ class GenTaskTests(Base):
         self.assertFalse(task.get("interrupted"), task)
 
     def test_orphan_missing_in_comfy_is_closed(self):
-        """队列和历史都没有 = ComfyUI 那边也没了：判中断，并带上快照 id 方便复盘。"""
+        """队列和历史都没有 = ComfyUI 那边也没了：两次确认后判中断，并带上快照 id 方便复盘。"""
         from app import comfy as comfy_mod
         from app import tasks as task_store
 
@@ -2527,17 +2655,23 @@ class GenTaskTests(Base):
         with task_store.LOCK:
             task_store.TASKS.pop(task_id, None)
 
-        old_history, old_queue = comfy_mod.history, comfy_mod.queue_position
+        old_history, old_queue = comfy_mod.history, comfy_mod.queue_state
+        old_every = task_store.LOST_CHECK_EVERY
         comfy_mod.history = lambda pid: None
-        comfy_mod.queue_position = lambda pid: None
+        comfy_mod.queue_state = lambda pid: "missing"
+        task_store.LOST_CHECK_EVERY = 0.01   # 真跑时两次确认隔 15 秒，测试里缩到 10 毫秒
         try:
+            first = task_store.get(task_id)
+            time.sleep(0.03)
             task = task_store.get(task_id)
             rows = task_store.list_recent(model_id="custom/fx-image", limit=20)
         finally:
-            comfy_mod.history, comfy_mod.queue_position = old_history, old_queue
+            comfy_mod.history, comfy_mod.queue_state = old_history, old_queue
+            task_store.LOST_CHECK_EVERY = old_every
             with task_store.LOCK:
                 task_store.TASKS.pop(task_id, None)
             path.unlink(missing_ok=True)
+        self.assertEqual(first["status"], "running", "第一次只是记账，不许一票判死")
         self.assertEqual(task["status"], "failed", task)
         self.assertTrue(task.get("interrupted"))
         self.assertIn("ComfyUI", task["error"])
@@ -2751,6 +2885,261 @@ class SeedSanitizeTests(Base):
     def test_dotted_fixed_seed_counts_as_explicit(self):
         built = self._build(params={"9.seed": 777})
         self.assertEqual(self._seed(built, "9"), 777)
+
+
+class InlinePatchGuardTests(Base):
+    """内嵌工作流（节点自带的 workflowInline）收到它不认识的补丁，必须在组装时拦下。
+
+    2026-11-28 真机：画布节点的模型从「通用参考」换成「口型锁源」，提交体按新契约写了
+    `136.drive_audio`，节点上残留的内嵌图里 136 却是 `MiniMaxH3ReferenceToVideo`。
+    内嵌图没有契约，`missing_targets` 管不到，于是一路送到 ComfyUI 才炸一句
+    `execute() got an unexpected keyword argument 'drive_audio'`，连挂三次。
+    """
+
+    AUTOGROW = ["COMFY_AUTOGROW_V3", {"prefix": "ref_image_", "max": 9}]
+    # 老快照 / 老执行端的 autogrow 声明：选项里只有 template，前缀得从模板输入名推
+    AUTOGROW_OLD = ["COMFY_AUTOGROW_V3", {"template": {"input": {
+        "required": {"ref_video": ["IMAGE", {}]}}}}]
+    INFO = {
+        "MiniMaxH3ReferenceToVideo": {"input": {
+            "required": {"clip": ["CLIP", {}], "prompt": ["STRING", {"multiline": True}]},
+            "optional": {"audio_vae": ["VAE", {}], "ref_images": AUTOGROW,
+                         "ref_audios": ["COMFY_AUTOGROW_V3", {"prefix": "ref_audio_"}]}}},
+        "MiniMaxH3AudioConditioningT8": {"input": {
+            "required": {"clip": ["CLIP", {}]},
+            "optional": {"drive_audio": ["AUDIO", {}], "ref_images": AUTOGROW}}},
+        "OldRef2Va": {"input": {"optional": {"ref_videos": AUTOGROW_OLD,
+                                             "ref_images": ["AUTOGROW", {}]}}},
+        "LoadAudio": {"input": {"required": {"audio": ["COMBO", {}]}}},
+    }
+    LOADER = {"class_type": "LoadAudio", "inputs": {"audio": "d.wav"}}
+
+    def _inline(self, class_type, **inputs):
+        return {"136": {"class_type": class_type, "inputs": dict(inputs, clip=["128", 0])},
+                "128": {"class_type": "CLIPLoader", "inputs": {"clip_name": "x.safetensors"}}}
+
+    def _build(self, workflow, params, info=None):
+        from fastapi import HTTPException
+        from app import comfy, workflows
+
+        table = self.INFO if info is None else info
+        with mock.patch.object(comfy, "object_info", return_value=table):
+            try:
+                built, meta = workflows.build_workflow(
+                    {"workflow_json": json.loads(json.dumps(workflow)), "params": params})
+            except HTTPException as exc:
+                return exc
+        self.assertTrue(meta["inline"])
+        return built
+
+    def _ref2va(self):
+        return self._inline("MiniMaxH3ReferenceToVideo",
+                            **{"ref_images.ref_image_0": ["9000", 0],
+                               "ref_audios.ref_audio_0": ["9060", 0]})
+
+    def test_stale_inline_is_rejected_with_a_readable_reason(self):
+        res = self._build(self._ref2va(), {
+            "136": {"drive_audio": ["9110", 0], "ref_images.ref_image_0": ["9070", 0],
+                    "ref_images.ref_image_1": None},
+            "9110": self.LOADER})
+        self.assertEqual(res.status_code, 400)
+        detail = str(res.detail)
+        self.assertIn("136（MiniMaxH3ReferenceToVideo）.drive_audio", detail)
+        self.assertIn("换过模型", detail, "要说清是节点换过模型，而不是让用户去猜 ComfyUI")
+
+    def test_inline_that_matches_the_request_still_builds(self):
+        inline = self._inline("MiniMaxH3AudioConditioningT8",
+                              **{"drive_audio": ["9060", 0], "ref_images.ref_image_0": ["9000", 0]})
+        built = self._build(inline, {"136": {"drive_audio": ["9110", 0]}, "9110": self.LOADER})
+        self.assertEqual(built["136"]["inputs"]["drive_audio"], ["9110", 0])
+        self.assertEqual(built["9110"]["inputs"]["audio"], "d.wav")
+
+    def test_autogrow_additions_and_node_definitions_are_not_patches(self):
+        built = self._build(self._ref2va(), {
+            "136": {"ref_images.ref_image_3": ["9030", 0], "ref_audios.ref_audio_0": ["9110", 0]},
+            "9110": self.LOADER})
+        self.assertEqual(built["136"]["inputs"]["ref_images.ref_image_3"], ["9030", 0])
+
+    def test_autogrow_without_prefix_option(self):
+        """老快照只给 template：前缀从模板输入名推；连模板都没有就整组放行。"""
+        inline = {"136": {"class_type": "OldRef2Va", "inputs": {}}}
+        ok = {"136": {"ref_videos.ref_video_2": ["9040", 0], "ref_images.anything": ["9000", 0]}}
+        self.assertIn("ref_videos.ref_video_2", self._build(inline, ok)["136"]["inputs"])
+        res = self._build(inline, {"136": {"ref_videos.ref_audio_0": ["9060", 0]}})
+        self.assertEqual(res.status_code, 400, "组在、前缀也对不上：仍要拦")
+        res = self._build(inline, {"136": {"ref_audios.ref_audio_0": ["9060", 0]}})
+        self.assertEqual(res.status_code, 400, "整组都没声明：拦")
+
+    def test_dotted_patch_form_is_checked_too(self):
+        res = self._build(self._ref2va(), {"136.drive_audio": ["9110", 0]})
+        self.assertEqual(res.status_code, 400)
+
+    def test_missing_node_or_missing_class_never_blocks(self):
+        built = self._build(self._ref2va(), {"115": {"megapixels": 1}, "9110": self.LOADER})
+        self.assertNotIn("115", built, "图里没有 115：补丁本来就不写，也不该拦")
+        # 节点类不在节点表里（自定义节点没装 / 迷你快照）：问不到就不判
+        odd = {"136": {"class_type": "SomeCustomNode", "inputs": {"anything": 1}}}
+        self.assertEqual(self._build(odd, {"136": {"whatever": 2}})["136"]["inputs"]["whatever"], 2)
+        self.assertEqual(self._build(odd, {"136": {"whatever": 2}}, info={"SomeCustomNode": {}})
+                         ["136"]["inputs"]["whatever"], 2)
+
+    def test_offline_never_blocks(self):
+        from fastapi import HTTPException
+        from app import comfy, workflows
+
+        with mock.patch.object(comfy, "object_info", side_effect=comfy.ComfyError("offline")):
+            built, _meta = workflows.build_workflow(
+                {"workflow_json": self._ref2va(), "params": {"136": {"drive_audio": ["9110", 0]}}})
+        self.assertNotIsInstance(built, HTTPException)
+
+    def test_named_templates_keep_their_own_checks(self):
+        """带名字的模板走契约体检（missing_targets），不重复套这一道。"""
+        from app import workflow_slots, workflows
+
+        with mock.patch.object(workflow_slots, "unknown_patch_inputs",
+                               side_effect=AssertionError("不该对具名模板调用")) as spy:
+            built, meta = workflows.build_workflow(
+                {"workflow_json": "canvas/WF-13-h3-lossless-canvas.json", "params": {}})
+        self.assertFalse(meta["inline"])
+        self.assertEqual(built["136"]["class_type"], "MiniMaxH3ReferenceToVideo")
+        spy.assert_not_called()
+
+    def test_frontend_probe_passes(self):
+        """提交体那头的同一体检（旧图不走内嵌）也进 core 门禁：探针只读源码切片。"""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("本机没有 node")
+        proc = subprocess.run([node, str(ROOT / "tests/probe_gg_inline_stale.js")],
+                              capture_output=True, text=True, timeout=90, cwd=str(ROOT))
+        self.assertEqual(proc.returncode, 0, (proc.stderr or "") + (proc.stdout or ""))
+
+
+class InlineComposeTests(Base):
+    """目录里没有这份模板、图却带在节点上时，入参按【图自己的连线】组装。
+
+    2026-11-28 真机：H3-B 的模型是导入时带来的 `canvas/GG-MV-30S-768.json`，图在
+    `workflowInline` 上，本机 `workflows/canvas/` 没有这份文件、目录也就没有契约，
+    点生成只得到 `目录里没有 canvas/GG-MV-30S-768.json` —— 工作流带得过来、素材落点
+    带不过来。这里钉住「工作流和入参是两层」：图决定落点，素材只管往里填。
+    """
+
+    GRAPH = {
+        "128": {"class_type": "CLIPLoader", "inputs": {"clip_name": "x.safetensors"}},
+        "129": {"class_type": "RandomNoise", "inputs": {"noise_seed": 1, "control": "fixed"}},
+        "132": {"class_type": "PrimitiveFloat", "inputs": {"value": 4.0}},
+        "136": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {
+            "clip": ["128", 0], "prompt": ["138", 0], "length": ["224", 1],
+            "width": 1344, "height": 768,
+            "ref_images.ref_image_0": ["9000", 0], "ref_audios.ref_audio_0": ["9060", 0]}},
+        "138": {"class_type": "PrimitiveStringMultiline", "inputs": {"value": "模板占位"}},
+        "224": {"class_type": "ComfyMathExpression",
+                "inputs": {"expression": "round(a*24)", "values.a": ["132", 0]}},
+        "261": {"class_type": "SelfLiftAvatarH3Sampler", "inputs": {"seed": 1, "cfg": 1}},
+        "9000": {"class_type": "LoadImage", "inputs": {"image": "sample.png", "upload": "image"}},
+        "9060": {"class_type": "LoadAudio", "inputs": {"audio": "sample.wav"}},
+    }
+
+    def _build(self, values=None, refs=None, graph=None, **kwargs):
+        from app import inline_compose
+
+        return inline_compose.build(
+            graph if graph is not None else json.loads(json.dumps(self.GRAPH)),
+            values, {"workflow": "canvas/GG-MV-30S-768.json"}, refs, **kwargs)
+
+    def test_materials_prompt_seed_and_duration_land_on_the_graph_itself(self):
+        out = self._build({"prompt": "subject_definitions: 测试", "seed": 42, "duration": 15.0833},
+                          {"images": ["身份.png"], "audios": ["驱动.wav"]})
+        params = out["body"]["params"]
+        self.assertEqual(params["9000"], {"image": "身份.png"})
+        self.assertEqual(params["9060"], {"audio": "驱动.wav"})
+        self.assertEqual(params["138"], {"value": "subject_definitions: 测试"})
+        self.assertEqual(params["129"]["noise_seed"], 42)
+        self.assertEqual(params["261"]["seed"], 42, "采样器上的字面量种子一起搬")
+        self.assertEqual(params["132"]["value"], 15.0833, "时长落在 length 上游那颗浮点上")
+        self.assertEqual(out["body"]["type"], "canvas/GG-MV-30S-768.json")
+        self.assertTrue(out["inline"])
+        self.assertEqual(out["missing"], [])
+
+    def test_the_node_graph_is_never_mutated(self):
+        graph = json.loads(json.dumps(self.GRAPH))
+        out = self._build({"prompt": "p"}, {"images": ["a.png"]}, graph=graph)
+        self.assertEqual(graph["9000"]["inputs"]["image"], "sample.png")
+        self.assertEqual(graph["138"]["inputs"]["value"], "模板占位")
+        self.assertEqual(out["body"]["workflow_json"]["9000"]["inputs"]["image"], "sample.png",
+                         "图是图、入参是入参：素材走 params 补丁，不改图里的文件名")
+        self.assertEqual(out["body"]["params"]["9000"]["image"], "a.png")
+
+    def test_materials_follow_the_ref_slot_order_not_the_json_order(self):
+        graph = json.loads(json.dumps(self.GRAPH))
+        graph["136"]["inputs"]["ref_images.ref_image_1"] = ["9030", 0]
+        graph["9030"] = {"class_type": "LoadImage", "inputs": {"image": "second.png"}}
+        out = self._build({}, {"images": ["第一张.png", "第二张.png"]}, graph=graph)
+        self.assertEqual(out["body"]["params"]["9000"]["image"], "第一张.png")
+        self.assertEqual(out["body"]["params"]["9030"]["image"], "第二张.png")
+
+    def test_unplaced_and_unfilled_are_reported_not_hidden(self):
+        out = self._build({}, {"images": ["a.png", "b.png"]})
+        self.assertEqual(out["unplaced"], ["images[1]"], "槽不够用：多出来的素材如实报")
+        self.assertEqual(out["unfilled"], ["audios<-9060"], "没给素材的槽也如实报")
+        self.assertEqual(out["refs_used"], {"images": 1, "videos": 0, "audios": 0})
+
+    def test_prompt_ref_syntax_follows_the_h3_switch(self):
+        on = self._build({"prompt": "看 {{Mixed 1}} 与 {{Mixed 2}}"})
+        self.assertIn("<Picture 1>", on["body"]["params"]["138"]["value"])
+        off = self._build({"prompt": "看 {{Mixed 1}}"}, ref_convert=False)
+        self.assertEqual(off["body"]["params"]["138"]["value"], "看 {{Mixed 1}}")
+
+    def test_baked_values_are_named_instead_of_silently_dropped(self):
+        out = self._build({"aspect_ratio": "9:16", "megapixels": 1})
+        self.assertEqual(out["baked"], ["aspect_ratio", "megapixels"])
+        self.assertNotIn("136", out["body"]["params"], "宽高是图里写死的，不去改像素")
+
+    def test_body_feeds_build_workflow_without_a_contract(self):
+        from app import comfy, workflows
+
+        out = self._build({"prompt": "p", "seed": 7}, {"images": ["a.png"], "audios": ["d.wav"]})
+        with mock.patch.object(comfy, "object_info", return_value={}):
+            built, meta = workflows.build_workflow({
+                "workflow_json": out["body"]["workflow_json"],
+                "type": out["body"]["type"], "params": out["body"]["params"]})
+        self.assertTrue(meta["inline"])
+        self.assertEqual(built["9000"]["inputs"]["image"], "a.png")
+        self.assertEqual(built["9060"]["inputs"]["audio"], "d.wav")
+        self.assertEqual(built["138"]["inputs"]["value"], "p")
+        self.assertEqual(built["129"]["inputs"]["noise_seed"], 7)
+        self.assertEqual(built["132"]["inputs"]["value"], 4.0, "没给时长就不动原来的旋钮")
+
+    def test_compose_falls_back_to_the_inline_graph_only_when_the_tool_is_missing(self):
+        payload = {"class": "video", "tool": "canvas/GG-MV-30S-768.json",
+                   "values": {"prompt": "p"},
+                   "refs": {"images": ["a.png"], "audios": ["d.wav"]},
+                   "node": {"id": "H3-B", "type": "minimax",
+                            "workflow": "canvas/GG-MV-30S-768.json",
+                            "workflowInline": json.loads(json.dumps(self.GRAPH))}}
+        res = client.post("/api/canvas/resources/compose", json=payload)
+        self.assertEqual(res.status_code, 200, res.text)
+        data = res.json()
+        self.assertTrue(data.get("inline"))
+        self.assertEqual(data["body"]["params"]["9000"]["image"], "a.png")
+        # 没有内嵌图：仍旧如实报「目录里没有」，不猜
+        bare = dict(payload, node={"id": "N", "type": "minimax", "workflow": "canvas/GG-MV-30S-768.json"})
+        bad = client.post("/api/canvas/resources/compose", json=bare)
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(bad.json()["detail"]["code"], "tool_unknown")
+        # 目录里有的模板照旧走契约那条路（不被这条兜底抢走）
+        from app import inline_compose
+
+        with mock.patch.object(inline_compose, "build", side_effect=AssertionError("不该兜底")) as spy:
+            ok = client.post("/api/canvas/resources/compose", json={
+                "class": "video", "tool": "canvas/WF-14-h3-lipsync-canvas.json",
+                "values": {"prompt": "p", "duration": 8, "aspect_ratio": "16:9", "megapixels": 0.7},
+                "refs": {"images": [], "audios": []},
+                "node": {"id": "N", "type": "minimax",
+                         "workflow": "canvas/WF-14-h3-lipsync-canvas.json",
+                         "workflowInline": json.loads(json.dumps(self.GRAPH))}})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertFalse(ok.json().get("inline"))
+        spy.assert_not_called()
 
 
 class SubmitOutputTargetTests(unittest.TestCase):
@@ -5201,15 +5590,23 @@ class ResourceToolTests(Base):
         self.assertEqual(params[link[0]]["class_type"], "LoadAudio")
         self.assertEqual(params[link[0]]["inputs"]["audio"], "drive.wav")
 
-    def test_single_slot_refs_only_allowed_for_drive(self):
-        """没有 {i} 下标的槽只放行「drive 指第 0 条 + max=1」这一种，别的一律报错。"""
+    def test_single_slot_refs_allowed_when_max_is_one(self):
+        """没有 {i} 下标的槽：max=1 放行（落点唯一），max>1 仍报错。
+
+        两种单值槽都算数：口型源的 `136.drive_audio`（落点是条件节点上的输入），
+        以及图里自带的加载节点 `171.audio`（171 本身就是 LoadAudio，直接写文件名）。
+        以前只认前一种，pika-8 那种「音频直接进 LoadAudio」的模板 request 会在目录
+        加载时被摘掉，点生成报 tool_no_request —— 导入成功、模型在菜单里、永远跑不了。
+        """
         loader = {"class_type": "LoadAudio", "input": "audio", "id_base": 9110}
-        ok = {"refs": {"audios": {"slot": "136.drive_audio", "max": 1, "loader": loader,
-                                  "drive": {"index": 0, "slot": "136.drive_audio"}}},
-              "clear_refs": ["audios"]}
-        self.assertEqual(gen_catalog._check_refs(ok), "")
-        stray = {"refs": {"audios": {"slot": "136.drive_audio", "max": 1, "loader": loader}}}
-        self.assertIn("必须是", gen_catalog._check_refs(stray))
+        drive = {"refs": {"audios": {"slot": "136.drive_audio", "max": 1, "loader": loader,
+                                     "drive": {"index": 0, "slot": "136.drive_audio"}}},
+                 "clear_refs": ["audios"]}
+        self.assertEqual(gen_catalog._check_refs(drive), "")
+        own_loader = {"refs": {"audios": {"slot": "171.audio", "max": 1, "loader": loader}}}
+        self.assertEqual(gen_catalog._check_refs(own_loader), "")
+        twice = {"refs": {"audios": {"slot": "171.audio", "max": 2, "loader": loader}}}
+        self.assertIn("必须是", gen_catalog._check_refs(twice))
 
     def test_compose_anchor_promotes_first_video_to_context(self):
         """段间锚点接续：第 1 条视频要落进 900.file（接续源），不能只进 ref_videos。
@@ -5823,6 +6220,55 @@ class ModelMapGuardTests(Base):
 
 
 
+class AlignModelsTests(Base):
+    """提交前不改用户的模型名：工作流里写什么就交什么（2026-11-29 拍板）。
+
+    改名要靠「本机节点表」，而那份缓存可能来自另一台机器；猜出来的对齐等于替用户
+    换模型。名字真不对时让 ComfyUI 当场说，再按它给的候选清单改一次同名文件。
+    """
+
+    def setUp(self):
+        super().setUp()
+        from app import config, workflow_models
+
+        self.wm = workflow_models
+        self._old = config.MODEL_GUARD
+
+    def tearDown(self):
+        from app import config
+
+        config.MODEL_GUARD = self._old
+        super().tearDown()
+
+    def _wf(self):
+        return {"1": {"class_type": "CLIPLoader",
+                      "inputs": {"clip_name": "Qwen\\qwen3.5_9b_int8_convrot.safetensors"}}}
+
+    def test_switch_off_keeps_workflow_values(self):
+        from app import config
+
+        config.MODEL_GUARD = False
+        out, changes = self.wm.align_models(self._wf())
+        self.assertEqual(out["1"]["inputs"]["clip_name"],
+                         "Qwen\\qwen3.5_9b_int8_convrot.safetensors",
+                         "默认不改用户工作流里的模型名（含子目录写法）")
+        self.assertEqual(changes, [])
+
+    def test_switch_on_still_aligns_for_debug(self):
+        from app import comfy, config
+
+        config.MODEL_GUARD = True
+        old = comfy.file_options
+        comfy.file_options = lambda: {"Qwen/qwen3.5_9b_int8_convrot.safetensors"}
+        try:
+            out, changes = self.wm.align_models(self._wf())
+        finally:
+            comfy.file_options = old
+        self.assertEqual(out["1"]["inputs"]["clip_name"],
+                         "Qwen/qwen3.5_9b_int8_convrot.safetensors")
+        self.assertEqual(len(changes), 1)
+
+
 class ModelPathNormalizeTests(Base):
     """提交前按执行端候选清单对齐模型路径写法（2026-11-28 云端 8188 实证）。
 
@@ -6410,6 +6856,20 @@ class AppExecTests(Base):
         self.assertEqual(opts.status_code, 200)
         self.assertIn("default_key", opts.json())
 
+    def test_builtin_app_resolves_exec_from_catalog(self):
+        """内置模板（builtin/*）只在清单里，不在用户目录层，执行渠道照样要能读。
+
+        以前 `targets_of` 只看 `data/gen_catalog.json`（覆盖层），内置条目一律回
+        「目录里找不到应用」，调试运行页的渠道下拉直接瘫成「读取失败」。
+        """
+        d = self.appexec.targets_of("builtin/h3-lossless")
+        self.assertEqual(d["using"], "default")
+        self.assertTrue(d["targets"])
+        self.assertTrue(d["channels"], "内置应用也要能列出可选渠道")
+        got = client.get("/api/app-exec", params={"model_id": "builtin/h3-lossless"})
+        self.assertEqual(got.status_code, 200, got.text)
+        self.assertIn("channels", got.json())
+
 
 class ChannelTests(Base):
     """渠道：多节点、全局默认、应用单独指定、旧 exec_targets 兼容（AGENTS 13.1）。"""
@@ -6484,6 +6944,35 @@ class ChannelTests(Base):
         self.assertTrue(got["auto"])
         self.assertTrue(got["targets"])
 
+    def test_builtin_app_saves_channel_as_overlay_row(self):
+        """内置条目选渠道：只在覆盖层留 id + channel_id，门面仍来自清单。
+
+        写整行会把清单的门面抄进 `data/gen_catalog.json`，清单改了名字/工作流，
+        覆盖层还留着旧的那份（两份真相）；跟随全局时则一个字段都不落盘。
+        """
+        mid = "builtin/h3-lossless"
+        cid = self._create()["channel"]
+        try:
+            self.assertEqual(self.ae.save_channel(mid, cid)["channel_id"], cid)
+            data = self.pluginapps._read()
+            row = next(r for r in self.pluginapps._rows(data) if r.get("id") == mid)
+            self.assertEqual(set(row), {"id", "channel_id"})
+            gen_catalog.invalidate()
+            merged = gen_catalog.model(mid)
+            self.assertEqual(merged.get("workflow"), "canvas/WF-13-h3-lossless-canvas.json")
+            self.assertEqual(merged.get("channel_id"), cid)
+            self.assertEqual(self.ae.targets_of(mid)["channel_id"], cid)
+            self.ae.save_channel(mid, "")
+            row = next((r for r in self.pluginapps._rows(self.pluginapps._read())
+                        if r.get("id") == mid), {})
+            self.assertIsNone(row.get("channel_id"))
+        finally:
+            data = self.pluginapps._read()
+            data["models"] = [r for r in self.pluginapps._rows(data)
+                              if r.get("id") != mid]
+            self.pluginapps._write(data)
+            gen_catalog.invalidate()
+
     def test_create_channel_writes_nodes_and_enables_pool(self):
         out = self._create()
         self.assertTrue(out["ok"])
@@ -6528,6 +7017,45 @@ class ChannelTests(Base):
             health = {r["id"]: r for r in self.ch.listing(probe=True)["channels"]}[cid]["health"]
         self.assertFalse(health["online"])
         self.assertFalse(health["idle"], "连不上的机器再空也不能算闲置")
+
+    def test_app_exec_probe_flag_carries_channel_health(self):
+        """应用页的渠道下拉要能看出「这条现在能不能跑」（2026-11-29 用户）。
+
+        `targets_of(probe=True)` 才带 health：生成链路读的是同一个接口，不能每次
+        提交前都去逐台打执行端。所以这里同时锁「不加 probe 时一个网络都不打」，
+        以及「探测只补状态，选择语义一个字都不改」。
+        """
+        out = self._create()
+        cid = out["channel"]
+        self.ae.save_channel(self.MID, cid)
+        try:
+            with mock.patch.object(self.poolmod, "status_many",
+                                   side_effect=AssertionError("不探测时不许打执行端")):
+                plain = self.ae.targets_of(self.MID)
+            self.assertTrue(plain["channels"])
+            self.assertTrue(all("health" not in r for r in plain["channels"]),
+                            "默认口径不该带 health")
+
+            def offline(keys, timeout=None):
+                return {k: {"key": k, "online": False, "running": 0, "pending": 0,
+                            "queue": 0, "local": 0, "ms": 0, "detail": "超时"}
+                        for k in keys}
+
+            with mock.patch.object(self.poolmod, "status_many", side_effect=offline):
+                probed = self.ae.targets_of(self.MID, probe=True)
+            for row in probed["channels"]:
+                self.assertIn("health", row, "probe=1 时每行都要带状态")
+            picked = next(r for r in probed["channels"] if r["id"] == cid)
+            self.assertFalse(picked["health"]["online"], "连不上就该报离线")
+            self.assertEqual(probed["channel_id"], plain["channel_id"])
+            self.assertEqual(probed["targets"], plain["targets"])
+
+            got = client.get("/api/app-exec",
+                             params={"model_id": self.MID, "probe": 1})
+            self.assertEqual(got.status_code, 200)
+            self.assertTrue(any("health" in row for row in got.json()["channels"]))
+        finally:
+            self.ae.save_channel(self.MID, "")
 
     def test_random_available_mode_spans_whole_pool(self):
         """「随机可用」不属于任何渠道：展开=全部启用端点，提交时不钉端点。
@@ -6681,6 +7209,170 @@ class ChannelTests(Base):
         apps = client.get("/apps")
         self.assertIn(b"app-exec.js?v=", apps.content)
 
+
+class RequestSyncTests(unittest.TestCase):
+    """目录行 request 的校准：契约是真相，落盘那份只是导入当时的快照。
+
+    代码升级（参数别名补全、多槽不再压成单槽）之后老条目不会自己变好：应用页能改
+    的参数在画布上连胶囊都不出现，首尾帧模板挂第二张图直接被「最多 1 张」挡住。
+    这里锁的是**只补不覆盖**的合并规则本身，不依赖某个具体模板。
+    """
+
+    def setUp(self):
+        from app import request_sync
+        self.rs = request_sync
+        self._fresh = request_sync._fresh
+        request_sync.invalidate()
+
+    def tearDown(self):
+        self.rs._fresh = self._fresh
+        self.rs.invalidate()
+
+    def _row(self, request, **extra):
+        return {"id": "custom/fx-sync", "workflow": "imported/fx-sync.json",
+                "contract": "imported/fx-sync.config.json",
+                "request": request, **extra}
+
+    def test_bigger_capacity_wins_and_template_facts_kept(self):
+        old = {"params": {"prompt": "138.value", "seed": "129.noise_seed"},
+               "refs": {"images": {"slot": "136.first_frame", "max": 1,
+                                   "loader": {"class_type": "LoadImage",
+                                              "input": "image", "id_base": 149}},
+                        "videos": {"slot": "136.ref_videos.ref_video_{i}", "max": 3,
+                                   "via": {"class_type": "GetVideoComponents"}}},
+               "clear_refs": ["images"]}
+        fresh = {"params": {"prompt": "1.value", "megapixels": "115.megapixels"},
+                 "refs": {"images": {"slot": "136.first_frame", "max": 2,
+                                     "slots": ["136.first_frame", "136.last_frame"],
+                                     "loader": {"class_type": "LoadImage",
+                                                "input": "image", "id_base": 149}}},
+                 "clear_refs": ["images"]}
+        self.rs._fresh = lambda *a, **k: fresh
+        row = self.rs.sync(self._row(old))
+        refs = row["request"]["refs"]
+        self.assertEqual(refs["images"]["max"], 2)
+        self.assertEqual(refs["images"]["slots"], ["136.first_frame", "136.last_frame"])
+        self.assertEqual(refs["videos"]["via"]["class_type"], "GetVideoComponents",
+                         "模板事实（via/via 这类）不能被校准删掉")
+        params = row["request"]["params"]
+        self.assertEqual(params["megapixels"], "115.megapixels", "缺的落点要补上")
+        self.assertEqual(params["prompt"], "138.value", "现存值优先，不覆盖用户/清单显式写的")
+        self.assertEqual(row["request"]["clear_refs"], ["images", "videos"],
+                         "每个 refs 桶都要清：不清的桶会把上一次的素材留在模板里")
+
+    def test_skips_builtin_and_rows_without_contract(self):
+        fresh = {"params": {"prompt": "1.value"}, "refs": {}}
+        self.rs._fresh = lambda *a, **k: fresh
+        builtin = self._row({}, source_kind="builtin")
+        self.assertEqual(self.rs.sync(builtin), builtin)
+        self.assertFalse(builtin.get("request"), "内置条目由清单现算，这里不碰")
+        plain = {"id": "custom/fx-plain", "workflow": "imported/fx-plain.json"}
+        self.assertEqual(self.rs.sync(plain), plain)
+
+
+class SingleValueRefTests(unittest.TestCase):
+    """单值素材通道（接续源 / 驱动音频）：目录要给出上传区，提交要落到契约变量。
+
+    历史坑：`inputs` 只从 `capabilities.ref_slots` 的三段折算，`context_video`
+    进不去；应用页表单上没有这个上传位，而契约里它是必填 —— 点运行必 400
+    「缺少必填素材：接续源视频」。这里锁三件事：目录有桶、前端能按桶名提交、
+    后端按同名变量落点。
+    """
+
+    def setUp(self):
+        from app import gen_catalog, gen_api, workflow_builtin, workflow_spec
+        self.gc, self.ga, self.wb, self.ws = gen_catalog, gen_api, workflow_builtin, workflow_spec
+
+    def test_anchor_exposes_single_bucket_and_reaches_contract_var(self):
+        row = self.gc.model("builtin/h3-anchor")
+        self.assertTrue(row, "内置接续模板不在目录里，用例前提不成立")
+        bucket = (row.get("inputs") or {}).get("context_video")
+        self.assertIsInstance(bucket, dict, "接续源没进 inputs，应用页就没有上传位")
+        self.assertEqual(bucket.get("accept"), "video")
+        self.assertEqual(bucket.get("max"), 1)
+        self.assertTrue(bucket.get("single"), "单值通道要标出来：提交是对象不是数组")
+        self.assertEqual(bucket.get("slots"), ["context_video"])
+        # 提交路径：refs 里用顶层同名键，后端必须落到契约变量
+        req = self.ga._local_request(row, {"refs": {"context_video": {"url": "prev.mp4"}}})
+        self.assertEqual(req.get("vars", {}).get("context_video"), "prev.mp4")
+
+    def test_lipsync_anchor_takes_source_video_and_drive_audio(self):
+        row = self.gc.model("builtin/h3-lipsync-anchor")
+        self.assertTrue(row)
+        self.assertIn("context_video", (row.get("inputs") or {}))
+        req = self.ga._local_request(row, {"refs": {
+            "context_video": {"url": "prev.mp4"}, "audios": [{"url": "voice.wav"}]}})
+        vars_ = req.get("vars") or {}
+        self.assertEqual(vars_.get("context_video"), "prev.mp4")
+        self.assertEqual(vars_.get("drive_audio"), "voice.wav",
+                         "第 1 条音频要进 drive_audio，不是 ref_audios")
+
+    def test_ref_keys_cover_every_single_var(self):
+        """单值键的清单必须由契约推导：手抄一份就会「目录有上传区、提交 400」。"""
+        for var in self.ws.single_vars():
+            self.assertIn(var, self.ga.REF_KEYS, var)
+        self.assertEqual(self.ws.bucket_of_var("context_video"), "videos")
+        self.assertEqual(self.ws.bucket_of_var("drive_audio"), "audios")
+        self.assertEqual(self.ws.bucket_of_var("不是变量"), "")
+
+    def test_var_of_slot_and_dedicated_slot_are_key_name_agnostic(self):
+        """目录里的桶叫 `context` 还是 `context_video` 都不影响识别。"""
+        entries = {"context_video": {"node": "900", "input": "file"},
+                   "ref_image_1": {"node": "136", "input": "ref_images.ref_image_0"}}
+        self.assertEqual(self.ws.var_of_slot(entries, "900.file"), "context_video")
+        self.assertEqual(self.ws.var_of_slot(entries, "999.file"), "")
+        refs = {"images": {"slot": "136.ref_images.ref_image_{i}", "max": 1},
+                "context": {"slot": "900.file", "max": 1, "direct": True}}
+        self.assertEqual(self.ws.dedicated_slot(refs, entries), "900.file")
+        renamed = {"context_video": {"slot": "900.file", "max": 1, "direct": True}}
+        self.assertEqual(self.ws.dedicated_slot(renamed, entries), "900.file",
+                         "换了键名也要认得出来（内置清单写 context、导入反推写变量名）")
+
+    def test_unknown_ref_bucket_is_rejected_not_ignored(self):
+        """目录没声明的单值键不能静默吞掉：报错要能看懂缺哪个槽。"""
+        from app.gen_api import GenError
+        row = self.gc.model("builtin/h3-lossless")
+        with self.assertRaises(GenError):
+            self.ga._local_request(row, {"refs": {"not_a_slot": {"url": "x.mp4"}}})
+
+
+class ParamCountTests(unittest.TestCase):
+    """「N 项参数」只有一个算法：应用库 / 接入页 / 画布都显示同一个数。"""
+
+    def setUp(self):
+        from app import gen_catalog
+        self.gc = gen_catalog
+
+    def test_counts_only_controls_the_form_shows(self):
+        row = {
+            "params": {
+                "prompt": {"type": "text"},
+                "seed": {"type": "number"},
+                "duration_seconds": {"type": "number"},
+                "first_frame": {"type": "file"},          # 素材槽
+                "resolution": {"type": "select"},
+                "brand_new": {"type": "number"},          # panel.hidden
+            },
+            "inputs": {"images": {"slots": ["first_frame"], "max": 1}},
+            "panel": {"hidden": ["brand_new"]},
+        }
+        # prompt / 素材槽 / 隐藏项 / 单值槽名都不算：seed + duration_seconds + resolution
+        self.assertEqual(self.gc._param_count(row), 3)
+
+    def test_builtin_rows_carry_the_field(self):
+        for row in self.gc.models():
+            self.assertIn("param_count", row, row.get("id"))
+            self.assertIsInstance(row["param_count"], int)
+
+    def test_tool_keys_are_unique(self):
+        """同一个工作流既有导入条目又有内置条目时，后一条不能因为短名撞车而选不到。"""
+        from app import resource_spec
+        taken = set()
+        first = resource_spec._unique_key({"id": "custom/moss-t2i"}, taken)
+        second = resource_spec._unique_key({"id": "builtin/moss-t2i"}, taken)
+        self.assertEqual(first, "moss-t2i", "第一条保留短名（老画布存的也是它）")
+        self.assertEqual(second, "builtin/moss-t2i", "撞车时退回完整 id")
+        self.assertEqual(len({first, second}), 2)
 
 
 class ExternalChannelTests(Base):
@@ -7221,11 +7913,36 @@ class PromptChipOverlayTests(unittest.TestCase):
             self.assertIn(piece, block, "量位置缺 %s：折行/滚动后胶囊会漂" % piece)
         # 字体必须从 textarea 现场抄，改过 dock 样式也不会量偏
         self.assertIn("getComputedStyle(ta)", block)
+        # 镜像拿 clientWidth 当宽度：必须与 textarea 同为 border-box，
+        # content-box 会再吃一次 padding，折行错位、胶囊盖不住原文。
+        css = self._css()
+        mirror = css[css.index(".nd-ovl-mirror {"):]
+        mirror = mirror[:mirror.index("\n}")]
+        self.assertIn("box-sizing: border-box", mirror,
+                      "镜像盒模型与 textarea 不一致，折行量出来的是另一套")
 
-    def test_wrapped_token_is_skipped(self):
-        """跨行的引用不画：胶囊会横跨两行、遮掉邻行文字。"""
+    def test_wrapped_token_is_painted_per_segment(self):
+        """2026-11-29 口径：有缩略图就不许露出 <Picture N> 原文。
+        旧实现跨行直接跳过，那一处只剩文字没有图；现在逐段各画一枚。"""
         js = self._js()
-        self.assertIn("rects.length !== 1", js)
+        start = js.index("function paintPromptChips(")
+        block = js[start:js.index("function schedulePromptChips(", start)]
+        self.assertIn("if (!rects.length) return;", block,
+                      "只有量不到矩形才跳过；有矩形必须画，不能按段数挑着画")
+        self.assertIn("[...rects].forEach", block, "跨行引用没有逐段画胶囊")
+        self.assertIn("seg ? '' :", block, "跨行续段会重复贴同一个编号")
+
+    def test_chip_covers_full_token_rect(self):
+        """胶囊必须盖住整段原文：镜像与 textarea 有边框/字形差，不能量多少画多少。"""
+        js = self._js()
+        start = js.index("function paintPromptChips(")
+        block = js[start:js.index("function schedulePromptChips(", start)]
+        self.assertIn("borderX", block, "没补 textarea 边框，胶囊整体偏 1px")
+        self.assertIn("borderY", block, "没补 textarea 上边框，胶囊整体上移")
+        self.assertRegex(block, r"const w = r\.width \+ bleed \* 2",
+                         "胶囊没比原文宽，字形差会让 <Picture N> 从边上露出来")
+        self.assertIn("height:${r.height.toFixed(1)}px", block,
+                      "胶囊高度没按行高走，原文会从上下露出来")
 
     def test_repaint_on_input_scroll_resize(self):
         js = self._js()
@@ -7319,8 +8036,8 @@ class HoverZoomTests(unittest.TestCase):
         js = self._js()
         start = js.index("function paintPromptChips(")
         block = js[start:js.index("function schedulePromptChips(", start)]
-        self.assertIn("hits.push({ left, top, w: r.width, h: CH, url, code, kind: t.ref })", block,
-                      "没记录胶囊矩形，hover 无处判定")
+        self.assertRegex(block, r"hits\.push\(\{ left, top, w, h: r\.height,",
+                         "没按实际胶囊矩形记录命中区，hover 会判错（跨行尤其）")
         self.assertIn("ndChipHits = hits;", block)
         self.assertIn("ndChipHits = [];", block, "重画时不清旧矩形，会命中到已消失的胶囊")
         self.assertIn("hideZoom();", block, "重画/清空时没收浮层，会留一张孤儿图")
@@ -8375,6 +9092,74 @@ class ApiFormatWidgetGuardTests(unittest.TestCase):
         from app import workflow_ui
 
         workflow_ui.check_api_widgets({"1": {"class_type": "Mystery", "inputs": {"cfg": "x"}}})
+
+
+class RequiredInputFillTests(unittest.TestCase):
+    """节点版本长出新必填控件：旧图里没有这个键，提交前按声明默认值补齐。
+
+    现场：`MiniMaxH3ReferenceToVideo` 后来加了 `ref_image_size`，在那之前导出/保存
+    的工作流 JSON 里根本没有它，一提交就是整图校验失败「Required input is missing」。
+    """
+
+    INFO = {
+        "MiniMaxH3ReferenceToVideo": {"input": {
+            "required": {
+                "clip": ["CLIP", {}],
+                "prompt": ["STRING", {}],
+                "width": ["INT", {"default": 1344, "min": 32}],
+                "height": ["INT", {"default": 768, "min": 32}],
+                "length": ["INT", {"default": 124}],
+                "ref_image_size": ["COMBO", {"options": ["match", "max"],
+                                             "default": "match"}],
+                # 老式枚举声明（候选直接放在第 0 位）
+                "image": [["a.png", "b.png"], {"default": "a.png"}],
+            },
+            "optional": {"vae": ["VAE", {}]},
+        }},
+    }
+
+    def test_fills_only_missing_required_with_default(self):
+        from app import comfy
+
+        wf = {"136": {"class_type": "MiniMaxH3ReferenceToVideo",
+                      "inputs": {"prompt": "hi", "width": 768, "height": 1344}}}
+        filled = comfy.fill_required_defaults(wf, self.INFO)
+        self.assertEqual({row["input"]: row["value"] for row in filled},
+                         {"length": 124, "ref_image_size": "match", "image": "a.png"})
+        inputs = wf["136"]["inputs"]
+        # 用户填过的值一个不动：宽度还是 768，不是声明默认值 1344
+        self.assertEqual(inputs["width"], 768)
+        self.assertEqual(inputs["ref_image_size"], "match")
+
+    def test_model_and_link_inputs_untouched(self):
+        """没有默认值的（模型类）不补：补不了就别猜，让 ComfyUI 自己报。"""
+        from app import comfy
+
+        wf = {"136": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {}}}
+        filled = comfy.fill_required_defaults(wf, self.INFO)
+        names = {row["input"] for row in filled}
+        self.assertNotIn("clip", names)
+        self.assertNotIn("vae", names, "可选输入不该被补")
+        self.assertNotIn("clip", wf["136"]["inputs"])
+
+    def test_idempotent_and_unknown_class(self):
+        from app import comfy
+
+        wf = {"136": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {}},
+              "9": {"class_type": "NotInstalled", "inputs": {}}}
+        self.assertTrue(comfy.fill_required_defaults(wf, self.INFO))
+        self.assertEqual(comfy.fill_required_defaults(wf, self.INFO), [], "补齐后应无事可做")
+        self.assertEqual(wf["9"]["inputs"], {}, "不认识的节点类不碰")
+
+    def test_offline_is_not_fatal(self):
+        """查不到节点表就跳过：不能因为问不到 schema 让整单生成失败。"""
+        from app import comfy
+
+        with mock.patch.object(comfy, "cached_info", return_value={}), \
+                mock.patch.object(comfy, "object_info", side_effect=comfy.ComfyError("offline")):
+            wf = {"136": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {}}}
+            self.assertEqual(comfy.fill_required_defaults(wf), [])
+            self.assertEqual(wf["136"]["inputs"], {})
 
 
 class ExternalRefAdoptTests(unittest.TestCase):
@@ -12769,7 +13554,6 @@ class VOSR2SeedVR2UpscaleTests(unittest.TestCase):
         # 放大归「图片基础操作」（对已有像素做后处理），且两种放大合成一条入口；
         # 「AI 图像工具」只剩会重画画面的局部重绘 / 元素移除 / 扩图。
         self.assertIn("放大图片…", js, "右键基础操作里要有放大入口")
-        self.assertIn("builtin/upscale-vosr2-seedvr2", js, "入口要指向新模板")
         base = js.split("label: '图片基础操作'")[1].split("label: 'AI 图像工具'")[0]
         self.assertIn("放大图片…", base, "放大要挂在基础操作组里")
         self.assertIn("upscalePick", base, "入口要调放大选档")
@@ -12777,10 +13561,16 @@ class VOSR2SeedVR2UpscaleTests(unittest.TestCase):
         self.assertNotIn("超分放大 4x", ai, "AI 图像工具里不该再留放大")
         self.assertNotIn("放大图片", ai, "放大只留基础操作这一处")
         self.assertNotIn("upscaleHd", js, "旧的「极速高清修复」独入口已并入放大选档")
+        # 2026-11-29 起档位不再写死在这里：应用与档位都来自「设置 → 画布工具」的绑定，
+        # 用户能换成自己导进来的工作流。
+        self.assertIn("__toolLinks", js, "放大入口要按联动配置取应用")
+        self.assertIn("image.upscale", js, "放大档位从槽位读")
+        self.assertNotIn("builtin/upscale-vosr2-seedvr2", js,
+                         "应用 id 只许出现在 tool_links.json，不许再写进右键菜单")
         studio = (ROOT / "static/js/canvas-mask-studio.js").read_text(encoding="utf-8")
-        body = studio.split("function upscaleQuick")[1].split("function ensureModels")[0]
-        self.assertIn("opts", body, "放大入口要能接模型与长边")
-        self.assertIn("c_long_side", body, "长边要跟着请求走，不能只用模板默认值")
+        self.assertIn("slot: 'image.inpaint'", studio, "模式表里留槽位 id，不留模型 id")
+        self.assertNotIn("'builtin/qwen21-turbo-inpaint'", studio,
+                         "局部重绘用哪个应用由联动配置决定（注释里讲历史可以）")
 
     def test_canvas_channels_reference_live_tool_ids(self):
         """画布的放大通道必须引用目录里活着的条目（2026-11-25 实测翻车）。
@@ -12812,45 +13602,207 @@ class VOSR2SeedVR2UpscaleTests(unittest.TestCase):
                       "media.upscale 对视频节点要如实拒绝")
 
 
-class UpscaleDefaultOffTests(unittest.TestCase):
-    """出图链路默认不做本地放大（2026-11-28 用户：「超分是默认的吗，可以默认不加吗」）。
+class NoAutoUpscaleTests(unittest.TestCase):
+    """出图链路里不再有「再放大一遍」这一步（2026-11-29 用户：「去掉默认放大开关，一律不自己放大」）。
 
-    以前文生图隐式默认开 SeedVR2 极清放大：选了外部 API 模型，远端那几张图也会被
-    拉回本地 ComfyUI 再跑一遍，任务中心凭空多一条「本地」任务；没装本地 ComfyUI 的
-    节点还要白等一轮失败。现在只有节点上显式写了 `n.upscale === true` 才跑。
-    开关不进参数条（参数条只放比例 / 清晰度 / 张数），按用户 2026-11-28 的第二次要求
-    收进右键「图片基础操作」，紧挨着「放大图片…」—— 两者本来就是同一条
-    `builtin/upscale-vosr2-seedvr2` 链路，只是「出图后自动跑」与「现在手动跑」的区别。
+    演变：2026-11-28 从「文生图隐式默认开」收成「节点显式开」；今天连开关一起撤掉。
+    起因很具体：漏网的旧画布还挂着 `upscale: true`，又拿上一轮的放大产物当底图接回来，
+    于是每轮都再 ×2 —— 3072×1728 的出图被放到 6144×3456，编辑端再顶到 4096 上限、
+    成片 8192，16GB 卡上必 OOM。
+    现在出图就是成品；放大只剩右键「放大图片…」一条手动入口（同一条
+    `builtin/upscale-vosr2-seedvr2` 链路），用户当场看着图点才跑。
     """
 
-    def test_generation_path_needs_explicit_node_switch(self):
+    def test_generation_path_never_upscales(self):
         js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
-        self.assertNotIn("!isEditModel(model)", js,
-                         "不许再按「是不是编辑模型」推出放大开关，那等于默认开")
-        self.assertNotIn("n.upscale === undefined", js,
-                         "没写 upscale 的节点必须当成「不放大」")
-        self.assertGreaterEqual(js.count("n.upscale === true"), 2,
-                                "生成链路与跑片快照都要按节点显式开关判")
+        self.assertNotIn("n.upscale", js, "出图链路不许再读节点上的放大字段")
+        self.assertNotIn("composeUpscaleBody(u,", js, "出图后不许再补跑一次放大")
+        self.assertNotIn("SeedVR2 ${upScale}x", js, "产物名里不该再有放大倍数")
+        self.assertNotIn("gen.upscale", js, "跑片快照不再标注放大倍数")
+        # 手动入口与它依赖的组装、通道必须原样留着
+        self.assertIn("composeUpscaleBody(", js)
+        self.assertIn("builtin/upscale-vosr2-seedvr2", js)
 
-    def test_switch_lives_in_right_click_image_tools(self):
+    def test_switch_removed_from_image_tools(self):
         js = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
-        self.assertIn("出图后极清", js, "右键图片工具里要有这条开关")
-        self.assertIn("function cycleUpscale", js, "开关是三档循环：关 → ×2 → ×4 → 关")
-        body = js.split("function cycleUpscale")[1].split("function upscalePick")[0]
-        self.assertIn("n.upscale !== true) return 0", js, "默认关：没写就是不做")
-        self.assertIn("cur === 0 ? 2 : (cur === 2 ? 4 : 0)", body)
-        self.assertIn("delete n.upscale", body, "关掉要删键，别在画布里留个 false")
-        # 必须挨着「放大图片…」，且在同一组（图片基础操作）里：同一条链路的两入口
+        self.assertNotIn("出图后极清", js, "那条开关已经撤掉，别再挂回右键")
+        self.assertNotIn("cycleUpscale", js)
+        self.assertNotIn("upscaleItemLabel", js)
+        self.assertIn("放大图片…", js, "手动放大入口保留")
+        self.assertIn("upscalePick", js)
         basic = js.split("label: '图片基础操作'")[1].split("label: 'AI 图像工具'")[0]
-        self.assertIn("放大图片…", basic)
-        self.assertIn("upscaleItemLabel(target.card)", basic, "要在图片基础操作组里")
-        self.assertIn("cycleUpscale(target.card)", basic)
-        self.assertLess(basic.index("放大图片…"), basic.index("upscaleItemLabel"),
-                        "排在放大入口之后")
-        # 参数条上不许再有这颗：那是比例/清晰度/张数的位置
-        dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
-        self.assertNotIn("极清", dock, "参数条不放后处理开关")
-        self.assertNotIn('data-act="upx"', dock)
+        self.assertIn("放大图片…", basic, "手动放大仍在图片基础操作组里")
+
+
+class GestureReleaseTests(unittest.TestCase):
+    """拖拽/平移的收尾不许只靠 window 的 mouseup（2026-11-29 用户：「画布经常卡死」）。
+
+    mouseup 会丢：Alt+Tab、点开别的窗口、系统弹窗（选文件 / 确认框）、拖到窗口外松手。
+    丢一次之后 drag 永远非空 —— 鼠标**不按键**也照样平移画布、拖节点，#board 的
+    .panning 也一直挂着。用户看到的就是「画布卡死、自己乱飘、怎么点都不对」，
+    刷新才恢复。实测：blur 之后 view 被无键 mousemove 一路拖走（605→865）。
+
+    修法三条，缺一条就还有漏网场景：
+      ① 窗口失焦（blur）收尾；
+      ② 页面切到后台（visibilitychange → hidden）收尾；
+      ③ mousemove 里发现 buttons=0 还挂着拖拽 → 立刻收尾（真拖拽 buttons 必非 0）。
+    """
+
+    def test_release_is_one_function_wired_to_all_three_sources(self):
+        js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        self.assertIn("function releaseGestures()", js, "手势收尾要有一个统一入口")
+        body = js.split("function releaseGestures()")[1].split("window.addEventListener('blur'")[0]
+        self.assertIn("dragWire = null", body, "连线拖拽要一起收")
+        self.assertIn("cardResize = null", body, "缩放手柄拖拽要一起收")
+        self.assertIn("drag = null", body)
+        self.assertIn("classList.remove('panning')", body, "平移态样式要摘掉，否则光标/命中都不对")
+        self.assertIn("window.addEventListener('blur', releaseGestures)", js, "失焦必须收尾")
+        self.assertIn("visibilitychange", js, "切到后台也要收尾")
+        self.assertIn("releaseGestures()", js.split("visibilitychange")[1][:120])
+        # 丢 mouseup 的通用兜底：没按键却还挂着拖拽
+        self.assertIn("e.buttons === 0) releaseGestures()", js,
+                      "mousemove 要能识别「按键已经松了但事件没来」")
+
+    def test_normal_drag_still_saves(self):
+        """收尾时若真的移动过，位置要落盘 —— 否则「拖完失焦」等于白拖。"""
+        js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        body = js.split("function releaseGestures()")[1].split("window.addEventListener('blur'")[0]
+        self.assertIn("drag.moved", body, "按 moved 判断")
+        self.assertIn("scheduleSave()", body, "真移动过就要保存")
+
+
+class ToolLinksTests(unittest.TestCase):
+    """画布工具联动：每个工具入口背后是哪个应用 / 工作流，要在设置里看得见、换得掉。
+
+    2026-11-29 用户原话：「这种界面是联动的配置，比如放大，关联工作流或 AI 应用，
+    需要有地方配置，要不然用户也懵，同时用户可以换为自己的，图片高清或视频高清
+    工具关联配置」。
+
+    以前「放大图片…」「局部重绘…」背后调哪条模板写死在前端代码里：用户既看不见，
+    也没地方换，导入自己的放大工作流之后画布根本不认。现在：
+      · 清单只有一处 —— `workflows/_spec/tool_links.json`（前端不许再出现应用 id）；
+      · 候选直接问目录（kind + 输入槽），加一个应用不用回来补名单；
+      · 用户改动落数据目录，选回出厂那条就删覆盖；
+      · 参数只递声明过的（执行器对未知参数是 400，不是忽略）；
+      · 视频高清出厂不绑定 —— 没绑就不出现入口，绑了才出现（不给假入口）。
+    """
+
+    def _isolated_data(self):
+        """把用户覆盖写到临时文件，别污染仓库里那份 data/tool_links.json。
+
+        只换 TOOL_LINKS_FILE、不动 DATA_DIR —— 目录（gen_catalog）还要读仓库里的
+        数据，整份换掉会让「候选来自目录」这件事测不出来。
+        """
+        import pathlib
+        import tempfile
+
+        from app import config
+
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="tool-links-")) / "tool_links.json"
+        old = getattr(config, "TOOL_LINKS_FILE", None)
+        config.TOOL_LINKS_FILE = tmp
+        self.addCleanup(lambda: setattr(config, "TOOL_LINKS_FILE", old))
+        return tmp
+
+    def test_spec_is_the_single_list(self):
+        import json as _json
+
+        from app import gen_catalog, tool_links
+
+        raw = _json.loads((ROOT / "workflows/_spec/tool_links.json").read_text(encoding="utf-8"))
+        self.assertEqual(raw["schema"], tool_links.SCHEMA)
+        ids = [row["id"] for row in raw["slots"]]
+        self.assertEqual(len(ids), len(set(ids)), "槽位 id 不许重复")
+        for row in raw["slots"]:
+            self.assertTrue(row.get("label"), row["id"])
+            self.assertTrue(row.get("entry"), f"{row['id']} 要写清这个入口在画布哪儿点")
+            self.assertIn(row.get("accept"), ("image", "video"))
+            default = row.get("default") or ""
+            if default:
+                found = gen_catalog.model(default)
+                self.assertIsNotNone(found, f"{row['id']} 的出厂默认 {default} 在目录里不存在")
+        # 应用 id 只在清单里；前端代码不许再把它当字面量写死（注释里讲历史可以）
+        for name in ("static/js/canvas-img-context.js", "static/js/canvas-mask-studio.js"):
+            js = (ROOT / name).read_text(encoding="utf-8")
+            for default in {row.get("default") for row in raw["slots"] if row.get("default")}:
+                self.assertNotIn(f"'{default}'", js, f"{name} 里又写死了应用 id {default}")
+                self.assertNotIn(f'"{default}"', js, f"{name} 里又写死了应用 id {default}")
+
+    def test_binding_roundtrip_and_reset(self):
+        from app import gen_catalog, tool_links
+
+        tmp = self._isolated_data()
+        before = [s for s in tool_links.payload()["slots"] if s["id"] == "video.upscale"][0]
+        self.assertFalse(before["bound"], "视频高清出厂不绑定：不给假入口")
+
+        # 测试数据目录是空的（自定义应用不在），挑一个随仓库分发的视频应用当「自己的」
+        app_id = "builtin/h3-lossless"
+        after = [s for s in tool_links.set_binding("video.upscale", app_id)["slots"]
+                 if s["id"] == "video.upscale"][0]
+        self.assertTrue(after["bound"])
+        self.assertEqual(after["source"], "user")
+        roles = (gen_catalog.model(app_id) or {}).get("capabilities", {}).get("roles") or {}
+        self.assertIn(after["ref_slot"], roles.get("video") or [],
+                      "素材要落进应用声明的视频槽（槽名可能只写在能力画像里）")
+        self.assertTrue(tmp.is_file(), "改动要落到数据目录的 tool_links.json")
+
+        back = [s for s in tool_links.set_binding("video.upscale", "")["slots"]
+                if s["id"] == "video.upscale"][0]
+        self.assertFalse(back["bound"])
+        self.assertEqual(back["source"], "default", "选回出厂那条要删覆盖，不是记成「用户改过」")
+
+    def test_validation_is_honest(self):
+        from fastapi import HTTPException
+
+        from app import tool_links
+
+        self._isolated_data()
+        with self.assertRaises(HTTPException) as bad_kind:
+            tool_links.set_binding("image.upscale", "builtin/h3-lossless")
+        self.assertEqual(bad_kind.exception.status_code, 400)
+        self.assertIn("输出类型不匹配", str(bad_kind.exception.detail))
+
+        with self.assertRaises(HTTPException) as missing:
+            tool_links.set_binding("image.inpaint", "custom/does-not-exist")
+        self.assertEqual(missing.exception.status_code, 400)
+
+        with self.assertRaises(HTTPException) as no_slot:
+            tool_links.set_binding("nope.nope", "")
+        self.assertEqual(no_slot.exception.status_code, 404)
+
+    def test_tiers_only_when_app_declares_the_param(self):
+        from app import tool_links
+
+        self._isolated_data()
+        hd = [s for s in tool_links.payload()["slots"] if s["id"] == "image.upscale"][0]
+        self.assertEqual(hd["tiers"], [2048, 4096, 6144])
+        self.assertEqual(hd["tiers_param"], "c_long_side")
+
+        # ESRGAN 没有「目标长边」这个参数：换成它就别问档位、也别把参数塞给它
+        rows = tool_links.set_binding("image.upscale", "builtin/upscale-esrgan")["slots"]
+        esr = [s for s in rows if s["id"] == "image.upscale"][0]
+        self.assertEqual(esr["tiers"], [])
+        self.assertEqual(esr["tiers_param"], "")
+
+    def test_canvas_and_settings_read_the_bindings(self):
+        settings = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+        self.assertIn("id: 'tools'", settings, "设置里要有一栏「画布工具」")
+        self.assertIn("/api/tool-links", settings)
+        self.assertIn("smToolList", settings)
+        self.assertIn("恢复默认", settings)
+
+        client = (ROOT / "static/js/tool-links.js").read_text(encoding="utf-8")
+        self.assertIn("/api/tool-links", client)
+        self.assertIn("/api/gen/tasks", client, "与蒙版工作室同一条提交通道")
+        self.assertIn("__mt.derive", client, "产物落新节点走同一份 derive")
+
+        video = (ROOT / "static/js/canvas-media-tools.js").read_text(encoding="utf-8")
+        self.assertIn("video.upscale", video)
+        self.assertIn("!b.bound", video, "没绑定就不出现入口")
+        self.assertIn("runVideoUpscale", video)
+
+        html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+        self.assertIn("tool-links.js", html, "画布页要挂联动客户端")
 
 
 class ChannelPopTwoColumnTests(unittest.TestCase):
@@ -13831,6 +14783,119 @@ class ModelFetchTests(unittest.TestCase):
         self.assertFalse((self.root / "loras" / "copy.safetensors.part").exists())
 
 
+class AnchorStyleAnchorTests(unittest.TestCase):
+    """风格锚（2026-11-28）：接续段零参考时，抽源片尾帧补一张参考图。
+
+    锚点只保证动作连续 —— 那 22 帧生成完就被 920 裁掉，画风一个像素都继承不到。
+    用户 11-28 反馈「段间衔接变日漫」时，两个 H3 节点的 `segments[].refs` 都是空，
+    等于每段都在零参考下重抽一次画风。这一组锁住兜底边界：
+
+      · 只在本段一张参考图都没有时补（用户挂了图就完全不动，不替他做选择）；
+      · 补的是接续源**尾帧**（接着演的那一画面，带着上一段的真实影调）；
+      · 抽帧/上传失败绝不能挡住出片；
+      · 补丁形态与完整节点形态两种 params 都要能写进去。
+    """
+
+    ANCHOR = "canvas/WF-15-h3-anchor-continuation.json"
+    BOTH = "canvas/WF-16-h3-lipsync-anchor.json"
+    LIPSYNC = "canvas/WF-14-h3-lipsync-canvas.json"
+
+    def setUp(self):
+        work = TEMP_ROOT / "style_anchor"
+        work.mkdir(parents=True, exist_ok=True)
+        self.work = work
+        self.ctx = work / "ctx.mp4"
+        self.ctx.write_bytes(b"fake-video")
+        self.png = work / "tail.png"
+        self.png.write_bytes(b"\x89PNG" + b"x" * 3000)
+        self.target = work / "anchor_style_x.png"
+        if self.target.exists():
+            self.target.unlink()
+
+    def _run(self, params, frame="auto", upload="anchor_style_x.png"):
+        from app import anchor_overlap as ao, comfy
+
+        png = self.png if frame == "auto" else frame
+        req = {"params": json.loads(json.dumps(params))}
+        with mock.patch.object(ao, "_local_path", return_value=self.ctx), \
+                mock.patch.object(ao.media_tools, "extract_frame", return_value=png), \
+                mock.patch.object(ao.media, "media_path_for_save", return_value=self.target), \
+                mock.patch.object(comfy, "upload_path", return_value=upload):
+            return ao.compensate(self.ANCHOR, req)
+
+    def _loaders(self, params):
+        return {k: v for k, v in params.items()
+                if isinstance(v, dict) and v.get("class_type") == "LoadImage"}
+
+    def test_fills_the_first_ref_when_nothing_is_attached(self):
+        out = self._run({"900": {"file": "ctx.mp4"},
+                         "132": {"value": 8.0},
+                         "136": {"ref_images.ref_image_0": None}})
+        params = out["params"]
+        self.assertEqual(out["anchor_window"]["style_anchor"], "anchor_style_x.png")
+        loaders = self._loaders(params)
+        self.assertEqual(len(loaders), 1, "只补一张，不能把 9 个槽填满")
+        node_id = next(iter(loaders))
+        self.assertEqual(loaders[node_id]["inputs"]["image"], "anchor_style_x.png")
+        self.assertEqual(params["136"]["ref_images.ref_image_0"], [node_id, 0])
+        # 补图不能影响时长补偿：两件事都要发生
+        self.assertAlmostEqual(params["132"]["value"], 8.916667, delta=5e-4)
+
+    def test_full_node_params_are_written_into_inputs(self):
+        """模板自带锚点链 / 外部直连给的是完整节点：值在 inputs 下，不能写到顶层。"""
+        out = self._run({"900": {"class_type": "LoadVideo", "inputs": {"file": "ctx.mp4"}},
+                         "132": {"class_type": "PrimitiveFloat", "inputs": {"value": 8.0}},
+                         "136": {"class_type": "MiniMaxH3ReferenceToVideo",
+                                 "inputs": {"ref_images.ref_image_0": None}}})
+        params = out["params"]
+        self.assertAlmostEqual(params["132"]["inputs"]["value"], 8.916667, delta=5e-4,
+                               msg="完整节点形态下时长补偿曾静默跳过")
+        ref = params["136"]["inputs"]["ref_images.ref_image_0"]
+        self.assertIsInstance(ref, list)
+        self.assertEqual(self._loaders(params)[ref[0]]["class_type"], "LoadImage")
+
+    def test_user_refs_are_left_alone(self):
+        out = self._run({"900": {"file": "ctx.mp4"},
+                         "132": {"value": 8.0},
+                         "136": {"ref_images.ref_image_0": ["199", 0]}})
+        self.assertEqual(out["anchor_window"]["style_anchor"], "")
+        self.assertEqual(len(self._loaders(out["params"])), 0, "用户挂了图就不许再插一张")
+        self.assertEqual(out["params"]["136"]["ref_images.ref_image_0"], ["199", 0])
+
+    def test_extract_failure_degrades_quietly(self):
+        out = self._run({"900": {"file": "ctx.mp4"},
+                         "132": {"value": 8.0},
+                         "136": {"ref_images.ref_image_0": None}}, frame=None)
+        self.assertEqual(out["anchor_window"]["style_anchor"], "")
+        self.assertAlmostEqual(out["params"]["132"]["value"], 8.916667, delta=5e-4,
+                               msg="补图失败只该少一张参考图，不该连时长补偿一起丢")
+
+    def test_no_context_no_style_anchor(self):
+        out = self._run({"132": {"value": 8.0}, "136": {"ref_images.ref_image_0": None}})
+        self.assertEqual(out["anchor_window"]["style_anchor"], "")
+        self.assertEqual(len(self._loaders(out["params"])), 0)
+
+    def test_missing_patch_node_is_created(self):
+        """没挂参考图时 resource_spec 根本不给 136 留补丁键 —— 风格锚要能自己建。
+
+        真机 compose 的 params 只有 138/129/115/132/145，136 整条缺席；
+        早先「节点不存在就放弃」会让风格锚在**最常见的场景**（没挂图）里永远不生效。
+        """
+        out = self._run({"900": {"file": "ctx.mp4"}, "132": {"value": 8.0}})
+        self.assertEqual(out["anchor_window"]["style_anchor"], "anchor_style_x.png")
+        patch = out["params"].get("136") or {}
+        ref = patch.get("ref_images.ref_image_0")
+        self.assertIsInstance(ref, list, "要自己建出 136 的补丁键")
+        self.assertEqual(self._loaders(out["params"])[ref[0]]["class_type"], "LoadImage")
+
+    def test_declared_only_on_anchor_templates(self):
+        from app import anchor_overlap as ao
+
+        self.assertTrue(ao.window_of(self.ANCHOR)["style_anchor"])
+        self.assertTrue(ao.window_of(self.BOTH)["style_anchor"])
+        self.assertIsNone(ao.window_of(self.LIPSYNC))
+
+
 class AnchorWindowTests(unittest.TestCase):
     """锚点窗补偿（2026-11-25）：时长 +0.9167、音轨直取源、重叠音频。
 
@@ -14518,6 +15583,837 @@ class DocsContractTests(unittest.TestCase):
         self.assertIn('docs/history/2026-11.md', text)
         self.assertIn('0.1→2', text, '§26 少了旧号对照（0.1→2）')
         self.assertIn('→26#4.4', text, '§26 没标出已归档的旧 §4.4')
+
+
+class ThirdPartyWorkflowTests(unittest.TestCase):
+    """第三方（不是本项目内置模板）工作流导入：名单同源、提示词别名、子图与离线话术。
+
+    2026-11-29 审计：这几处以前各自写死一份名单/一句提示，第三方模板导进来会出现
+    「视频模型被标成图片」「提示词槽消失」「在线却说离线」「子图静默转出坏图」。
+    """
+
+    def test_save_node_types_single_source(self):
+        """保存节点名单只有一份：comfy.save_nodes 与 output_kind_of 读同一个集合。"""
+        from app import comfy, workflow_probe
+        for name in ("SaveWEBM", "DecodeAndSaveVideo", "easy imageSave",
+                     "SaveAnimatedWEBP", "VHS_VideoCombine", "SaveImageKJ"):
+            self.assertIn(name, comfy.SAVE_NODE_TYPES)
+            self.assertIs(comfy.SAVE_NODE_TYPES, workflow_probe.SAVE_NODE_TYPES)
+        self.assertEqual("video", workflow_probe.output_kind_of("SaveWEBM"))
+        self.assertEqual("video", workflow_probe.output_kind_of("DecodeAndSaveVideo"))
+        self.assertEqual("video", workflow_probe.output_kind_of("VHS_VideoCombine"))
+        self.assertEqual("image", workflow_probe.output_kind_of("SaveAnimatedWEBP"))
+        self.assertEqual("image", workflow_probe.output_kind_of("easy imageSave"))
+        # 名单外的变体仍按前缀兜底；普通节点不能当输出
+        self.assertEqual("image", workflow_probe.output_kind_of("SaveImageToPath"))
+        self.assertEqual("", workflow_probe.output_kind_of("VAEDecode"))
+
+    def test_video_save_node_makes_video_contract(self):
+        """SaveWEBM 的模板要判成视频：以前 outputs 为空、目录按图片登记。"""
+        from app import comfy, workflow_import
+        wf = {
+            "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "一段视频", "clip": ["2", 1]}},
+            "2": {"class_type": "CheckpointLoaderSimple",
+                  "inputs": {"ckpt_name": "wan.safetensors"}},
+            "3": {"class_type": "KSampler", "inputs": {
+                "model": ["2", 0], "seed": 1, "steps": 20, "cfg": 6.0,
+                "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0,
+                "positive": ["1", 0], "negative": ["1", 0], "latent_image": ["4", 0]}},
+            "4": {"class_type": "EmptyLatentImage",
+                  "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
+            "5": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["2", 2]}},
+            "6": {"class_type": "SaveWEBM",
+                  "inputs": {"images": ["5", 0], "filename_prefix": "out"}},
+        }
+        with mock.patch.object(comfy, "object_info", lambda force=False: {}):
+            out = workflow_import.preview(wf, title="第三方视频")
+        primary = (out.get("contract") or {}).get("outputs", {}).get("primary") or {}
+        self.assertEqual("video", primary.get("kind"))
+        self.assertEqual("video-generic",
+                         workflow_import.catalog_entry("custom/x", "x", "x",
+                                                       out["contract"], wf)["kind"])
+
+    def test_wan_video_prompts_are_recognised(self):
+        """`positive_prompt` / `negative_prompt` 也要认：WanVideo 系模板只改不了词等于废。"""
+        from app import comfy, workflow_import
+        wf = {
+            "1": {"class_type": "WanVideoModelLoader",
+                  "inputs": {"model": "wan.safetensors", "base_precision": "bf16"}},
+            "2": {"class_type": "WanVideoTextEncode",
+                  "inputs": {"positive_prompt": "一只猫", "negative_prompt": "模糊"}},
+            "3": {"class_type": "WanVideoSampler",
+                  "inputs": {"model": ["1", 0], "image_embeds": ["2", 0],
+                             "steps": 30, "cfg": 6.0, "seed": 7}},
+            "4": {"class_type": "SaveVideo",
+                  "inputs": {"video": ["3", 0], "filename_prefix": "wan"}},
+        }
+        with mock.patch.object(comfy, "object_info", lambda force=False: {}):
+            out = workflow_import.preview(wf, title="wan")
+        self.assertIn("prompt", out["params"])
+        self.assertIn("negative_prompt", out["params"])
+        self.assertEqual("一只猫", out["params"]["prompt"]["default"])
+        self.assertEqual("模糊", out["params"]["negative_prompt"]["default"])
+
+    def test_shared_text_node_keeps_prompt(self):
+        """正负提示词接同一个文本节点时，正向槽不能消失（否则用户改不了词）。"""
+        from app import comfy, workflow_import
+        wf = {
+            "1": {"class_type": "CLIPTextEncode",
+                  "inputs": {"text": "一只猫", "clip": ["2", 1]}},
+            "2": {"class_type": "CheckpointLoaderSimple",
+                  "inputs": {"ckpt_name": "m.safetensors"}},
+            "3": {"class_type": "KSampler", "inputs": {
+                "model": ["2", 0], "seed": 1, "steps": 20, "cfg": 6.0,
+                "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0,
+                "positive": ["1", 0], "negative": ["1", 0], "latent_image": ["4", 0]}},
+            "4": {"class_type": "EmptyLatentImage",
+                  "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
+            "5": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["2", 2]}},
+            "6": {"class_type": "SaveImage",
+                  "inputs": {"images": ["5", 0], "filename_prefix": "o"}},
+        }
+        with mock.patch.object(comfy, "object_info", lambda force=False: {}):
+            out = workflow_import.preview(wf, title="同节点正负")
+        self.assertIn("prompt", out["params"])
+        self.assertEqual("一只猫", out["params"]["prompt"]["default"])
+
+    def test_ui_missing_widget_names_two_causes(self):
+        """缺控件名有两种原因：没连上 ComfyUI ≠ 本机没装那个节点，话术必须分开。"""
+        from app import workflow_ui
+        node = {"id": 7, "type": "VendorFilterNode", "widgets_values": [0.5, True]}
+        with self.assertRaises(workflow_ui.UIError) as offline:
+            workflow_ui._widget_values(node, {})
+        self.assertIn("还没连上 ComfyUI", str(offline.exception))
+        with self.assertRaises(workflow_ui.UIError) as missing:
+            workflow_ui._widget_values(node, {"SaveImage": {"input": {}}})
+        self.assertIn("没有 VendorFilterNode 这个节点类", str(missing.exception))
+        self.assertNotIn("联网", str(missing.exception))
+
+    def test_subgraph_is_rejected_with_way_out(self):
+        """子图（definitions.subgraphs）不能静默转成一张 class_type=UUID 的图。"""
+        from app import workflow_import
+        ui = {"nodes": [{"id": 3, "type": "a1b2-uuid", "inputs": []}],
+              "links": [],
+              "definitions": {"subgraphs": [{"id": "a1b2-uuid", "nodes": [], "links": []}]}}
+        with self.assertRaises(workflow_import.ImportFailure) as ctx:
+            workflow_import.preview(ui, title="子图模板")
+        self.assertIn("子图", str(ctx.exception))
+        self.assertIn("API 格式", str(ctx.exception))
+
+    def test_ui_with_widget_names_survives_offline(self):
+        """新版前端导出自带控件名：ComfyUI 没开也能导，别按「类名不在节点表」拦。"""
+        from app import workflow_import, workflow_ui
+        ui = {
+            "nodes": [
+                {"id": 1, "type": "CheckpointLoaderSimple",
+                 "widgets_values_named": {"ckpt_name": "m.safetensors"}, "inputs": []},
+                {"id": 2, "type": "CLIPTextEncode",
+                 "widgets_values_named": {"text": "a cat"},
+                 "inputs": [{"name": "clip", "type": "CLIP", "link": 1}]},
+                {"id": 3, "type": "SaveImage",
+                 "widgets_values_named": {"filename_prefix": "x"},
+                 "inputs": [{"name": "images", "type": "IMAGE", "link": 2}]},
+            ],
+            "links": [[1, 1, 1, 2, 0, "CLIP"], [2, 2, 0, 3, 0, "IMAGE"]],
+        }
+        with mock.patch.object(workflow_ui, "_safe_info", lambda: {}):
+            out = workflow_import.preview(ui, title="离线导入")
+        self.assertEqual(["prompt"], list(out["params"]))
+
+    def test_api_export_with_metadata_still_detected(self):
+        """API 导出夹了 definitions/extra 也算 API 格式，别判成「缺 nodes 数组」。"""
+        from app import workflow_probe
+        data = {"1": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+                "2": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+                "definitions": {"subgraphs": []}, "extra": {"ds": {}}, "version": 0.4}
+        self.assertTrue(workflow_probe.is_api_format(data))
+        self.assertEqual({"1", "2"}, set(workflow_probe.strip_meta(data)))
+
+
+class WorkflowHealthTests(unittest.TestCase):
+    """工作流体检（2026-11-29）：点生成之前就说清「能不能跑、缺什么、怎么补」。
+
+    锁住四条口径，改判定时别破坏：
+
+      · 缺节点/缺模型/缺必填/占位符四类各成一项，逐条带节点号与目标目录；
+      · 执行端连不上时**只报 executor_down**，不把「问不到」当「全缺」（不猜）；
+      · 内置模板不写文件（提交前自动补），只有导入的工作流才给「一键修复」；
+      · 文件或执行端变了，上次的 ok 结论要判过期，不能一直绿灯。
+    """
+
+    def _row(self, wf="imported/demo.json"):
+        return {"id": "custom/demo", "label": "演示", "workflow": wf, "source_kind": "imported"}
+
+    def _info(self):
+        return {
+            "UNETLoader": {"input": {"required": {"unet_name": [["ok.safetensors"], {}]}}},
+            "CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}]}}},
+            "EmptyLatentImage": {"input": {"required": {
+                "width": ["INT", {"default": 512}], "height": ["INT", {"default": 512}]}}},
+        }
+
+    def _graph(self):
+        return {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ok.safetensors"}},
+                "2": {"class_type": "CLIPTextEncode", "inputs": {"text": "hi"}},
+                "3": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "height": 512}}}
+
+    def _run(self, graph=None, info=None, row=None, reachable=True, path=None):
+        from app import comfy as comfy_mod, workflow_health as wh, workflow_models as wm_mod
+        info = self._info() if info is None else info
+        graph = self._graph() if graph is None else graph
+        executor = {"base": "http://127.0.0.1:8188", "id": "", "reachable": reachable,
+                    "nodes": len(info) if reachable else 0,
+                    "error": "" if reachable else "ConnectError: 拒绝连接"}
+        with mock.patch.object(gen_catalog, "model", return_value=row or self._row()), \
+                mock.patch.object(wh, "_load_raw",
+                                  return_value=(graph, path or (TEMP_ROOT / "demo.json"))), \
+                mock.patch.object(wh, "_probe", return_value=(executor, info if reachable else {})), \
+                mock.patch.object(wh, "_last_run", return_value=None), \
+                mock.patch.object(wh, "_cache_write"), \
+                mock.patch.object(wm_mod, "mapping", return_value={}):
+            return wh.check("custom/demo", save=False)
+
+    def _codes(self, report):
+        return [row["code"] for row in report["items"]]
+
+    def test_all_ok_when_nodes_and_models_present(self):
+        report = self._run()
+        self.assertEqual(report["level"], "ok", report)
+        self.assertIn("all_ok", self._codes(report))
+
+    def test_missing_node_reported_with_workflow_path(self):
+        graph = self._graph()
+        graph["9"] = {"class_type": "SomeCustomNode", "inputs": {}}
+        report = self._run(graph=graph)
+        row = next(r for r in report["items"] if r["code"] == "node_missing")
+        self.assertEqual(row["level"], "error")
+        self.assertIn("SomeCustomNode", row["detail"])
+        self.assertIn("custom_nodes", " ".join(row["paths"]))
+        self.assertIn("SomeCustomNode", row["ai_prompt"])
+
+    def test_missing_model_reported_with_target_dir(self):
+        graph = self._graph()
+        graph["1"]["inputs"]["unet_name"] = "Moss\\gone.safetensors"
+        report = self._run(graph=graph)
+        row = next(r for r in report["items"] if r["code"] == "model_missing")
+        self.assertIn("1.unet_name", row["detail"])
+        self.assertIn("models/diffusion_models", " ".join(row["paths"]))
+
+    def test_executor_down_does_not_guess(self):
+        graph = self._graph()
+        graph["9"] = {"class_type": "SomeCustomNode", "inputs": {}}
+        report = self._run(graph=graph, reachable=False)
+        self.assertEqual(self._codes(report), ["executor_down"])
+        self.assertEqual(report["level"], "warn")
+
+    def test_placeholder_names_the_env_key(self):
+        graph = self._graph()
+        graph["1"]["inputs"]["unet_name"] = "h3-base-model.safetensors"
+        report = self._run(graph=graph)
+        row = next(r for r in report["items"] if r["code"] == "placeholder_unmapped")
+        self.assertIn("SIMPLE_MODEL_H3_UNET", row["detail"])
+
+    def test_required_missing_is_auto_fixable_only_for_imported(self):
+        info = self._info()
+        # CLIPTextEncode 的 text 去掉默认值后仍算「必填且无默认」；图里删掉它就报
+        graph = self._graph()
+        del graph["2"]["inputs"]["text"]
+        report = self._run(graph=graph, info=info)
+        row = next(r for r in report["items"] if r["code"] == "required_missing")
+        self.assertTrue(row["fixable"])
+        self.assertEqual(row["fix_kind"], "auto")
+        # 内置模板：同一个问题给步骤，不给自动修复（不改仓库里的模板文件）
+        builtin = self._run(graph=graph, info=info, row=self._row("canvas/WF-13-x.json"))
+        row2 = next(r for r in builtin["items"] if r["code"] == "required_missing")
+        self.assertFalse(row2["fixable"])
+        self.assertEqual(row2["fix_kind"], "none")
+
+    def test_ok_report_goes_stale_when_file_changes(self):
+        from app import workflow_health as wh
+        path = TEMP_ROOT / "stale_demo.json"
+        path.write_text("{}", encoding="utf-8")
+        report = self._run(path=path)
+        self.assertFalse(wh._is_stale(report))
+        path.write_text('{"1": {}}', encoding="utf-8")
+        self.assertTrue(wh._is_stale(report))
+
+    def test_repair_fill_defaults_writes_back_and_keeps_backup(self):
+        from app import comfy as comfy_mod, workflow_health as wh
+        work = TEMP_ROOT / "wfhealth_repair" / "imported"
+        work.mkdir(parents=True, exist_ok=True)
+        target = work / "demo.json"
+        graph = {"4": {"class_type": "EmptyLatentImage", "inputs": {}}}
+        target.write_text(json.dumps(graph), encoding="utf-8")
+        info = self._info()
+        with mock.patch.object(wh, "_load_raw", return_value=(graph, target)), \
+                mock.patch.object(comfy_mod, "object_info", return_value=info):
+            changes = wh._fill_defaults("imported/demo.json")
+        self.assertTrue(changes and "必填" in changes[0])
+        saved = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(saved["4"]["inputs"]["width"], 512)
+        backups = list((work / ".trash").glob("demo.*.json"))
+        self.assertEqual(len(backups), 1)
+
+    def test_unknown_model_is_reported_not_raised(self):
+        from app import workflow_health as wh
+        with mock.patch.object(gen_catalog, "model", return_value=None), \
+                mock.patch.object(wh, "_save", side_effect=lambda r: r):
+            report = wh.check("custom/nope", save=False)
+        self.assertEqual(report["level"], "error")
+        self.assertEqual(report["items"][0]["code"], "unknown_model")
+
+
+class ImportedPassthroughTests(unittest.TestCase):
+    """第三方导入的图原样直通：不裁节点，素材改在原链上（AGENTS §17.14）。
+
+    背景：`prune_unprovided` 是给自家模板准备的（模板里塞的示例素材对用户不可见，
+    留着会混进结果）。导入的图正相反——里面的默认素材是原作者的设计，
+    而且槽位往往挂在 `LoadImage → ImageScaleToTotalPixels → TextEncode` 这种
+    预处理链末端，直接另插一个 loader 会把作者的缩放/裁切绕过去。
+    """
+
+    WF = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "m.safetensors"}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": "orig_a.png"}},
+        "11": {"class_type": "LoadImage", "inputs": {"image": "orig_b.png"}},
+        "20": {"class_type": "ImageScaleToTotalPixels",
+               "inputs": {"image": ["10", 0], "upscale_method": "nearest-exact",
+                          "megapixels": 1.0}},
+        "30": {"class_type": "TextEncodeQwenImageEdit",
+               "inputs": {"image_1": ["20", 0], "image_2": ["11", 0],
+                          "clip": ["1", 1], "prompt": "x"}},
+        "40": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+    }
+
+    def _spec(self):
+        def slot(name, node, inp):
+            return {"name": name, "kind": "slot", "node": node, "input": inp,
+                    "scale": None, "def": {"id": name, "slot": {"kind": "image"}}}
+        return {"version": 1, "locked": [],
+                "entries": {"ref_image_1": slot("ref_image_1", "30", "image_1"),
+                            "ref_image_2": slot("ref_image_2", "30", "image_2")}}
+
+    def _build(self, name, wf=None, spec=None):
+        import copy
+        from unittest import mock
+        from app import workflows
+        with mock.patch.object(workflows, "load",
+                               lambda _n: copy.deepcopy(wf if wf is not None else self.WF)), \
+                mock.patch.object(workflows, "_load_spec",
+                                  lambda _n, _w, _s: (copy.deepcopy(
+                                      spec if spec is not None else self._spec()), "")), \
+                mock.patch.object(workflows.workflow_slots, "repair_media_loaders",
+                                  lambda _w: []):
+            return workflows.build_workflow(
+                {"workflow": name, "vars": {"ref_image_1": "new.png"}})
+
+    def test_imported_workflow_keeps_every_node(self):
+        """传了一张图，模板里另外那条素材支路必须还在。"""
+        out, meta = self._build("imported/t.json")
+        self.assertIn("11", out, "导入的图被摘了节点：模板自带的素材支路不该删")
+        self.assertTrue((meta.get("spec") or {}).get("passthrough"))
+        self.assertEqual(["ref_image_2"], (meta.get("spec") or {}).get("kept_default_slots"))
+
+    def test_imported_workflow_rewrites_loader_on_original_chain(self):
+        """素材要改在原链的 LoadImage 上，别另插节点把作者的缩放绕过去。"""
+        out, _meta = self._build("imported/t.json")
+        self.assertEqual("new.png", (out["10"]["inputs"] or {}).get("image"))
+        self.assertEqual(["20", 0], out["30"]["inputs"]["image_1"])
+        self.assertNotIn("9000", out)
+
+    def test_builtin_workflow_still_prunes(self):
+        """内置模板的既有行为不变：没传的槽照样摘、素材照样另插节点。"""
+        out, meta = self._build("canvas/t.json")
+        self.assertNotIn("11", out)
+        self.assertNotIn("passthrough", meta.get("spec") or {})
+        self.assertEqual(["9000", 0], out["30"]["inputs"]["image_1"])
+
+    def test_aggrow_dotted_key_counts_as_kept(self):
+        """API 导出的 autogrow 是**字面量**点分键，kept 也要按它认。
+
+        `"ref_images.ref_image_0": ["137", 0]` 这种不是嵌套 dict；按嵌套取会永远取不到，
+        `kept_default_slots` 就全空，用户看不到「模板里那张参考图还在」。
+        """
+        wf = {
+            "9": {"class_type": "MiniMaxH3", "inputs": {
+                "ref_images.ref_image_0": ["7", 0],
+                "ref_images.ref_image_1": ["8", 0]}},
+            "7": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+            "8": {"class_type": "LoadImage", "inputs": {"image": "b.png"}},
+            "5": {"class_type": "SaveImage", "inputs": {"images": ["8", 0]}},
+        }
+
+        def slot(name, inp):
+            return {"name": name, "kind": "slot", "node": "9", "input": inp,
+                    "scale": None, "def": {"id": name, "slot": {"kind": "image"}}}
+
+        spec = {"version": 1, "locked": [], "entries": {
+            "ref_image_1": slot("ref_image_1", "ref_images.ref_image_0"),
+            "ref_image_2": slot("ref_image_2", "ref_images.ref_image_1")}}
+        out, meta = self._build("imported/aggrow.json", wf=wf, spec=spec)
+        self.assertEqual(["ref_image_2"],
+                         (meta.get("spec") or {}).get("kept_default_slots"))
+        self.assertEqual(["7", 0], out["9"]["inputs"]["ref_images.ref_image_0"])
+        self.assertEqual("new.png", out["7"]["inputs"]["image"])
+        # 点分键必须保持扁平：写成嵌套 dict ComfyUI 认不出来，第 2 张图会静默丢失
+        self.assertNotIn("ref_images", out["9"]["inputs"])
+
+
+class WorkflowToUITests(unittest.TestCase):
+    """API 图 → ComfyUI 编辑器能打开的保存格式（AGENTS §17.15）。
+
+    平台内部用 API 格式（喂 /prompt），编辑器用保存格式（坐标 + 控件数组）。两份 JSON
+    字段几乎不重叠，只能按 object_info 重新推。这里用一份手写的最小定义表，不依赖
+    ComfyUI 在线 —— 转换逻辑本身不该因为连不上执行端就没法验证。
+    """
+
+    INFO = {
+        "CheckpointLoaderSimple": {
+            "input": {"required": {"ckpt_name": [["m.safetensors"]]}},
+            "input_order": {"required": ["ckpt_name"]},
+            "output": ["MODEL", "CLIP", "VAE"],
+            "output_name": ["MODEL", "CLIP", "VAE"],
+        },
+        "CLIPTextEncode": {
+            "input": {"required": {"text": ["STRING", {"default": ""}],
+                                   "clip": ["CLIP"]}},
+            "input_order": {"required": ["text", "clip"]},
+            "output": ["CONDITIONING"],
+            "output_name": ["CONDITIONING"],
+        },
+        "EmptyLatentImage": {
+            "input": {"required": {"width": ["INT", {"default": 512}],
+                                   "height": ["INT", {"default": 512}],
+                                   "batch_size": ["INT", {"default": 1}]}},
+            "input_order": {"required": ["width", "height", "batch_size"]},
+            "output": ["LATENT"],
+            "output_name": ["LATENT"],
+        },
+        "KSampler": {
+            "input": {"required": {
+                "model": ["MODEL"], "seed": ["INT", {"default": 0}],
+                "steps": ["INT", {"default": 20}], "cfg": ["FLOAT", {"default": 7.0}],
+                # 新版 ComfyUI 把下拉从「选项数组」改成了 COMBO + options，这条必须覆盖
+                "sampler_name": ["COMBO", {"options": ["euler", "dpmpp_2m"]}],
+                "scheduler": ["COMBO", {"options": ["normal", "karras"]}],
+                "denoise": ["FLOAT", {"default": 1.0}],
+                "positive": ["CONDITIONING"], "negative": ["CONDITIONING"],
+                "latent_image": ["LATENT"]}},
+            "input_order": {"required": ["model", "seed", "steps", "cfg", "sampler_name",
+                                         "scheduler", "denoise", "positive", "negative",
+                                         "latent_image"]},
+            "output": ["LATENT"],
+            "output_name": ["LATENT"],
+        },
+        "VAEDecode": {
+            "input": {"required": {"samples": ["LATENT"], "vae": ["VAE"]}},
+            "input_order": {"required": ["samples", "vae"]},
+            "output": ["IMAGE"],
+            "output_name": ["IMAGE"],
+        },
+        "SaveImage": {
+            "input": {"required": {"images": ["IMAGE"],
+                                   "filename_prefix": ["STRING", {"default": "ComfyUI"}]}},
+            "input_order": {"required": ["images", "filename_prefix"]},
+            "output": [],
+            "output_name": [],
+        },
+    }
+
+    def _workflow(self):
+        return {
+            "1": {"class_type": "CheckpointLoaderSimple",
+                  "inputs": {"ckpt_name": "m.safetensors"}},
+            "2": {"class_type": "CLIPTextEncode",
+                  "inputs": {"text": "a cat", "clip": ["1", 1]}},
+            "3": {"class_type": "EmptyLatentImage",
+                  "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
+            "4": {"class_type": "KSampler",
+                  "inputs": {"model": ["1", 0], "seed": 12345, "steps": 20, "cfg": 7.0,
+                             "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0,
+                             "positive": ["2", 0], "negative": ["2", 0],
+                             "latent_image": ["3", 0]}},
+            "5": {"class_type": "VAEDecode", "inputs": {"samples": ["4", 0], "vae": ["1", 2]}},
+            "6": {"class_type": "SaveImage",
+                  "inputs": {"images": ["5", 0], "filename_prefix": "out"}},
+        }
+
+    def _to_ui(self):
+        from app import workflow_to_ui
+        return workflow_to_ui.to_ui(self._workflow(), info=self.INFO, title="t")
+
+    def test_graph_shape(self):
+        ui, notes = self._to_ui()
+        self.assertEqual(6, len(ui["nodes"]))
+        self.assertEqual(8, len(ui["links"]))
+        self.assertEqual(0.4, ui["version"])
+        self.assertEqual(6, ui["last_node_id"])
+        self.assertEqual([], notes)
+        # 每个节点都要有前端画图必需的字段
+        for node in ui["nodes"]:
+            for key in ("id", "type", "pos", "size", "order", "mode", "inputs",
+                        "outputs", "properties", "widgets_values"):
+                self.assertIn(key, node)
+            self.assertEqual(node["type"], node["properties"]["Node name for S&R"])
+
+    def test_inputs_only_carry_wired_links(self):
+        """控件不进 inputs 数组 —— 进去前端会多画一个连线孔。"""
+        ui, _ = self._to_ui()
+        ksampler = [n for n in ui["nodes"] if n["type"] == "KSampler"][0]
+        self.assertEqual(["model", "positive", "negative", "latent_image"],
+                         [row["name"] for row in ksampler["inputs"]])
+
+    def test_seed_keeps_its_control_slot(self):
+        """seed 后面必须多一格 control_after_generate，否则 steps/cfg 整体左移。"""
+        ui, _ = self._to_ui()
+        ksampler = [n for n in ui["nodes"] if n["type"] == "KSampler"][0]
+        self.assertEqual(7, len(ksampler["widgets_values"]))
+        self.assertEqual([12345, "fixed", 20, 7.0, "euler", "normal", 1.0],
+                         ksampler["widgets_values"])
+        self.assertEqual("euler", ksampler["widgets_values_named"]["sampler_name"])
+
+    def test_round_trip_keeps_every_value(self):
+        """UI → API 转回来必须还是那份图（补默认值的差异不算：语义相同）。"""
+        from app import workflow_ui
+        ui, _ = self._to_ui()
+        back, notes = workflow_ui.to_api(ui, self.INFO)
+        self.assertEqual([], notes)
+        original = self._workflow()
+        for node_id, body in original.items():
+            for key, value in body["inputs"].items():
+                self.assertEqual(value, back[node_id]["inputs"].get(key),
+                                 f"{node_id}.{key} 往返后变了")
+
+    def test_no_graph_raises(self):
+        from app import workflow_to_ui
+        with self.assertRaises(workflow_to_ui.ToUIError):
+            workflow_to_ui.to_ui({"version": 0.4, "nodes": []})
+        with self.assertRaises(workflow_to_ui.ToUIError):
+            workflow_to_ui.to_ui({})
+
+    def test_comfy_file_name_is_stable_and_prefixed(self):
+        from app import workflow_bridge
+        self.assertEqual("LTV_MOSS.json", workflow_bridge.comfy_name("canvas/MOSS.json"))
+        # 只取文件名最后一段：ComfyUI 的 workflows 目录是平铺的
+        self.assertEqual("LTV_b.json", workflow_bridge.comfy_name("imported/a/b.json"))
+
+
+class ComfyLocateTests(unittest.TestCase):
+    """「写进 ComfyUI 之后怎么一眼找到它」的两处约定。
+
+    ComfyUI 1.59 的前端不读 URL 的 query/hash（`?workflow=` 认不认在它），工作流的
+    「下次打开还在」靠浏览器 localStorage，所以没有「按名字打开某个工作流」的深链。
+    能把它放到用户第一眼位置的只有侧栏的 Bookmarks（收藏）—— 前端每次启动都从
+    `workflows/.index.json` 的 favorites 读，写这个文件才有效。
+    """
+
+    BASE = "http://127.0.0.1:8188/"
+
+    def _client(self, index_doc, saved):
+        """假的 httpx 客户端：GET 返回索引文件，POST 把落盘内容记下来。"""
+        from app import comfy_userdata
+
+        client = mock.MagicMock()
+        client.base_url = self.BASE
+        client.__enter__.return_value = client
+        client.__exit__.return_value = False
+
+        resp = mock.MagicMock()
+        resp.status_code = 200 if index_doc is not None else 404
+        resp.json.return_value = index_doc if index_doc is not None else {}
+        client.get.return_value = resp
+
+        def _post(path, content=None, headers=None, **kwargs):
+            saved["path"] = path
+            saved["body"] = json.loads(content.decode("utf-8")) if content else None
+            ok = mock.MagicMock()
+            ok.status_code = 200
+            return ok
+
+        client.post.side_effect = _post
+        self.assertEqual("workflows/.index.json", comfy_userdata._path(comfy_userdata.INDEX)
+                         .replace("%2F", "/").replace("/api/userdata/", ""))
+        return client
+
+    def test_editor_url_carries_workflow_ahead_of_compat(self):
+        """根地址照旧；给了文件名就带上 `?workflow=`。
+
+        这个参数当前的前端不认（未匹配路由只认路径，多一个 query 没有副作用），
+        但它是「哪天前端支持就自动生效」的那一半，别在重构时顺手删掉。
+        """
+        from app import comfy, comfy_userdata
+        client = self._client(None, {})
+        with mock.patch.object(comfy, "_client", return_value=client):
+            self.assertEqual(self.BASE, comfy_userdata.editor_url())
+            self.assertEqual(self.BASE + "?workflow=workflows%2FLTV_a.json",
+                             comfy_userdata.editor_url("LTV_a.json"))
+            # 带目录前缀的名字只取最后一段，和写入时的文件名一致
+            self.assertEqual(self.BASE + "?workflow=workflows%2FLTV_a.json",
+                             comfy_userdata.editor_url("canvas/LTV_a.json"))
+
+    def test_bookmark_keeps_others_and_jumps_to_front(self):
+        """收藏要保留别人的，我们这份挪到最前 —— 排在末尾等于还得往下翻。"""
+        from app import comfy, comfy_userdata
+        saved = {}
+        client = self._client({"favorites": ["workflows/别人的.json", "workflows/LTV_a.json"]},
+                              saved)
+        with mock.patch.object(comfy, "_client", return_value=client):
+            self.assertTrue(comfy_userdata.add_bookmark("LTV_a.json"))
+        self.assertEqual("workflows/LTV_a.json", saved["body"]["favorites"][0])
+        self.assertIn("workflows/别人的.json", saved["body"]["favorites"])
+        self.assertEqual(2, len(saved["body"]["favorites"]))
+        self.assertEqual("/api/userdata/workflows%2F.index.json", saved["path"])
+
+    def test_bookmark_creates_index_when_absent(self):
+        """还没收藏过任何东西时（索引 404）也要能建起来，不是报错退出。"""
+        from app import comfy, comfy_userdata
+        saved = {}
+        client = self._client(None, saved)
+        with mock.patch.object(comfy, "_client", return_value=client):
+            comfy_userdata.add_bookmark("LTV_b.json")
+        self.assertEqual({"favorites": ["workflows/LTV_b.json"]}, saved["body"])
+
+
+class ModelLookupTests(Base):
+    """节点上的模型 id 查不到时只能如实报，不许换成清单里的另一个。
+
+    2026-11-29 实测：存量画布里有节点存着 `krea2-2`，目录里早就没有这条了。
+    服务端一直在报 tool_unknown，是前端按 id 查不到就回退到 `IMAGE_MODELS[0]`，
+    点「生成」静默跑成 qwen21-turbo-t2i，产物上写着错的 modelKey —— 界面说 A、
+    执行做 B，事后从产物都查不出来。所以两件事都要锁住：
+      ① 服务端必须把「目录里没有这个 id」报成 error，且报的是节点上那个原值；
+      ② 前端按 id 查目录只走一个入口（modelByKey → pickImageModel），
+         这个入口不许回退，否则换一个模型名就行、锁不住。
+    """
+
+    def test_unknown_model_is_reported_with_original_id(self):
+        from app import resource_spec
+
+        out = resource_spec.resolve_canvas([{"id": "n1", "type": "image",
+                                             "imageModel": "no-such-model-xyz"}])
+        row = out["resources"]["n1"]
+        codes = [c.get("code") for c in row["conflicts"]]
+        self.assertIn("tool_unknown", codes, "目录里没有的 id 没被报出来")
+        self.assertTrue(any(c.get("level") == "error" for c in row["conflicts"]),
+                        "报是报了，但不是 error 级，卡片上不会红")
+        self.assertIn("no-such-model-xyz", str(row["tool"].get("reason") or ""),
+                      "报的原因里没有原始 id，用户不知道该换哪个")
+        self.assertEqual(1, out["summary"]["errors"])
+
+    def test_no_model_chosen_is_not_an_unknown_model(self):
+        """「没选模型」与「选了但目录里没有」是两回事，别混成一个错。"""
+        from app import resource_spec
+
+        out = resource_spec.resolve_canvas([{"id": "n2", "type": "image"}])
+        codes = [c.get("code") for c in out["resources"]["n2"]["conflicts"]]
+        self.assertNotIn("tool_unknown", codes)
+
+    def test_frontend_looks_up_models_through_one_helper(self):
+        src = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+
+        def body_of(name: str) -> str:
+            at = src.index(f"function {name}(")
+            return src[at:at + 400]
+
+        self.assertIn("function modelByKey(", src, "按 id 查目录的单一入口没了")
+        self.assertIn("return pickImageModel(", body_of("imageModelOf"),
+                      "取节点模型没走统一入口，又多出一条解析路径")
+        for name in ("imageModelOf", "pickImageModel"):
+            self.assertNotIn("IMAGE_MODELS[0]", body_of(name),
+                             f"{name} 又把「查不到」换成了清单首项")
+
+
+class PortPlusMagnetTests(unittest.TestCase):
+    """节点两侧 + 号（2026-11-29 参考 liblib.tv）：贴边吸附 + 磁吸反馈 + 滚动跟随。
+
+    旧实现圆钮离节点边缘 21px、像飘在旁边；滚轮惯性阶段只跟 2 帧就睡，
+    按钮落在半路。这组只锁结果特征，不锁用哪个变量名：
+      · 圆钮贴边（<=20px），热区仍留在边缘外，不截原生端口拖线；
+      · 磁吸只写 CSS 变量，不碰 rAF 管的 left/top；
+      · wheel 唤醒帧数覆盖惯性滚动；
+      · 端口菜单候选超出高度时自身可滚动。
+    """
+
+    def _js(self):
+        return (ROOT / "static/js/canvas-asset-bridge.js").read_text(encoding="utf-8")
+
+    def _css(self):
+        return (ROOT / "static/css/canvas-asset-bridge.css").read_text(encoding="utf-8")
+
+    def test_button_hugs_edge_but_hotzone_stays_outside_port(self):
+        js = self._js()
+        edge = re.search(r"PLUS_EDGE\s*=\s*(\d+)", js)
+        self.assertTrue(edge, "没有圆钮贴边距离声明，又回到飘在节点旁边")
+        self.assertLessEqual(int(edge.group(1)), 20, "圆钮离节点太远，没有吸附感")
+        hot = re.search(r"const lx = r\.left - (\d+), rx = r\.right \+ (\d+)", js)
+        self.assertTrue(hot, "热区中心声明丢了")
+        # 热区 44px 见方，内缘到节点边缘至少留 8px 才不截 .h3-port
+        self.assertGreaterEqual(int(hot.group(1)) - 22, 8, "热区盖住原生端口，会吃掉拖线")
+        self.assertIn("pointer-events: none", self._css(), "圆钮会挡住点击/选中")
+
+    def test_magnet_writes_only_css_vars(self):
+        js, css = self._js(), self._css()
+        self.assertIn("--ab-mx", js)
+        self.assertIn("--ab-my", js)
+        self.assertIn("translate(var(--ab-mx", css, "磁吸变量没接到 transform 上")
+        start = js.index("function applyMagnet(")
+        block = js[start:js.index("let lastLinkedSig", start)]
+        self.assertNotIn("putAt(", block, "磁吸改了 left/top，会和 rAF 定位互相覆盖")
+
+    def test_wheel_wake_covers_inertia(self):
+        js = self._js()
+        self.assertIn("'wheel'", js, "wheel 没进唤醒事件列表")
+        m = re.search(r"wakePlus\(t === 'wheel' \? (\d+)", js)
+        self.assertTrue(m, "wheel 没有独立唤醒帧数")
+        self.assertGreaterEqual(int(m.group(1)), 8, "惯性滚动阶段 + 号会从节点上掉队")
+
+    def test_port_menu_can_scroll(self):
+        css = self._css()
+        start = css.index(".ab-menu-grid {")
+        block = css[start:css.index("}", start)]
+        self.assertIn("max-height", block, "候选变多后菜单会长到屏幕外")
+        self.assertIn("overflow-y: auto", block, "菜单内容超出时不能滚动")
+
+
+class MediaFitBackdropTests(unittest.TestCase):
+    """竖图黑边（2026-11-29 用户「竖版的怎么都有大黑边」）。
+
+    三档时 9:16 塞进按 3:4 定的 443 高框，contain 后两侧各露 41px #08080a。
+    先做「同图放大模糊铺底 + 主体完整 contain」兜住观感；同日用户要常用比例
+    零留白，规范扩成比例清单，9:16 已有自己的 590 高档——模糊层保留，作为
+    清单外比例（如 3:2、2.35:1）落档后的兜底。不裁图、不多拉一张大图。
+    """
+
+    def _js(self):
+        return (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+
+    def _css(self):
+        return (ROOT / "static/css/h3-canvas.css").read_text(encoding="utf-8")
+
+    def test_backdrop_layer_uses_same_thumbnail_url(self):
+        js = self._js()
+        self.assertIn('class="h3-fit-bg"', js, "媒体卡没铺模糊底")
+        # 图片与视频两条分支都要铺；背景层必须复用缩略图，不能用原图再拉一张
+        for anchor in ("data-full=", "loop playsinline"):
+            at = js.index(anchor)
+            start = js.rfind('class="h3-fit-bg"', 0, at)
+            self.assertGreater(start, 0, f"{anchor} 所在卡片没铺模糊底")
+            block = js[start:at]
+            self.assertIn("thumbUrlFor" if anchor == "data-full=" else "poster", block,
+                          "模糊底用了原图，会多下一张大图")
+
+    def test_image_background_transparent_and_blurred(self):
+        css = self._css()
+        rule = re.search(r"\.h3-media img,\.h3-media video\{[^}]*\}", css)
+        self.assertTrue(rule, "媒体元素样式丢了")
+        self.assertIn("background:transparent", rule.group(0),
+                      "图片自带黑底，会盖住模糊铺底")
+        self.assertIn("object-fit:contain", rule.group(0), "主体被裁切了")
+        bg = re.search(r"\.h3-fit-bg\{[^}]*\}", css)
+        self.assertTrue(bg, "模糊铺底样式丢了")
+        self.assertIn("filter:blur", bg.group(0))
+        self.assertIn("background-size:cover", bg.group(0))
+
+    def test_overlays_stay_above_image(self):
+        css = self._css()
+        for cls in (".h3-tag{", ".h3-playbar{"):
+            rule = re.search(re.escape(cls) + r"[^}]*\}", css)
+            self.assertTrue(rule, f"{cls} 样式丢了")
+            self.assertIn("z-index:2", rule.group(0),
+                          f"{cls} 被 z-index:1 的图片盖住，角标/播放条点不到")
+
+    def test_common_ratio_spec_supported(self):
+        """整齐口径保留（宽恒 332、尺寸唯一来源），档位扩成常用比例清单。"""
+        fit = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
+        self.assertIn("var RATIOS = [", fit, "常用比例清单丢了")
+        self.assertIn("ratios: RATIOS", fit, "清单没对外暴露")
+        self.assertIn("Math.round(SPEC.w / r.ar)", fit, "档高没按 332/ar 派生")
+        for gone in ("SPEC.wide", "SPEC.square", "SPEC.tall"):
+            self.assertNotIn(gone, fit, "写死的三档阈值又回来了")
+
+
+class RevealFileTests(unittest.TestCase):
+    """画布「打开文件夹」（2026-11-29 用户「生成节点以及素材增加下载或打开文件夹」）。
+
+    浏览器不能开本机目录，服务端接 /api/reveal 用平台命令选中文件。
+    锁行为：只认本地白名单 URL、拒绝穿越/远程/不存在、命令列表不含 shell 拼接。
+    """
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            from app import routes_reveal
+        finally:
+            sys.path.pop(0)
+        self.mod = routes_reveal
+
+    def test_command_uses_list_and_select_flag(self):
+        path = ROOT / "assets" / "output" / "x y.png"
+        cmd = self.mod.reveal_command(path)
+        self.assertIsInstance(cmd, list)
+        self.assertTrue(any(str(path) in arg for arg in cmd),
+                        "路径整体当一个参数传，不许拆开拼命令")
+        if self.mod.IS_WINDOWS:
+            self.assertEqual(cmd, ["explorer", "/select," + str(path)])
+        elif self.mod.IS_MACOS:
+            self.assertEqual(cmd, ["open", "-R", str(path)])
+        else:
+            self.assertEqual(cmd, ["xdg-open", str(path.parent)])
+
+    def test_rejects_remote_traversal_and_missing(self):
+        from fastapi import HTTPException
+        cases = ["", "http://evil/x.png", "//evil/x", "/assets/../etc/passwd",
+                 "/assets/evil/x.png", "/assets/output/not-exist.png"]
+        for bad in cases:
+            with self.subTest(bad=bad):
+                with self.assertRaises(HTTPException):
+                    self.mod.reveal_file(bad)
+
+    def test_local_asset_reveals_without_shell(self):
+        from unittest.mock import patch
+        from app import config
+        sample = config.OUTPUT_DIR / "reveal_probe.png"
+        sample.parent.mkdir(parents=True, exist_ok=True)
+        sample.write_bytes(b"\x89PNG\r\n\x1a\n")
+        try:
+            with patch.object(self.mod.subprocess, "Popen") as popen:
+                res = self.mod.reveal_file("/assets/output/" + sample.name)
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["name"], sample.name)
+                popen.assert_called_once()
+                self.assertFalse(popen.call_args.kwargs.get("shell", False),
+                                 "不许 shell=True，路径会被当命令解析")
+        finally:
+            sample.unlink(missing_ok=True)
+
+
+class RevealMenuEntryTests(unittest.TestCase):
+    """三个入口（生成节点菜单 / 图片右键菜单 / 选中工具条）都要有，且共用 TingyinSave.reveal。"""
+
+    def test_img_context_menu_has_reveal(self):
+        js = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+        self.assertIn("label: '打开文件夹'", js)
+        self.assertIn("TingyinSave.reveal", js)
+
+    def test_generation_menu_has_download_and_reveal(self):
+        js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        at = js.index("function nodeContextMenu")
+        block = js[at:js.index("function wireContextMenu", at)]
+        self.assertIn("label: '下载素材'", block, "生成节点右键菜单缺下载")
+        self.assertIn("label: '打开文件夹'", block, "生成节点右键菜单缺打开文件夹")
+        self.assertIn("TingyinSave.reveal", block)
+
+    def test_toolbar_has_folder_button(self):
+        js = (ROOT / "static/js/canvas-node-ux.js").read_text(encoding="utf-8")
+        self.assertIn('data-nux="folder"', js)
+        self.assertIn("act === 'folder'", js)
+
+    def test_save_file_reveal_rejects_cross_origin(self):
+        js = (ROOT / "static/js/save-file.js").read_text(encoding="utf-8")
+        at = js.index("reveal: function")
+        block = js[at:at + 1400]
+        self.assertIn("u.origin !== location.origin", block, "异源地址不能发给本机接口")
+        self.assertIn("fetch('/api/reveal'", block)
 
 
 if __name__ == "__main__":

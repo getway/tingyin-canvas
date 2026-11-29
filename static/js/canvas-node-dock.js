@@ -238,7 +238,10 @@
      做法：正文一个字都不改，在框上面盖一层只读覆盖层 ——
        1) 用一份与 textarea 同宽、同字体、同内边距的「镜像」量出每处引用
           在文本流里的确切矩形（同一处折行，量出来的位置才对得上）；
-       2) 把胶囊（缩略图 + P3）画在那个矩形上，正好盖住原来那串文字。
+       2) 把胶囊（缩略图 + P3）画在那个矩形上，**完全遮住**原来那串文字。
+     2026-11-29 用户改口径：「有缩略图了 picture 文字就不用显示，其他同类属性一样」。
+     因此胶囊按文字矩形两侧各多盖一点（镜像与 textarea 的字体渲染差半个字），
+     跨行引用按每一段各画一枚而不是跳过 —— 只要引用画出来了，原文就不许露出来。
      编辑、输入法、Ctrl+Z 仍然全部走原生 textarea，不碰选中与撤销栈。 */
   let ovlMirror = null;
   let ovlTimer = 0;
@@ -283,7 +286,11 @@
     const mr = ovlMirror.getBoundingClientRect();
     const sb = ta.scrollTop || 0;
     const viewH = ta.clientHeight;
-    const CH = 16;                       // 胶囊高（行高 20，留 2px 上下气）
+    /* 镜像无边框、textarea 有；文字坐标要补回这条边框，否则胶囊整体左/上偏 1px。
+       余量按字号取，不写死像素：镜像与 textarea 的字体渲染差半个字时也不会露出原文。 */
+    const borderX = parseFloat(cs.borderLeftWidth) || 0;
+    const borderY = parseFloat(cs.borderTopWidth) || 0;
+    const bleed = Math.max(1, Math.round((parseFloat(cs.fontSize) || 12) * 0.18));
     const spans = ovlMirror.querySelectorAll('.pm-tk');
     let k = 0;
     let html = '';
@@ -293,13 +300,7 @@
       const sp = spans[k++];
       if (!sp) return;
       const rects = sp.getClientRects();
-      if (rects.length !== 1) return;    // 跨行的引用不画：会遮住邻行文字
-      const r = rects[0];
-      const left = r.left - mr.left;
-      /* 行的右边缘：镜像与 textarea 的折行偶尔差半个字，会把胶囊画到框外被切成半截 */
-      if (left < 0 || left + r.width > ta.clientWidth + 1) return;
-      const top = r.top - mr.top - sb + (r.height - CH) / 2;
-      if (top + CH < 0 || top > viewH) return;
+      if (!rects.length) return;
       const url = (t.ref && H.promptRefUrls ? (H.promptRefUrls(n, t.ref) || [])[t.idx - 1] : '') || '';
       const code = (t.ref === 'audio' ? 'A' : t.ref === 'video' ? 'V' : 'P') + t.idx;
       const missing = !url;
@@ -309,11 +310,22 @@
         inner = `<img src="${esc(thumbUrl(url, 48))}" data-src="${esc(url)}" alt="" draggable="false"`
           + ` onerror="this.onerror=null;this.src=this.dataset.src">`;
       } else inner = `<i>${t.ref === 'audio' ? '♪' : '▶'}</i>`;
-      const hi = hits.length;
-      hits.push({ left, top, w: r.width, h: CH, url, code, kind: t.ref });
-      html += `<span class="nd-oc${missing ? ' is-missing' : ''}" data-i="${hi}"`
-        + ` style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;`
-        + `width:${r.width.toFixed(1)}px;height:${CH}px">${inner}<b>${code}</b></span>`;
+      /* 一处引用跨行时逐段画：原来「rects.length !== 1 就跳过」会让那处
+         只剩文字、没有缩略图。编号只在首段出现，续段不重复贴同一个 P3。 */
+      [...rects].forEach((r, seg) => {
+        const left = r.left - mr.left + borderX - bleed;
+        const w = r.width + bleed * 2;
+        const top = r.top - mr.top - sb + borderY;
+        if (left + w < 0 || left > ta.clientWidth || top + r.height < 0 || top > viewH) return;
+        const hi = hits.length;
+        hits.push({ left, top, w, h: r.height, url, code, kind: t.ref });
+        /* 续段常常只剩一两个字符（跨行尾巴），塞缩略图会被裁成一条花边；
+           首段已经有图有编号了，续段只留不透明底色把那几个字盖掉即可。 */
+        const face = seg ? '' : inner + `<b>${code}</b>`;
+        html += `<span class="nd-oc${missing ? ' is-missing' : ''}" data-i="${hi}"`
+          + ` style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;`
+          + `width:${w.toFixed(1)}px;height:${r.height.toFixed(1)}px">${face}</span>`;
+      });
     });
     ndChipHits = hits;
     hideZoom();                        // 胶囊整批重建，旧的悬停高亮/浮层都失效了
@@ -806,6 +818,7 @@ non_diegetic_music:
       <div class="nd-refbar" hidden></div>
       <div class="nd-error" hidden>
         <span class="nd-error-text"></span>
+        <button type="button" data-nd="diag" title="为什么失败：按执行端的节点表逐项查缺什么，能自动修的给一键修复">排查</button>
         <button type="button" title="复制错误信息">复制</button>
       </div>
       <div class="nd-foot">
@@ -856,6 +869,28 @@ non_diegetic_music:
         const s = st();
         const n = s && (s.nodes || []).find(x => x.id === ndState.host);
         if (n) copyRunError(n);
+      });
+    }
+    /* 排查：把这次失败交给体检弹窗 —— 缺节点 / 缺模型 / 缺必填项逐项列出来，
+       能自动修的当场修，修不了的给步骤和一段可复制给 AI 的说明。
+       整行点击是「复制错误」，这里必须拦一下，否则点一次干两件事。 */
+    const diagBtn = dock.querySelector('[data-nd="diag"]');
+    if (diagBtn) {
+      diagBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const s = st();
+        const n = s && (s.nodes || []).find(x => x.id === ndState.host);
+        if (!n) return;
+        const mid = nodeModelId(n);
+        if (!mid || !window.__wfHealth) {
+          toast('这条节点没有绑定工作流模型，先在参数条里选一个再排查', true);
+          return;
+        }
+        window.__wfHealth.open(mid, {
+          label: (n.customModel && (n.customModel.label || n.customModel.id)) || mid,
+          error: String(n.runError || ''),
+          fromCanvas: true
+        });
       });
     }
     paramPop.addEventListener('pointerdown', e => e.stopPropagation());
@@ -1158,6 +1193,18 @@ non_diegetic_music:
   }
 
   /* 上次失败原因：原来只在完整面板里能看到，合并后挪到提示词框下面一行 */
+  /* 节点现在的模型 id：customModel 是显式绑定；没绑时按模板名反查目录行
+     （`__cmm.spec` 既认 model id 也认 workflow 名），拿不到就返回空 —— 
+     找不到模型时不硬编一个 id，否则体检会报「没有这个应用」。 */
+  function nodeModelId(n) {
+    const cm = n && n.customModel && n.customModel.id;
+    if (cm) return String(cm);
+    const wf = String((n && n.workflow) || '');
+    const spec = wf && window.__cmm && window.__cmm.spec;
+    const row = spec ? window.__cmm.spec(wf) : null;
+    return row ? String(row.id || '') : '';
+  }
+
   function copyRunError(n) {
     const text = String((n && n.runError) || '');
     if (!text) return;
@@ -1958,6 +2005,14 @@ non_diegetic_music:
       count: Number(n.imgCount || 1)
     };
   }
+  /* 换工作流 = 只换工作流：节点上带的内嵌图寄存在它当初那个模板名下、换回时取回，
+     素材入参（连线、提示词、种子）一律不动。实现见 gg-inline-workflow.js::rebind。 */
+  function ndParkInline(n, next) {
+    try {
+      const hook = window.__ggInlineWorkflow;
+      if (hook && typeof hook.rebind === 'function') hook.rebind(n, next);
+    } catch (err) { /* 补丁没装（老页面）时无事可做 */ }
+  }
   function ndSetVideo(n, patch) {
     const seg = Array.isArray(n.segments) && n.segments.length
       ? (n.segments.find(x => x.id === n.selectedSegmentId) || n.segments[0]) : null;
@@ -1965,6 +2020,7 @@ non_diegetic_music:
       /* 换模板先把上一条模板独有的自定义参数清掉：参数条按新模板的能力重画，
          参数区却还挂着旧模板的「已填」，用户会以为它在生效。 */
       dropForeignParams(n, patch.workflow);
+      ndParkInline(n, patch.workflow);
       n.workflow = patch.workflow;
     }
     if (patch.aspect !== undefined) { n.aspectRatio = patch.aspect; if (seg) seg.aspectRatio = patch.aspect; }
@@ -3434,6 +3490,7 @@ non_diegetic_music:
         b.onclick = e => {
           e.stopPropagation();
           n.anchorPrevWorkflow = n.workflow || '';
+          ndParkInline(n, ndAnchorTpl());
           n.workflow = ndAnchorTpl();
           n.anchor = { url: b.dataset.anchor, nodeId: b.dataset.anchorNode || '', name: b.dataset.anchorName || '' };
           scheduleSaveSafe();
@@ -3447,8 +3504,8 @@ non_diegetic_music:
         e.stopPropagation();
         delete n.anchor;
         if (!n.anchorBuiltin) {
-          if (n.anchorPrevWorkflow) { n.workflow = n.anchorPrevWorkflow; delete n.anchorPrevWorkflow; }
-          else if (n.workflow === ndAnchorTpl()) n.workflow = ndVideoTpl();
+          if (n.anchorPrevWorkflow) { ndParkInline(n, n.anchorPrevWorkflow); n.workflow = n.anchorPrevWorkflow; delete n.anchorPrevWorkflow; }
+          else if (n.workflow === ndAnchorTpl()) { ndParkInline(n, ndVideoTpl()); n.workflow = ndVideoTpl(); }
         }
         scheduleSaveSafe();
         paintParams(n);

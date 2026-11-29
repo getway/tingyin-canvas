@@ -151,7 +151,8 @@
   const ICONS = {
     download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M4.5 19.5h15"/></svg>',
     link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.5 13.5a4 4 0 0 0 5.66 0l3-3a4 4 0 1 0-5.66-5.66l-1.5 1.5m1.5 7.66a4 4 0 0 1-5.66 0l-3 3a4 4 0 1 0 5.66 5.66l1.5-1.5" stroke-linecap="round"/></svg>',
-    eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg>'
+    eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 6.5h6l2 2.5h10v9.5H3z"/></svg>'
   };
 
   /* 工具条宽度只在内容重建后量一次；每帧读 offsetWidth 会强制同步布局，
@@ -229,6 +230,7 @@
     bar.innerHTML =
       `<span class="nux-bar-title" title="${esc(title)}">${esc(title)}</span>`
       + (m && m.url ? `<button data-nux="download" title="下载${m.kind === 'video' ? '视频' : '图片'}（最终版）">${ICONS.download}</button>` : '')
+      + (m && m.url ? `<button data-nux="folder" title="在文件夹中定位这个素材">${ICONS.folder}</button>` : '')
       + (m && m.url ? `<button data-nux="copy" title="复制素材链接">${ICONS.link}</button>` : '')
       + (m && m.url ? `<button data-nux="preview" title="预览放大">${ICONS.eye}</button>` : '');
     bar.style.display = '';
@@ -250,6 +252,10 @@
       const kind = m.kind || guessKind(m.url);
       const ext = kind === 'video' ? '.mp4' : kind === 'audio' ? '.mp3' : '.png';
       downloadMedia(m.url, fileNameFromUrl(m.url, ext));
+    } else if (act === 'folder' && m && m.url) {
+      /* 2026-11-29「打开文件夹」：远端素材没有本地文件，TingyinSave.reveal 会如实提示。 */
+      if (window.TingyinSave && window.TingyinSave.reveal) window.TingyinSave.reveal(m.url);
+      else toast('打开文件夹能力未加载，请刷新页面', true);
     } else if (act === 'copy' && m && m.url) {
       const url = location.origin + m.url;
       if (navigator.clipboard?.writeText) {

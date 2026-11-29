@@ -2929,7 +2929,7 @@ def c73_builtin_gen_and_right_click_delete():
     for label in ("截帧工作室…", "截取首帧", "截取尾帧"):
         assert label in img_ctx_js, "视频素材卡右键丢 " + label
     assert "function appendVideoTools" in img_ctx_js and "function videoNodeOf" in img_ctx_js, \
-        "视频节点要能在右键菜单里补出截帧 / 插帧入口"
+        "视频节点要能在右键菜单里补出截帧入口"
 
 
 @case
@@ -3895,9 +3895,9 @@ const run = agent.runTool;
 def c200_agent_media_tools_wired():
     """媒体工具接入 runTool（2026-11-25 用户口径「界面上的功能都能通过 MCP 驱动」）。
 
-    旋转 / 翻转 / 裁剪 / 截帧 / 插帧 / 放大六类操作在界面上一直有
-    （canvas-media-tools.js 的右键菜单 + h3-canvas 的 VOSR2 放大），但
-    runTool 没有入口——MCP 的 canvas_tools 看不到，内置助手也调不到。
+    旋转 / 翻转 / 裁剪 / 截帧 / 放大在界面上有入口，插帧自 2026-11-29 起
+    界面两项已撤（实现留着给 MCP/助手），但 runTool 一直没有入口——
+    MCP 的 canvas_tools 看不到，内置助手也调不到。
 
     锁四件事（vm 里跑真代码，__mt / submitVosr2 全部伪造）：
     1. **清单一致**：media.* 五个名字都进了 AGENT_TOOL_NAMES / write 集，
@@ -5419,9 +5419,14 @@ def c100_promote_success_guide_and_params_count():
     assert "'/settings?focus='" not in js, "不该再跳退役的配置页"
     assert ".ap-done-lead" in css and ".ap-done-check" in css, "缺成功卡样式"
     # ③ 后端：可见参数数口径 + slot 透出 + 素材槽默认值清理
-    for token in ("_visible_param_count", "_slot_map", '"slot":',
-                  "panel.get(\"hidden\")", "decl.get(\"slots\")"):
+    # 计数算法（含 panel.hidden / inputs.slots / 素材类型 / 单值槽的过滤）只有一份，
+    # 在 gen_catalog；apps 只取那条模型上的 param_count。
+    for token in ("_visible_param_count", "param_count", "_slot_map", '"slot":'):
         assert token in backend, "应用库后端缺：" + token
+    catalog_src = (ROOT / "app/gen_catalog.py").read_text(encoding="utf-8")
+    for token in ("def _param_count", "panel.get(\"hidden\")", "decl.get(\"slots\")",
+                  "single_vars()"):
+        assert token in catalog_src, "参数计数口径缺：" + token
     assert "_strip_slot_defaults" in importer, "导入时没清素材槽遗留文件名"
 
     # ④ 真实接口：导入一条带素材槽的工作流，卡片数 == 应用页可见控件数
@@ -6858,14 +6863,16 @@ def c109_model_rewrite_keeps_refs():
 
 @case
 def c110_media_auto_fit():
-    """素材卡按「尺寸规范」排版：宽度一律 332，高度只允许 187/332/443 三档（2026-11-15）。
+    """素材卡按「尺寸规范」排版：宽度恒 332，高度吸附到常用比例清单的档位。
 
     来历：2026-11-12 先做过「按素材真实比例自适应」（9:16 塞 332×220 会留大黑边），
     但自由比例让同一张画布上出现 166/187/249/443/520 一堆高度，用户 2026-11-15 反馈
     「框框显示不一致不好看」，要求「导入的图片素材和节点框不允许再自定义大小」。
+    2026-11-29 用户要 1:1 / 16:9 / 9:16 / 4:3 这些最常用的比例都零留白，于是把三档
+    扩成常用比例清单（16:9 / 4:3 / 1:1 / 3:4 / 9:16），档高 = round(332 / ar)。
 
-    现在的口径：宽度固定 332（贴合基线 364 排版栅格），高度按素材比例就近吸附三档，
-    档内 contain 居中；缩放柄 display:none，手动尺寸这条路径彻底关闭。
+    现在的口径：宽度固定 332（贴合基线 364 排版栅格），高度按素材比例就近吸附到
+    清单；清单外比例落最近档，残边由同图模糊铺底兜住；缩放柄 display:none。
     """
     js = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
     for token in ("naturalWidth", "videoWidth", "poster", "aspectRatio",
@@ -6887,7 +6894,7 @@ def c110_media_auto_fit():
     baseline = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
     assert "canvas-media-fit" not in baseline and "__mf" not in baseline
 
-    # 三档吸附真跑一遍（node 直接跑补丁层，取 window.__nodeSpec.box）
+    # 常用比例清单真跑一遍：每个声明的比例都必须零留白（框高 = round(332/ar)）
     if not shutil.which("node"):
         print("       skip（本机没有 node）")
         return
@@ -6897,8 +6904,14 @@ def c110_media_auto_fit():
         "global.document={readyState:'loading',hidden:true,"
         "addEventListener(){},getElementById(){return null;}};"
         "new Function('window',fs.readFileSync(process.argv[1],'utf8'))(global.window);"
-        "const box=window.__nodeSpec.box;"
-        "const cases=[[16/9,187],[2.35,187],[4/3,187],[1,332],[0.8,443],[9/16,443],[0,187]];"
+        "const s=window.__nodeSpec, box=s.box;"
+        "const want=[16/9,4/3,1,3/4,9/16];"
+        "for(const ar of want){if(!s.ratios.some(r=>Math.abs(r.ar-ar)<1e-9))throw new Error('常用比例缺 '+ar);}"
+        "for(const r of s.ratios){const b=box(r.ar);"
+        "if(b.w!==332)throw new Error('宽必须恒 332，'+r.id+' → '+b.w);"
+        "const exact=332/r.ar;"
+        "if(Math.abs(b.h-exact)>1)throw new Error(r.id+' 没零留白：框高'+b.h+' vs 精确'+exact);}"
+        "const cases=[[2.35,187],[0,187]];"
         "for(const [ar,h] of cases){const b=box(ar);"
         "if(b.w!==332)throw new Error('宽必须恒 332，ar='+ar+' → '+b.w);"
         "if(b.h!==h)throw new Error('ar='+ar+' 应吸附到 '+h+'，实得 '+b.h);}"
@@ -7448,8 +7461,12 @@ def c118_model_app_upload_slot_contract():
     const imgs = () => created.filter(el => el.tag === 'img');
 
     function makeZone() {
+      /* 渲染出来的上传位带着桶名（data-bucket）与素材类型（data-kind）两件事：
+         桶名是提交时的键（images / context_video…），类型只决定收什么文件。
+         以前只有一个 data-accept 兼做两用，加一个非批量桶就分不清了。 */
       return {
-        dataset: { key: 'images#1', accept: 'images', slot: 'c_image' },
+        dataset: { key: 'images#1', bucket: 'images', kind: 'image',
+                   label: '参考图', single: '0', slot: 'c_image' },
         textContent: '', innerHTML: '', hidden: false,
         classList: { added: [], add(c) { this.added.push(c); }, remove() {} },
         appended: [],
@@ -9933,6 +9950,119 @@ def c219_agent_mention_image_reaches_the_model():
             api("DELETE", "/api/agents/" + aid)
 
 
+@case
+def c266_tool_links_binding_drives_canvas_tools():
+    """画布工具联动：右键「放大 / 局部重绘 / 视频高清」背后是哪个应用，配置说了算。
+
+    2026-11-29 用户：「这种界面是联动的配置，比如放大，关联工作流或 AI 应用，
+    需要有地方配置，要不然用户也懵，同时用户可以换为自己的」。
+
+    锁三件事：
+    ① 清单只有一处（workflows/_spec/tool_links.json），前端不许再出现应用 id 字面量；
+    ② 设置里有「画布工具」一栏，读的是同一份 /api/tool-links；
+    ③ 运行时按绑定提交：model_id 来自绑定、底图落应用声明的槽、长边只递声明过的参数，
+       产物走 __mt.derive 落新节点（与裁剪 / 蒙版同一套落点）。
+    """
+    import json as _json
+
+    spec_path = ROOT / "workflows/_spec/tool_links.json"
+    assert spec_path.is_file(), "工具联动清单不存在"
+    spec = _json.loads(spec_path.read_text(encoding="utf-8"))
+    assert spec.get("schema") == "tool-links/v1"
+    slots = {row["id"]: row for row in spec["slots"]}
+    for need in ("image.upscale.fast", "image.upscale", "video.upscale",
+                 "image.inpaint", "image.remove", "image.outpaint"):
+        assert need in slots, "清单里缺槽位：" + need
+    assert slots["video.upscale"]["default"] == "", "视频高清出厂不绑定（不给假入口）"
+
+    ctx = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+    studio = (ROOT / "static/js/canvas-mask-studio.js").read_text(encoding="utf-8")
+    for name, text in (("canvas-img-context.js", ctx), ("canvas-mask-studio.js", studio)):
+        for row in spec["slots"]:
+            default = row.get("default") or ""
+            if default:
+                assert "'" + default + "'" not in text, name + " 里又写死了应用 id " + default
+
+    settings = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    assert "{ id: 'tools'" in settings, "设置里没有「画布工具」一栏"
+    assert "/api/tool-links" in settings, "面板没读联动配置"
+
+    # 服务端读到的槽位与默认值，用例直接验一遍（路由已注册）
+    status, live = api("GET", "/api/tool-links")
+    assert status == 200, live
+    live_slots = {row["id"]: row for row in (live or {}).get("slots") or []}
+    assert set(live_slots) == set(slots), "接口与清单不一致"
+    assert live_slots["image.upscale"]["tiers"] == [2048, 4096, 6144], live_slots["image.upscale"]
+    assert live_slots["video.upscale"]["bound"] is False
+
+    if not shutil.which("node"):
+        print("       skip（本机没有 node，静态断言已过）")
+        return
+    script = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    const calls = [];
+    const slots = [{ id: 'image.upscale', label: '图片高清修复', accept: 'image', bound: true,
+      missing: false, app: { id: 'custom/my-upscaler', label: '我的放大' },
+      ref_slot: 'input_image', tiers: [2048, 4096, 6144], tiers_param: 'c_long_side' }];
+    function fakeFetch(url, opts) {
+      calls.push({ url: url, opts: opts });
+      if (url === '/api/tool-links') return Promise.resolve({ ok: true, json: () => Promise.resolve({ slots: slots }) });
+      if (url === '/api/gen/tasks') return Promise.resolve({ ok: true, json: () => Promise.resolve({ task_id: 't1' }) });
+      if (String(url).indexOf('/api/gen/tasks/') === 0) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({
+          task_id: 't1', status: 'succeeded', result: { images: ['/assets/output/o.png'] } }) });
+      }
+      return Promise.resolve({ ok: false, json: () => Promise.resolve({ detail: 'no route' }) });
+    }
+    const node = { id: 'n1', channelId: 'ch-1' };
+    let derived = null;
+    const sandbox = {
+      window: {
+        __h3: { nodeById: (id) => (id === 'n1' ? node : null) },
+        __mt: {
+          finalUrl: () => '/assets/input/i.png',
+          loadImage: () => Promise.resolve({ naturalWidth: 2048, naturalHeight: 1152 }),
+          derive: (host, file, label) => { derived = { host: host.id, url: file.url, kind: file.kind, label: label }; return { id: 'n2' }; },
+          toast: () => {}
+        }
+      },
+      fetch: fakeFetch, console: console, setTimeout: setTimeout, clearTimeout: clearTimeout,
+      Promise: Promise, JSON: JSON, Number: Number, String: String, Object: Object,
+      Array: Array, Error: Error
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    const api = sandbox.window.__toolLinks;
+    api.load()
+      .then(() => api.run('image.upscale', 'n1', { long_side: 4096, resultLabel: '高清修复 · 4096' }))
+      .then(() => {
+        const post = calls.filter((c) => c.url === '/api/gen/tasks')[0];
+        assert.ok(post, '没有提交任务');
+        const body = JSON.parse(post.opts.body);
+        assert.strictEqual(body.model_id, 'custom/my-upscaler', '应用 id 要来自绑定');
+        assert.strictEqual(body.refs.images[0].slot, 'input_image', '底图落应用声明的槽');
+        assert.strictEqual(body.refs.images[0].url, '/assets/input/i.png');
+        assert.strictEqual(body.params.c_long_side, 4096, '长边只递声明过的参数名');
+        assert.strictEqual(body.channel_id, 'ch-1', '渠道取节点上钉的那台');
+        assert.ok(derived && derived.url === '/assets/output/o.png' && derived.kind === 'image',
+          '产物要落新节点：' + JSON.stringify(derived));
+        slots[0].bound = false;
+        slots[0].app = null;
+        return api.run('image.upscale', 'n1', {});
+      })
+      .then(() => { throw new Error('未绑定不该提交'); })
+      .catch((err) => {
+        assert.ok(/设置 → 画布工具/.test(err.message), '未绑定要指路去设置：' + err.message);
+        console.log('工具联动 OK');
+      });
+    """
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static/js/tool-links.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
 def main() -> int:
     # 排错时只跑几条：SIMPLE_E2E_ONLY="c94,c116"（按用例名前缀匹配）
     only = [x.strip() for x in os.getenv("SIMPLE_E2E_ONLY", "").split(",") if x.strip()]
@@ -10473,22 +10603,25 @@ def c159_task_center_records_every_channel():
 
 @case
 def c160_node_size_spec_no_manual_resize():
-    """节点尺寸由规范定死，用户不能再手拖改大小（2026-11-15 用户口径）。
+    """节点尺寸由规范定死，用户不能再手拖改大小（2026-11-15 口径，11-29 扩展档位）。
 
     原话：「导入的图片素材和节点框不允许再自定义大小，避免框框显示不一致，
     不好看，定义好规范」。做法是两条腿：
-      1. 规范表只有一份（canvas-media-fit.js 的 SPEC → window.__nodeSpec），
-         宽度恒 332，高度只允许 187 / 332 / 443；
+      1. 规范表只有一份（canvas-media-fit.js 的 SPEC + RATIOS → window.__nodeSpec），
+         宽度恒 332，高度只允许常用比例清单派生的那几档（16:9/4:3/1:1/3:4/9:16）；
       2. 缩放柄 display:none —— display:none 不参与命中测试，基线里那段
          [data-resize] 的 mousedown 分支永远进不去，等于把「手动尺寸」整条路径关掉。
     基线不动（R3）：柄的标记还在，要恢复可拖拽只需删掉 CSS 里的 display:none。
     """
     spec_js = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
-    # 规范表三档，且宽度只有一个来源
-    for token in ('var SPEC = {', 'tall: { h: 443', 'square: { h: 332', 'wide: { h: 187',
+    # 规范表：宽度来源唯一 + 比例清单唯一；档高由 332/ar 算出，不再写死数字
+    for token in ('var SPEC = {', 'var RATIOS = [', 'ratios: RATIOS',
                   'audio: { w: 332, h: 168 }', 'empty: { w: 332, h: 187 }',
-                  'window.__nodeSpec ='):
+                  'window.__nodeSpec =', 'Math.round(SPEC.w / r.ar)'):
         assert token in spec_js, "尺寸规范表缺 " + token
+    # 旧的硬阈值三档不许回来
+    for gone in ('SPEC.wide', 'SPEC.square', 'SPEC.tall'):
+        assert gone not in spec_js, "写死的三档阈值又回来了：" + gone
     # 任何绕过规范直接写死尺寸的写法都不许回来
     for gone in ('fitBox(', 'MAX_H', 'MIN_H'):
         assert gone not in spec_js, "旧的自由比例口径还在：" + gone
@@ -10517,8 +10650,8 @@ def c160_node_size_spec_no_manual_resize():
         "new Function('window',fs.readFileSync(process.argv[1],'utf8'))(global.window);"
         "const s=window.__nodeSpec;"
         "if(s.spec.w!==332)throw new Error('宽不是 332');"
-        "const hs=[s.box(16/9).h,s.box(1).h,s.box(9/16).h,s.box(0).h];"
-        "if(String(hs)!=='187,332,443,187')throw new Error('档位不对：'+hs);"
+        "const hs=[s.box(16/9).h,s.box(4/3).h,s.box(1).h,s.box(3/4).h,s.box(9/16).h,s.box(0).h];"
+        "if(String(hs)!=='187,249,332,443,590,187')throw new Error('常用比例档位不对：'+hs);"
         "if(s.card('audio').w!==332||s.card('audio').h!==168)throw new Error('音频档不对');"
     )
     proc = subprocess.run(["node", "-e", script,
@@ -10606,10 +10739,25 @@ def c163_settings_is_a_layer_not_a_page():
     # 2026-11-21 加「AI 流程」：步骤、技能、厂商要能换，且换完对下一轮对话生效，
     # 属于接入类配置（和模型接入同一层），所以挂在 link 段、排在模型接入之后。
     # 只数 TABS（带 icon）——GROUPS 的分段标题也长成 { id, label }，别一起算进来
+    # 2026-11-29 用户口径「配置里的 ComfyUI 和工作流互通合并」：这两栏说的是
+    # 同一件事的两半（连哪台机器 / 图怎么进出），并成一栏两段，分类从 7 收到 6。
+    # 同日再加「画布工具」：右键里的放大 / 局部重绘 / 视频高清背后是哪个应用，
+    # 用户既看不见也换不了（用户：「这种界面是联动的配置……需要有地方配置」），
+    # 收成一栏 = 7 条。
     tabs = re.findall(r"\{ id: '([a-z]+)', label: '([^']+)', icon:", modal)
     assert len(tabs) == 7, "分类数量不对：" + repr(tabs)
-    assert [t[0] for t in tabs] == ["appearance", "general", "comfy", "models",
-                                    "pipelines", "interop", "about"], tabs
+    assert [t[0] for t in tabs] == ["appearance", "general", "tools", "comfy", "models",
+                                    "pipelines", "about"], tabs
+    # 合并不是删功能：两段各自还 iframe 载原页面，一个都不许少
+    assert "interop" not in [t[0] for t in tabs], "工作流互通不该再单独占一栏"
+    assert "'/comfy-simple'" in modal and "'/workflow-exchange'" in modal, \
+        "合并后两段的页面都还要在"
+    assert "subs:" in modal and "data-sm-sub" in modal, "ComfyUI 一栏要分两段"
+    # 老深链 /settings?tab=interop（合并前是独立一栏）不能失效。但识别必须走
+    # 通用解析 subsOwner()——写死 `id === 'interop'` 的话，以后每并一段都得回来
+    # 补一条，漏一条就是一个「打开就空白」的深链。
+    assert "function subsOwner" in modal, "子页深链没走通用解析"
+    assert "id === 'interop'" not in modal, "深链不该再靠写死的 if 兜"
     # 4.36：插件撤栏。渠道插件是后台能力，本机 ComfyUI 已内置，ComfyUI 那一栏就是
     # 它的配置入口；单列一栏只会让人以为「插件得自己配」。
     assert "plugins" not in [t[0] for t in tabs], "插件不该再占一栏"
@@ -11553,10 +11701,10 @@ def c175c_video_tools_and_compare():
     插帧的入口也太难找了，选中节点，鼠标右键也要支持工具」）。
 
     两件事各落一处，都只改补丁层（R3：h3-canvas.js 一行不动）：
-      ① 插帧（RIFE）原来只有 dock 的「工具」按钮一个入口——卡片底部、镜头拉远时
-         会被隐藏，等于没有。现在视频节点右键也补「插帧 ×2 / ×3」，走同一个
-         __mt.interpolate；判定从「视频素材卡」放宽到「任何有最终视频的节点」
+      ① 右键补截帧工具组，判定从「视频素材卡」放宽到「任何有最终视频的节点」
          （口径是成片 URL 的扩展名，不是 n.type === 'minimax'）。
+         2026-11-29 用户：「视频两个插帧不要了」——插帧 ×2 / ×3 从右键与 dock
+         一并撤掉；__mt.interpolate 留着给 MCP/助手走同一份实现，界面不再给入口。
       ② 滑动对比原来只认图片。视频走同一套舞台，多一层主时钟：主时钟固定画布
          左边那段（交换左右不换时钟），另一路每帧对齐、漂移超阈值才 seek；
          两路都 loop，短的按自己时长取模。只允许同类比。
@@ -11599,15 +11747,18 @@ def c175c_video_tools_and_compare():
     # ⑨ 探针要读同步状态：对外给 videoState
     assert "videoState: function" in js
 
-    # ⑩ 视频节点右键：判定放宽 + 插帧两项 + 滑动对比
+    # ⑩ 视频节点右键：判定放宽 + 截帧三项（插帧已撤）+ 滑动对比
     assert "function videoNodeOf" in ctx_js, "视频节点判定要单独一个函数"
     vnode_fn = ctx_js.split("function videoNodeOf", 1)[1].split("function appendVideoTools", 1)[0]
     assert "minimax" not in vnode_fn, \
         "不能再按 n.type === 'minimax' 排除生成节点（用户要的就是生成节点也有）"
     assert "mp4|webm|mov|m4v" in vnode_fn, "视频判定要按成片扩展名"
-    assert "插帧 ×2（帧率翻倍）" in ctx_js and "插帧 ×3" in ctx_js, "视频右键缺插帧"
-    assert "mt.interpolate(id, 2)" in ctx_js and "mt.interpolate(id, 3)" in ctx_js, \
-        "插帧要走同一个 __mt.interpolate，别另写一份提交"
+    assert "label: '插帧 ×2" not in ctx_js and "label: '插帧 ×3" not in ctx_js, \
+        "用户已撤掉视频右键的插帧两项，不能再加回来"
+    tools_js = (ROOT / "static/js/canvas-media-tools.js").read_text(encoding="utf-8")
+    video_items = tools_js.split("var VIDEO_ITEMS = [", 1)[1].split("];", 1)[0]
+    assert "插帧" not in video_items and "interp2" not in video_items and "interp3" not in video_items, \
+        "dock 视频工具菜单也不能再列插帧"
     assert "compareItem(node, 'video')" in ctx_js, "视频右键缺滑动对比"
     # ⑪ 入口判定与图片同一条：只在「恰好选中两个同类媒体」时出现
     cmp_fn = ctx_js.split("function compareItem", 1)[1].split("function maskStudio", 1)[0]
@@ -11959,7 +12110,9 @@ def c184_app_package_roundtrip_e2e():
     assert status == 200, status
     row = next((a for a in listed["apps"] if a["id"] == FX_VIDEO), None)
     assert row and row["packable"] is True, row
-    assert row["params_count"] == len(before["params"]), row
+    # 卡片上的「N 项参数」= 目录算好的可调项数，不是 params 声明总数（后者含素材槽）。
+    from app import gen_catalog as _gc
+    assert row["params_count"] == _gc._param_count(before), row
 
     # ④ 坏包要说人话：不是 zip / 缺 app.json / 后缀不对，三种各一句中文
     status, _, payload = post("false", b"not a zip at all")
@@ -12181,8 +12334,11 @@ def c196_settings_frame_carries_asset_version():
     """
     modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
     assert "function frameUrl" in modal, "缺统一的 iframe URL 拼装函数"
-    assert "frameUrl(tab.page)" in modal, "首次加载没走带戳 URL"
-    assert "frameUrl(rt.page)" in modal, "刷新按钮没走带戳 URL"
+    # 2026-11-29 一栏多子页之后，地址不再只来自 tab.page：当前段由 curPage()
+    # 统一取（多子页取当前段、单页取 page）。所以这里锁「所有赋值都经过
+    # frameUrl」而不是锁某个变量名——两处（首次加载 / 刷新）一处都不能漏。
+    assert modal.count("fr.src = frameUrl(") >= 2, "首次加载或刷新没走带戳 URL"
+    assert "function curPage" in modal, "多子页/单页的地址没统一取"
     # 刷新不能再是 fr.src = fr.src —— 那会命中缓存，拿不到新 JS
     assert "fr.src = fr.src" not in modal, "刷新还在用无戳 URL，会吃缓存里的旧 JS"
     # 戳来自 HTML 注入的全局，跟页内其它 /static/ 引用同一个值
@@ -12750,9 +12906,28 @@ def c211_anchor_context_and_agent_compose_node():
     """
     spec = (ROOT / "app/resource_spec.py").read_text(encoding="utf-8")
     assert "def _promote_context" in spec, "缺接续源提升，锚点模板的 900.file 会一直是 null"
-    assert "_promote_context(req.get(\"refs\") or {}, ref_files)" in spec, \
-        "提升函数没接进 build_request"
-    assert 'files["videos"] = videos[keep:]' in spec, "第 1 条以外没留作参考视频"
+    # 接线只看行为：拿接续模板的目录条目真组装一次，第 1 条视频必须落到接续源槽。
+    # 以前这里断言调用点的字面参数表，改一次签名就误报（不是产品坏了）。
+    sys.path.insert(0, str(ROOT))
+    from app import gen_catalog, resource_spec, workflow_spec
+    anchor = next((row for row in gen_catalog.models(kind="video-h3")
+                   if (row.get("capabilities") or {}).get("anchor")), {})
+    assert anchor, "目录里没有接续模板，用例前提不成立"
+    entries = workflow_spec.load(str(anchor.get("workflow") or "")).get("entries") or {}
+    slot = workflow_spec.dedicated_slot((anchor.get("request") or {}).get("refs") or {}, entries)
+    assert slot, "接续模板的目录条目没声明接续源落点"
+    plan = resource_spec.build_request("video", anchor["id"], values={"prompt": "接续"},
+                                       node={}, refs={"videos": ["prev.mp4", "ref.mp4"]})
+    node_id, _, field = slot.partition(".")
+    got = ((plan.get("body") or {}).get("params") or {}).get(node_id) or {}
+    assert got.get(field) == "prev.mp4", \
+        f"提升没接进 build_request：{slot} = {got.get(field)!r}"
+    # 第 1 条当接续源之后，剩下的仍要作为「参考视频」进 ref_videos（同一条素材
+    # 不能既当接续源又当参考，也不能被提升整段吃掉）
+    assert (plan.get("refs_used") or {}).get("videos") == 1, \
+        f"第 1 条以外没留作参考视频：{plan.get('refs_used')}"
+    assert "ref.mp4" in json.dumps((plan.get("body") or {}).get("params") or {},
+                                   ensure_ascii=False), "参考视频没进模板"
 
     agent = (ROOT / "static/js/canvas-agent.js").read_text(encoding="utf-8")
     assert "args.type_id" in agent, "助手建不了自定义类型节点"
@@ -13808,9 +13983,12 @@ def c246_mask_studio_channel_picker():
     assert 'id="mksChannel"' in src, "提交区没有执行渠道下拉"
     assert "/api/exec-channels?probe=1" in src, "渠道清单没带实时探测"
     assert "channel_id: channelId || ''" in src, "提交没带 channel_id"
-    assert "submit(mode, params, file.url, prompt, host, channelId)" in src
-    assert "submit(mode, params, assetUrl, prompt, host, channelId)" in src
-    assert "String(node.channelId || '')" in src, "快捷放大没取节点渠道"
+    # 2026-11-29 起 submit 多收一个 binding：模型与底图槽名都来自「设置 → 画布工具」
+    assert "submit(mode, params, file.url, prompt, host, channelId, binding)" in src
+    assert "submit(mode, params, assetUrl, prompt, host, channelId, binding)" in src
+    # 快捷放大搬到联动客户端（应用与档位都由绑定给），渠道仍取节点上钉的那台
+    links = (ROOT / "static/js/tool-links.js").read_text(encoding="utf-8")
+    assert "String(node.channelId || '')" in links, "快捷放大没取节点渠道"
     assert ".mks-select" in css, "渠道下拉没样式"
 
     if not shutil.which("node"):
@@ -15678,6 +15856,189 @@ def c263_listen_host_and_port_live_in_settings():
     # 收尾：回到回环地址；文件留下（后续用例看到的 effective 仍是同一个端口）
     assert api("GET", "/api/net/config")[1]["external"] is False
     assert (E2E_DATA_DIR / "network.json").is_file(), "network.json 没落盘"
+
+
+@case
+def c264_app_health_report_and_repair_endpoints():
+    """工作流体检（2026-11-29）：点生成之前就能说清「缺什么、怎么补」。
+
+    锁五件事：
+    ① 三个接口都在（列表缓存 / 单条检查 / 一键修复），未知模型给 error 而不是 500；
+    ② 检查按执行端节点表逐项核对：假执行端只有几个节点，内置 H3 模板必须报缺节点；
+    ③ 每项都带「能照着做」的东西：步骤、路径、可复制给 AI 的说明；
+    ④ 内置模板的必填项不给自动修复（不改仓库里的模板文件），只给步骤；
+    ⑤ 应用库与画布都挂了同一个组件（列表徽标 + 底栏「排查」）。
+    """
+    apps_js = (ROOT / "static/js/apps.js").read_text(encoding="utf-8")
+    health_js = (ROOT / "static/js/workflow-health.js").read_text(encoding="utf-8")
+    apps_html = (ROOT / "static/apps.html").read_text(encoding="utf-8")
+    h3_html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+    dock_js = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+
+    assert "/api/apps/health" in apps_js, "应用库没取体检状态"
+    assert "healthDotHtml" in apps_js and "healthBlockHtml" in apps_js, "列表/详情缺状态展示"
+    for token in ("__wfHealth", "/health", "/health/repair", "复制给 AI", "一键修复"):
+        assert token in health_js, "体检组件缺：" + token
+    assert "workflow-health.js" in apps_html and "workflow-health.css" in apps_html
+    assert "workflow-health.js" in h3_html, "画布页没加载体检组件"
+    assert 'data-nd="diag"' in dock_js, "底栏失败行没有「排查」入口"
+
+    # ① 列表缓存口径：结构固定，空也必须给 items（前端直接 Object.keys）
+    status, view = api("GET", "/api/apps/health")
+    assert status == 200 and isinstance(view.get("items"), dict), (status, view)
+
+    # ① 未知模型：结论是 error，不是异常
+    status, rep = api("POST", "/api/apps/custom/no-such-app/health", {})
+    assert status == 200, (status, rep)
+    assert rep["level"] == "error" and rep["items"][0]["code"] == "unknown_model", rep
+
+    # ② / ③ 对一条真实内置模板跑完整检查
+    status, rep = api("POST", "/api/apps/builtin/h3-lossless/health", {"force": True})
+    assert status == 200, (status, rep)
+    for key in ("model_id", "level", "items", "counts", "last_run", "executor", "workflow"):
+        assert key in rep, "报告缺字段：" + key
+    assert rep["level"] in ("warn", "error"), rep["level"]
+    codes = {row["code"] for row in rep["items"]}
+    assert "executor_ok" in codes, "假执行端在线却报不可达：%s" % codes
+    assert "node_missing" in codes, "H3 模板在假执行端上必然缺节点：%s" % codes
+    node_row = next(row for row in rep["items"] if row["code"] == "node_missing")
+    assert node_row["level"] == "error" and node_row["detail"], node_row
+    assert node_row["steps"] and any("custom_nodes" in p for p in node_row["paths"]), node_row
+    assert "class_type" in node_row["ai_prompt"] and "ComfyUI" in node_row["ai_prompt"]
+
+    # ④ 内置模板不给自动修复：repair 只回一句说明，不动仓库文件
+    status, out = api("POST", "/api/apps/builtin/h3-lossless/health/repair",
+                      {"action": "fill_defaults"})
+    assert status == 200, (status, out)
+    assert any("内置模板" in line for line in out["changes"]), out["changes"]
+    assert out["report"]["model_id"] == "builtin/h3-lossless"
+
+    # ① 检查过的结论要进列表缓存
+    status, view = api("GET", "/api/apps/health")
+    assert "builtin/h3-lossless" in view["items"], "检查完没写进列表缓存"
+    brief = view["items"]["builtin/h3-lossless"]
+    assert brief["level"] in ("warn", "error") and brief["counts"]["error"] >= 1, brief
+    # 刚查完不许还挂着「结果已过期」——徽标与弹窗必须是同一份结论
+    assert brief["stale"] is False, "刚检查完仍标成过期：%s" % brief
+    assert brief["checked_at"] > 0, brief
+
+    # ⑤ 检查完徽标要跟着变：弹窗把新结论回执给宿主页，宿主页重读列表缓存
+    #    （2026-11-29 用户：「应用检查完，这个没有更新」）
+    assert "onReport" in health_js and "notify()" in health_js, \
+        "体检组件没把「检查完了」回执给宿主页，徽标会一直停在旧结论"
+    assert "onReport" in apps_js and "refreshHealth" in apps_js, \
+        "应用库收到回执后没重读 /api/apps/health，徽标不会更新"
+
+
+@case
+def c267_app_exec_channel_shows_live_status():
+    """执行渠道下拉要能看出「这条现在能不能跑」（2026-11-29 用户：
+    「应用的执行渠道也没有可执行状态」）。
+
+    以前两个页面的下拉只有「名字 · N 台」，离线与闲置长得一模一样，选完点运行
+    才发现提交不上。锁四件事：
+    ① 服务端按需探测：不带 probe 一个网络都不打，`probe=1` 每行才带 health；
+    ② 判定只写一份（channel-health.js）：在线 / 排队 N / 离线 / 无可用节点，
+       应用详情页与调试运行页共用，画布弹层用的是同一口径的 `channels._health_of`；
+    ③ 两页都把状态拼进选项文字，旁边再补一颗带色状态点；
+    ④ 探测是异步补的：先出选项，回来只补状态，不覆盖用户已经改过的选择。
+    """
+    ch_js = (ROOT / "static/js/channel-health.js").read_text(encoding="utf-8")
+    model_js = (ROOT / "static/js/model-app.js").read_text(encoding="utf-8")
+    exec_js = (ROOT / "static/js/app-exec.js").read_text(encoding="utf-8")
+    apps_html = (ROOT / "static/apps.html").read_text(encoding="utf-8")
+    run_html = (ROOT / "static/model-app.html").read_text(encoding="utf-8")
+
+    # ② 判定只在一处，且四档措辞齐全
+    assert "window.ChannelHealth" in ch_js, "渠道状态没有统一实现"
+    for token in ("'离线'", "'无可用节点'", "'闲置'", "'排队 '", "function suffix"):
+        assert token in ch_js, "渠道状态判定缺：" + token
+
+    # ③ 两页都引这一份；下拉旁有状态点，选项文字带状态
+    for name, html in (("apps.html", apps_html), ("model-app.html", run_html)):
+        assert "channel-health.js" in html, name + " 没引渠道状态模块"
+    # 应用详情页的状态点是 app-exec.js 现渲染的，调试页是静态占位
+    assert 'class="chstat"' in exec_js and 'id="apExecChanState"' in exec_js
+    assert 'class="chstat"' in run_html and 'id="runChannelState"' in run_html
+    for name, js in (("app-exec.js", exec_js), ("model-app.js", model_js)):
+        assert "ChannelHealth" in js, name + " 没用统一判定"
+        assert "CH.suffix(" in js, name + " 没把状态拼进下拉选项"
+    assert "apExecChanState" in exec_js and "runChannelState" in model_js
+
+    # ④ 探测异步补，不挡首屏；回来只补状态
+    assert "probe=1" in exec_js and "probe=1" in model_js, "没按需探活"
+    assert "state.dirty" in exec_js.split("async function probe", 1)[1][:600], \
+        "探测回来会把用户未保存的选择冲掉"
+
+    # ① 服务端：默认零探测，probe=1 才带 health
+    status, plain = api("GET", "/api/app-exec?model_id=" + FX_IMAGE)
+    assert status == 200 and plain["channels"], (status, plain)
+    assert all("health" not in c for c in plain["channels"]), \
+        "不探测时不该带 health（生成链路读这条接口，不能每次打执行端）"
+    status, probed = api("GET", "/api/app-exec?model_id=" + FX_IMAGE + "&probe=1")
+    assert status == 200 and probed["channels"], (status, probed)
+    for row in probed["channels"]:
+        assert isinstance(row.get("health"), dict), "probe=1 时每行都要带 health：%s" % row
+        for key in ("online", "queue", "local", "nodes"):
+            assert key in row["health"], "health 缺字段 " + key
+    # 渠道 id / 名字这些跟不探测时一致（探测只是补状态，不许改选择语义）
+    assert [c["id"] for c in probed["channels"]] == [c["id"] for c in plain["channels"]]
+
+
+@case
+def c265_unknown_image_model_never_runs_as_another():
+    """节点上的图片模型 id 目录里没有时，只能如实报，不许换一个跑（2026-11-29）。
+
+    存量画布里有节点存着 `krea2-2`，目录里早就没有这条了。以前的写法是
+    `IMAGE_MODELS.find(m => m.key === key) || IMAGE_MODELS[0]`：卡片（服务端 resolve）
+    报 tool_unknown，点「生成」却按清单首项提交，产物带着 `modelKey: qwen21-turbo-t2i`
+    落库 —— 界面说 A、执行做 B，事后从产物都查不出来。
+
+    这里锁三件事：① 按 id 查目录只有一个入口且它不替换；② 提交前拦住；
+    ③ 浏览器里真跑一遍：未知 id 拿到 missing + 原值，没指定才算「走默认」。
+    """
+    canvas_js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+    assert "function modelByKey(list, key)" in canvas_js, "按 id 查目录的单一入口没了"
+    assert "function pickImageModel(key)" in canvas_js, "取节点模型的统一入口没了"
+    assert "if (model.missing)" in canvas_js, "提交前没拦「目录里没有这个模型」"
+
+    helper = r"""
+    const path = require('path');
+    const assert = require('assert');
+    let pw = null;
+    try { pw = require('playwright'); } catch (e) {}
+    if (!pw) {
+      const cand = path.join(process.env.APPDATA || '', 'npm', 'node_modules',
+                             '@playwright', 'cli', 'node_modules', 'playwright-core');
+      try { pw = require(cand); } catch (e) {}
+    }
+    if (!pw || !pw.chromium) { console.log('SKIP: playwright 不可用'); process.exit(0); }
+    (async () => {
+      const b = await pw.chromium.launch({headless:true});
+      const p = await b.newPage();
+      await p.goto('http://127.0.0.1:3200/static/h3.html', {waitUntil:'domcontentloaded'});
+      await p.waitForTimeout(1200);
+      const r = await p.evaluate(() => {
+        const h = window.__h3;
+        const unknown = h.imageModelOf({imageModel: 'no-such-model-xyz'});
+        const picked = h.pickImageModel('no-such-model-xyz');
+        const blank = h.imageModelOf({});
+        return { uMissing: unknown.missing === true, uKey: unknown.key, uLabel: unknown.label,
+                 pMissing: picked.missing === true,
+                 bMissing: blank.missing === true, bKey: blank.key || '' };
+      });
+      assert.strictEqual(r.uMissing, true, '未知 id 没被标成「目录里没有」');
+      assert.strictEqual(r.uKey, 'no-such-model-xyz', '未知 id 被换成了别的模型');
+      assert.strictEqual(r.uLabel, 'no-such-model-xyz', 'label 没保留节点上的原值');
+      assert.strictEqual(r.pMissing, true, 'pickImageModel 对未知 id 没标 missing');
+      assert.strictEqual(r.bMissing, false, '「没指定模型」被当成了「目录里没有」');
+      assert.ok(r.bKey, '没指定模型时没落到默认条目');
+      await b.close();
+      console.log('c265 browser PASS');
+    })().catch(e => { console.error(e); process.exit(1); });
+    """
+    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
 if __name__ == "__main__":

@@ -402,12 +402,13 @@ def _check_refs(req: dict) -> str:
                     return f"request.refs.{name}.slot 必须是「节点号.输入名」"
                 continue
             if "{" not in slot or "." not in slot:
-                # 单条源音（口型模板的 drive_audio）：模板里根本没有 ref_audios 列表，
-                # 槽就是条件节点上那一个输入，不存在下标。只有「drive 指到第 0 条 + max=1」
-                # 这一种情形成立，别的单值槽照旧报错。
-                drive0 = spec.get("drive") if isinstance(spec.get("drive"), dict) else {}
-                if not (drive0.get("index") == 0 and "." in slot
-                        and int(spec.get("max") or 0) == 1):
+                # 单值槽：模板里根本没有 ref_* 列表，槽就是图里那一个输入，不存在下标。
+                # 两种都成立 —— 口型源（136.drive_audio，落点是条件节点上的输入）、
+                # 图里自带的加载节点（171.audio，171 本身就是 LoadAudio，直接写文件名）。
+                # 判据只看 max：max=1 落点唯一，放行；max>1 又没 {i}，说明声明本身写错了
+                #（以前还要求必须声明 drive，把「自带 LoadAudio」那一类全判死：
+                #  pika-8 的 171.audio 就是这样被摘掉 request，点生成报 tool_no_request）。
+                if not ("." in slot and int(spec.get("max") or 0) == 1):
                     return f"request.refs.{name}.slot 必须是「节点号.输入名_{{i}}」"
         if int(spec.get("max") or 0) <= 0:
             return f"request.refs.{name}.max 必须是正整数"
@@ -448,10 +449,46 @@ def _check_base_lora(req: dict) -> str:
     return ""
 
 
+_PARAM_MEDIA_TYPES = frozenset({"image", "audio", "video", "file", "slot"})
+
+
+def _param_count(row: dict) -> int:
+    """「可调 N 项」的那个 N，全站只算这一份。
+
+    口径 = **应用页/画布参数区真会摆出来的控件数**：`params` 声明里去掉提示词
+    （归提示词框）、素材槽（归上传区）、面板隐藏项（由画布胶囊接管）和素材类型的
+    声明。以前三处各数一份：应用库数 `params` 全集、接入页数 `Object.keys(params)`、
+    画布数另一套过滤，同一条模型三个数（实测 23 条里 17 条对不上），用户看到的就是
+    「这里写 6 项、点开只有 4 个」。前端一律显示这个字段。
+    """
+    from . import workflow_spec
+
+    params = row.get("params") if isinstance(row.get("params"), dict) else {}
+    slots: set[str] = set()
+    for decl in (row.get("inputs") or {}).values():
+        if isinstance(decl, dict):
+            slots.update(str(name) for name in (decl.get("slots") or []))
+    hidden: set[str] = set()
+    panel = row.get("panel")
+    if isinstance(panel, dict):
+        hidden = {str(name) for name in (panel.get("hidden") or [])}
+    # 语义单值槽（context_video / first_frame…）是上传位，不是输入框
+    media = set(workflow_spec.single_vars())
+    count = 0
+    for name, decl in params.items():
+        if name == "prompt" or name in slots or name in hidden or name in media:
+            continue
+        if isinstance(decl, dict) and str(decl.get("type") or "").lower() in _PARAM_MEDIA_TYPES:
+            continue
+        count += 1
+    return count
+
+
 def enrich(row: dict) -> dict:
     """给每条模型补统一元数据（分类 / 来源 / 计费 / 用途 / 标签），不覆盖用户已声明的值。"""
     out = dict(row)
     _check_request(out)
+    out["param_count"] = _param_count(out)
     source = _source_of(out)
     out["capability"] = _capability_of(out)
     out["source_kind"] = source
@@ -602,6 +639,9 @@ def models(kind: str = "", provider: str = "", capability: str = "",
 # 目录缓存：按「数据源签名」失效，见 models() 的说明。
 _MODELS_LOCK = threading.Lock()
 _MODELS_CACHE: dict[str, Any] = {"sig": None, "rows": []}
+# 上次构建时引用到的模板 / 契约文件：request 是从它们推出来的，改了模板就得重建。
+# 由 _build_models 填充，_source_paths 只读 —— 免得每次 models() 都去扫一遍目录。
+_WORKFLOW_FILES: list = []
 
 
 def _source_paths() -> list:
@@ -614,6 +654,7 @@ def _source_paths() -> list:
     paths = [config.GEN_CATALOG_FILE, config.EXTERNAL_MODELS_FILE,
              provider_store.path(), workflow_builtin.spec_path(),
              capability_profile.spec_path()]
+    paths.extend(_WORKFLOW_FILES)
     try:
         paths.append(workflow_registry._file())
     except Exception:  # noqa: BLE001 - 取不到路径只是少一个失效条件，不该让目录 500
@@ -669,8 +710,21 @@ def _build_models() -> list[dict]:
     # 插件停用 / 卸载时只把条目标记 enabled=False（不删文件，R2）；带归属的条目
     # 在这里统一挡掉，/api/gen/models、/api/apps 与画布选模型就都看不到它。
     # 不带归属的 disabled 条目是老语义（应用页仍显示，只是标灰），保持原样。
-    return [enrich(row) for row in rows
-            if not (row.get("owner_appid") and row.get("enabled") is False)]
+    from . import request_sync  # 延迟导入：它反过来读 workflow_import → config
+    synced = [enrich(request_sync.sync(row)) for row in rows
+              if not (row.get("owner_appid") and row.get("enabled") is False)]
+    # 记下这次用到的模板与契约文件，让「改了模板」能立刻反映到下一次目录重建。
+    files = []
+    for row in synced:
+        for key in ("workflow", "contract"):
+            rel = str(row.get(key) or "").strip()
+            if rel:
+                path = config.WORKFLOW_DIR / rel
+                if path.is_file():
+                    files.append(path)
+    if files:
+        _WORKFLOW_FILES[:] = files
+    return synced
 
 
 def model(model_id: str) -> Optional[dict]:

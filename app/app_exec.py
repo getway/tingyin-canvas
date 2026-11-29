@@ -82,13 +82,60 @@ def valid_keys() -> set[str]:
 
 
 def _find(data: dict, model_id: str) -> Optional[dict]:
+    """用户目录层（`data/gen_catalog.json`）里的那一条；内置/外部条目这里没有。"""
     return next((r for r in plugin_apps._rows(data)
                  if str(r.get("id") or "") == model_id), None)
 
 
-def _listing() -> dict:
+def _catalog_row(model_id: str) -> Optional[dict]:
+    """统一目录里的那一条：内置清单（`builtin/*`）、外部登记、厂商模型都只在这层。
+
+    用户目录 `data/gen_catalog.json` 只是**覆盖层**（`gen_catalog._merge` 按 id 合并），
+    所以「应用在不在」不能只看覆盖层——内置模板在自己文件里没有条目，只看覆盖层
+    就会报「目录里找不到应用：builtin/h3-lossless」，调试运行页的渠道下拉直接瘫掉。
+    """
     try:
-        return channels.listing()
+        from . import gen_catalog
+        return gen_catalog.model(model_id)
+    except Exception:  # noqa: BLE001 - 目录坏了不该让应用页 500，按找不到处理
+        return None
+
+
+def _lookup(data: dict, model_id: str) -> Optional[dict]:
+    """读用：先覆盖层，再统一目录。"""
+    return _find(data, model_id) or _catalog_row(model_id)
+
+
+def _writable(data: dict, model_id: str) -> dict:
+    """写用：拿到一条能落字段的行。
+
+    内置条目不在覆盖层里，直接写会无处可写（旧实现到这里就抛「目录里找不到应用」，
+    应用详情页选渠道同样失败）。这里按目录的合并语义补一条**只带 id** 的覆盖行：
+    `_merge` 会把它并到内置行上，门面（名字/分类/工作流）仍来自清单，只有
+    执行渠道这几项被覆盖——不复制整条内置行，避免清单改了而覆盖层还留着旧门面。
+    """
+    row = _find(data, model_id)
+    if row is not None:
+        return row
+    if _catalog_row(model_id) is None:
+        raise AppExecError(f"目录里找不到应用：{model_id}")
+    rows = data.get("models")
+    if not isinstance(rows, list):
+        rows = data["models"] = []
+    row = {"id": model_id}
+    rows.append(row)
+    return row
+
+
+def _listing(probe: bool = False) -> dict:
+    """渠道清单；``probe=True`` 时每行多带 ``health``（在线 / 队列条数）。
+
+    默认不探：应用详情页、生成链路只要配置，别为每次读都付一轮网络超时。
+    只有「应用侧的执行渠道下拉」要显示可执行状态时才传 True（2026-11-29 用户：
+    「应用的执行渠道也没有可执行状态」）。
+    """
+    try:
+        return channels.listing(probe=probe)
     except Exception:  # noqa: BLE001 - 渠道文件坏不该让应用详情页 500
         return {"channels": [], "default": "", "default_name": "", "nodes": []}
 
@@ -102,11 +149,15 @@ def _external_model(model_id: str) -> Optional[dict]:
         return None
 
 
-def targets_of(model_id: str) -> dict:
-    """应用当前的生效执行端（含渠道 / 全局默认回落），应用页与生成链路共用。"""
+def targets_of(model_id: str, probe: bool = False) -> dict:
+    """应用当前的生效执行端（含渠道 / 全局默认回落），应用页与生成链路共用。
+
+    ``probe=True`` 只给下拉框显示「这条渠道现在能不能跑」用：每行带 ``health``，
+    与画布渠道弹层同一个口径（``channels._health_of``）。生成链路不传，保持零探测。
+    """
     ext = _external_model(model_id)
     if ext is not None:
-        listing = _listing()
+        listing = _listing(probe)
         ch = channels.by_provider(str(ext.get("provider") or ""))
         rows = [c for c in listing.get("channels") or [] if c.get("enabled")]
         return {"model_id": model_id, "kind": "external",
@@ -119,10 +170,10 @@ def targets_of(model_id: str) -> dict:
                 "default_channel_name": str(listing.get("default_name") or ""),
                 "default_key": default_key(), "options": options()}
     data = plugin_apps._read()
-    row = _find(data, model_id)
+    row = _lookup(data, model_id)
     if row is None:
         raise AppExecError(f"目录里找不到应用：{model_id}")
-    listing = _listing()
+    listing = _listing(probe)
     rows = [c for c in listing.get("channels") or [] if c.get("enabled")]
     cids = {str(c.get("id") or "") for c in rows}
     global_default = str(listing.get("default") or "")
@@ -180,7 +231,13 @@ def save_targets(model_id: str, keys: Any) -> dict:
     data = plugin_apps._read()
     row = _find(data, model_id)
     if row is None:
-        raise AppExecError(f"目录里找不到应用：{model_id}")
+        # 内置条目：保存的就是「默认端」时没有要覆盖的东西，别为它新建一条
+        # 只有 id 的覆盖行（清单哪天摘掉这条，它就成了点开必 404 的残条）。
+        if _catalog_row(model_id) is None:
+            raise AppExecError(f"目录里找不到应用：{model_id}")
+        if clean == ([dkey] if dkey else []):
+            return {"ok": True, "model_id": model_id, "targets": clean, "auto": True}
+        row = _writable(data, model_id)
     row[FIELD] = clean
     row.pop(CHANNEL_FIELD, None)          # 逐台勾选与选渠道互斥，只留一个真相源
     plugin_apps._write(data)
@@ -201,7 +258,7 @@ def save_channel(model_id: str, channel_id: str) -> dict:
         raise AppExecError("外部 API 模型固定在它自己的渠道上，不能改执行渠道")
     data = plugin_apps._read()
     row = _find(data, model_id)
-    if row is None:
+    if row is None and _catalog_row(model_id) is None:
         raise AppExecError(f"目录里找不到应用：{model_id}")
     if cid:
         reg = channels.load()
@@ -213,12 +270,16 @@ def save_channel(model_id: str, channel_id: str) -> dict:
                               "ComfyUI 应用请选 ComfyUI 渠道")
         if cid == reg["default"]:
             cid = ""
-    row.pop(FIELD, None)                  # 清掉旧的逐台勾选快照
-    if cid:
-        row[CHANNEL_FIELD] = cid
-    else:
-        row.pop(CHANNEL_FIELD, None)
-    plugin_apps._write(data)
+    if row is None:
+        # 内置条目：只有真的指定了渠道才补覆盖行（跟随全局＝不写任何字段）
+        row = _writable(data, model_id) if cid else None
+    if row is not None:
+        row.pop(FIELD, None)              # 清掉旧的逐台勾选快照
+        if cid:
+            row[CHANNEL_FIELD] = cid
+        else:
+            row.pop(CHANNEL_FIELD, None)
+        plugin_apps._write(data)
     return {"ok": True, "model_id": model_id, "channel_id": cid,
             "auto": not cid, "targets": targets_of(model_id)["targets"]}
 

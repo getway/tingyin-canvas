@@ -82,8 +82,21 @@
     }
     watchMeta();
 
-    /* 兜底：任何没等到完成信号的情况（空画布/接口 404），10s 超时自动撤条，不让进度条卡死。 */
+    /* 兜底：任何没等到完成信号的情况（空画布/接口 404/请求被挂住），超时自动撤条。
+       并且**必须把顶栏的「载入中…」改掉**：上游一次 render 都没跑成时，那句文案会
+       一直挂着，用户看到的就是「画布加载中」永不结束（2026-11-29 实测）。改成
+       可点的失败态，让人一步就能重试，而不是反复刷新等。 */
+    var BOOT_TIMEOUT_MS = Number(window.__bootTimeoutMs) || 12000;
     setTimeout(function () {
-      if (!done) { mo.disconnect(); finish(); }
-    }, 10000);
+      if (done) return;
+      mo.disconnect();
+      finish();
+      var el = $('#canvasMeta');
+      if (el && (el.textContent || '').indexOf('载入中') >= 0) {
+        el.textContent = '载入超时 · 点击重试';
+        el.style.cursor = 'pointer';
+        el.title = '画布数据没有在预期时间内返回，点这里重新载入';
+        el.onclick = function () { location.reload(); };
+      }
+    }, BOOT_TIMEOUT_MS);
   })();

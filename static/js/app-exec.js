@@ -17,6 +17,28 @@
 
   function box() { return document.getElementById('appExecBox'); }
 
+  /* 渠道可执行状态的判定在 channel-health.js（与调试运行页、画布弹层同一口径），
+     这里只负责把它摆到下拉框里外。脚本没加载时退回「不显示状态」，不报错。 */
+  var CH = window.ChannelHealth || {
+    of: function () { return { known: false, ok: null, cls: '', text: '' }; },
+    suffix: function () { return ''; },
+    row: function () { return null; },
+    paint: function () {}
+  };
+
+  /* 下拉框当前这条渠道的实时状态：跟随全局时看全局默认那一家 */
+  function chanState() {
+    var d = state.data || {};
+    var rows = d.channels || [];
+    var sel = document.getElementById('apExecChannel');
+    var id = sel ? sel.value : (d.channel_id || '');
+    return CH.of(CH.row(rows, id) || CH.row(rows, d.effective_channel));
+  }
+
+  function paintChanState() {
+    CH.paint(document.getElementById('apExecChanState'), chanState());
+  }
+
   function toast(msg, bad) {
     var el = document.getElementById('toast');
     if (!el) return;
@@ -113,12 +135,14 @@
     });
     var selected = d.channel_id || '';
     var defName = d.default_channel_name || '本机 ComfyUI';
+    var defRow = CH.row(channels, d.default_channel);
     var head = '<div class="ap-detail-sec-head"><b>执行渠道</b>' +
       '<span>什么都不用配，默认跟随全局渠道</span></div>';
-    var opts = '<option value="">跟随全局默认（' + esc(defName) + '）</option>' +
+    var opts = '<option value="">跟随全局默认（' + esc(defName) + '）' +
+      esc(CH.suffix(defRow)) + '</option>' +
       channels.map(function (c) {
         return '<option value="' + esc(c.id) + '"' + (c.id === selected ? ' selected' : '') + '>' +
-          esc(c.name) + ' · ' + esc(c.node_count) + ' 台' +
+          esc(c.name) + ' · ' + esc(c.node_count) + ' 台' + esc(CH.suffix(c)) +
           (c.is_default ? '（全局默认）' : '') + '</option>';
       }).join('');
     var nodes = (d.effective_channel
@@ -129,6 +153,7 @@
       : d.using === 'custom' ? '当前：逐台勾选' : '当前：跟随全局默认';
     return head +
       '<div class="ap-exec-chan"><select id="apExecChannel">' + opts + '</select>' +
+        '<span class="chstat" id="apExecChanState"></span>' +
         '<span class="ap-exec-tag' + (d.using === 'default' ? ' default' : '') + '">' +
         label + '</span></div>' +
       '<p class="ap-exec-hint">' +
@@ -160,17 +185,37 @@
       if (state.modelId !== modelId || !box()) return;   // 期间切换了应用
       state.data = d;
       host.innerHTML = html(d);
+      paintChanState();
+      /* 状态要逐台打执行端（网络超时兜底），别挡「先看到选项」：
+         探回来再补一次，只补状态，不覆盖用户在这一秒里已经改的选择 */
+      probe(modelId);
     } catch (e) {
       host.innerHTML = '<div class="ap-detail-sec-head"><b>执行渠道</b>' +
         '<span>读取失败</span></div><p class="ap-exec-hint">' + esc(e.message) + '</p>';
     }
   }
 
+  async function probe(modelId) {
+    try {
+      var d = await api('/api/app-exec?model_id=' + encodeURIComponent(modelId) + '&probe=1');
+      if (state.modelId !== modelId || !box() || state.dirty || state.creating) return;
+      var sel = document.getElementById('apExecChannel');
+      var keep = sel ? sel.value : '';
+      state.data = d;
+      box().innerHTML = html(d);
+      var next = document.getElementById('apExecChannel');
+      if (next) next.value = keep;
+      paintChanState();
+    } catch (e) { /* 探不到状态就不显示状态，选择与保存都不受影响 */ }
+  }
+
   async function reload() {
     state.data = await api('/api/app-exec?model_id=' + encodeURIComponent(state.modelId));
     var host = box();
     if (host) host.innerHTML = html(state.data);
+    paintChanState();
     state.dirty = false;
+    probe(state.modelId);
   }
 
   function markDirty() {
@@ -242,6 +287,7 @@
         ev.target.classList.contains('ap-exec-check')) {
       var row = ev.target.closest('.ap-exec-row');
       if (row) row.classList.toggle('on', ev.target.checked);
+      if (ev.target.id === 'apExecChannel') paintChanState();
       markDirty();
     }
   });

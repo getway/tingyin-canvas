@@ -338,6 +338,30 @@
             </div>
           </div>
         </div>
+
+        <div class="we-card">
+          <div class="we-card-head"><b>4</b><h2>在 ComfyUI 里直接编辑</h2><small>写进它的工作流列表，改完能取回</small></div>
+          <p class="we-note">
+            把上面选的这份工作流写进 ComfyUI 的「工作流」列表，在 ComfyUI 里打开就能改节点、改连线。
+            改完回到这里点「取回修改」，平台按你改后的图重新生成参数面板 —— 不用再手动导出再导入一遍。
+          </p>
+          <div class="we-actions">
+            <button class="btn" id="exComfyOpen">写进 ComfyUI 并打开编辑器</button>
+            <button class="btn ghost" id="exComfySync">取回我在 ComfyUI 里的修改</button>
+            <span class="we-tip" id="exComfyState">还没导出过</span>
+          </div>
+          <!-- 定位块：写进 ComfyUI 之后展开。这个版本的前端没有任何 URL 深链（不读 query、
+               不读 hash，工作流恢复只靠浏览器 localStorage），所以「点开就跳到那一份」做不到；
+               能做的是把它顶进侧栏的收藏区，打开左边就是它。 -->
+          <div class="we-locate" id="exComfyLocate" hidden>
+            <div class="we-locate-file">
+              <span>已写进 ComfyUI：</span>
+              <code id="exComfyLocateName"></code>
+              <button class="btn ghost sm" id="exComfyCopyName" type="button">复制文件名</button>
+            </div>
+            <p class="we-locate-steps" id="exComfyLocateHow"></p>
+          </div>
+        </div>
       </section>
 
       <!-- ==================== 已接入的模型（原「模型接入」页并入这里） ====================

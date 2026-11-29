@@ -643,14 +643,14 @@
     { k: 'flip-h', label: '水平翻转' },
     { k: 'flip-v', label: '垂直翻转' }
   ];
+  /* 2026-11-29 用户：「视频两个插帧不要了」—— dock「工具」菜单的插帧 ×2 / ×3 两项
+     撤掉，右键侧同步撤掉。__mt.interpolate 本身保留（MCP/助手走同一份实现），
+     只是不再给 UI 入口。 */
   var VIDEO_ITEMS = [
     { k: 'frame', label: '截帧工作室…', tip: '时间轴选帧、逐帧步进，可连续截多张' },
     { sep: true },
     { k: 'first', label: '截取首帧', tip: '后端 ffmpeg 抽第一帧（新节点 + 连线）' },
-    { k: 'last', label: '截取尾帧', tip: '尾帧会往回收几帧，避开末帧不可解码' },
-    { sep: true },
-    { k: 'interp2', label: '插帧 ×2（帧率翻倍）', tip: 'RIFE 插帧，音轨原样保留；生成一个新节点，原片不动' },
-    { k: 'interp3', label: '插帧 ×3', tip: '帧率变成原来的 3 倍（源 24fps → 72fps）' }
+    { k: 'last', label: '截取尾帧', tip: '尾帧会往回收几帧，避开末帧不可解码' }
   ];
 
   function closeMenu() {
@@ -688,11 +688,40 @@
       else toast('截帧组件还没加载，刷新后再试', true);
     } else if (item.k === 'first' || item.k === 'last') {
       quickFrame(n, item.k);
-    } else if (item.k === 'interp2' || item.k === 'interp3') {
-      interpolate(n, item.k === 'interp3' ? 3 : 2);
+    } else if (item.k === 'upscale') {
+      runVideoUpscale(n);
     } else {
       runImageOp(n, item.k);
     }
+  }
+
+  /* 视频高清放大：出厂不带实现（仓库里没有视频放大模板），用户在
+     「设置 → 画布工具」给「视频高清放大」绑了自己的应用之后才出现这条。
+     没绑就不出现 —— 不给假入口（2026-11-25 的教训：菜单里有、点下去报错）。
+     标签直接写现在指向哪个应用，用户不必点开才知道跑的是哪条工作流。 */
+  function videoUpscaleItem() {
+    var links = window.__toolLinks;
+    if (!links || typeof links.sync !== 'function') return null;
+    var b = links.sync('video.upscale');
+    if (!b || !b.bound || b.missing || !b.app || !b.app.id) return null;
+    var name = String(b.app.label || b.app.id).replace(/^.*[｜|]\s*/, '');
+    return {
+      k: 'upscale',
+      label: '高清放大…（' + name + '）',
+      tip: '用「设置 → 画布工具」里给「视频高清放大」关联的应用跑一遍；产物落新节点，原片不动'
+    };
+  }
+
+  function runVideoUpscale(n) {
+    var links = window.__toolLinks;
+    if (!links || typeof links.run !== 'function') {
+      toast('工具配置还没加载，刷新后再试', true);
+      return;
+    }
+    var b = links.sync('video.upscale');
+    var name = b && b.app ? String(b.app.label || b.app.id).replace(/^.*[｜|]\s*/, '') : '视频高清';
+    links.run('video.upscale', n && n.id, { resultLabel: '高清放大 · ' + name })
+      .catch(function (err) { toast((err && err.message) || '视频放大提交失败', true); });
   }
 
   function openMenu(anchor, ref) {
@@ -701,7 +730,12 @@
     if (!n || !kind) return;
     if (!finalUrl(n)) { toast('这个节点还没有可处理的' + (kind === 'video' ? '视频' : '图片'), true); return; }
     closeMenu();
-    var items = kind === 'video' ? VIDEO_ITEMS : IMAGE_ITEMS;
+    var items = kind === 'video' ? VIDEO_ITEMS.slice() : IMAGE_ITEMS;
+    /* 视频菜单末尾按绑定追加「高清放大」：没绑就没有这条（不是灰着，是不出现） */
+    if (kind === 'video') {
+      var upItem = videoUpscaleItem();
+      if (upItem) items = items.concat([{ sep: true }, upItem]);
+    }
     menu = document.createElement('div');
     menu.className = 'mt-menu';
     menu.innerHTML = '<div class="mt-menu-head">' + (kind === 'video' ? '视频工具' : '图片工具') + '</div>';
@@ -741,6 +775,11 @@
   function boot() {
     if (window.__mt) return;
     injectCss();
+    /* 工具联动先取一次，菜单是同步渲染的：视频「高清放大」有没有、指向谁，
+       靠的是这份缓存。取不到就不出现那条（菜单本身照常可用）。 */
+    if (window.__toolLinks && window.__toolLinks.load) {
+      try { window.__toolLinks.load().catch(function () { }); } catch (e) { }
+    }
     window.__mt = {
       openMenu: openMenu,
       crop: function (ref) { var n = nodeOf(ref); if (n && window.__icrop) window.__icrop.open(n); },

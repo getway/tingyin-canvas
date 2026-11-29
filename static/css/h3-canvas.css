@@ -254,7 +254,17 @@ svg{width:16px;height:16px;flex:none}
 .h3-node.running .h3-card{border-color:rgba(91,140,255,.5)}
 
 .h3-media{position:relative;background:var(--h3-card-2);display:grid;place-items:center;overflow:hidden}
-.h3-media img,.h3-media video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;background:#08080a}
+/* 非清单比例的图片落档后，contain 两侧会露 #08080a 边（2026-11-29 用户反馈）。
+   框尺寸仍按 __nodeSpec 常用比例清单，不改成自由比例（11-15 用户要整齐）；
+   清单里的比例已零留白，这层模糊底只兜清单外比例（如 3:2、2.35:1）。
+   用同一张缩略图放大模糊铺底，主体照旧完整 contain、不裁切。
+   inset 负值 + overflow:hidden 让模糊边缘露不出来；z-index 分层不挡播放/角标。 */
+.h3-fit-bg{
+  position:absolute;inset:-18px;z-index:0;pointer-events:none;
+  background-size:cover;background-position:center;
+  filter:blur(20px) brightness(.68) saturate(.9);
+}
+.h3-media img,.h3-media video{position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:contain;display:block;background:transparent}
 .h3-media .h3-ph{display:flex;flex-direction:column;align-items:center;gap:8px;color:var(--h3-text-3);font-size:11.5px}
 .h3-media .h3-ph svg{width:22px;height:22px;opacity:.5}
 
@@ -270,14 +280,14 @@ svg{width:16px;height:16px;flex:none}
   border-right:1px solid rgba(255,255,255,.55);border-bottom:1px solid rgba(255,255,255,.55)}
 .h3-node:hover .h3-resize,.h3-node.sel .h3-resize{opacity:1;pointer-events:auto}
 
-.h3-tag{position:absolute;font-size:10px;line-height:1;padding:3px 6px;border-radius:5px;
+.h3-tag{position:absolute;z-index:2;font-size:10px;line-height:1;padding:3px 6px;border-radius:5px;
   background:rgba(0,0,0,.55);color:rgba(255,255,255,.72);backdrop-filter:blur(6px);letter-spacing:.2px}
 .h3-tag.tl{left:8px;top:8px}
 .h3-tag.tr{right:8px;top:8px}
 .h3-tag.bl{left:8px;bottom:8px}
 .h3-tag.br{right:8px;bottom:8px}
 
-.h3-playbar{position:absolute;left:8px;right:8px;bottom:8px;display:flex;align-items:center;gap:8px;
+.h3-playbar{position:absolute;z-index:2;left:8px;right:8px;bottom:8px;display:flex;align-items:center;gap:8px;
   padding:0 2px;opacity:0;transition:.15s}
 .h3-node:hover .h3-playbar,.h3-node.sel .h3-playbar{opacity:1}
 .h3-playbar button{width:20px;height:20px;display:grid;place-items:center;border-radius:50%;

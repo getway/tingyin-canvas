@@ -104,6 +104,9 @@
       return text + '（在 ComfyUI 里用「导出 (API 格式)」重新导出一次）';
     if (text.indexOf('已存在') >= 0)
       return '已经有一个同名模型了。换个名字，或在专家模式里勾「覆盖同名模型」。';
+    if (text.indexOf('正被模型') >= 0)
+      return text.replace(/；.*$/, '') +
+        '：这个名字的工作流文件还被另一个模型用着。换个名字，或勾「覆盖同名模型」把它接管过来。';
     if (text.indexOf('没有可暴露的参数') >= 0)
       return '这份工作流里没有可调的东西（没有提示词、没有尺寸）。在 ComfyUI 里加一个提示词节点后重新导出。';
     if (text.indexOf('自定义契约不合法') >= 0)
@@ -332,7 +335,57 @@
       }
     }
     // 参数面板两种模式都显示：小白靠下拉简化操作，专家也能直接看到落点
+    // 换了来源就把上一次的定位块收起来，免得名字和当前这份对不上。
+    var locate = $('#exComfyLocate');
+    if (locate) locate.hidden = true;
     await loadExportParams(ref);
+    await refreshComfyState();
+  }
+
+  // 当前选的来源 → 平台内部的工作流相对名（`imported/x.json`）。
+  // 「在 ComfyUI 里编辑」要的就是这个：模型条目自带 workflow 字段，原始文件来源直接就是名字。
+  function resolveWorkflowName(ref) {
+    if (!ref) return '';
+    if (ref.kind === 'workflow') return String(ref.name || '');
+    if (ref.kind === 'model' && state.sources) {
+      var hit = (state.sources.models || []).filter(function (x) { return x.id === ref.id; })[0];
+      return hit ? String(hit.workflow || '') : '';
+    }
+    return '';
+  }
+
+  // 状态条：没导出 / 已导出 / ComfyUI 那边有改动。判「有改动」看服务端算的内容指纹，
+  // 不看时间——在 ComfyUI 里点开顺手 Ctrl+S 是常事，按时间会一直提示。
+  async function refreshComfyState() {
+    var el = $('#exComfyState');
+    if (!el) return;
+    var name = resolveWorkflowName(currentRef());
+    if (!name) { el.textContent = '先选一份工作流'; return; }
+    try {
+      var st = await api('/api/gen/workflows/comfy/status?name=' + encodeURIComponent(name));
+      if (!st.ok) { el.textContent = st.detail || '连不上 ComfyUI'; return; }
+      if (!st.exported) el.textContent = '还没导出到 ComfyUI';
+      else if (st.changed) el.textContent = 'ComfyUI 里有改动，点「取回修改」';
+      else if (st.exists) el.textContent = '已同步：' + st.comfy_file;
+      else el.textContent = 'ComfyUI 里的那份文件已被删除';
+    } catch (e) {
+      el.textContent = '连不上 ComfyUI';
+    }
+  }
+
+  // 写进 ComfyUI 之后展开「怎么一下找到它」。
+  // ComfyUI 1.59 的前端没有 URL 深链：不读 query、不读 hash（`?workflow=` 只是前瞻，
+  // 认不认在它），工作流的「下次打开还在」靠浏览器 localStorage 里的 LastActivePath。
+  // 能做到的是把这份顶进侧栏 Bookmarks（收藏）第一条 —— 打开左边就看得到。
+  function showComfyLocate(file, favorited) {
+    var box = $('#exComfyLocate');
+    if (!box || !file) return;
+    $('#exComfyLocateName').textContent = file;
+    $('#exComfyLocateHow').innerHTML = favorited
+      ? '打开 ComfyUI 后点左边的 <b>Workflows</b>，顶上的 <b>Bookmarks</b> 第一条就是它，点一下即开。' +
+        '<br>打开过一次之后编辑器会记住这份，下次打开直接就是它。'
+      : '在 ComfyUI 左边点 <b>Workflows</b>，搜索框里粘一下这个文件名（已复制）就能定位到它。';
+    box.hidden = false;
   }
 
   function renderExportNodes(workflow) {
@@ -1143,12 +1196,25 @@
     return payload;
   }
 
+  /* 撞名时问一句再覆盖：引导模式里没有那个勾选框，不给这句话用户就只能去专家模式绕。
+     覆盖 = 用这次的文件替换同名模型的契约与登记，旧工作流文件进 imported/.trash。 */
+  function askReplace(message) {
+    var dlg = window.__dlg;
+    var text = humanize(message) + '\n\n要覆盖同名的那一个吗？';
+    if (dlg && typeof dlg.confirm === 'function') {
+      return dlg.confirm({ title: '已经接入过同名模型', message: text,
+                           okText: '覆盖', cancelText: '先不接入' });
+    }
+    return Promise.resolve(window.confirm ? window.confirm(text) : false);
+  }
+
   async function doImport() {
     if (!state.doc) { toast('先给一份工作流，我再帮你接进来', true); return; }
     var btn = $('#imConfirm');
     btn.disabled = true; btn.textContent = '接入中…';
+    var payload = null;
     try {
-      var payload = await collectImportPayload();
+      payload = await collectImportPayload();
       var out = await postJSON('/api/workflow-exchange/import', payload);
       state.imported = out.model || {};
       renderDone(out);
@@ -1158,7 +1224,26 @@
       else
         toast('已接入：' + (out.model.label || out.model.id));
     } catch (e) {
-      toast(humanize(e.message), true);
+      var msg = String(e.message || '');
+      var clash = /已存在/.test(msg) || /正被模型/.test(msg);
+      if (clash && payload && !payload.overwrite) {
+        var go = await askReplace(msg);
+        if (go) {
+          payload.overwrite = true;
+          try {
+            var again = await postJSON('/api/workflow-exchange/import', payload);
+            state.imported = again.model || {};
+            renderDone(again);
+            await loadSources();
+            toast('已覆盖并接入：' + (again.model.label || again.model.id));
+            return;
+          } catch (e2) {
+            toast(humanize(e2.message), true);
+            return;
+          }
+        }
+      }
+      toast(humanize(msg), true);
     } finally {
       btn.disabled = false; btn.textContent = '接入模型';
     }
@@ -1423,6 +1508,69 @@
     });
     $('#exSource').addEventListener('change', onSourceChange);
     $('#exRun').addEventListener('click', runExport);
+    $('#exComfyOpen').addEventListener('click', async function () {
+      var name = resolveWorkflowName(currentRef());
+      if (!name) { toast('先选一份工作流', true); return; }
+      // 先同步开一个空白标签占位：await 之后再 window.open 会被弹窗拦截器挡掉，
+      // 用户看到的就是「点了没反应」。同样因为要先占位，这里不能带 noopener
+      // （带了拿不到 window 句柄），改成拿到后手动断开 opener。
+      var tab = window.open('about:blank', '_blank');
+      if (tab) { try { tab.opener = null; } catch (e) { /* 跨域前设不了就算了 */ } }
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = '正在写入 ComfyUI…';
+      try {
+        var out = await postJSON('/api/gen/workflows/comfy/export', { name: name });
+        showComfyLocate(out.comfy_file, out.favorited);
+        // 复制要在切标签之前做：切过去以后本页失焦，剪贴板写入会被浏览器拒。
+        // 收藏写成功时只是兜底（侧栏第一条就能看见），失败时就是唯一线索。
+        var copied = false;
+        try { await copyText(out.comfy_file); copied = true; } catch (e) { copied = false; }
+        if (out.editor) {
+          if (tab) tab.location.href = out.editor;
+          else window.open(out.editor, '_blank', 'noopener');
+          toast(out.favorited
+            ? '已写进 ComfyUI，并放到侧栏 Bookmarks 第一条'
+            : (copied ? '已写进 ComfyUI 列表，文件名已复制 —— 搜索框粘一下就定位'
+                      : '已写进 ComfyUI 列表，在搜索框输入这个文件名即可定位'));
+        } else {
+          if (tab) tab.close();
+          toast('已写入 ' + out.comfy_file + '，但读不到 ComfyUI 地址，请手动打开 ComfyUI', true);
+        }
+        await refreshComfyState();
+      } catch (e) {
+        if (tab) tab.close();
+        toast(humanize(e.message), true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '写进 ComfyUI 并打开编辑器';
+      }
+    });
+    $('#exComfyCopyName').addEventListener('click', async function () {
+      var file = $('#exComfyLocateName').textContent || '';
+      if (!file) return;
+      try { await copyText(file); toast('已复制 ' + file); }
+      catch (e) { toast('复制失败，手动选中文件名复制', true); }
+    });
+    $('#exComfySync').addEventListener('click', async function () {
+      var name = resolveWorkflowName(currentRef());
+      if (!name) { toast('先选一份工作流', true); return; }
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = '正在取回…';
+      try {
+        var out = await postJSON('/api/gen/workflows/comfy/sync', { name: name });
+        toast(out.message || '已取回改动');
+        // 取回可能新建了一条导入（内置模板走这条路），来源列表要重刷
+        await loadSources();
+        await refreshComfyState();
+      } catch (e) {
+        toast(humanize(e.message), true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '取回我在 ComfyUI 里的修改';
+      }
+    });
     $('#exDownload').addEventListener('click', function () {
       if (state.exportResult) download(state.exportResult.filename, state.exportResult.workflow_json);
     });
@@ -1458,6 +1606,13 @@
         toast('这是刚才导出的文件，分析通过就说明闭环成立');
       } catch (e) { toast(humanize(e.message), true); }
     });
+    // 页面开着的时候盯着 ComfyUI 那边：用户在 ComfyUI 按了保存，回到这个标签页
+    // 状态条就该是「有改动」，不用手动刷新。只在页面可见时轮询，切走就停。
+    setInterval(function () {
+      if (document.visibilityState !== 'visible') return;
+      if (!resolveWorkflowName(currentRef())) return;
+      refreshComfyState();
+    }, 8000);
     $('#doneExport').addEventListener('click', function () {
       setDirection('export');
       if (state.imported) $('#exSource').value = 'model|' + state.imported.id;

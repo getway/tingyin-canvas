@@ -65,22 +65,40 @@
   var TABS = [
     { id: 'appearance', label: '外观', icon: 'palette', group: 'app' },
     { id: 'general', label: '常规', icon: 'slider', group: 'app' },
-    { id: 'comfy', label: 'ComfyUI', icon: 'comfy', page: '/comfy-simple', count: 'navComfy', group: 'link' },
+    /* 2026-11-29 用户：「这种界面是联动的配置，比如放大，关联工作流或 AI 应用，
+       需要有地方配置，要不然用户也懵，同时用户可以换为自己的」——画布右键里的
+       「放大图片…」「局部重绘…」「视频高清…」背后调哪条工作流，原本写死在前端代码里，
+       用户既看不见也换不了。收成一栏：一条入口一行，下拉就换，恢复默认一键回出厂。 */
+    { id: 'tools', label: '画布工具', icon: 'swap', group: 'app' },
+    /* 2026-11-29 用户口径「配置里的 ComfyUI 和工作流互通合并」：这两栏本来
+       说的是同一件事的两半——「连的是哪台机器」和「这台机器上的图怎么进出」。
+       分成两个入口时，用户要知道自己去哪儿找，还得先分清这两件事。
+       现在一栏两个子页（subs），左栏少一条，进来默认执行端，要导图/调参切
+       「工作流互通」，都在同一个 ComfyUI 里，不用再猜是哪个入口。 */
+    { id: 'comfy', label: 'ComfyUI', icon: 'comfy', count: 'navComfy', group: 'link',
+      subs: [
+        { id: 'server', label: '执行端', page: '/comfy-simple' },
+        { id: 'interop', label: '工作流互通', page: '/workflow-exchange' }
+      ] },
     { id: 'models', label: '模型接入', icon: 'box', page: '/model-providers', count: 'navProviders', group: 'link' },
     /* 2026-11-28 用户口径「助手配置放到配置 UI 里」：这一栏从「iframe 载 /pipelines」
        改成弹窗内直接管理助手（新建 / 编辑 / 删除 / 测连接）。/pipelines 那页（步骤、
        技能、厂商）仍在，入口收在本栏底部一个链接里——两件事别混成一件。 */
     { id: 'pipelines', label: 'AI 助手', icon: 'flow', group: 'link' },
-    { id: 'interop', label: '工作流互通', icon: 'swap', page: '/workflow-exchange', group: 'link' },
     { id: 'about', label: '关于', icon: 'info', group: 'other' }
   ];
 
   /* 默认落在外观：打开设置第一眼是选主题（高频），MCP 留在常规那一栏（低频）。
      深链 /settings?tab=xxx 与侧栏 data-settings-tab 仍可覆盖它。 */
   var state = { tab: 'appearance', mcp: null, tokenShown: false, plain: '', frames: {},
+                /* 一栏多子页时记住每栏停在哪一段（键是栏 id，值是子页 id）；
+                   不落盘：重新打开设置回到该栏的默认段，不做半年前的记忆。 */
+                sub: {},
                 status: null, lastFocus: null, built: false,
                 auth: null, net: null,
                 agents: null, agDraft: null,
+                /* 画布工具联动：槽位清单 + 是否已挂过事件（重渲染不该重复挂） */
+                toolLinks: [], tlWired: false,
                 /* 「拉取模型」拉回来的清单：只活在内存里，保存助手时不带它 */
                 agCatalog: [], agShowAll: false };
 
@@ -347,6 +365,27 @@
      /pipelines。理由：用户问「DS-flash 在哪配」——它其实是一条助手记录，配置入口
      以前只在画布面板的齿轮里，任务台/设置里都只能选不能改。现在收进设置弹窗，
      与 ComfyUI、模型接入并列；步骤/技能那套仍在 /pipelines，底部留一个链接。 */
+  /* 画布工具（2026-11-29 用户：联动配置要有地方配、也要能换成自己的）。
+     「入口 → 应用」的绑定由后端 `/api/tool-links` 给：槽位清单在
+     `workflows/_spec/tool_links.json`，候选直接问目录，所以这里不抄任何应用 id，
+     用户导入了新工作流，下拉里就自动多一条。 */
+  function toolsHtml() {
+    return ''
+      + '<div class="sm-tab" data-tab="tools" hidden>'
+      + '  <div class="sm-sec">'
+      + '    <div class="sm-tl-top">'
+      + '      <h3>画布工具</h3>'
+      + '      <a class="btn ghost" href="/apps" target="_blank" rel="noopener">应用库</a>'
+      + '    </div>'
+      + '    <p class="sm-hint">右键里的「放大图片…」「局部重绘…」「视频高清…」只是入口，真正干活的'
+      + '       是一个应用 / 工作流。这里就是那条连线：每条入口现在指向谁、可以换成谁，一目了然。</p>'
+      + '    <p class="sm-hint">想用自己的：到「应用库」把 ComfyUI 工作流导进来（它就成了一个应用），'
+      + '       回这里在下拉里选它。改完立刻生效，画布刷新即用；「恢复默认」回出厂那条。</p>'
+      + '    <div class="sm-tl-list" id="smToolList"><p class="sm-hint">读取中…</p></div>'
+      + '  </div>'
+      + '</div>';
+  }
+
   function agentsHtml() {
     return ''
       + '<div class="sm-tab" data-tab="pipelines" hidden>'
@@ -484,11 +523,61 @@
       + '</div>';
   }
 
+  /* --------------------------------------------------- 一栏多子页（subs） */
+
+  /* 合并后的「ComfyUI」一栏是两段：执行端 / 工作流互通。两段各用各的 iframe，
+     切段只换显示，不重建——互通里填了一半的导入表单不该被切段冲掉。
+     单页的栏（模型接入等）没有 subs，下面这些函数对它们退化成原样。 */
+  function subsOf(tab) { return (tab && tab.subs) || []; }
+
+  function curSub(tab) {
+    var subs = subsOf(tab);
+    if (!subs.length) return null;
+    var want = state.sub[tab.id];
+    for (var i = 0; i < subs.length; i++) if (subs[i].id === want) return subs[i];
+    return subs[0];
+  }
+
+  /* 这一栏当前该载/该打开的地址：多子页取当前段，单页取 page。
+     刷新、「新标签打开」、iframe src 都从这里取，别各自再判断一次。 */
+  function curPage(tab) {
+    if (!tab) return '';
+    var s = curSub(tab);
+    return s ? s.page : (tab.page || '');
+  }
+
+  /* 子页 id → { tab, sub }：深链 `?tab=<子页id>` 与外部 open() 都靠它认栏。
+     有了这个，加一段只改 TABS，不用回头补一条「按 id 写死的 if」——那种写法
+     每加一段就得再写一条，漏一条就是一个「打开就空白」的深链。 */
+  function subsOwner(subId) {
+    if (!subId) return null;
+    for (var i = 0; i < TABS.length; i++) {
+      var subs = subsOf(TABS[i]);
+      for (var j = 0; j < subs.length; j++) {
+        if (subs[j].id === subId) return { tab: TABS[i], sub: subs[j] };
+      }
+    }
+    return null;
+  }
+
   function frameHtml(tab) {
-    return ''
-      + '<div class="sm-tab" data-tab="' + tab.id + '" hidden>'
-      + '  <iframe class="sm-frame" title="' + esc(tab.label) + '" hidden></iframe>'
-      + '</div>';
+    var subs = subsOf(tab);
+    if (!subs.length) {
+      return ''
+        + '<div class="sm-tab" data-tab="' + tab.id + '" hidden>'
+        + '  <iframe class="sm-frame" title="' + esc(tab.label) + '" hidden></iframe>'
+        + '</div>';
+    }
+    var seg = '<div class="sm-seg" role="tablist">';
+    var frames = '';
+    subs.forEach(function (s) {
+      seg += '<button type="button" role="tab" data-sm-sub="' + tab.id + ':' + s.id + '">'
+        + esc(s.label) + '</button>';
+      frames += '<iframe class="sm-frame" data-sub="' + s.id + '" hidden'
+        + ' title="' + esc(tab.label + ' · ' + s.label) + '"></iframe>';
+    });
+    seg += '</div>';
+    return '<div class="sm-tab" data-tab="' + tab.id + '" hidden>' + seg + frames + '</div>';
   }
 
   function build() {
@@ -512,8 +601,9 @@
       });
     });
 
-    var panes = generalHtml() + appearanceHtml() + agentsHtml();
-    TABS.forEach(function (t) { if (t.page) panes += frameHtml(t); });
+    var panes = generalHtml() + appearanceHtml() + agentsHtml() + toolsHtml();
+    /* 有 page 的载单页，有 subs 的载多子页——两种都是 iframe 栏，共用 frameHtml */
+    TABS.forEach(function (t) { if (t.page || subsOf(t).length) panes += frameHtml(t); });
     panes += aboutHtml();
 
     var root = document.createElement('div');
@@ -554,9 +644,11 @@
 
   /* ------------------------------------------------------------- 分类切换 */
 
-  function frameOf(id) {
-    var tab = paneOf(id);
-    return tab ? tab.querySelector('iframe') : null;
+  function frameOf(id, subId) {
+    var pane = paneOf(id);
+    if (!pane) return null;
+    if (subId) return pane.querySelector('iframe[data-sub="' + subId + '"]');
+    return pane.querySelector('iframe');
   }
   function paneOf(id) {
     return document.querySelector('#smPane .sm-tab[data-tab="' + id + '"]');
@@ -576,12 +668,57 @@
 
   function ensureFrame(id) {
     var tab = TABS.filter(function (t) { return t.id === id; })[0];
-    if (!tab || !tab.page) return;
-    var fr = frameOf(id);
+    var page = curPage(tab);
+    if (!page) return;
+    var sub = curSub(tab);
+    var fr = frameOf(id, sub && sub.id);
     if (!fr || fr.getAttribute('data-loaded')) return;
-    fr.src = frameUrl(tab.page);
+    fr.src = frameUrl(page);
     fr.setAttribute('data-loaded', '1');
     fr.hidden = false;
+  }
+
+  /* 段的状态（哪一段高亮、哪个 iframe 露出来）单独抽出来：切栏和切段
+     都要走同一套，别在 showTab 里写一遍、在 showSub 里再写一遍。 */
+  function paintSub(tab) {
+    var subs = subsOf(tab);
+    if (!subs.length) return;
+    var pane = paneOf(tab.id);
+    if (!pane) return;
+    var on = curSub(tab);
+    Array.prototype.forEach.call(pane.querySelectorAll('[data-sm-sub]'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-sm-sub') === tab.id + ':' + on.id);
+    });
+    Array.prototype.forEach.call(pane.querySelectorAll('iframe[data-sub]'), function (fr) {
+      fr.hidden = fr.getAttribute('data-sub') !== on.id;
+    });
+  }
+
+  /* 弹窗头部右侧那两个按钮跟着当前段走：切到互通，「新标签打开」就该是
+     /workflow-exchange，而不是还指着执行端。 */
+  function paintActs(id) {
+    var cur = TABS.filter(function (t) { return t.id === id; })[0] || {};
+    var page = curPage(cur);
+    var acts = $('smActs');
+    if (!acts) return;
+    if (!page) {
+      acts.innerHTML = '';
+      acts.hidden = true;
+      return;
+    }
+    acts.innerHTML = '<button class="btn ghost" type="button" data-frame-reload="' + id + '">刷新</button>'
+      + '<a class="btn ghost" href="' + esc(page) + '" target="_blank" rel="noopener">新标签打开</a>';
+    acts.hidden = false;
+  }
+
+  function showSub(key) {
+    var parts = String(key || '').split(':');
+    var tab = TABS.filter(function (t) { return t.id === parts[0]; })[0];
+    if (!tab || !subsOf(tab).length) return;
+    state.sub[tab.id] = parts[1];
+    paintSub(tab);
+    ensureFrame(tab.id);
+    paintActs(tab.id);
   }
 
   /* 「下面还有」提示：右栏内容超出一屏时，底部浮一层渐隐；滚到底自动收掉。
@@ -602,6 +739,11 @@
 
   function showTab(id) {
     if (!state.built) build();
+    /* 深链可以直接给子页 id（/settings?tab=interop，合并前「工作流互通」是
+       独立一栏，用户可能收藏过）：认出来就落到它所属的栏并展开那一段。
+       识别走 subsOwner()，不在这里列白名单——以后再并一段不用改这里。 */
+    var hit = subsOwner(id);
+    if (hit) { state.sub[hit.tab.id] = hit.sub.id; id = hit.tab.id; }
     if (!paneOf(id)) id = 'general';
     state.tab = id;
     Array.prototype.forEach.call(document.querySelectorAll('#smPane .sm-tab'), function (el) {
@@ -616,24 +758,16 @@
        「刷新 / 新标签打开」放在弹窗头部右侧——它属于这一栏，不属于页面内容。 */
     if (pane) {
       pane.scrollTop = 0;
-      pane.classList.toggle('has-frame', !!cur.page);
+      pane.classList.toggle('has-frame', !!curPage(cur));
     }
     if (window.requestAnimationFrame) requestAnimationFrame(syncFade);
     else syncFade();
-    var acts = $('smActs');
-    if (acts) {
-      if (cur.page) {
-        acts.innerHTML = '<button class="btn ghost" type="button" data-frame-reload="' + id + '">刷新</button>'
-          + '<a class="btn ghost" href="' + esc(cur.page) + '" target="_blank" rel="noopener">新标签打开</a>';
-        acts.hidden = false;
-      } else {
-        acts.innerHTML = '';
-        acts.hidden = true;
-      }
-    }
+    paintSub(cur);
+    paintActs(id);
     if (id === 'general') { loadNet(); loadMcp(); loadAuth(); }
     else if (id === 'appearance') { renderThemes(); loadWinSize(); }
     else if (id === 'pipelines') loadAgents();
+    else if (id === 'tools') loadToolLinks();
     else if (id === 'about') loadAbout();
     else ensureFrame(id);
   }
@@ -642,7 +776,15 @@
 
   function open(tab) {
     if (!state.built) build();
-    if (tab) state.tab = tab;
+    /* 从外面「打开设置到某一栏」时回到该栏的第一段：画布上的执行端入口
+       （canvas-exec-source.js 调 open('comfy')）要的是执行端，不是上次停的
+       互通。传的要是子页 id（open('interop')），就落到它所属的栏并展开那段。
+       弹窗内部左右横跳（showTab）则保留子页，那是用户自己的上下文。 */
+    if (tab) {
+      var hit = subsOwner(tab);
+      if (hit) { state.sub[hit.tab.id] = hit.sub.id; state.tab = hit.tab.id; }
+      else { state.sub[tab] = null; state.tab = tab; }
+    }
     var root = $('smRoot');
     if (root.hidden) {
       state.lastFocus = document.activeElement;
@@ -1261,6 +1403,127 @@
     }).join('');
   }
 
+  /* ------------------------------------------------------------ 画布工具 */
+
+  function tlKindLabel(kind) {
+    switch (String(kind || '')) {
+      case 'image': return '图片';
+      case 'upscale': return '放大 / 高清';
+      case 'video-generic': return '视频';
+      case 'video-h3': return '视频（H3）';
+      case 'audio': return '音频';
+      default: return kind || '应用';
+    }
+  }
+
+  async function loadToolLinks() {
+    var box = $('smToolList');
+    if (!box) return;
+    if (!(state.toolLinks || []).length) box.innerHTML = '<p class="sm-hint">读取中…</p>';
+    try {
+      var d = await api('/api/tool-links');
+      state.toolLinks = (d && d.slots) || [];
+      renderToolLinks();
+    } catch (err) {
+      if (box) box.innerHTML = '<p class="sm-hint">读取失败：' + esc(err.message) + '</p>';
+    }
+  }
+
+  function tlOptionHtml(row, item) {
+    var current = (row.app && row.app.id) || '';
+    var extra = [];
+    if (item.kind) extra.push(tlKindLabel(item.kind));
+    if (item.provider) extra.push(item.provider);
+    if (item.unavailable) extra.push(item.unavailable);
+    var tail = extra.length ? ' · ' + extra.join(' · ') : '';
+    return '<option value="' + esc(item.id) + '"' + (item.id === current ? ' selected' : '') + '>'
+      + esc(item.label) + esc(tail) + '</option>';
+  }
+
+  function tlRowHtml(row) {
+    var app = row.app || {};
+    var opts = '<option value=""' + (row.bound ? '' : ' selected') + '>未绑定（画布上不出现这条入口）</option>';
+    (row.options || []).forEach(function (item) {
+      if (!item || !item.id) return;
+      opts += tlOptionHtml(row, item);
+    });
+    var notes = [];
+    if (!row.bound) {
+      notes.push('未绑定：画布上不会出现这个入口。用自己的工作流就选它（先导进应用库）。');
+    } else if (row.missing) {
+      notes.push('⚠ 关联的应用「' + (app.id || '') + '」已经不在了（被删或改名）：选一个，或恢复默认。');
+    } else if (app.unavailable) {
+      notes.push('⚠ 现在指向的「' + (app.label || app.id) + '」' + app.unavailable
+        + '：仍按它会跑，但建议换一个或恢复默认。');
+    } else {
+      notes.push('现在跑：' + (app.label || app.id) + '（' + tlKindLabel(app.kind) + ' · ' + (app.id || '') + '）');
+    }
+    if (row.tiers && row.tiers.length) {
+      notes.push('出图前会问目标长边：' + row.tiers.map(function (n) { return n + 'px'; }).join(' / ')
+        + '（落到应用的 ' + row.tiers_param + ' 参数）');
+    }
+    if (row.bound && row.source === 'user') {
+      notes.push('这条是你改过的；出厂默认：' + (row.default || '不绑定'));
+    }
+    return ''
+      + '<div class="sm-tl" data-tl="' + esc(row.id) + '">'
+      + '  <div class="sm-tl-head"><b>' + esc(row.label) + '</b>'
+      + '    <span class="sm-tl-entry">' + esc(row.entry || '') + '</span></div>'
+      + '  <div class="sm-tl-row">'
+      + '    <select class="sm-tl-sel" data-tl-slot="' + esc(row.id) + '" aria-label="'
+      + esc(row.label) + ' 关联应用">' + opts + '</select>'
+      + '    <button class="btn ghost" type="button" data-tl-reset="' + esc(row.id) + '"'
+      + '      title="回出厂默认：' + esc(row.default || '未绑定') + '">恢复默认</button>'
+      + '  </div>'
+      + '  <p class="sm-tl-note">' + notes.map(esc).join('<br>') + '</p>'
+      + '</div>';
+  }
+
+  function renderToolLinks() {
+    var box = $('smToolList');
+    if (!box) return;
+    var rows = state.toolLinks || [];
+    if (!rows.length) {
+      box.innerHTML = '<p class="sm-hint">这份配置里没有工具联动清单（workflows/_spec/tool_links.json）。</p>';
+      return;
+    }
+    box.innerHTML = rows.map(tlRowHtml).join('');
+    if (state.tlWired) return;
+    state.tlWired = true;
+    box.addEventListener('change', function (ev) {
+      var sel = ev.target && ev.target.closest ? ev.target.closest('[data-tl-slot]') : null;
+      if (!sel) return;
+      saveToolLink(sel.getAttribute('data-tl-slot'), sel.value);
+    });
+    box.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-tl-reset]') : null;
+      if (!btn) return;
+      saveToolLink(btn.getAttribute('data-tl-reset'), null);
+    });
+  }
+
+  /* appId 传 null = 恢复出厂（后端按「删掉覆盖」处理，不是写空串关掉入口）。 */
+  async function saveToolLink(slotId, appId) {
+    var row = (state.toolLinks || []).filter(function (x) { return x.id === slotId; })[0] || {};
+    var want = appId;
+    if (appId === null) want = row.default || '';
+    try {
+      var d = await api('/api/tool-links', 'POST', { slot: slotId, app: want || '' });
+      state.toolLinks = (d && d.slots) || state.toolLinks;
+      renderToolLinks();
+      /* 画布那边有一份缓存：不刷新的话，同一个页面里右键还是旧的说明 */
+      if (window.__toolLinks && window.__toolLinks.refresh) {
+        try { window.__toolLinks.refresh().catch(function () { }); } catch (e) { }
+      }
+      toast(appId === null
+        ? '「' + (row.label || slotId) + '」已恢复默认'
+        : (want ? '「' + (row.label || slotId) + '」已换成 ' + want : '「' + (row.label || slotId) + '」已关闭'));
+    } catch (err) {
+      toast('没改成：' + err.message, true);
+      loadToolLinks();
+    }
+  }
+
   async function loadAgents() {
     var box = $('smAgList');
     if (box && !(state.agents || []).length) box.innerHTML = '<p class="sm-hint">读取中…</p>';
@@ -1798,6 +2061,9 @@
       var tabBtn = t.closest('[data-sm-tab]');
       if (tabBtn) { showTab(tabBtn.getAttribute('data-sm-tab')); return; }
 
+      var subBtn = t.closest('[data-sm-sub]');
+      if (subBtn) { showSub(subBtn.getAttribute('data-sm-sub')); return; }
+
       var th = t.closest('[data-sm-theme]');
       if (th) { applyTheme(th.getAttribute('data-sm-theme')); return; }
 
@@ -1810,13 +2076,12 @@
       var reload = t.closest('[data-frame-reload]');
       if (reload) {
         var rid = reload.getAttribute('data-frame-reload');
-        var fr = frameOf(rid);
+        var rt = TABS.filter(function (t2) { return t2.id === rid; })[0];
+        var rs = curSub(rt);
+        var fr = frameOf(rid, rs && rs.id);
         // 重建带戳 URL：单纯把 src 赋回自身会命中浏览器缓存，改过的 JS 不生效，
         // 用户会继续拿旧逻辑删模型 / 测连接（2026-11-18 实测踩过）。
-        if (fr && fr.getAttribute('data-loaded')) {
-          var rt = TABS.filter(function (t2) { return t2.id === rid; })[0];
-          fr.src = rt && rt.page ? frameUrl(rt.page) : fr.src;
-        }
+        if (fr && fr.getAttribute('data-loaded')) fr.src = frameUrl(curPage(rt));
         return;
       }
 

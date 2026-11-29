@@ -56,7 +56,14 @@ def live_events(canvas_id: str = Query(default=""), title: str = Query(default="
 
     每次连接都分配新的 clientId（页面刷新就是新的一屏），旧连接的挂起调用由
     `detach` 立刻收掉——不复活幽灵连接，否则工具会打进已经关掉的标签页。
+
+    **canvas_id 为空直接拒**：那只会出现在「画布数据还没拉回来就连上来」的时序里
+    （前端已改成等 id 就绪再连）。这种订阅收不到本画布的任何 tool_call，却在
+    HTTP/1.1 下独占一条长连接——Chrome 同域只有 6 条，几个标签页就能把连接池吃光，
+    页面上所有请求排队，症状是「服务端全 200、页面却卡死」。拒掉比留着安全。
     """
+    if not str(canvas_id or "").strip():
+        raise HTTPException(status_code=400, detail="缺少 canvas_id：等画布加载完再连实时桥")
     assigned, box = live_bridge.attach(canvas_id=canvas_id, title=title)
     return StreamingResponse(_stream(assigned, box, canvas_id), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache, no-transform",

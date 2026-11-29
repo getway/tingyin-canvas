@@ -38,11 +38,9 @@ OUT_KIND = {"image": ("image", "image"), "video": ("video-generic", "video"),
             "audio": ("audio", "audio")}
 MEDIA_TYPE = {"image": "images", "video": "videos", "audio": "audios"}
 VAR_PREFIX = {"images": "ref_image_", "videos": "ref_video_", "audios": "ref_audio_"}
-SINGLE_VARS = {
-    "images": ("input_image", "first_frame", "last_frame"),
-    "videos": ("source_video", "context_video"),
-    "audios": ("source_audio", "drive_audio"),
-}
+# 单值素材槽只有一份表：`workflow_spec.SINGLE_SLOT_VARS`。这里以前抄了一份同内容的
+# 常量，加一个变量就得改两处，漏了就是「导入时认得、提交时丢了」。
+SINGLE_VARS = workflow_spec.SINGLE_SLOT_VARS
 
 
 class ImportFailure(ValueError):
@@ -57,9 +55,15 @@ def parse_document(data: Any) -> tuple[dict, list[str]]:
     两条路都要过控件体检：UI 格式在 `to_api` 里按控件声明查，API 格式已经是
     节点图（`is_api_format` 直接放行），只能靠 `check_api_widgets` 按值类型查
     —— 漏掉后者就是 `moss--api.json` 那次错位一路走到 ComfyUI 才报错的成因。
+
+    这里**不补**节点新加的必填项：导入不该依赖 ComfyUI 在线（同一份 JSON 在没开
+    执行端的机器上也要能预览）。补默认值放在提交前（`comfy.fill_required_defaults`），
+    那时节点表一定在手里。
     """
     try:
+        workflow_ui.reject_subgraphs(data)
         if workflow_probe.is_api_format(data):
+            data = workflow_probe.strip_meta(data)
             workflow_ui.check_api_widgets(data)
             return data, []
         return workflow_ui.to_api(data)
@@ -199,6 +203,11 @@ def media_slots(contract: dict) -> dict[str, dict]:
             var = str(item.get("var") or "")
             if not var:
                 continue
+            # 专用通道变量（接续源）**不进**批量桶：它在 `request.refs` 里是独立的
+            # 单值桶，混进 videos 的槽位顺序会让第 1 条参考视频错位一格，而它自己
+            # 永远等不到文件——应用页没有入口，点运行必被契约判「缺必填素材」。
+            if var in workflow_spec.DEDICATED_REF_VARS:
+                continue
             if (var.startswith(prefix) and var[len(prefix):].isdigit()) \
                     or var in SINGLE_VARS[bucket]:
                 slots.append(var)
@@ -208,6 +217,16 @@ def media_slots(contract: dict) -> dict[str, dict]:
                            "max": len(slots),
                            "accept": bucket[:-1],
                            "slots": slots}
+    # 专用通道各成一个上传区（单个文件）。桶名 = 契约变量名，提交时顶层同名键直落。
+    for item in contract.get("standard") or []:
+        var = str(item.get("var") or "")
+        accept = workflow_spec.bucket_of_var(var)
+        if var not in workflow_spec.DEDICATED_REF_VARS or not accept:
+            continue
+        if str(item.get("kind") or "") not in ("", "slot"):
+            continue
+        out[var] = {"label": workflow_spec.SINGLE_SLOT_LABELS.get(var, var),
+                    "max": 1, "accept": accept[:-1], "slots": [var], "single": True}
     return out
 
 
@@ -283,6 +302,8 @@ def request_of(contract: dict, workflow: dict) -> dict:
     # 语义单槽（source_audio / drive_audio）：输入名本身不带下标（`136.drive_audio`），
     # 套不了 ref_image_{i} 那套模板，要记住变量对应的字面落点
     single_slot: dict[str, str] = {}
+    # 专用单值通道（接续源 context_video）：独立成桶、单个文件，写进模板里已有的加载节点
+    dedicated_slot: dict[str, str] = {}
     for item in standard:
         var = str(item.get("var") or "")
         node = str(item.get("node") or "")
@@ -312,6 +333,10 @@ def request_of(contract: dict, workflow: dict) -> dict:
                     # `Audio mode lock_source requires drive_audio`。
                     slot_rows["audios"].append(f"{node}.{inp}")
                     single_slot[var] = f"{node}.{inp}"
+                elif var in workflow_spec.DEDICATED_REF_VARS:
+                    # 接续源这类：既不进批量桶（会让参考视频错位），也不能丢
+                    # （契约里它是必填，模板里那台 LoadVideo 的输出还连着接续输入）。
+                    dedicated_slot[var] = f"{node}.{inp}"
             continue
         by_var[var] = f"{node}.{inp}"
 
@@ -367,10 +392,17 @@ def request_of(contract: dict, workflow: dict) -> dict:
                            "id_base": base + offset + 10, "title": "参考视频帧 {n}"}
         refs[bucket] = spec
 
+    for var, slot in dedicated_slot.items():
+        # 专用单值通道：写进模板里**已经存在**的那台加载节点（direct），不新建节点——
+        # 它的输出还连着接续输入，另建一台等于没接上。
+        refs[var] = {"slot": slot, "max": 1, "direct": True,
+                     "title": workflow_spec.SINGLE_SLOT_LABELS.get(var, var)}
+
     out: dict = {"type": "comfy", "params": params}
     if refs:
         out["refs"] = refs
-        out["clear_refs"] = list(refs)
+        # 专用通道不清槽：它的默认值就是模板自带的接续源，用户没传时不该被抹成 null
+        out["clear_refs"] = [name for name in refs if name not in dedicated_slot]
     # 契约可带 base_lora（基座/LoRA 落点声明）：上传的模板想支持「换基座挂 LoRA」
     # 就写这份，形状与内置模板一致（unet/clip/lora/samplers/match）。
     base_lora = contract.get("base_lora")
@@ -466,6 +498,16 @@ def build_contract(workflow: dict, slug: str, title: str, profile: str = "") -> 
         raise ImportFailure("这个工作流没有可暴露的参数（提示词/尺寸都没有），无法作为模型调用")
     if not (contract.get("outputs") or {}).get("primary"):
         notes.append("没找到 SaveImage / SaveVideo / SaveAudio 输出节点：产物可能落不到 assets/output")
+        # 名字像落盘节点却没被认出来（`ImageSaver` 这类第三方写法）：把类名直接
+        # 报给用户，比一句「没找到输出节点」好查——他能确定到底该补哪个进名单。
+        odd = sorted({str((node or {}).get("class_type") or "")
+                      for node in (workflow or {}).values()
+                      if isinstance(node, dict)
+                      and workflow_probe.looks_like_save_node(node.get("class_type"))})
+        if odd:
+            notes.append("这些节点像落盘节点但没被识别（产物可能收不到）："
+                         + "、".join(odd[:5])
+                         + "。要支持它请把类名反馈给维护者加进识别名单")
     # 落盘前先按真实契约解析一遍：反推的条目可能还有 locked 与 standard 撞车这类
     # 结构问题，这里挡住比等用户点开模型再 500 好查得多。
     try:
@@ -551,14 +593,47 @@ def _model_warnings(workflow: dict, contract: Optional[dict] = None) -> dict:
             "missing_nodes": missing_nodes, "checked": True}
 
 
+def _file_owner(rows: list[dict], rel: str, model_id: str = "") -> str:
+    """哪个模型登记着这份工作流文件（跳过 `model_id` 自己，那是要覆盖的对象）。
+
+    撤下模型时 `remove()` 默认**保留** `imported/<slug>.json`（用户的模板不能被一个
+    接口请求删掉），于是这个文件会变成没人认领的孤儿。孤儿不该拦住同名重新导入——
+    2026-11-28 现场：删掉「Krea2 高清生图」再导同一份，撞的其实是这个文件，
+    提示却写成「已有一个同名模型」，用户删了几次都在原地打转。
+    """
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("id") or "") == model_id:
+            continue
+        if str(row.get("workflow") or "") == rel:
+            return str(row.get("id") or "")
+    return ""
+
+
+def _stash_file(path) -> str:
+    """把 imported/ 里的旧文件挪进 .trash（R2：不真删）。返回新文件名，失败返回空串。
+
+    失败不当致命错误：`_atomic_write` 本来就是 tmp + os.replace，覆盖得掉就直接覆盖，
+    用户要的是「同一份东西重新接入」，不该被一个挪不动的旧文件卡住。
+    """
+    try:
+        TRASH_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = TRASH_DIR / f"{path.stem}.{stamp}-{uuid.uuid4().hex[:4]}{path.suffix}"
+        os.replace(path, target)
+        return target.name
+    except OSError:
+        return ""
+
+
 def _existing(model_id: str, slug: str) -> dict:
     """预览时先说清「会撞上谁」，别让用户点了「接入」才拿到 400。
 
-    两类冲突分开报：模型 id 已登记（覆盖会替换那张卡片）、工作流文件名已存在
-    （同名 slug 会写到同一份 imported/<slug>.json）。
+    三类情况分开报：模型 id 已登记（覆盖会替换那张卡片）、工作流文件被**别的模型**
+    用着（真冲突）、文件在但没人登记（上次撤下留下的孤儿，重导直接覆盖）。
     """
-    out = {"model_id": "", "label": "", "workflow_file": "",
-           "model_conflict": False, "file_conflict": False, "conflict": False}
+    out = {"model_id": "", "label": "", "workflow_file": "", "file_owner": "",
+           "leftover_file": "", "model_conflict": False, "file_conflict": False,
+           "conflict": False}
     try:
         rows = _catalog_read().get("models") or []
     except ImportFailure:
@@ -569,9 +644,14 @@ def _existing(model_id: str, slug: str) -> dict:
             out["label"] = str(row.get("label") or "")
             out["model_conflict"] = True
             break
+    rel = f"imported/{slug}.json"
     if (IMPORT_DIR / f"{slug}.json").is_file():
-        out["workflow_file"] = f"imported/{slug}.json"
-        out["file_conflict"] = True
+        out["workflow_file"] = rel
+        # file_conflict 沿用旧口径「同名文件已登记给某个模型」（含自己，e2e c74 依赖它）；
+        # 真正会挡住写入的是 file_owner —— 别人占着。孤儿文件两边都为空，可直接覆盖。
+        out["file_conflict"] = bool(_file_owner(rows, rel))
+        out["file_owner"] = _file_owner(rows, rel, model_id)
+        out["leftover_file"] = "" if out["file_conflict"] else rel
     out["conflict"] = bool(out["model_conflict"] or out["file_conflict"])
     return out
 
@@ -708,7 +788,9 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
     if raw_id.startswith(MODEL_PREFIX):
         raw_id = raw_id[len(MODEL_PREFIX):]
     final_id = MODEL_PREFIX + ascii_slug(raw_id or label)
-    if final_id in {row.get("id") for row in imported_models()} and not overwrite:
+    rows = [row for row in _catalog_read().get("models") or [] if isinstance(row, dict)]
+    if final_id in {row.get("id") for row in rows
+                    if str(row.get("id") or "").startswith(MODEL_PREFIX)} and not overwrite:
         raise ImportFailure(f"模型 {final_id} 已存在；要覆盖请带 overwrite=true")
 
     if contract is not None:
@@ -736,7 +818,17 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
     wf_path = IMPORT_DIR / f"{slug}.json"
     cfg_path = IMPORT_DIR / f"{slug}.config.json"
     if wf_path.is_file() and not overwrite:
-        raise ImportFailure(f"工作流文件 imported/{slug}.json 已存在；要覆盖请带 overwrite=true")
+        # 文件还在、目录里却没人登记它 = 上次「撤下模型」留下的孤儿（remove 默认保留文件）。
+        # 这不是冲突：用户要的就是同一份东西重新接回来。旧文件挪进 .trash 再写。
+        owner = _file_owner(rows, f"imported/{slug}.json", final_id)
+        if owner:
+            raise ImportFailure(
+                f"工作流文件 imported/{slug}.json 正被模型 {owner} 用着；"
+                f"换个名字，或带 overwrite=true 覆盖")
+        stashed = _stash_file(wf_path)
+        more.append("上次撤下的同名工作流文件已挪进 imported/.trash："
+                    + stashed if stashed else
+                    "上次撤下的同名工作流文件挪不动（被占用），本次直接覆盖")
 
     _atomic_write(wf_path, json.dumps(workflow, ensure_ascii=False, indent=1))
     _atomic_write(cfg_path, json.dumps(cfg, ensure_ascii=False, indent=2))
@@ -750,9 +842,16 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
     cover_url = _normalize_cover(cover)
     if cover_url:
         entry["cover"] = cover_url
-    rows = [row for row in _catalog_read().get("models") or [] if isinstance(row, dict)]
     rows = [row for row in rows if row.get("id") != final_id] + [entry]
     _catalog_write(rows)
+    # 接进来就体检一次：用户不必点「检查」才知道缺节点/缺权重。
+    # 只吃内存里已有的节点表（上面 `_model_warnings` 刚拉过），不为体检多等一次网络；
+    # 体检出问题不影响导入结果 —— 它是提示，不是前置条件。
+    try:
+        from . import workflow_health
+        health = workflow_health.check(final_id, save=True, allow_network=False)
+    except Exception:  # noqa: BLE001 - 体检坏了不能让导入失败
+        health = {}
     return {
         "model": entry,
         "workflow": f"imported/{slug}.json",
@@ -760,6 +859,7 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
         "auto": auto_stats,
         "models": _model_warnings(workflow, cfg),
         "report": _safe_report(cfg),
+        "health": health,
         "notes": notes + more,
     }
 

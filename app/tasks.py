@@ -53,6 +53,12 @@ EVENT_LIMIT = 60
 # 模块级常量，测试可以临时改小。
 LOST_CHECK_EVERY = 15.0
 
+# 「查不到」要两次确认：一次探测落空可能只是这一秒问不到 ComfyUI。
+# 键是 ComfyUI 的任务号（prompt_id），值是第一次确认它真的不在队列里的时间。
+# 只在孤儿任务接回（_recover）时用：那条路径由前端轮询触发，没有循环可以重试，
+# 所以把「下一次轮询再确认一次」当成第二探。
+_LOST_PROBES: dict[str, float] = {}
+
 # 本地 ComfyUI 的执行位不再是模块级信号量：容量要能在运行期改（串行 / 并发 N 条），
 # 而 BoundedSemaphore 一建出来就固定了。闸门统一交给 gen_concurrency，这里只做转发。
 # 语义仍是「挡本地执行端、不挡云端 / 外部 API」——后者走的是别人家的算力。
@@ -251,16 +257,25 @@ def _recover(task: dict) -> Optional[dict]:
     except Exception:  # noqa: BLE001 - ComfyUI 可能没起来：查不了 ≠ 判死
         return None
     if not entry:
-        # 历史里没有：先看它是不是还在 ComfyUI 的队列里（正在跑的任务不会进 history）
-        try:
-            queued = comfy.queue_position(prompt_id)
-        except Exception:  # noqa: BLE001
+        # 历史里没有，还得分两种：ComfyUI 里确实没这条，和我们压根问不到它。
+        # 后者（连接被拒 / 读超时 / 正在重启 / 监听 socket 坏掉）一律不能判死。
+        # 2026-11-29 09:21 实测：ComfyUI 的监听 socket 在采样中途坏掉（Accept failed），
+        # 我们两次探测都落空，就把一条 33 秒后跑完、出了 5.8MB 成片的任务判成了
+        # 「队列与历史都没有」。查不了 ≠ 没了，只有 queue_state 明确说 missing 才算数。
+        where = comfy.queue_state(prompt_id)
+        if where != "missing":
+            if where != "unknown":
+                _LOST_PROBES.pop(prompt_id, None)
             return None
-        if queued:
+        # 真不在了也要两次：第一次只记账，隔 LOST_CHECK_EVERY 再确认一次才收尾
+        # （与 _execute 里那个循环同一套语义，别让两条路对「丢了」的定义不一样）。
+        first = _LOST_PROBES.setdefault(prompt_id, time.time())
+        if time.time() - first < LOST_CHECK_EVERY:
             return None
+        _LOST_PROBES.pop(prompt_id, None)
         return _abandon(
             task,
-            "ComfyUI 里查不到这次提交（队列与历史都没有，通常是它重启过），任务已中断，请重新提交")
+            "ComfyUI 的队列和历史里都没有这次提交了（通常是它重启过），任务已中断，请重新提交")
     verdict = comfy_result.judge(entry)
     if verdict["state"] == comfy_result.PENDING:
         # 还在跑（或 history 有条目但 completed=false）。返回 None 表示「下次再查」。
@@ -1056,6 +1071,15 @@ def _execute(task_id: str, request: dict, attempt: int = 1) -> None:
     snapshot_id = ""
     try:
         workflow, meta = workflows.build_workflow(request)
+        # 导入的图不裁节点，本次没填的素材槽会沿用模板原值 —— 这条必须说出来，
+        # 否则用户只会看到「我只传了一张图，出片却是模板里那个人」。见 AGENTS §17.14。
+        spec_meta = meta.get("spec") or {}
+        kept = spec_meta.get("kept_default_slots") or []
+        if kept:
+            _update(task_id, event="导入的工作流按原图直提：%d 个素材槽本次没填，"
+                                  "沿用模板里的原值（%s）"
+                    % (int(spec_meta.get("kept_default_count") or len(kept)),
+                       "、".join(str(name) for name in kept[:6])))
         # 视频工作流补一个预览出口（解码完就出一帧，不等编码）：见 app/preview_inject.py。
         # 任何意外都原样返回，绝不因为挂预览让生成挂掉。
         workflow = preview_inject.attach_quietly(workflow)
@@ -1063,20 +1087,29 @@ def _execute(task_id: str, request: dict, attempt: int = 1) -> None:
         # 组完图先按端点表改名，后面的占位符检查、模型体检、快照都看改名后的这一份。
         endpoint_id = workflow_models.current_endpoint_id()
         workflow = workflow_models.relocalize(workflow, endpoint_id)
-        # 端点表只管「这台机器叫另一个名字」，管不了写法差异：工作流里是 Windows 的
-        # `Moss\\x.safetensors`，跑在 Linux 上的 ComfyUI 只认 `Moss/x`——反斜杠那边
-        # 不是分隔符。按执行端自己的候选清单反查一遍，把两种偏差（分隔符、子目录层数）
-        # 一次对齐，剩下的才交给 ensure_known 判真假。
-        workflow, rewrites = workflow_models.normalize_to_pool(workflow)
+        # 用户工作流里写的模型名就是最终提交值：不按缓存节点表反查改名（缓存可能
+        # 来自别的机器，猜出来的对齐等于替用户换模型）。真要改也只按 ComfyUI 当场
+        # 返回的候选清单改一次（见 `_submit_workflow`），那是被告知，不是猜。
+        # 排查对齐逻辑时可 SIMPLE_MODEL_GUARD=1 临时打开。
+        workflow, rewrites = workflow_models.align_models(workflow)
         if rewrites:
             _update(task_id, model_rewrites=rewrites[:20])
         # 占位符没配映射时提前报错，否则 ComfyUI 只回一句 "Value not in list"
         workflow_models.ensure_resolved(workflow)
-        # 配了映射、但映射过去的文件名 ComfyUI 不认（改名/漏子目录/编码坏）同样提前报
+        # 模型名不再预检（MODEL_GUARD 默认关）：名字不对就让 ComfyUI 自己说，
+        # 它给的候选清单比我们缓存的那份更准。
         workflow_models.ensure_known(workflow, endpoint_id)
         # 模型名全绿不代表能跑：同一条工作流在本机装了节点包，云端官方镜像可能没装，
         # 提交过去只会得到含糊的 400 或静默跳过节点。按当前执行端的节点表提前核对。
         workflow_models.ensure_nodes(workflow, endpoint_id)
+        # ComfyUI 的节点会随版本长出新必填控件（`MiniMaxH3ReferenceToVideo` 的
+        # `ref_image_size` 就是后加的）：旧导出/旧内嵌图里没有这个键，导入时看不出来，
+        # 一提交就整图校验失败。只补「缺的、且声明里有默认值」的键，用户填过的一个不动。
+        filled = comfy.fill_required_defaults(workflow)
+        if filled:
+            brief = "、".join("%s.%s=%s" % (row["node"], row["input"], row["value"])
+                             for row in filled[:6])
+            _update(task_id, event="节点新加的必填项已按默认值补上：%s" % brief[:200])
         # 快照必须在提交前落：这时拿到的就是「吃进 ComfyUI 的那一份」最终 workflow。
         # 快照写失败只记一笔，绝不阻断生成。
         snapshot_id = _capture_snapshot(task_id, request, workflow, meta)

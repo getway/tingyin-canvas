@@ -42,7 +42,8 @@ from . import routes_home
 from . import routes_live
 from . import routes_node_pack
 from . import routes_canvas_tools
-from . import tasks, workflow_registry
+from . import routes_reveal
+from . import tasks, tool_links, workflow_registry
 from . import pipeline_runners, pipeline_runs
 
 APP_VERSION = __version__
@@ -364,6 +365,7 @@ app.include_router(routes_gen.router)
 app.include_router(routes_import_simple.router)  # 极简导入：选类型 + 拖文件，参数按类型自动配好
 app.include_router(workflow_registry.router)
 app.include_router(apps.router)
+app.include_router(tool_links.router)          # 画布工具联动：入口 → 应用 / 工作流的配置
 app.include_router(routes_plugins.router)
 app.include_router(routes_plugin_host.router)
 app.include_router(routes_plugin_roots.router)  # 插件管理：执行端 / 并发 / 调度
@@ -374,6 +376,7 @@ app.include_router(routes_taskcenter.router)   # 任务中心：所有渠道共�
 app.include_router(routes_studio.router)
 app.include_router(routes_node_pack.router)     # 节点类型包：上传/卸载自己的节点类型
 app.include_router(routes_canvas_tools.router)  # 画布工具包：本地 ffmpeg 合成工具（不依赖 ComfyUI）
+app.include_router(routes_reveal.router)  # 画布素材「打开文件夹」：调起本机文件管理器定位文件
 app.include_router(routes_pipeline_runs.router)  # 流水线执行：整跑 / 跑一段 / 只跑一步 + 确认点
 
 # 上次进程还在跑的流水线，开机先收尾成「中断」——

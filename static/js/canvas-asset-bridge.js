@@ -1668,6 +1668,37 @@
     if (el.style.top !== sy) el.style.top = sy;
   }
 
+  /* 2026-11-29 参考 liblib.tv 的端口交互：圆钮贴在节点边缘（像被吸住），
+     命中热区仍留在外侧避开原生 .h3-port。两个值分开管，别为了贴边把端口拖线吃掉。 */
+  const PLUS_SIZE = 24;        // 圆钮直径（CSS 同值）
+  const PLUS_EDGE = 14;        // 圆钮中心到节点边缘的距离
+  const MAGNET_RADIUS = 64;    // 鼠标多近开始被吸
+  const MAGNET_PULL = 8;       // 最大吸附位移（px）
+  let plusGeom = null;         // 圆钮中心，placePlus 里更新，磁吸只读不重排
+
+  function setMagnet(btn, x, y) {
+    const mx = x === 0 ? '0px' : x.toFixed(1) + 'px';
+    const my = y === 0 ? '0px' : y.toFixed(1) + 'px';
+    if (btn.style.getPropertyValue('--ab-mx') !== mx) btn.style.setProperty('--ab-mx', mx);
+    if (btn.style.getPropertyValue('--ab-my') !== my) btn.style.setProperty('--ab-my', my);
+  }
+
+  /* 鼠标靠近端口时圆钮朝指针偏一点：视觉上有「被吸过去」的反馈，
+     位移只进 CSS 变量、不动 left/top，rAF 定位与它互不打架。 */
+  function applyMagnet(e) {
+    if (!plusGeom || !plusHost || plusMenus.length || connect.pending) {
+      setMagnet(plusL, 0, 0); setMagnet(plusR, 0, 0); return;
+    }
+    [['l', plusL, plusGeom.l], ['r', plusR, plusGeom.r]].forEach(row => {
+      const btn = row[1], c = row[2];
+      const dx = e.clientX - c.x, dy = e.clientY - c.y;
+      const d = Math.hypot(dx, dy);
+      if (d >= MAGNET_RADIUS || d < 0.5) { setMagnet(btn, 0, 0); return; }
+      const pull = (1 - d / MAGNET_RADIUS) * MAGNET_PULL;
+      setMagnet(btn, dx / d * pull, dy / d * pull);
+    });
+  }
+
   let lastLinkedSig = '';
   function placePlus() {
     const s = st();
@@ -1689,14 +1720,18 @@
     }
     setPlusVisible(true);
     const cy = r.top + r.height / 2;
-    /* 上游 .h3-port 在节点边缘 ±6px（h3-canvas.css:284），热区必须整体待在
-       r.left-10 以外，否则会截走上游原生端口拖线。中心外移 32px + 44px 热区，
-       中间那 10px 空隙由 desiredHost() 的 180ms hover 宽限期兜住。 */
+    /* 热区（命中）与圆钮（视觉）分开定位：
+       热区仍以边缘外 32px 为中心、44px 见方，内缘留 10px 不截上游 .h3-port；
+       圆钮贴到边缘外 14px，视觉上像吸在节点上（liblib.tv 同款手感）。
+       圆钮中心落在热区内，点击照旧由热区接，拖动仍然从圆钮位置起线。 */
     const lx = r.left - 32, rx = r.right + 32;
-    putAt(plusL, lx - 11, cy - 11);
-    putAt(plusR, rx - 11, cy - 11);
+    const btnL = r.left - PLUS_EDGE - PLUS_SIZE / 2;
+    const btnR = r.right + PLUS_EDGE - PLUS_SIZE / 2;
+    putAt(plusL, btnL, cy - PLUS_SIZE / 2);
+    putAt(plusR, btnR, cy - PLUS_SIZE / 2);
     putAt(plusZoneL, lx - 22, cy - 22);
     putAt(plusZoneR, rx - 22, cy - 22);
+    plusGeom = { l: { x: btnL + PLUS_SIZE / 2, y: cy }, r: { x: btnR + PLUS_SIZE / 2, y: cy } };
     /* dataset 赋值同样是无条件产生 attribute mutation，值没变就别写 */
     [plusL, plusR, plusZoneL, plusZoneR].forEach(x => {
       if (x.dataset.abId !== id) x.dataset.abId = id;
@@ -1714,6 +1749,9 @@
   function hidePlus() {
     plusHost = '';
     plusHoverId = '';
+    plusGeom = null;
+    setMagnet(plusL, 0, 0);
+    setMagnet(plusR, 0, 0);
     setPlusVisible(false, true);
     closePlusMenu();
   }
@@ -1966,9 +2004,14 @@
   }
   let plusWakeFrames = 2;
   function wakePlus(n) { if (plusWakeFrames < (n || 2)) plusWakeFrames = n || 2; }
+  /* wheel 唤醒从 2 帧加到 16 帧：滚轮停下后浏览器还有一段惯性平移，
+     只跟 2 帧的话 + 号会落在半路，看着像从节点上「掉下来」。 */
   ['pointerover', 'pointerout', 'pointermove', 'pointerdown', 'pointerup',
     'mousemove', 'wheel', 'click', 'keydown', 'scroll', 'blur'].forEach(t =>
-    document.addEventListener(t, () => wakePlus(2), { capture: true, passive: true }));
+    document.addEventListener(t, e => {
+      wakePlus(t === 'wheel' ? 16 : 2);
+      if (t === 'pointermove') applyMagnet(e);
+    }, { capture: true, passive: true }));
   window.addEventListener('resize', () => { wakePlus(3); });
   (function plusLoop() {
     if (plusWakeFrames > 0) {

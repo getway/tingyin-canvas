@@ -149,7 +149,7 @@ html[data-h3-theme="paper"] .h3-node.sel .h3-card{
 html[data-h3-theme="paper"] .h3-node.running .h3-card{border-color:rgba(59,109,255,.45)}
 html[data-h3-theme="paper"] .h3-media{background:#eef1f6}
 html[data-h3-theme="paper"] .h3-media img,
-html[data-h3-theme="paper"] .h3-media video{background:#e7ebf2}
+html[data-h3-theme="paper"] .h3-media video{background:transparent}   /* 让同图模糊铺底透出来，别再盖一层浅灰 */
 /* 生成中的节点：基线 .h3-badge-run 与 cgp 补丁层都写死了深色，纸白主题下
    整块预览变成黑窟窿，白字/蓝圈浮在上面像加载失败（2026-11-23 用户反馈）。
    这里只改「生成过程」的两层，出片后的视频/封面样式保持原样。 */
@@ -352,7 +352,7 @@ html[data-h3-theme="starmap"] .h3-node.sel .h3-card{
 html[data-h3-theme="starmap"] .h3-node.running .h3-card{border-color:rgba(79,214,255,.5)}
 html[data-h3-theme="starmap"] .h3-media{background:#050b18}
 html[data-h3-theme="starmap"] .h3-media img,
-html[data-h3-theme="starmap"] .h3-media video{background:#050b18}
+html[data-h3-theme="starmap"] .h3-media video{background:transparent}  /* 同上：模糊铺底不能被主题底色盖掉 */
 html[data-h3-theme="starmap"] .h3-panel{
   box-shadow:0 28px 70px rgba(0,10,30,.75),0 0 0 1px rgba(90,190,255,.08) inset;
   backdrop-filter:blur(16px);

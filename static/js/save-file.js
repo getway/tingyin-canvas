@@ -182,6 +182,41 @@
         return r.blob();
       });
       return savePending(pending, name || nameFromUrl(url));
+    },
+    /** 在文件管理器里定位本地素材（画布「打开文件夹」）。只有本地 URL 才调接口。 */
+    reveal: function (url) {
+      var raw = String(url || '');
+      /* 调用方可能传相对（/assets/...）或含 origin 的绝对地址；同源绝对地址取 pathname，
+         这样各处入口不必先统一格式。异源一律拒绝，绝不把远程地址发给本机接口。 */
+      if (/^https?:\/\//i.test(raw)) {
+        try {
+          var u = new URL(raw, location.href);
+          if (u.origin !== location.origin) throw new Error('remote');
+          raw = u.pathname + u.search;
+        } catch (e) {
+          notify('这是远程素材，本机没有文件', true);
+          return Promise.resolve(false);
+        }
+      }
+      if (!(raw.indexOf('/assets/') === 0 || raw.indexOf('/api/view') === 0)) {
+        notify('这是远程素材，本机没有文件', true);
+        return Promise.resolve(false);
+      }
+      return fetch('/api/reveal', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: raw })
+      }).then(function (r) {
+        if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) {
+          throw new Error(b.detail || ('HTTP ' + r.status));
+        });
+        return r.json();
+      }).then(function (d) {
+        notify('已在文件夹中定位：' + (d.name || '素材'));
+        return true;
+      }).catch(function (e) {
+        notify('打开文件夹失败：' + msgOf(e), true);
+        return false;
+      });
     }
   };
 

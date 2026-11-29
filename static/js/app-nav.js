@@ -141,8 +141,14 @@
 
   // 配置台把设置 / 互通 / 参数页嵌进插件管理页的 iframe：?embed=1 时
   // 只去掉侧栏与「返回插件管理」，页面功能与业务脚本一字不改。
+  //
+  // 2026-11-29 补一条判据：**被 iframe 嵌着也算嵌入**。原来只看 query，但页面
+  // 内部的跳转会丢掉它（互通页点「参数面板」是普通 <a href>，iframe 里整页跳过去
+  // 就变成 /param-panel，embed=1 没了），结果是设置弹窗里又长出一整套侧栏、
+  // 页面套页面。判断「是不是在 iframe 里」比判断 query 稳，对所有嵌入方都成立，
+  // 也不用逼每个链接自己记得带参数。
   function embedded() {
-    return /[?&]embed=1(?:&|$)/.test(location.search);
+    return /[?&]embed=1(?:&|$)/.test(location.search) || window.self !== window.top;
   }
 
   function applyEmbed() {

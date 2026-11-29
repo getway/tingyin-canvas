@@ -13,9 +13,14 @@
  *   · 图片：img.naturalWidth / naturalHeight（卡片里放的是等比缩略图）
  *   · 视频：video.videoWidth / videoHeight → poster 首帧比例 → 节点声明的 aspectRatio
  *
+ * 2026-11-29 用户：「默认支持 1:1、16:9、9:16、4:3 这种最常用的」——三档只覆盖
+ * 16:9/1:1/3:4，4:3 和 9:16 被粗暴吸附到横/竖档，contain 后各留 41px 边。
+ * 改为「常用比例清单」：每个档位声明一个比例，框高 = round(332 / ar)，
+ * 这几种比例全部零留白；新增常用比例只改清单一行，边界自动算。
+ *
  * 约束：
  *   · 只读 window.__h3.state，只写尺寸字段（cardW / cardH / w / h / fitW / fitH）；
- *   · 尺寸由「规范」定死：宽度一律 332、高度只允许 187/332/443 三档，
+ *   · 尺寸由「规范」定死：宽度一律 332、高度只允许常用比例清单派生的那几档，
  *     用户不能再手拖右下角缩放柄（2026-11-15 用户要求，柄已 display:none）；
  *   · 无素材的占位卡 / 音频 / 文本节点不动；
  *   · x/y 不动：尺寸变化不替用户搬节点，宁可让他自己整理。
@@ -24,25 +29,31 @@
   'use strict';
 
   /* ---------------- 尺寸规范（唯一口径，别处只能读这里） ----------------
-     2026-11-15 用户：导入的图片素材和节点框不允许再自定义大小，避免框框显示
-     不一致不好看。定死如下（宽度贴合基线 364 排版栅格，只留三档高度）：
+     宽度恒 332（贴合基线 364 排版栅格）。高度不是自由比例，而是「常用比例清单」
+     派生的档位——2026-11-15 要框框整齐，2026-11-29 要常用比例零留白，两者靠这份
+     清单同时满足：只有清单里的比例才是档，档高由 332/ar 算出，contain 自然无边。
 
        · 卡片宽：一律 332（图片 / 视频 / 音频 / 空占位都同宽）
-       · 媒体框高：按素材比例就近吸附
-           ar >= 1.2          → 187（16:9 横版）
-           0.85 <= ar < 1.2   → 332（1:1 方版）
-           ar < 0.85          → 443（3:4 竖版）
+       · 媒体框高：按素材真实比例就近吸附到清单里最近的一档
        · 音频卡：332 × 168（播放条固定高）；空占位：332 × 187
-       · 吸附后档内用 object-fit:contain 居中，残留边最多一档之内，不再有大黑边
+       · 非清单比例落到最近档后仍会残边，由 h3-canvas.js 的同图模糊铺底兜住观感
        · 右下角缩放柄已在 h3-canvas.css 里 display:none，手动尺寸这条路径彻底关闭 */
   var SPEC = {
     w: 332,
-    tall: { h: 443, min: 0, id: 'tall' },
-    square: { h: 332, min: 0.85, id: 'square' },
-    wide: { h: 187, min: 1.2, id: 'wide' },
     audio: { w: 332, h: 168 },
     empty: { w: 332, h: 187 }
   };
+
+  /* 常用比例档位（唯一口径，按 ar 降序）。只声明比例，不写高度：
+     h = round(332 / ar) 由 specBox 现算，边界相邻几何平均自动算。 */
+  // hardcode-ok: 这份清单本身就是数据层的尺寸档位表，不是模型/工具清单写进代码；新增比例只改这里。
+  var RATIOS = [
+    { id: 'wide', ar: 16 / 9 },     // 332×187
+    { id: 'four3', ar: 4 / 3 },     // 332×249
+    { id: 'square', ar: 1 },        // 332×332
+    { id: 'three4', ar: 3 / 4 },    // 332×443
+    { id: 'nine16', ar: 9 / 16 }    // 332×590
+  ];
   var HEAD = 24;       // 基线：节点整框 = 媒体高 + 标题栏 24
   var GAP = 28;        // 同列节点下推时保留的缝隙（与基线 tidyLayout 的 272-244 一致）
 
@@ -70,16 +81,26 @@
 
   /* --------------------------- 比例 → 框尺寸 --------------------------- */
 
-  /* 比例 → 规范档位。三档是唯一允许的高度，任何分支都不许返回第四种尺寸。 */
+  /* 比例 → 规范档位。按相邻两档比例的几何平均做分界，遍历清单取第一档命中；
+     档高 = round(宽 / 该档比例)，所以命中档的图片 contain 后零留白。
+     这里没有任何「按具体比例写死分支」：新增/删档只改 RATIOS。 */
   function specBox(ar) {
     if (!(ar > 0.2 && ar < 5)) return { w: SPEC.w, h: SPEC.empty.h, id: 'empty' };
-    var b = ar >= SPEC.wide.min ? SPEC.wide : (ar >= SPEC.square.min ? SPEC.square : SPEC.tall);
-    return { w: SPEC.w, h: b.h, id: b.id };
+    for (var i = 0; i < RATIOS.length - 1; i++) {
+      var mid = Math.sqrt(RATIOS[i].ar * RATIOS[i + 1].ar);
+      if (ar > mid) return ratioBox(RATIOS[i]);
+    }
+    return ratioBox(RATIOS[RATIOS.length - 1]);
+  }
+
+  function ratioBox(r) {
+    return { w: SPEC.w, h: Math.round(SPEC.w / r.ar), id: r.id, ar: r.ar };
   }
 
   /* 别的补丁层（canvas-media-tools 的派生卡）要算卡片尺寸时读这里，别再自己乘一遍 */
   window.__nodeSpec = {
     spec: SPEC,
+    ratios: RATIOS,                 // 常用比例清单（唯一口径），用例可读它验证零留白
     box: specBox,
     card: function (kind) {
       if (kind === 'audio') return { w: SPEC.audio.w, h: SPEC.audio.h };

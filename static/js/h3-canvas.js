@@ -63,9 +63,33 @@ let VIDEO_SEED_MAX = 4294967295;
  * 的目录条目填进来。参数落点见 app/gen_catalog.py 每个条目的 request 声明。 */
 const IMAGE_MODELS = [];
 
+/* 按 id 在目录里取条目：查不到就如实说查不到，绝不换成列表里的第一个。
+ * 换成别的模型跑出来的产物会带着错的 modelKey 写进版本池，事后查不出是哪一步换的
+ * （2026-11-29 用户口径：通用方案不按具体值兜底）。返回 {model, key, missing}：
+ *   missing=true            → 节点上存着一个目录里没有的 id（下架 / 改过 id / 老画布）
+ *   model=null, missing=false → 根本没指定（新建节点走默认） */
+function modelByKey(list, key) {
+  const id = String(key == null ? '' : key);
+  if (!id) return { model: null, key: '', missing: false };
+  const hit = (Array.isArray(list) ? list : []).find(m => m && m.key === id);
+  return hit ? { model: hit, key: id, missing: false } : { model: null, key: id, missing: true };
+}
+/* 目录里没有这个 id 时的占位：label 用原值，卡片与角标照实说「目录里没有 X」，
+ * 不要显示成另一个模型的名字 —— 那会让人以为选中的就是它。 */
+function unknownModel(key) {
+  const id = String(key == null ? '' : key);
+  return { key: id, label: id, missing: true };
+}
+/* 取图片节点的模型：显式指定优先，没指定才用默认。指定了但目录里没有 → 返回
+ * missing 占位（提交前会被挡住），不静默替换。 */
+function pickImageModel(key) {
+  const hit = modelByKey(IMAGE_MODELS, key);
+  if (hit.missing) return unknownModel(hit.key);
+  /* hardcode-ok: model 为 null 表示「节点上压根没指定」，走默认；「指定了但查不到」在上面已拦掉 */
+  return hit.model || defaultImageModel();
+}
 function imageModelOf(n) {
-  const key = (n && n.imageModel) || defaultImageModel().key;
-  return IMAGE_MODELS.find(m => m.key === key) || IMAGE_MODELS[0] || {};
+  return pickImageModel(n && n.imageModel);
 }
 const isEditModel = m => !!m && m.mode === 'edit';
 /* 要不要底图。目录下发的条目带 needsSource（来自工具 request 里的 source 落点），
@@ -77,7 +101,7 @@ function needsSourceOf(m) {
 function defaultImageModel() {
   return IMAGE_MODELS.find(m => m.default)
     || IMAGE_MODELS.find(m => !needsSourceOf(m))
-    || IMAGE_MODELS[0] || {};
+    || IMAGE_MODELS[0] || {};   // hardcode-ok: 清单没声明默认时才取首项，这里不存在「指定了 id 却查不到」
 }
 /* 节点此刻的资源状态（模式 / 工具 / 冲突）由服务端算一份：/api/canvas/resources/resolve，
  * 补丁层 canvas-node-standard.js 把它存在 __nodeStd 里。卡片上的字必须跟着它说 ——
@@ -339,8 +363,31 @@ function toast(msg, isErr) {
   toast._t = setTimeout(() => t.classList.remove('show'), isErr ? 4200 : 2200);
 }
 
+/* 默认请求超时。**必须存在**：boot() 是串行 await，浏览器侧任何一个请求被挂住
+ * （连接池被视频 range 占满、杀软/代理拦截、服务半死）都会让页面永久停在
+ * 「载入中… 同步画布…」，而且因为 fetch 不 reject，连 catch 都进不去 —— 表现就是
+ * 「画布加载中」无限转。超时把这种情况变成可 catch 的失败，boot 才能给出可见提示。
+ * 可覆盖：window.__apiTimeoutMs，或每次调用传 opt.timeoutMs。 */
+const API_TIMEOUT_MS = Number(window.__apiTimeoutMs) || 20000;
 async function jsonFetch(url, opt = {}) {
-  const res = await fetch(url, opt);
+  const ms = Number(opt.timeoutMs) > 0 ? Number(opt.timeoutMs) : API_TIMEOUT_MS;
+  /* 调用方自己给了 signal 就不抢：那是有意取消（例如切画布），不该被超时掩盖 */
+  const ctl = (opt.signal || typeof AbortController === 'undefined') ? null : new AbortController();
+  const timer = ctl ? setTimeout(() => ctl.abort(), ms) : null;
+  const init = ctl ? { ...opt, signal: ctl.signal } : opt;
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (e && e.name === 'AbortError' && ctl) {
+      const t = new Error(`请求超时 ${Math.round(ms / 1000)}s：${url}`);
+      t.timeout = true;
+      throw t;
+    }
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   if (!res.ok) {
     let detail = '';
     try { const d = await res.json(); detail = typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail || d); } catch (_) { }
@@ -1703,6 +1750,7 @@ function nodeHTML(n) {
     const poster = url ? thumbUrlFor(url, 420) : '';
     body = `<div class="h3-card">
       <div class="h3-media" style="width:${size.w}px;height:${size.h}px">
+        ${url ? `<div class="h3-fit-bg" style="background-image:url(&quot;${esc(poster || url)}&quot;)"></div>` : ''}
         ${url ? `<video src="${esc(url)}"${poster && poster !== url ? ` poster="${esc(poster)}"` : ''} loop playsinline preload="none" data-nudge></video>`
         : `<div class="h3-ph">${ICON.video}<span>待生成视频</span></div>`}
         <span class="h3-tag tl">${esc(aspectOf(n))}</span>
@@ -1733,8 +1781,13 @@ function nodeHTML(n) {
     const vers = imageVersions(n);
     const finIdx = vers.findIndex(v => v.url === url);
     // 卡片永远显示「最终版」；多版本时角标点开生成历史去换最终版
+    /* 非清单比例落档后 contain 两侧露 #08080a 边（2026-11-29 用户反馈）。
+       框尺寸仍走 __nodeSpec 常用比例清单（11-15 整齐口径不变）；清单里的比例
+       已零留白，这层模糊底只兜清单外比例。用同一张缩略图放大模糊铺底，
+       主体照旧完整 contain；缩略图 img 已经请求过，背景层零额外请求。 */
     body = `<div class="h3-card">
       <div class="h3-media" style="width:${size.w}px;height:${size.h}px">
+        ${url ? `<div class="h3-fit-bg" style="background-image:url(&quot;${esc(thumbUrlFor(url, 640))}&quot;)"></div>` : ''}
         ${url ? `<img src="${esc(thumbUrlFor(url, 640))}" data-full="${esc(url)}" data-src="${esc(url)}" alt="" loading="lazy" decoding="async">` : `<div class="h3-ph">${ICON.image}<span>${esc(imageEmptyHint(n))}</span></div>`}
         ${url ? `<span class="h3-tag tr" data-size>—</span>` : ''}
         ${vers.length > 1 ? `<button class="h3-tag br h3-ver-badge" data-hist="${esc(n.id)}" title="${vers.length} 个版本 · 当前显示最终版 ${finIdx >= 0 ? versionLabel(vers[finIdx], finIdx) : ''}，点开可换">${vers.length} 版 ›</button>` : ''}
@@ -3509,6 +3562,27 @@ function scheduleFrame(o) {
 function bindBoard() {
   const board = $('#board');
 
+  /* 手势收尾只认 window 的 mouseup —— 但 mouseup 会丢：Alt+Tab / 点开别的窗口 /
+     系统弹窗（选文件、确认框）/ 拖到窗口外松手。丢一次之后 drag 永远非空，
+     接下来鼠标**不按键**也照样平移画布、拖节点，用户看到的就是「画布卡死/自己乱飘」，
+     怎么点都不对（2026-11-29 用户：「画布经常卡死」；实测 blur 后 view 被一路拖走，
+     #board 的 .panning 也一直挂着）。
+     三个来源都要收：窗口失焦、页面切到后台、以及「mousemove 报 buttons=0 却还挂着拖拽」。 */
+  function releaseGestures() {
+    const wasMoved = !!(drag && drag.moved);
+    if (dragWire) {
+      dragWire = null;
+      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      renderWires();
+    }
+    cardResize = null;
+    drag = null;
+    board.classList.remove('panning');
+    if (wasMoved) scheduleSave();    // 已经拖到新位置了，别让它留在内存里
+  }
+  window.addEventListener('blur', releaseGestures);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseGestures(); });
+
   board.addEventListener('mousedown', e => {
     if (e.button !== 0) return;
     const nodeEl = e.target.closest('.h3-node');
@@ -3549,6 +3623,9 @@ function bindBoard() {
   });
 
   window.addEventListener('mousemove', e => {
+    /* 没有按键却还挂着拖拽 = 收尾那次 mouseup 丢了（见 releaseGestures 的注释）。
+       真拖拽时 buttons 一定非 0，所以这里不会误伤正常拖动。 */
+    if ((drag || dragWire || cardResize) && e.buttons === 0) releaseGestures();
     lastWorld = screenToWorld(e.clientX, e.clientY);
     if (dragWire) {
       const n = nodeById(dragWire.from);
@@ -3915,8 +3992,8 @@ function upscaleLongSide(w, h, scale) {
   return Math.min(8192, Math.max(1024, target));
 }
 
-/* 量原图 → 组装放大请求体（submitVosr2 与文生图后的「极清放大」共用一份） */
-/* 量原图 → 组装放大请求体（submitVosr2 与文生图后的「极清放大」共用一份）
+/* 量原图 → 组装放大请求体（右键「放大图片…」与画布工具 media.upscale 共用一份） */
+/* 量原图 → 组装放大请求体（右键「放大图片…」与画布工具 media.upscale 共用一份）
    `n` 只是用来取节点上选的渠道：放大是新任务，得跟原节点打同一台机器。 */
 async function composeUpscaleBody(url, scale, n) {
   const comfyName = await uploadToComfy(url, n);
@@ -4037,6 +4114,32 @@ function nodeContextMenu(id, cx, cy) {
       onClick: () => {
         const url = location.origin + media.url;
         if (navigator.clipboard?.writeText) navigator.clipboard.writeText(url).then(() => toast('素材链接已复制'), () => toast('复制失败', true));
+      }
+    });
+  }
+  /* 2026-11-29 用户「生成节点以及素材增加下载或打开文件夹，方便快速找到资源」。
+     生成节点的成片在 videoResultOf（视频）/ primaryMedia（图片），不在 nodeImages[0]；
+     统一取一次，两处入口共用。下载走 TingyinSave（系统另存为），定位走 /api/reveal。 */
+  const resultMedia = (kind === 'video' && isVideoGen(n)) ? videoResultOf(n) : (media || primaryMedia(n));
+  if (resultMedia && resultMedia.url) {
+    items.push({ sep: true });
+    items.push({
+      label: '下载素材',
+      title: '把这条节点的结果存到本地（弹系统另存为）',
+      onClick: () => {
+        const ext = (resultMedia.kind || guessKind(resultMedia.url)) === 'video' ? '.mp4'
+          : (resultMedia.kind || guessKind(resultMedia.url)) === 'audio' ? '.mp3' : '.png';
+        const name = (nodeTitle(n) || 'media').replace(/[\\/:*?"<>|]/g, '_') + ext;
+        if (window.TingyinSave) window.TingyinSave.url(resultMedia.url, name);
+        else toast('下载能力未加载，请刷新页面', true);
+      }
+    });
+    items.push({
+      label: '打开文件夹',
+      title: '在本机文件管理器里定位这个素材文件',
+      onClick: () => {
+        if (window.TingyinSave && window.TingyinSave.reveal) window.TingyinSave.reveal(resultMedia.url);
+        else toast('打开文件夹能力未加载，请刷新页面', true);
       }
     });
   }
@@ -4178,9 +4281,8 @@ function genParamsOf(n, media) {
       count: clamp(Number(n.imgCount || 1), 1, 4),
       seed
     });
-    // 放大是节点上显式开的后处理：默认没有，开了才在快照里标注倍数
-    const upOn = n.upscale === true;
-    if (upOn) gen.upscale = Number(n.upscaleScale || 2) === 4 ? 4 : 2;
+    /* 跑片快照里不再记放大倍数：出图链路已经没有这一步（2026-11-29 撤掉自动放大）。
+       历史快照里留着的 upscale 字段不动，它记录的是当时真发生过的事。 */
   }
   Object.keys(gen).forEach(k => {
     const v = gen[k];
@@ -6148,8 +6250,15 @@ async function runImage(n) {
   let d = imgDims(aspectOf(n), imgLongOf(n));
   const count = clamp(Number(n.imgCount || 1), 1, 4);
   n.runError = '';
-  setRunning(n.id, true);
+  /* 节点上存的模型 id 目录里没有（下架 / 改过 id / 老画布）时不许换一个跑：
+   * 产物会带着错的 modelKey，界面与结果对不上。如实报，让用户自己选一个存在的。 */
   const model = imageModelOf(n);
+  if (model.missing) {
+    n.runError = `目录里没有「${model.key}」，换一个模型再跑`;
+    toast(n.runError, true);
+    return;
+  }
+  setRunning(n.id, true);
   /* 工作流契约认 batch_size 时，张数一次交给它（真张数、真分辨率一次出齐）；
    * 不认的老模板保持「循环 N 次、每次 1 张」，别因为前端改造反而少出图。 */
   const batchInWorkflow = !!model.batchSupported;
@@ -6209,41 +6318,18 @@ async function runImage(n) {
       if (!imgs.length) throw new Error('没有返回图片');
       // 一次批量只收用户要的张数：工作流多挂了并行保存路也不该把版本池撑爆
       if (batchInWorkflow) imgs = imgs.slice(0, count);
-      /* 极清放大（本地 SeedVR2/VOSR2）默认不做，只有节点上显式开了才跑。
-         以前是「文生图默认开、编辑默认关」——选了外部 API 模型也会把远端出的图
-         拉回本地 ComfyUI 再跑一遍，任务中心凭空多一条本地任务（2026-11-28 用户
-         实测：「选了外部模型被本地执行了」），没装本地 ComfyUI 的还要白等一轮失败。
-         开关在参数条那颗「⇗ 极清」上，写节点字段 n.upscale / n.upscaleScale。 */
-      const upOn = n.upscale === true;
-      const upScale = Number(n.upscaleScale || 2) === 4 ? 4 : 2;
-      if (upOn) {
-        const upscaled = [];
-        for (const u of imgs) {
-          try {
-            // 极清放大与右键放大共用一条组装通道（builtin/upscale-vosr2-seedvr2，
-            // 目标长边按原图 × upscaleScale 现算），不再引用旧的前缀 id
-            const upPlan = await composeUpscaleBody(u, upScale, n);
-            upPlan.body.client_id = CLIENT_ID;
-            const upTask = await jsonFetch('/api/canvas-comfy-tasks', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(upPlan.body)
-            });
-            const upRes = await waitTask(upTask.task_id);
-            const outs = pickOutputs(upRes, 'image');
-            upscaled.push(outs[0] || u);
-          } catch (e) {
-            console.warn('SeedVR2 放大失败，保留原图', e);
-            upscaled.push(u);
-          }
-        }
-        imgs = upscaled;
-      }
+      /* 出图就是成品，链路里没有任何「再放大一遍」的步骤（2026-11-29 用户：
+         「去掉默认放大开关，一律不自己放大」）。要放大走右键「放大图片…」，
+         那是用户当场看着图点的，同一条 builtin/upscale-vosr2-seedvr2。
+         历史：2026-11-28 从「文生图默认开」改成「节点显式开」；今天连开关一起撤掉——
+         旧画布上残留的 upscale 字段照旧被忽略（不迁移、不改用户数据），
+         否则接一张放大过的底图当输入，每轮都再 ×2，编辑端顶到 4096 上限、成片 8192。 */
       n.images = Array.isArray(n.images) ? n.images : [];
       n.history = Array.isArray(n.history) ? n.history : [];
       const ts = Date.now();
       imgs.forEach((u, idx) => {
         const seed = seeds[idx] ?? seeds[seeds.length - 1] ?? '';
-        const nm = `${model.label}${upOn ? ` · SeedVR2 ${upScale}x` : ` · ${d.w}×${d.h}`}`;
+        const nm = `${model.label} · ${d.w}×${d.h}`;
         // 版本池：旧版一张都不删，新的一版往后追加（卡片显示「最终版」，历史里都在）
         n.images.push({
           url: u, kind: 'image', name: nm, ts, prompt,
@@ -6361,7 +6447,8 @@ function addAudioNode() { $('#fileAudio').click(); }
 
 /* 图片生成 / 图片编辑节点：都是本地 ComfyUI 工作流，生成前不需要先上传素材 */
 function addImageGenNodeAt(wx, wy, modelKey) {
-  const model = IMAGE_MODELS.find(m => m.key === modelKey) || defaultImageModel();
+  /* 传了 id 就按它建（目录里没有也照原样存，卡片会照实报缺），不传才用默认 */
+  const model = pickImageModel(modelKey);
   const n = {
     id: uid(isEditModel(model) ? 'edit' : 'img'),
     type: 'image',
@@ -6898,10 +6985,16 @@ async function boot() {
       return;
     }
     if (cardKind(n) !== 'image') return;
-    const cur = (n.imageModel || defaultImageModel().key || '');
+    /* 当前模型：目录里没有时 cur 保留节点上存的原 id（不换成清单首项），清单里没有
+       一条会带 ✓，所以下面单独补一行把「目录里没有」说出来，别让人以为已经选中了谁。 */
+    const pickedCur = pickImageModel(n.imageModel);
+    const cur = pickedCur.key || '';
+    const head = pickedCur.missing
+      ? [{ label: `⚠ 当前 · ${cur}（目录里没有，选一个替换）`, onClick: () => { } }, { sep: true }]
+      : [];
     /* 清单来自目录（syncImageTools），这里只标「当前 / 要不要底图 / 能不能跑」，
        不再自己判断模型能力 —— 判断散在两边迟早对不上。 */
-    openContextMenu(r.left, r.bottom + 6, IMAGE_MODELS.map(m => ({
+    openContextMenu(r.left, r.bottom + 6, head.concat(IMAGE_MODELS.map(m => ({
       label: (m.key === cur ? '✓ ' : '') + m.label
         + (needsSourceOf(m) ? ' · 需底图' : ''),
       title: `${m.workflow} · ${needsSourceOf(m) ? '图生图（需要一张底图）' : '文生图'} · ComfyUI 工作流（执行端在提交时选）`,
@@ -6923,7 +7016,7 @@ async function boot() {
         scheduleSave();
         toast((needsSourceOf(m) ? '图片编辑：' : '图片生成：') + m.label);
       }
-    })));
+    }))));
   };
 
   $('#fabBtn').onclick = e => { e.stopPropagation(); $('#fabMenu').classList.toggle('open'); };
@@ -7010,8 +7103,28 @@ async function boot() {
     resumeVosr2Pending();
     landFromAppPage();
   } catch (err) {
-    toast('画布载入失败：' + err.message, true);
+    /* 画布 JSON 没拿到：顶栏必须给结论，不能留在「载入中…」让人以为还在转。
+     * 这里的 err 现在包含超时（见 jsonFetch），所以「服务半死」也有机会走到这。 */
+    showBootFailure(err);
   }
+}
+
+/* 载入失败的可见态：顶栏写结果 + 点击整页重试。
+ * 不做自动重试——服务半死时自动重试只会刷一串失败，用户反而看不出该修什么。 */
+function showBootFailure(err) {
+  const meta = $('#canvasMeta');
+  const title = $('#canvasTitle');
+  const save = $('#saveState');
+  const msg = (err && err.message) ? String(err.message) : String(err || '未知错误');
+  if (title) title.value = '画布载入失败';
+  if (save) save.textContent = '';
+  if (meta) {
+    meta.textContent = '载入失败 · 点击重试';
+    meta.style.cursor = 'pointer';
+    meta.title = msg;
+    meta.onclick = () => location.reload();
+  }
+  toast('画布载入失败：' + msg, true);
 }
 
 /* 应用页「去画布使用」深链（/h3/<id>?model=<model_id>）的落点引导：
@@ -7065,8 +7178,9 @@ window.__h3 = {
   //（绑定后要立刻重绘，否则卡片上的模型徽标要等下一次 render 才出现）
   addImageGenNodeAt, addVideoNodeAt, addVoiceNodeAt, boardCenter, render,
   // 图片工具：清单以目录为准（imageModels 就是被替换过的那一份），
-  // 执行靠服务端 compose 组装 —— 补丁层/测试要能直接看当前清单
-  imageModels: IMAGE_MODELS, imageModelOf, needsSourceOf, defaultImageModel,
+  // 执行靠服务端 compose 组装 —— 补丁层/测试要能直接看当前清单。
+  // pickImageModel 也导出去：排障时要能直接验证「未知 id 返回 missing 而不是换一个」
+  imageModels: IMAGE_MODELS, imageModelOf, pickImageModel, needsSourceOf, defaultImageModel,
   syncImageTools, applyImageTools, buildImageBody,
   // 卡片空态文案读服务端算出的模式/冲突（__nodeStd），不按模型再猜一遍
   resolvedOf, imageEmptyHint,

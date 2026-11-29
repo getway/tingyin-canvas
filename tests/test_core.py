@@ -6814,6 +6814,20 @@ class AppExecTests(Base):
         self.assertEqual(opts.status_code, 200)
         self.assertIn("default_key", opts.json())
 
+    def test_builtin_app_resolves_exec_from_catalog(self):
+        """内置模板（builtin/*）只在清单里，不在用户目录层，执行渠道照样要能读。
+
+        以前 `targets_of` 只看 `data/gen_catalog.json`（覆盖层），内置条目一律回
+        「目录里找不到应用」，调试运行页的渠道下拉直接瘫成「读取失败」。
+        """
+        d = self.appexec.targets_of("builtin/h3-lossless")
+        self.assertEqual(d["using"], "default")
+        self.assertTrue(d["targets"])
+        self.assertTrue(d["channels"], "内置应用也要能列出可选渠道")
+        got = client.get("/api/app-exec", params={"model_id": "builtin/h3-lossless"})
+        self.assertEqual(got.status_code, 200, got.text)
+        self.assertIn("channels", got.json())
+
 
 class ChannelTests(Base):
     """渠道：多节点、全局默认、应用单独指定、旧 exec_targets 兼容（AGENTS 13.1）。"""
@@ -6887,6 +6901,35 @@ class ChannelTests(Base):
         self.assertEqual(got["channel_id"], "")
         self.assertTrue(got["auto"])
         self.assertTrue(got["targets"])
+
+    def test_builtin_app_saves_channel_as_overlay_row(self):
+        """内置条目选渠道：只在覆盖层留 id + channel_id，门面仍来自清单。
+
+        写整行会把清单的门面抄进 `data/gen_catalog.json`，清单改了名字/工作流，
+        覆盖层还留着旧的那份（两份真相）；跟随全局时则一个字段都不落盘。
+        """
+        mid = "builtin/h3-lossless"
+        cid = self._create()["channel"]
+        try:
+            self.assertEqual(self.ae.save_channel(mid, cid)["channel_id"], cid)
+            data = self.pluginapps._read()
+            row = next(r for r in self.pluginapps._rows(data) if r.get("id") == mid)
+            self.assertEqual(set(row), {"id", "channel_id"})
+            gen_catalog.invalidate()
+            merged = gen_catalog.model(mid)
+            self.assertEqual(merged.get("workflow"), "canvas/WF-13-h3-lossless-canvas.json")
+            self.assertEqual(merged.get("channel_id"), cid)
+            self.assertEqual(self.ae.targets_of(mid)["channel_id"], cid)
+            self.ae.save_channel(mid, "")
+            row = next((r for r in self.pluginapps._rows(self.pluginapps._read())
+                        if r.get("id") == mid), {})
+            self.assertIsNone(row.get("channel_id"))
+        finally:
+            data = self.pluginapps._read()
+            data["models"] = [r for r in self.pluginapps._rows(data)
+                              if r.get("id") != mid]
+            self.pluginapps._write(data)
+            gen_catalog.invalidate()
 
     def test_create_channel_writes_nodes_and_enables_pool(self):
         out = self._create()

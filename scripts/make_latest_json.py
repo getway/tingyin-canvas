@@ -124,6 +124,14 @@ def build_payload(folder: Path, base: str, notes: str = "",
 
 
 def main() -> int:
+    # 先切 UTF-8 再 print：Windows 英文区域（CI runner）控制台默认 cp1252，
+    # 输出里带中文会 UnicodeEncodeError 直接退出 1。
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from app.sysenv import setup_console
+
+    setup_console()
+
     parser = argparse.ArgumentParser(description="生成 updater 用的 latest.json")
     parser.add_argument("--dir", default=str(DEFAULT_DIR), help="安装包目录（含 -setup.exe 与 .sig）")
     parser.add_argument("--base-url", default="", help="更新包的公网目录，例如 https://updates.example.com/tingyin-canvas")

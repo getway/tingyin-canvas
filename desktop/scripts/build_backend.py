@@ -262,6 +262,14 @@ def check(exe: Path, port: int = 39877) -> None:
 
 
 def main() -> int:
+    # 先切 UTF-8 再 print：Windows 英文区域（CI runner）控制台默认 cp1252，
+    # 输出里带中文会 UnicodeEncodeError 直接退出 1。
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from app.sysenv import setup_console
+
+    setup_console()
+
     parser = argparse.ArgumentParser(description="构建冻结后端")
     parser.add_argument("--check", action="store_true", help="构建后起进程自检")
     parser.add_argument("--skip-build", action="store_true", help="跳过构建，只复制已有产物")

@@ -401,6 +401,14 @@ def format_text(report: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # 先切 UTF-8 再 print：Windows 英文区域（CI runner）控制台默认 cp1252，
+    # 输出里带中文会 UnicodeEncodeError 直接退出 1。
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from app.sysenv import setup_console
+
+    setup_console()
+
     parser = argparse.ArgumentParser(description="发布门禁")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument("--full", action="store_true", help="额外跑冻结后端自检")

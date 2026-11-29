@@ -16442,6 +16442,34 @@ class RevealMenuEntryTests(unittest.TestCase):
         self.assertIn("fetch('/api/reveal'", block)
 
 
+class CliEncodingTests(unittest.TestCase):
+    """CI runner 是英文区域，控制台编码是 cp1252，脚本一 print 中文就 UnicodeEncodeError。
+
+    2026-11-29 的 v0.2.40 构建就死在这里：`open_source_check.py` 第一行输出
+    「检查 N 个文件」直接把 step 打成 exit 1，后面所有门禁一个都没跑。
+    真 runner 借不到，就把控制台降级到 cp1252 在本地复现：入口必须先切 UTF-8，
+    再交给 argparse / print。
+    """
+
+    SCRIPTS = [
+        "scripts/open_source_check.py",
+        "scripts/third_party_notices.py",
+        "scripts/release_check.py",
+        "scripts/make_latest_json.py",
+        "desktop/scripts/build_backend.py",
+    ]
+
+    def test_ci_scripts_survive_cp1252_console(self):
+        env = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+        for rel in self.SCRIPTS:
+            with self.subTest(script=rel):
+                proc = subprocess.run([sys.executable, rel, "--help"], cwd=str(ROOT),
+                                      capture_output=True, timeout=120, env=env)
+                out = (proc.stdout + proc.stderr).decode("utf-8", "replace")
+                self.assertNotIn("UnicodeEncodeError", out, rel)
+                self.assertEqual(proc.returncode, 0, out)
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

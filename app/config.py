@@ -179,6 +179,13 @@ UPDATE_URL = env(
     "UPDATE_URL",
     "https://oneops.top/hub/v1/latest",
 ).strip()
+# 公告与更新同源：把 UPDATE_URL 的 `/v1/latest` 换成 `/v1/notices` 即公告地址。
+# 单独一个变量而非从 UPDATE_URL 推导：自建发布渠道的人可能只想要更新不要公告
+# （置空即关），推导会把「换更新源」和「公告跟着走」两件事悄悄绑死。
+HUB_NOTICES_URL = env(
+    "HUB_NOTICES_URL",
+    "https://oneops.top/hub/v1/notices",
+).strip()
 # 检查是短请求，超时给短一点：宁可这次没查成，也不要在设置页上转五秒以上。
 UPDATE_TIMEOUT = float(env("UPDATE_TIMEOUT", "5") or 5)
 # 查成功缓存 6 小时，查失败缓存 5 分钟（失败不缓存的话每点一次都要再等一次超时）

@@ -2509,6 +2509,36 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 - 用户视角的说法（点外链走系统浏览器、应用内页面当前窗打开）写在 `docs/DESKTOP.md` 第六节，
   改行为时两边一起改。
 
+## 20.5 版本更新与公告服务（hub，oneops.top/hub）
+
+### 20.5.1 两端架构：发布在 `tingyin-admin`，消费在画布
+
+- **服务端是独立仓库** `git@github.com:getway/tingyin-admin.git`
+  （本地 `Desktop/gitcode2/tingyin-admin`），FastAPI 单进程 + sqlite 单文件，
+  部署在 oneops.top（`/opt/tingyin-admin`，systemd `tingyin-admin`，nginx `location /hub`
+  → 127.0.0.1:3202）。**改服务端去那个仓库改**，这个仓库只有客户端消费侧。
+- 公开接口（无鉴权，给所有客户端）：`/hub/v1/latest?current=X.Y.Z`（版本检查，
+  形状兼容 `app/update_check.py::normalize()`）、`/hub/v1/notices`（生效中的公告）、
+  `/hub/dl/<版本>`（302 到安装包直链）、`/hub/healthz`。
+- 管理后台 `https://oneops.top/hub/admin`：白名单外的来源一律 404（含页面壳），
+  密码 + TOTP 两段登录 + CSRF + 限流锁定。发布 = 后台上传安装包（自动算 sha256/size、
+  只留最新 3 版）；公告 = 级别 info/warn/critical + 时间窗 + 置顶。
+- 客户端三个消费口，全部走本地后端代理，前端不直连公网：
+  `/api/update`（`app/update_check.py`，缓存 6h/失败 5min）、`/api/notices`
+  （`app/notices.py`，缓存 10min，**失败静默返回空列表**——公告是装饰性信息，
+  拉不到不许在侧栏挂红色报错）、`/api/dist`（网盘兜底，见 §9 的 distribution）。
+- 前端入口只在 `static/js/side-dist.js` 一处：先问 `/api/update`，`available` 时
+  亮橙色「新版本 vX.Y.Z」直链安装包；hub 没接住才回落「网盘下载」；公告是版本行
+  旁一枚小圆点（critical 红色），点击 alert 正文。两条腿都失败时侧栏安静如常。
+- 更新源地址在 `app/config.py`：`UPDATE_URL` / `HUB_NOTICES_URL`（两个独立变量，
+  **不从 URL 推导公告地址**——换自建源的人可能只要更新不要公告）。
+- 发版流程不变（§20.2 打包 → `dist_check.py --write --upload` 上传夸克），
+  **新增最后一步**：把同一份 `-setup.exe` 在 hub 后台上传一次（或
+  `curl -F file=@... https://oneops.top/hub/admin/api/releases/upload`）。
+  网盘与 hub 是两条并行货架，hub 快（服务器直链）、网盘稳（历史版本全量）。
+- 强制更新语义：后台给版本设 `min_supported` 时，低于它的客户端会收到
+  `force=true`；客户端本地**不重算** force（`update_check.py` 有注释），判定权在服务端。
+
 ## 21. 代码地图
 
 

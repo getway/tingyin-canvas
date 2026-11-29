@@ -2929,7 +2929,7 @@ def c73_builtin_gen_and_right_click_delete():
     for label in ("截帧工作室…", "截取首帧", "截取尾帧"):
         assert label in img_ctx_js, "视频素材卡右键丢 " + label
     assert "function appendVideoTools" in img_ctx_js and "function videoNodeOf" in img_ctx_js, \
-        "视频节点要能在右键菜单里补出截帧 / 插帧入口"
+        "视频节点要能在右键菜单里补出截帧入口"
 
 
 @case
@@ -3895,9 +3895,9 @@ const run = agent.runTool;
 def c200_agent_media_tools_wired():
     """媒体工具接入 runTool（2026-11-25 用户口径「界面上的功能都能通过 MCP 驱动」）。
 
-    旋转 / 翻转 / 裁剪 / 截帧 / 插帧 / 放大六类操作在界面上一直有
-    （canvas-media-tools.js 的右键菜单 + h3-canvas 的 VOSR2 放大），但
-    runTool 没有入口——MCP 的 canvas_tools 看不到，内置助手也调不到。
+    旋转 / 翻转 / 裁剪 / 截帧 / 放大在界面上有入口，插帧自 2026-11-29 起
+    界面两项已撤（实现留着给 MCP/助手），但 runTool 一直没有入口——
+    MCP 的 canvas_tools 看不到，内置助手也调不到。
 
     锁四件事（vm 里跑真代码，__mt / submitVosr2 全部伪造）：
     1. **清单一致**：media.* 五个名字都进了 AGENT_TOOL_NAMES / write 集，
@@ -11585,10 +11585,10 @@ def c175c_video_tools_and_compare():
     插帧的入口也太难找了，选中节点，鼠标右键也要支持工具」）。
 
     两件事各落一处，都只改补丁层（R3：h3-canvas.js 一行不动）：
-      ① 插帧（RIFE）原来只有 dock 的「工具」按钮一个入口——卡片底部、镜头拉远时
-         会被隐藏，等于没有。现在视频节点右键也补「插帧 ×2 / ×3」，走同一个
-         __mt.interpolate；判定从「视频素材卡」放宽到「任何有最终视频的节点」
+      ① 右键补截帧工具组，判定从「视频素材卡」放宽到「任何有最终视频的节点」
          （口径是成片 URL 的扩展名，不是 n.type === 'minimax'）。
+         2026-11-29 用户：「视频两个插帧不要了」——插帧 ×2 / ×3 从右键与 dock
+         一并撤掉；__mt.interpolate 留着给 MCP/助手走同一份实现，界面不再给入口。
       ② 滑动对比原来只认图片。视频走同一套舞台，多一层主时钟：主时钟固定画布
          左边那段（交换左右不换时钟），另一路每帧对齐、漂移超阈值才 seek；
          两路都 loop，短的按自己时长取模。只允许同类比。
@@ -11631,15 +11631,18 @@ def c175c_video_tools_and_compare():
     # ⑨ 探针要读同步状态：对外给 videoState
     assert "videoState: function" in js
 
-    # ⑩ 视频节点右键：判定放宽 + 插帧两项 + 滑动对比
+    # ⑩ 视频节点右键：判定放宽 + 截帧三项（插帧已撤）+ 滑动对比
     assert "function videoNodeOf" in ctx_js, "视频节点判定要单独一个函数"
     vnode_fn = ctx_js.split("function videoNodeOf", 1)[1].split("function appendVideoTools", 1)[0]
     assert "minimax" not in vnode_fn, \
         "不能再按 n.type === 'minimax' 排除生成节点（用户要的就是生成节点也有）"
     assert "mp4|webm|mov|m4v" in vnode_fn, "视频判定要按成片扩展名"
-    assert "插帧 ×2（帧率翻倍）" in ctx_js and "插帧 ×3" in ctx_js, "视频右键缺插帧"
-    assert "mt.interpolate(id, 2)" in ctx_js and "mt.interpolate(id, 3)" in ctx_js, \
-        "插帧要走同一个 __mt.interpolate，别另写一份提交"
+    assert "label: '插帧 ×2" not in ctx_js and "label: '插帧 ×3" not in ctx_js, \
+        "用户已撤掉视频右键的插帧两项，不能再加回来"
+    tools_js = (ROOT / "static/js/canvas-media-tools.js").read_text(encoding="utf-8")
+    video_items = tools_js.split("var VIDEO_ITEMS = [", 1)[1].split("];", 1)[0]
+    assert "插帧" not in video_items and "interp2" not in video_items and "interp3" not in video_items, \
+        "dock 视频工具菜单也不能再列插帧"
     assert "compareItem(node, 'video')" in ctx_js, "视频右键缺滑动对比"
     # ⑪ 入口判定与图片同一条：只在「恰好选中两个同类媒体」时出现
     cmp_fn = ctx_js.split("function compareItem", 1)[1].split("function maskStudio", 1)[0]

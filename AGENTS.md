@@ -2287,6 +2287,9 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 - 旋转 / 翻转 / 裁剪 / 截帧 / 插帧 / 放大六类能力只在 `__mt`（`canvas-media-tools.js`）与
   `h3-canvas` 实现一份，`canvas-agent.js::runTool` 只做参数校验与转发。产物一律 = 新派生节点
   + 连线，**原素材一个字节不动**（R2）。
+- **插帧自 2026-11-29 起没有 UI 入口**（用户：「视频两个插帧不要了」）：右键
+  （`canvas-img-context.js::appendVideoTools`）与 dock 的 `VIDEO_ITEMS` 同时撤掉 ×2 / ×3，
+  `interpolate()` 实现与 `media.interpolate` 仍保留给 MCP/助手，别从界面把入口加回来。
 - `media.op`（`rot-l/rot-r/flip-h/flip-v`，仅图片）、`media.crop`（`rect{x,y,w,h}`，坐标换算收敛进
   `__mt.bakeImage` 的 `ops.rect`，裁剪工坊与 agent 共用同一烘焙入口）、`media.frame`
   （`first/last/time`，time 必带 seconds，仅视频）、`media.interpolate`（multiplier 只认 2/3，

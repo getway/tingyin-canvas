@@ -2,14 +2,15 @@
 """用 CDP 真开浏览器，验「视频节点的右键工具」与「视频滑动对比」（2026-11-22）。
 
 用户口径两句话，各对应一组断言：
-  · 「插帧的入口也太难找了，选中节点，鼠标右键也要支持工具」
-      → 视频节点右键菜单里必须有「插帧 ×2 / ×3」，点了要真的调到 __mt.interpolate；
+  · 「视频和图片都要支持，选中节点，鼠标右键也要支持工具」
+      → 视频节点右键补出截帧工具组。2026-11-29「视频两个插帧不要了」后，
+        插帧 ×2 / ×3 不再出现在右键，__mt.interpolate 也不会被 UI 调到；
   · 「对比是选中了两个节点或素材才出现，然后自动生成，视频还可以同步播放」
       → 选中两段视频后浮层**自动打开**并两路同步开播（不用点播放）；只选中一段时
         右键菜单里没有「滑动对比」；关掉后右键那条能把它叫回来（不带二级）。
 
-只验前端交互，不跑生成链路：插帧在这里被桩掉（记录调用参数），真提交仍走 dock 那条
-已验证的通道。
+只验前端交互，不跑生成链路：插帧虽已从界面撤掉，这里仍桩住 __mt.interpolate
+（记录调用），确保 UI 不会再偷偷调它；真实现留给 MCP/助手。
 
 用法：
     ./.venv/Scripts/python.exe scripts/cdp_video_tools_check.py
@@ -171,7 +172,7 @@ def prepare(page) -> dict:
     assert isinstance(ids, list) and len(ids) == 2, f"建素材节点失败: {ids}"
     page.wait_for("document.querySelectorAll('.h3-node video').length >= 2",
                   what="两个视频素材卡没渲出播放器")
-    # 插帧桩：真提交要 ComfyUI，这里只验「右键点下去会不会调到它、参数对不对」
+    # 插帧桩：UI 已撤掉插帧入口，桩住实现只为断言右键不会偷偷调它
     page.eval("window.__mtCalls = [];"
               "if (window.__mt) window.__mt.interpolate = function (id, m) {"
               "  window.__mtCalls.push([id, m]); };")
@@ -242,48 +243,42 @@ def run(args, outdir: Path) -> int:
             # 卡片左上角内侧：避开缩略图上的按钮/角标（命中 UI 控件会被上游早退）
             return r["l"] + 26, r["t"] + 26
 
-        # ① 视频节点右键 → 工具组里有插帧两项
+        # ① 视频节点右键 → 截帧三项在，插帧两项已撤
         x, y = card_spot(r1)
         right_click(page, x, y)
         page.wait_for("!!document.querySelector('.h3-ctx:not([hidden])')", what="右键菜单没弹出来")
         m = page.eval(MENU_SNAP)
-        assert "插帧 ×2（帧率翻倍）" in m["main"], f"右键菜单里没有插帧 ×2：{m['main']}"
-        assert "插帧 ×3" in m["main"], f"右键菜单里没有插帧 ×3：{m['main']}"
-        assert "截帧工作室…" in m["main"], f"截帧入口不该被挤掉：{m['main']}"
-        print(f"  [1/10] 视频右键 → {m['main']}", flush=True)
+        assert "插帧 ×2（帧率翻倍）" not in m["main"], f"插帧 ×2 还在右键：{m['main']}"
+        assert "插帧 ×3" not in m["main"], f"插帧 ×3 还在右键：{m['main']}"
+        assert m["calls"] == [], f"右键菜单不该调到 __mt.interpolate：{m['calls']}"
+        for label in ("截帧工作室…", "截取首帧", "截取尾帧"):
+            assert label in m["main"], f"截帧入口不该被挤掉：{m['main']}"
+        print(f"  [1/9] 视频右键 → {m['main']}", flush=True)
         page.shot(str(outdir / "01-video-menu.png"))
 
-        # ② 点插帧 ×2 → 调到 __mt.interpolate(id, 2)
-        c = item_center(page, "插帧 ×2（帧率翻倍）")
+        # ② 插帧两项不再出现，点截帧工作室…不会误触发插帧
+        c = item_center(page, "截帧工作室…")
         click(page, c["x"], c["y"])
         time.sleep(0.25)
         m = page.eval(MENU_SNAP)
-        assert m["calls"] == [[ids[0], 2]], f"插帧 ×2 没调到 __mt.interpolate：{m['calls']}"
-        assert not m["menuOpen"], "点完插帧菜单该收起来"
-        print("  [2/10] 插帧 ×2 → __mt.interpolate(id, 2)", flush=True)
+        assert m["calls"] == [], f"截帧不该调到 __mt.interpolate：{m['calls']}"
+        assert not m["menuOpen"], "点完截帧菜单该收起来"
+        print("  [2/9] 截帧入口不误触插帧", flush=True)
+        key(page, "Escape")
+        time.sleep(0.2)
 
-        # ③ 再来一次 ×3
-        right_click(page, x, y)
-        page.wait_for("!!document.querySelector('.h3-ctx:not([hidden])')", what="右键菜单没弹出来")
-        c = item_center(page, "插帧 ×3")
-        click(page, c["x"], c["y"])
-        time.sleep(0.25)
-        m = page.eval(MENU_SNAP)
-        assert m["calls"] == [[ids[0], 2], [ids[0], 3]], f"插帧 ×3 没调到：{m['calls']}"
-        print("  [3/10] 插帧 ×3 → __mt.interpolate(id, 3)", flush=True)
-
-        # ④ 只选中一段：右键菜单里不该有「滑动对比」（要两个才能比）
+        # ③ 只选中一段：右键菜单里不该有「滑动对比」（要两个才能比）
         page.eval("window.__msel && window.__msel.clear && window.__msel.clear()")
         time.sleep(0.15)
         right_click(page, x, y)
         page.wait_for("!!document.querySelector('.h3-ctx:not([hidden])')", what="右键菜单没弹出来")
         m = page.eval(MENU_SNAP)
         assert "滑动对比" not in m["main"], f"只选中一段时不该出现「滑动对比」：{m['main']}"
-        print("  [4/10] 单段右键 → 没有「滑动对比」（插帧仍在）", flush=True)
+        print("  [3/9] 单段右键 → 没有「滑动对比」（插帧也不在）", flush=True)
         key(page, "Escape")
         time.sleep(0.2)
 
-        # ⑤ 选中两段 → 对比浮层自动打开，且是视频版（两路 <video> 有 src）
+        # ④ 选中两段 → 对比浮层自动打开，且是视频版（两路 <video> 有 src）
         # 选中交互本身由 cdp_img_compare_check 覆盖（Ctrl 单击 / 框选），这里直接改
         # 选中集：视频卡标题栏在左上角，按 offset 点容易落到标题上，验的东西会跑偏。
         page.eval("window.__msel.set(%s)" % json.dumps(ids))
@@ -295,10 +290,10 @@ def run(args, outdir: Path) -> int:
         assert s0["vHidden"] == ["", ""], f"两路 video 应可见：{s0['vHidden']}"
         assert s0["iHidden"][0] == "none", "视频模式下图片层该隐藏"
         assert s0["clipImg"] == "", "视频模式不该用图片层承 clip"
-        print(f"  [5/10] 选中两段 → 浮层自动打开：{s0['tagA']} ⇄ {s0['tagB']}", flush=True)
+        print(f"  [4/9] 选中两段 → 浮层自动打开：{s0['tagA']} ⇄ {s0['tagB']}", flush=True)
         page.shot(str(outdir / "05-auto-open.png"))
 
-        # ⑥ 自动同步播放（不点播放按钮）：两路都动、误差 < 0.25s
+        # ⑤ 自动同步播放（不点播放按钮）：两路都动、误差 < 0.25s
         page.wait_for("(() => {const s=window.__cmp2.videoState();"
                       "return s && s.playing;})()", what="视频对比打开后没有自动播放")
         time.sleep(0.9)
@@ -308,10 +303,10 @@ def run(args, outdir: Path) -> int:
         assert st["a"]["t"] > 0.2 and st["b"]["t"] > 0.2, f"两路都该往前走：{st}"
         drift = abs(st["a"]["t"] - st["b"]["t"])
         assert drift < 0.25, f"两路不同步（差 {drift:.3f}s）：{st}"
-        print(f"  [6/10] 自动同步播放：a={st['a']['t']:.2f}s b={st['b']['t']:.2f}s（差 {drift:.2f}s）", flush=True)
+        print(f"  [5/9] 自动同步播放：a={st['a']['t']:.2f}s b={st['b']['t']:.2f}s（差 {drift:.2f}s）", flush=True)
         page.shot(str(outdir / "06-video-open.png"))
 
-        # ⑦ 拖分割线到 30%：clip 加在 vidB 上
+        # ⑥ 拖分割线到 30%：clip 加在 vidB 上
         stage = center_of(page, ".cmp-stage")
         drag(page, stage["l"] + stage["w"] * 0.5, stage["t"] + stage["h"] * 0.5,
              stage["l"] + stage["w"] * 0.3)
@@ -319,9 +314,9 @@ def run(args, outdir: Path) -> int:
         assert s2["clipB"], f"拖动后视频层没有 clip-path：{s2}"
         assert "70" in s2["clipB"] or "69" in s2["clipB"] or "68" in s2["clipB"], \
             f"分割线应到 30% 附近：{s2['clipB']}"
-        print(f"  [7/10] 拖到 30% → vidB.clipPath={s2['clipB']}", flush=True)
+        print(f"  [6/9] 拖到 30% → vidB.clipPath={s2['clipB']}", flush=True)
 
-        # ⑧ 逐帧 + Esc：暂停并关闭
+        # ⑦ 逐帧 + Esc：暂停并关闭
         before = page.eval("window.__cmp2.videoState().a.t")
         key(page, ".")
         after = page.eval("window.__cmp2.videoState().a.t")
@@ -332,10 +327,10 @@ def run(args, outdir: Path) -> int:
         paused = page.eval("(() => {const a=document.querySelector('.cmp-vida');"
                            "return a ? a.paused : true;})()")
         assert paused, "关掉浮层后视频必须暂停（否则后台一直在解码）"
-        print("  [8/10] 逐帧退进 + Esc 关闭（视频已暂停）", flush=True)
+        print("  [7/9] 逐帧退进 + Esc 关闭（视频已暂停）", flush=True)
         page.shot(str(outdir / "08-video-closed.png"))
 
-        # ⑨ 还选着这两段 → 右键「滑动对比」直接开（无二级）
+        # ⑧ 还选着这两段 → 右键「滑动对比」直接开（无二级）
         time.sleep(0.4)
         assert page.eval("!document.querySelector('.cmp-mask') || document.querySelector('.cmp-mask').hidden"), \
             "Esc 关掉后浮层又自己弹回来了"
@@ -348,15 +343,15 @@ def run(args, outdir: Path) -> int:
         click(page, c["x"], c["y"])
         page.wait_for("!!document.querySelector('.cmp-mask:not([hidden])')", what="右键入口的浮层没打开")
         assert page.eval(CMP_SNAP)["isVideo"], "右键打开的不是视频版浮层"
-        print("  [9/10] 关掉后右键「滑动对比」→ 直接开视频浮层（无二级）", flush=True)
+        print("  [8/9] 关掉后右键「滑动对比」→ 直接开视频浮层（无二级）", flush=True)
         page.shot(str(outdir / "09-ctx-open.png"))
 
-        # ⑩ 再 Esc：收掉，且不会再自动弹（同一对只自动开一次）
+        # ⑨ 再 Esc：收掉，且不会再自动弹（同一对只自动开一次）
         key(page, "Escape")
         time.sleep(0.4)
         assert page.eval("!document.querySelector('.cmp-mask') || document.querySelector('.cmp-mask').hidden"), \
             "Esc 之后浮层又自己弹回来了"
-        print("  [10/10] Esc 收掉后不再自动弹回", flush=True)
+        print("  [9/9] Esc 收掉后不再自动弹回", flush=True)
 
         cleanup(info["cid"])
 

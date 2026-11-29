@@ -643,14 +643,14 @@
     { k: 'flip-h', label: '水平翻转' },
     { k: 'flip-v', label: '垂直翻转' }
   ];
+  /* 2026-11-29 用户：「视频两个插帧不要了」—— dock「工具」菜单的插帧 ×2 / ×3 两项
+     撤掉，右键侧同步撤掉。__mt.interpolate 本身保留（MCP/助手走同一份实现），
+     只是不再给 UI 入口。 */
   var VIDEO_ITEMS = [
     { k: 'frame', label: '截帧工作室…', tip: '时间轴选帧、逐帧步进，可连续截多张' },
     { sep: true },
     { k: 'first', label: '截取首帧', tip: '后端 ffmpeg 抽第一帧（新节点 + 连线）' },
-    { k: 'last', label: '截取尾帧', tip: '尾帧会往回收几帧，避开末帧不可解码' },
-    { sep: true },
-    { k: 'interp2', label: '插帧 ×2（帧率翻倍）', tip: 'RIFE 插帧，音轨原样保留；生成一个新节点，原片不动' },
-    { k: 'interp3', label: '插帧 ×3', tip: '帧率变成原来的 3 倍（源 24fps → 72fps）' }
+    { k: 'last', label: '截取尾帧', tip: '尾帧会往回收几帧，避开末帧不可解码' }
   ];
 
   function closeMenu() {
@@ -688,8 +688,6 @@
       else toast('截帧组件还没加载，刷新后再试', true);
     } else if (item.k === 'first' || item.k === 'last') {
       quickFrame(n, item.k);
-    } else if (item.k === 'interp2' || item.k === 'interp3') {
-      interpolate(n, item.k === 'interp3' ? 3 : 2);
     } else {
       runImageOp(n, item.k);
     }

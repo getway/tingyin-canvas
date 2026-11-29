@@ -794,16 +794,14 @@
     });
   }
 
-  /* 视频节点没有浮框了，截帧 / 插帧不能在右键缺席。
+  /* 视频节点没有浮框了，截帧不能在右键缺席。
      2026-11-15（用户：「素材底下的工具完全没必要，右键已经有了吧」）：素材卡不再出
      dock，dock 的「工具」菜单（截帧工作室 / 首帧 / 尾帧）随之下线；上游视频卡的菜单
      里没有这些，所以在菜单弹出后补一组。
-     2026-11-22（用户：「插帧的入口也太难找了，选中节点，鼠标右键也要支持工具」）：
-     判定从「视频素材卡」放宽到「任何有最终视频的节点」—— 视频生成节点也有 dock
-     浮框，但 dock 的「工具」按钮在卡片底部、镜头拉远时还会被隐藏，插帧只有那一个
-     入口等于没有。判定口径改用成片 URL 的扩展名（__mt.finalUrl = 资产桥 nodeFinalUrl），
-     素材卡 / 生成节点 / 插帧产物一视同仁。
-     按钮自己挂 click（不占上游的 data-ctx-i，它的索引读取不会错位）。 */
+     判定口径是成片 URL 的扩展名（__mt.finalUrl = 资产桥 nodeFinalUrl），素材卡 /
+     生成节点一视同仁。按钮自己挂 click（不占上游的 data-ctx-i，它的索引读取不会错位）。
+     2026-11-29 用户：「视频两个插帧不要了」——右键与 dock 的插帧 ×2 / ×3 两项都撤掉；
+     __mt.interpolate 本身保留给 MCP/助手（媒体操作只有一份实现）。 */
   function videoNodeOf(node) {
     var id = node && node.getAttribute && node.getAttribute('data-id');
     if (!id) return null;
@@ -839,18 +837,6 @@
       { label: '截取首帧', tip: '后端 ffmpeg 抽第一帧（新节点 + 连线）', run: function () { mt.quickFrame(id, 'first'); } },
       { label: '截取尾帧', tip: '尾帧往回收几帧，避开末帧不可解码', run: function () { mt.quickFrame(id, 'last'); } }
     ];
-    /* 插帧：RIFE 出帧率翻倍 / 三倍，音轨原样保留，产物落新节点、原片一个字节不动。
-       与 dock「工具」菜单同一个 __mt.interpolate，不另写一份提交/轮询逻辑。 */
-    items.push({
-      label: '插帧 ×2（帧率翻倍）',
-      tip: 'RIFE 插帧，音轨原样保留；生成一个新节点，原片不动',
-      run: function () { mt.interpolate(id, 2); }
-    });
-    items.push({
-      label: '插帧 ×3',
-      tip: '帧率变成原来的 3 倍（源 24fps → 72fps）',
-      run: function () { mt.interpolate(id, 3); }
-    });
 
     var danger = ctx.querySelector('.h3-ctx-item.danger');
     var anchor = danger
@@ -902,7 +888,7 @@
     setTimeout(function () {
       if (node) {
         pruneUpscale();
-        /* 视频节点（素材卡 / 生成节点 / 插帧产物）统一补工具组；
+        /* 视频节点（素材卡 / 生成节点 / 派生视频）统一补截帧工具组；
            不是视频就什么都不做，上游菜单保持原样 */
         appendVideoTools(node);
       }

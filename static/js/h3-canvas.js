@@ -1758,8 +1758,9 @@ function nodeHTML(n) {
     const vers = imageVersions(n);
     const finIdx = vers.findIndex(v => v.url === url);
     // 卡片永远显示「最终版」；多版本时角标点开生成历史去换最终版
-    /* 竖图塞进三档横框时 contain 两侧露 #08080a 大黑边（2026-11-29 用户反馈）。
-       框尺寸仍走 __nodeSpec 三档（11-15 口径不动），用同一张缩略图放大模糊铺底，
+    /* 非清单比例落档后 contain 两侧露 #08080a 边（2026-11-29 用户反馈）。
+       框尺寸仍走 __nodeSpec 常用比例清单（11-15 整齐口径不变）；清单里的比例
+       已零留白，这层模糊底只兜清单外比例。用同一张缩略图放大模糊铺底，
        主体照旧完整 contain；缩略图 img 已经请求过，背景层零额外请求。 */
     body = `<div class="h3-card">
       <div class="h3-media" style="width:${size.w}px;height:${size.h}px">

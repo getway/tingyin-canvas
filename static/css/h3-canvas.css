@@ -254,8 +254,9 @@ svg{width:16px;height:16px;flex:none}
 .h3-node.running .h3-card{border-color:rgba(91,140,255,.5)}
 
 .h3-media{position:relative;background:var(--h3-card-2);display:grid;place-items:center;overflow:hidden}
-/* 竖图塞进三档横框，contain 两侧会露 #08080a 大黑边（2026-11-29 用户反馈）。
-   框尺寸仍按 __nodeSpec 三档，不改成自由比例（11-15 用户要整齐）；
+/* 非清单比例的图片落档后，contain 两侧会露 #08080a 边（2026-11-29 用户反馈）。
+   框尺寸仍按 __nodeSpec 常用比例清单，不改成自由比例（11-15 用户要整齐）；
+   清单里的比例已零留白，这层模糊底只兜清单外比例（如 3:2、2.35:1）。
    用同一张缩略图放大模糊铺底，主体照旧完整 contain、不裁切。
    inset 负值 + overflow:hidden 让模糊边缘露不出来；z-index 分层不挡播放/角标。 */
 .h3-fit-bg{

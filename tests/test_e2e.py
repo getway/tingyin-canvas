@@ -6863,14 +6863,16 @@ def c109_model_rewrite_keeps_refs():
 
 @case
 def c110_media_auto_fit():
-    """素材卡按「尺寸规范」排版：宽度一律 332，高度只允许 187/332/443 三档（2026-11-15）。
+    """素材卡按「尺寸规范」排版：宽度恒 332，高度吸附到常用比例清单的档位。
 
     来历：2026-11-12 先做过「按素材真实比例自适应」（9:16 塞 332×220 会留大黑边），
     但自由比例让同一张画布上出现 166/187/249/443/520 一堆高度，用户 2026-11-15 反馈
     「框框显示不一致不好看」，要求「导入的图片素材和节点框不允许再自定义大小」。
+    2026-11-29 用户要 1:1 / 16:9 / 9:16 / 4:3 这些最常用的比例都零留白，于是把三档
+    扩成常用比例清单（16:9 / 4:3 / 1:1 / 3:4 / 9:16），档高 = round(332 / ar)。
 
-    现在的口径：宽度固定 332（贴合基线 364 排版栅格），高度按素材比例就近吸附三档，
-    档内 contain 居中；缩放柄 display:none，手动尺寸这条路径彻底关闭。
+    现在的口径：宽度固定 332（贴合基线 364 排版栅格），高度按素材比例就近吸附到
+    清单；清单外比例落最近档，残边由同图模糊铺底兜住；缩放柄 display:none。
     """
     js = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
     for token in ("naturalWidth", "videoWidth", "poster", "aspectRatio",
@@ -6892,7 +6894,7 @@ def c110_media_auto_fit():
     baseline = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
     assert "canvas-media-fit" not in baseline and "__mf" not in baseline
 
-    # 三档吸附真跑一遍（node 直接跑补丁层，取 window.__nodeSpec.box）
+    # 常用比例清单真跑一遍：每个声明的比例都必须零留白（框高 = round(332/ar)）
     if not shutil.which("node"):
         print("       skip（本机没有 node）")
         return
@@ -6902,8 +6904,14 @@ def c110_media_auto_fit():
         "global.document={readyState:'loading',hidden:true,"
         "addEventListener(){},getElementById(){return null;}};"
         "new Function('window',fs.readFileSync(process.argv[1],'utf8'))(global.window);"
-        "const box=window.__nodeSpec.box;"
-        "const cases=[[16/9,187],[2.35,187],[4/3,187],[1,332],[0.8,443],[9/16,443],[0,187]];"
+        "const s=window.__nodeSpec, box=s.box;"
+        "const want=[16/9,4/3,1,3/4,9/16];"
+        "for(const ar of want){if(!s.ratios.some(r=>Math.abs(r.ar-ar)<1e-9))throw new Error('常用比例缺 '+ar);}"
+        "for(const r of s.ratios){const b=box(r.ar);"
+        "if(b.w!==332)throw new Error('宽必须恒 332，'+r.id+' → '+b.w);"
+        "const exact=332/r.ar;"
+        "if(Math.abs(b.h-exact)>1)throw new Error(r.id+' 没零留白：框高'+b.h+' vs 精确'+exact);}"
+        "const cases=[[2.35,187],[0,187]];"
         "for(const [ar,h] of cases){const b=box(ar);"
         "if(b.w!==332)throw new Error('宽必须恒 332，ar='+ar+' → '+b.w);"
         "if(b.h!==h)throw new Error('ar='+ar+' 应吸附到 '+h+'，实得 '+b.h);}"
@@ -10482,22 +10490,25 @@ def c159_task_center_records_every_channel():
 
 @case
 def c160_node_size_spec_no_manual_resize():
-    """节点尺寸由规范定死，用户不能再手拖改大小（2026-11-15 用户口径）。
+    """节点尺寸由规范定死，用户不能再手拖改大小（2026-11-15 口径，11-29 扩展档位）。
 
     原话：「导入的图片素材和节点框不允许再自定义大小，避免框框显示不一致，
     不好看，定义好规范」。做法是两条腿：
-      1. 规范表只有一份（canvas-media-fit.js 的 SPEC → window.__nodeSpec），
-         宽度恒 332，高度只允许 187 / 332 / 443；
+      1. 规范表只有一份（canvas-media-fit.js 的 SPEC + RATIOS → window.__nodeSpec），
+         宽度恒 332，高度只允许常用比例清单派生的那几档（16:9/4:3/1:1/3:4/9:16）；
       2. 缩放柄 display:none —— display:none 不参与命中测试，基线里那段
          [data-resize] 的 mousedown 分支永远进不去，等于把「手动尺寸」整条路径关掉。
     基线不动（R3）：柄的标记还在，要恢复可拖拽只需删掉 CSS 里的 display:none。
     """
     spec_js = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
-    # 规范表三档，且宽度只有一个来源
-    for token in ('var SPEC = {', 'tall: { h: 443', 'square: { h: 332', 'wide: { h: 187',
+    # 规范表：宽度来源唯一 + 比例清单唯一；档高由 332/ar 算出，不再写死数字
+    for token in ('var SPEC = {', 'var RATIOS = [', 'ratios: RATIOS',
                   'audio: { w: 332, h: 168 }', 'empty: { w: 332, h: 187 }',
-                  'window.__nodeSpec ='):
+                  'window.__nodeSpec =', 'Math.round(SPEC.w / r.ar)'):
         assert token in spec_js, "尺寸规范表缺 " + token
+    # 旧的硬阈值三档不许回来
+    for gone in ('SPEC.wide', 'SPEC.square', 'SPEC.tall'):
+        assert gone not in spec_js, "写死的三档阈值又回来了：" + gone
     # 任何绕过规范直接写死尺寸的写法都不许回来
     for gone in ('fitBox(', 'MAX_H', 'MIN_H'):
         assert gone not in spec_js, "旧的自由比例口径还在：" + gone
@@ -10526,8 +10537,8 @@ def c160_node_size_spec_no_manual_resize():
         "new Function('window',fs.readFileSync(process.argv[1],'utf8'))(global.window);"
         "const s=window.__nodeSpec;"
         "if(s.spec.w!==332)throw new Error('宽不是 332');"
-        "const hs=[s.box(16/9).h,s.box(1).h,s.box(9/16).h,s.box(0).h];"
-        "if(String(hs)!=='187,332,443,187')throw new Error('档位不对：'+hs);"
+        "const hs=[s.box(16/9).h,s.box(4/3).h,s.box(1).h,s.box(3/4).h,s.box(9/16).h,s.box(0).h];"
+        "if(String(hs)!=='187,249,332,443,590,187')throw new Error('常用比例档位不对：'+hs);"
         "if(s.card('audio').w!==332||s.card('audio').h!==168)throw new Error('音频档不对');"
     )
     proc = subprocess.run(["node", "-e", script,

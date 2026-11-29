@@ -16073,12 +16073,14 @@ class MediaFitBackdropTests(unittest.TestCase):
             self.assertIn("z-index:2", rule.group(0),
                           f"{cls} 被 z-index:1 的图片盖住，角标/播放条点不到")
 
-    def test_three_tier_spec_unchanged(self):
-        """11-15 的整齐口径不能被这次视觉修复顺手推翻。"""
+    def test_common_ratio_spec_supported(self):
+        """整齐口径保留（宽恒 332、尺寸唯一来源），档位扩成常用比例清单。"""
         fit = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
-        self.assertIn("tall: { h: 443", fit)
-        self.assertIn("square: { h: 332", fit)
-        self.assertIn("wide: { h: 187", fit)
+        self.assertIn("var RATIOS = [", fit, "常用比例清单丢了")
+        self.assertIn("ratios: RATIOS", fit, "清单没对外暴露")
+        self.assertIn("Math.round(SPEC.w / r.ar)", fit, "档高没按 332/ar 派生")
+        for gone in ("SPEC.wide", "SPEC.square", "SPEC.tall"):
+            self.assertNotIn(gone, fit, "写死的三档阈值又回来了")
 
 
 if __name__ == "__main__":

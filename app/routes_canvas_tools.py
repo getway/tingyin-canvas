@@ -604,8 +604,8 @@ def _mux_audio(ff: str, merged: Path, audio: Path, start: float, mode: str,
 
 # ---------------------------------------------------------------- 配方 step 解释器
 #
-# 对齐旧版 storyboard-canvas-lite 的 workflowInline 思路：配方是随节点/工具包走的
-# 声明式数据，执行器只认 step 契约、不认具体工具。前端把节点的 steps 注入请求体，
+# 配方是随节点/工具包走的声明式数据（早期 workflowInline 思路的延续），
+# 执行器只认 step 契约、不认具体工具。前端把节点的 steps 注入请求体，
 # 后端按白名单 op 依次解释；没有 steps 时用 DEFAULT_STEPS 保持老请求行为不变。
 #
 # step 两种写法都收：

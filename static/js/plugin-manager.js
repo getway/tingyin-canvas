@@ -488,7 +488,6 @@
       var info = await api('/api/status');
       state.ready = (info.features || []).indexOf('channel-plugins') >= 0;
       $('#appVersion').textContent = 'v' + (info.version || '0.1.0');
-      if (info.author) $('#appAuthor').textContent = info.author;
     } catch (e) {
       state.ready = false;
     }

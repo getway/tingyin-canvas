@@ -1,5 +1,5 @@
 /*!
- * 侧栏版本行：版本号 + 下载入口 + 更新/公告状态点。
+ * 侧栏版本行：版本号 + 下载入口 + 更新/公告状态点 + 站内公告卡片。
  *
  * 分发货架现在是两条腿，按可用性自动选边：
  *   - hub（oneops.top/hub，自建版本/公告服务）可达 → 首选。有新版本时把入口
@@ -8,7 +8,7 @@
  *     `distribution.json`）。这是升级前的老路，留着它保证任何时刻侧栏都有
  *     一个能用的下载入口。
  *
- * 四条硬规矩：
+ * 五条硬规矩：
  *   1. 链接只从后端取（`/api/update` / `/api/dist` / `/api/notices`），前端
  *      不存第二份地址——换更新源 / 换网盘只改服务端配置，刷新即生效。
  *   2. 拿不到链接就保持隐藏，绝不留一个点了没反应的假按钮；两条腿都失败时
@@ -17,11 +17,17 @@
  *      交给 <a>。
  *   4. 更新检查走后端 `/api/update`（服务端缓存 + 归一化），前端不做版本
  *      比较——比较逻辑在 `app/update_check.py`，前端只看 `available`。
+ *   5. 公告正文用**站内卡片**展示，不用 window.alert——原生 alert 是白底
+ *      系统框还带「127.0.0.1 显示」前缀，压在深色界面上很割裂（被用户点名
+ *      批评过）。这里不用 canvas-dialog.js：side-dist 在 7 个页面加载，其中
+ *      3 个没引 dialog，而公告卡只需要「标题+正文+关闭」，自己内建最省，
+ *      变量走 --h3-*，与全站弹窗同一套皮。
  */
 (function () {
   'use strict';
 
   var STYLE_ID = 'sdStyle';
+  var CARD_ID = 'sdNoticeCard';
 
   function injectStyle() {
     if (document.getElementById(STYLE_ID)) return;
@@ -38,15 +44,43 @@
       + '.sd-note{display:inline-block;width:7px;height:7px;border-radius:50%;'
       + 'background:#4a8fd8;margin:0 4px 0 2px;cursor:pointer;vertical-align:middle;}'
       + '.sd-note.is-critical{background:#d0453c;}'
-      + '.sd-note[hidden]{display:none}';
+      + '.sd-note[hidden]{display:none}'
+      /* 公告卡片：与 canvas-dialog 同一套观感（深色圆角卡、灰字正文、右下按钮）。
+         变量走 --h3-*，非画布页缺失时回落同一组中性深色。 */
+      + '.sd-ncard-mask{position:fixed;inset:0;z-index:2147483600;display:grid;'
+      + 'place-items:center;padding:24px;background:rgba(0,0,0,.58);backdrop-filter:blur(2px);}'
+      + '.sd-ncard-mask[hidden]{display:none!important;}'
+      + '.sd-ncard{display:flex;flex-direction:column;width:min(460px,92vw);'
+      + 'max-height:min(72vh,620px);overflow:hidden;color:var(--h3-text,#eceef4);'
+      + 'background:var(--h3-panel,#22242c);border:1px solid var(--h3-line-2,#343846);'
+      + 'border-radius:16px;box-shadow:0 28px 80px rgba(0,0,0,.62);'
+      + 'animation:sd-ncard-in .16s ease-out;}'
+      + '@keyframes sd-ncard-in{from{opacity:0;transform:translateY(6px) scale(.985);}'
+      + 'to{opacity:1;transform:none;}}'
+      + '.sd-ncard-head{display:flex;align-items:center;gap:8px;padding:20px 22px 0;}'
+      + '.sd-ncard-tag{flex:none;font:600 11px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;'
+      + 'padding:1px 8px;border-radius:5px;letter-spacing:.4px;}'
+      + '.sd-ncard-tag.info{color:#9ec3f0;background:rgba(74,143,216,.16);}'
+      + '.sd-ncard-tag.warn{color:#f0c88e;background:rgba(217,158,74,.16);}'
+      + '.sd-ncard-tag.critical{color:#f09e97;background:rgba(208,69,60,.18);}'
+      + '.sd-ncard-title{font:600 15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;'
+      + 'letter-spacing:.2px;min-width:0;}'
+      + '.sd-ncard-body{padding:12px 22px 4px;color:var(--h3-text-2,#a2a7b6);'
+      + 'font:13px/1.8 system-ui,-apple-system,"Segoe UI",sans-serif;'
+      + 'white-space:pre-wrap;overflow:auto;}'
+      + '.sd-ncard-foot{display:flex;justify-content:flex-end;gap:10px;padding:16px 22px 20px;}'
+      + '.sd-ncard-btn{min-width:84px;height:34px;padding:0 16px;border-radius:9px;'
+      + 'border:1px solid transparent;background:#fff;color:#1b1d24;cursor:pointer;'
+      + 'font:600 13px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;}'
+      + '.sd-ncard-btn:hover{background:#e9eaf0;}';
     var tag = document.createElement('style');
     tag.id = STYLE_ID;
     tag.textContent = css;
     document.head.appendChild(tag);
   }
 
-  /* 推到 .side-meta 行尾：`v0.2.22 · getway [新版本 v0.2.41] •`
-     不动「版本 · 作者」这组既有文案，插在中间会把一对信息拆开。 */
+  /* 推到 .side-meta 行尾：`v0.2.22 [新版本 v0.2.41] •`
+     不动「版本」这段既有文案，插在中间会把它和下载入口拆开。 */
   function hostOf(ver) {
     return (ver.closest && ver.closest('.side-meta')) || ver.parentNode;
   }
@@ -74,6 +108,51 @@
     dot.hidden = true;
     hostOf(ver).appendChild(dot);
     return dot;
+  }
+
+  /* 站内公告卡片。全站只建一份；Esc / 点遮罩 / 点「知道了」三种方式关。
+     多条公告时确定后接着弹下一条（后台一次发多条的场景）。 */
+  var cardQueue = [];
+
+  function ensureCard() {
+    var mask = document.getElementById(CARD_ID);
+    if (mask) return mask;
+    injectStyle();
+    mask = document.createElement('div');
+    mask.id = CARD_ID;
+    mask.className = 'sd-ncard-mask';
+    mask.hidden = true;
+    mask.innerHTML = '<div class="sd-ncard" role="dialog" aria-modal="true">'
+      + '<div class="sd-ncard-head"><span class="sd-ncard-tag"></span>'
+      + '<div class="sd-ncard-title"></div></div>'
+      + '<div class="sd-ncard-body"></div>'
+      + '<div class="sd-ncard-foot"><button class="sd-ncard-btn" type="button">知道了</button></div>'
+      + '</div>';
+    document.body.appendChild(mask);
+    mask.querySelector('.sd-ncard-btn').addEventListener('click', closeCard);
+    mask.addEventListener('click', function (ev) { if (ev.target === mask) closeCard(); });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !mask.hidden) closeCard();
+    });
+    return mask;
+  }
+
+  function closeCard() {
+    var mask = document.getElementById(CARD_ID);
+    if (mask) mask.hidden = true;
+    if (cardQueue.length) showCard(cardQueue.shift());
+  }
+
+  function showCard(notice) {
+    var mask = ensureCard();
+    var level = notice.level === 'critical' ? 'critical'
+      : notice.level === 'warn' ? 'warn' : 'info';
+    var tagText = level === 'critical' ? '重要' : level === 'warn' ? '通知' : '公告';
+    mask.querySelector('.sd-ncard-tag').className = 'sd-ncard-tag ' + level;
+    mask.querySelector('.sd-ncard-tag').textContent = tagText;
+    mask.querySelector('.sd-ncard-title').textContent = notice.title || '';
+    mask.querySelector('.sd-ncard-body').textContent = notice.body || '';
+    mask.hidden = false;
   }
 
   function loadVersion(ver) {
@@ -143,7 +222,7 @@
   }
 
   /* 公告点：后端 `/api/notices` 代理 hub 的公开公告接口（服务端做缓存，前端
-     不直接连公网）。只取第一条置顶/活跃公告做提示，完整列表留给设置页。 */
+     不直接连公网）。点颜色取最高级别；点开用站内卡片逐条展示。 */
   function loadNotices(ver) {
     var dot = ensureNoticeDot(ver);
     fetch('/api/notices', { headers: { Accept: 'application/json' } })
@@ -151,15 +230,14 @@
       .then(function (data) {
         var items = (data && data.items) || [];
         if (!items.length) return;
-        var top = items[0];
         injectStyle();
+        var critical = items.some(function (n) { return n.level === 'critical'; });
+        if (critical) dot.classList.add('is-critical');
         dot.hidden = false;
-        if (top.level === 'critical') dot.classList.add('is-critical');
-        dot.title = '公告：' + top.title + '（点击查看全文）';
+        dot.title = '公告：' + items[0].title + (items.length > 1 ? ' 等 ' + items.length + ' 条' : '');
         dot.addEventListener('click', function () {
-          /* 公告没有外链字段，正文用 alert 展示——侧栏提示点不做弹窗系统，
-             要看完整公告列表走后台（oneops.top/hub）。 */
-          window.alert((top.title || '公告') + '\n\n' + (top.body || ''));
+          cardQueue = items.slice(1).map(function (n) { return n || {}; });
+          showCard(items[0] || {});
         });
       })
       .catch(function () { /* 没公告就不显示，安静如常 */ });

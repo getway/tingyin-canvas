@@ -728,15 +728,13 @@ async function resumeActiveImports() {
   } catch (err) { }
 }
 
-/* 版本号与作者以服务端为准（/api/status），HTML 里只放兜底文案：
-   接口挂了页面也能看出是哪个版本、谁做的。 */
+/* 版本号以服务端为准（/api/status），HTML 里只放兜底文案：
+   接口挂了页面也能看出是哪个版本。 */
 async function loadAbout() {
   try {
     const info = await api('/api/status');
     const ver = $('#appVersion');
-    const author = $('#appAuthor');
     if (ver && info.version) ver.textContent = 'v' + info.version;
-    if (author && info.author) author.textContent = info.author;
   } catch (err) { }
 }
 

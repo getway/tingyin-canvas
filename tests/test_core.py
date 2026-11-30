@@ -1191,7 +1191,7 @@ class ProjectTransferTests(Base):
         self.assertEqual(stats["canvases"], 1)
         self.assertEqual(stats["assets"], 2)
         self.assertEqual(stats["canvas_title"], "单画布全内容")
-        self.assertIn("storyboard-canvas-", res.headers.get("content-disposition", ""))
+        self.assertIn("tingyin-canvas-", res.headers.get("content-disposition", ""))
         with zipfile.ZipFile(io.BytesIO(res.content)) as archive:
             files = archive.namelist()
             manifest = json.loads(archive.read("manifest.json"))
@@ -14901,8 +14901,8 @@ class AnchorStyleAnchorTests(unittest.TestCase):
         node_id = next(iter(loaders))
         self.assertEqual(loaders[node_id]["inputs"]["image"], "anchor_style_x.png")
         self.assertEqual(params["136"]["ref_images.ref_image_0"], [node_id, 0])
-        # 补图不能影响时长补偿：两件事都要发生
-        self.assertAlmostEqual(params["132"]["value"], 8.916667, delta=5e-4)
+        # 补图不能影响时长补偿：两件事都要发生（WF-15 有 quantize：D=8 → 落点写网格总长 9.416667）
+        self.assertAlmostEqual(params["132"]["value"], 9.416667, delta=5e-4)
 
     def test_full_node_params_are_written_into_inputs(self):
         """模板自带锚点链 / 外部直连给的是完整节点：值在 inputs 下，不能写到顶层。"""
@@ -14911,7 +14911,7 @@ class AnchorStyleAnchorTests(unittest.TestCase):
                          "136": {"class_type": "MiniMaxH3ReferenceToVideo",
                                  "inputs": {"ref_images.ref_image_0": None}}})
         params = out["params"]
-        self.assertAlmostEqual(params["132"]["inputs"]["value"], 8.916667, delta=5e-4,
+        self.assertAlmostEqual(params["132"]["inputs"]["value"], 9.416667, delta=5e-4,
                                msg="完整节点形态下时长补偿曾静默跳过")
         ref = params["136"]["inputs"]["ref_images.ref_image_0"]
         self.assertIsInstance(ref, list)
@@ -14930,7 +14930,7 @@ class AnchorStyleAnchorTests(unittest.TestCase):
                          "132": {"value": 8.0},
                          "136": {"ref_images.ref_image_0": None}}, frame=None)
         self.assertEqual(out["anchor_window"]["style_anchor"], "")
-        self.assertAlmostEqual(out["params"]["132"]["value"], 8.916667, delta=5e-4,
+        self.assertAlmostEqual(out["params"]["132"]["value"], 9.416667, delta=5e-4,
                                msg="补图失败只该少一张参考图，不该连时长补偿一起丢")
 
     def test_no_context_no_style_anchor(self):
@@ -15019,8 +15019,11 @@ class AnchorWindowTests(unittest.TestCase):
 
         req = {"vars": {"duration_seconds": 8.0}, "params": {}}
         out = ao.compensate(self.ANCHOR, req)
-        self.assertAlmostEqual(out["vars"]["duration_seconds"], 8.916667, delta=5e-4)
+        self.assertAlmostEqual(out["vars"]["duration_seconds"], 9.416667, delta=5e-4)
         self.assertFalse(out["anchor_window"]["overlap_audio"])
+        # quantize 对齐：窗长恒 22 帧，网格差额由驱动音尾部补静音补齐（总长 9.416667）
+        self.assertAlmostEqual(out["anchor_window"]["seconds"], 22 / 24, delta=5e-4)
+        self.assertAlmostEqual(out["anchor_window"]["quantize"]["total"], 9.416667, delta=5e-4)
 
     def test_duration_not_compensated_when_overlap_missing(self):
         """没有接续源就绝不加时长：只加时长等于把音轨往后推，重演旧错位。"""
@@ -15117,13 +15120,14 @@ class AnchorWindowTests(unittest.TestCase):
 
         variables = seen.get("vars") or {}
         self.assertEqual(seen.get("workflow_json"), self.BOTH)
-        self.assertAlmostEqual(float(variables.get("duration_seconds")), 8.916667, delta=5e-4)
+        self.assertAlmostEqual(float(variables.get("duration_seconds")), 9.416667, delta=5e-4)
         merged = str(variables.get("drive_audio") or "")
         self.assertTrue(merged.startswith("anchor_"), merged)
         self.assertIn(merged, uploads)
         target = config.INPUT_DIR / merged
         self.assertTrue(target.is_file(), merged)
-        self.assertAlmostEqual(media_tools.probe_duration(target), 1.5 + 22 / 24, delta=0.02)
+        self.assertAlmostEqual(media_tools.probe_duration(target), 9.416667, delta=0.02,
+                               msg="quantize 语义：尾音 0.916667 + 驱动音尾部补静音到网格总长 9.416667")
 
     def test_legacy_canvas_channel_compensates_params_landing(self):
         """画布提交走旧契约通道：没有 model_id，参数落在 params（节点号）。
@@ -15165,13 +15169,14 @@ class AnchorWindowTests(unittest.TestCase):
             })
 
         params = seen.get("params") or {}
-        self.assertAlmostEqual(float(params["132"]["value"]), 8.916667, delta=5e-4)
+        self.assertAlmostEqual(float(params["132"]["value"]), 9.416667, delta=5e-4)
         merged = str(params["9110"]["inputs"]["audio"])
         self.assertTrue(merged.startswith("anchor_"), merged)
         self.assertIn(merged, uploads)
         self.assertEqual(seen.get("model_id"), "template/builtin/h3-lipsync-anchor")
         self.assertAlmostEqual(media_tools.probe_duration(config.INPUT_DIR / merged),
-                               1.5 + 22 / 24, delta=0.02)
+                               9.416667, delta=0.02,
+                               msg="quantize 语义：尾音 0.916667 + 驱动音尾部补静音到网格总长 9.416667")
 
     def test_params_without_context_leaves_duration_alone(self):
         """params 通道同样守「没有重叠音就不加时长」。"""
@@ -15200,6 +15205,66 @@ class AnchorWindowTests(unittest.TestCase):
         # 引用断了就退回「唯一一台 LoadAudio」，仍然能找到
         req["params"]["136"] = {"drive_audio": None}
         self.assertEqual(ao._drive_slot(req, self.BOTH)["name"], "real.wav")
+
+    def test_quantized_window_matches_generated_frames(self):
+        """quantize 契约（2026-11-30）：音频窗总长必须等于生成网格时长。
+
+        请求+锚点窗不落在 17k+5 网格上时，模板表达式会向上凑格，生成比旧补偿
+        窗长 0.17~0.46s，多出的空档由模型自行消化 → 口型整体漂移（实测 S8 前
+        2s 唇动超前 400ms）。锁的结构性质：写进模板的时长经同一网格换算后，
+        必须与音频窗（尾音+驱动+补静音）长度相等 —— 两边同源，不许各算各的。
+        """
+        from app import anchor_overlap as ao
+
+        work = TEMP_ROOT / "anchor_quant"
+        work.mkdir(parents=True, exist_ok=True)
+        ctx = work / "ctx_q.mp4"
+        ctx.write_bytes(b"fake-video")
+        for user_d in (3.88, 5.92, 6.92, 8.0):
+            req = {"vars": {"duration_seconds": user_d,
+                            "drive_audio": "d.wav", "context_video": ctx.name}}
+            tail = work / "tail_q.wav"
+            tail.write_bytes(b"fake-tail")
+            with mock.patch.object(ao, "_local_path", return_value=ctx), \
+                    mock.patch.object(ao, "_probe_audio", return_value=(44100, 1)), \
+                    mock.patch.object(ao, "_tail_audio", return_value=tail), \
+                    mock.patch.object(ao, "_concat", return_value=tail), \
+                    mock.patch.object(ao.media, "media_path_for_save", return_value=ctx), \
+                    mock.patch("app.comfy.upload_path", side_effect=lambda n, p, c="": n):
+                out = ao.compensate(self.BOTH, req)
+            note = out["anchor_window"]
+            total = note["quantize"]["total"]
+            written = float(out["vars"]["duration_seconds"])
+            # 写进模板的时长落网格：经 224 表达式换算帧数不变（幂等）
+            frames = round(written * 24)
+            frames += (5 - frames % 17) % 17
+            self.assertAlmostEqual(frames / 24, total, delta=5e-4,
+                                   msg=f"D={user_d}: 模板时长 {written} 换算 {frames} 帧 != 契约总长 {total}")
+            # 窗长恒为 22 帧（910/920 固定裁契约帧数，窗不许被拉长 —— 一版实测
+            # 拉长窗后多出的尾音留在出片开头，口型提前 200~500ms）；
+            # 网格差额由驱动音尾部补静音补齐，音频窗总长 = total。
+            self.assertAlmostEqual(note["seconds"], 22 / 24, delta=5e-4)
+
+    def test_quantize_falls_back_without_context(self):
+        """没有接续源（拼不出重叠音频）就不做网格对齐：窗被拉长而音频没跟上，
+        音画照样错位 —— 宁可回到 +0.9167 老行为。"""
+        from app import anchor_overlap as ao
+
+        req = {"vars": {"duration_seconds": 3.88, "drive_audio": "d.wav"}}
+        out = ao.compensate(self.BOTH, req)
+        note = out["anchor_window"]
+        self.assertAlmostEqual(note["seconds"], 22 / 24, delta=5e-4)
+        self.assertIsNone(note.get("quantize"))
+        self.assertAlmostEqual(out["vars"]["duration_seconds"], 3.88, delta=5e-4)
+
+    def test_quantize_declared_on_anchor_templates_only(self):
+        from app import anchor_overlap as ao
+
+        for name in (self.ANCHOR, self.BOTH):
+            quant = ao.window_of(name)["quantize"]
+            self.assertEqual(quant["mod"], 17, name)
+            self.assertEqual(quant["offset"], 5, name)
+        self.assertIsNone(ao.window_of(self.LIPSYNC))
 
 
 class DesktopWindowSizeTests(unittest.TestCase):

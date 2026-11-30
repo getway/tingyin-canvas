@@ -469,6 +469,11 @@
     return ''
       + '<div class="sm-tab" data-tab="about" hidden>'
       + '  <div class="sm-sec">'
+      + '    <h3>作者</h3>'
+      /* 作者与体验站由 /api/status 下发（state.author 等），页面不存第二份地址。 */
+      + '    <div class="sm-rows" id="smAuthor"></div>'
+      + '  </div>'
+      + '  <div class="sm-sec">'
       + '    <h3>本机环境</h3>'
       + '    <p>排错时对一下这几行：页面与静态资源的版本戳不一致，说明浏览器拿的是旧缓存。</p>'
       + '    <div class="sm-rows" id="smAbout"></div>'
@@ -1132,9 +1137,37 @@
 
   /* ---------------------------------------------------------------- 关于 */
 
+  /* 作者信息块：抖音号 + 体验站。数据全部来自 /api/status（后端唯一来源，
+     app/__init__.py 是那份唯一清单）；接口挂了就整块不画，不留死链接。 */
+  function loadAuthor() {
+    var host = $('smAuthor');
+    if (!host) return;
+    var draw = function (s) {
+      if (!s || !s.author) { host.innerHTML = ''; return; }
+      var rows = [['作者', s.author]];
+      if (s.author_douyin) rows.push(['抖音', s.author_douyin]);
+      host.innerHTML = rows.map(function (r) {
+        return '<div class="sm-row"><span>' + esc(r[0]) + '</span><b>' + esc(r[1]) + '</b></div>';
+      }).join('');
+      if (s.demo_url && /^https?:\/\//.test(s.demo_url)) {
+        var a = document.createElement('a');
+        a.className = 'btn ghost';
+        a.href = s.demo_url;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.textContent = '在线体验 · ' + s.demo_url.replace(/^https?:\/\//, '');
+        host.appendChild(a);
+      }
+    };
+    if (state.status) { draw(state.status); return; }
+    api('/api/status').then(function (s) { state.status = s; draw(s); })
+      .catch(function () { host.innerHTML = ''; });
+  }
+
   function loadAbout(force) {
     var host = $('smAbout');
     if (!host) return;
+    loadAuthor();
     loadUpdate();
     loadDist();
     /* force：换过数据目录 / 改过配置后要拿最新值。先用缓存画一版（不闪空白），
@@ -1154,7 +1187,6 @@
     }
     var rows = [
       ['版本', 'v' + (s.version || '—')],
-      ['作者', s.author || '—'],
       ['静态版本戳', s.asset_version || '—'],
       /* 「数据目录」= 整个家（data / assets / logs 的上一级）。老后端没有
          home_dir，退回 data_dir 至少不会显示空行。 */

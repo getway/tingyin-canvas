@@ -25,7 +25,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __author__, __version__
+from . import __author__, __author_douyin__, __demo_url__, __version__
 from . import apps, asset_version, assets, auth_guard, canvas_store, clipboard_store, config, depcheck, diag
 from . import live_bridge
 from . import imports, net_config, transfer
@@ -48,6 +48,8 @@ from . import pipeline_runners, pipeline_runs
 
 APP_VERSION = __version__
 APP_AUTHOR = __author__
+APP_AUTHOR_DOUYIN = __author_douyin__
+APP_DEMO_URL = __demo_url__
 config.ensure_dirs()
 imports.init()
 # 实时桥令牌先落地：MCP 脚本 / 连接器安装器在「还没人调过接口」时也要能读到。
@@ -170,7 +172,7 @@ async def _guard_and_security_headers(request: Request, call_next):
 async def edition_info():
     """前端据此显示/隐藏生成入口（SIMPLE_GENERATION_ENABLED=0 可关掉）。"""
     return {"edition": config.EDITION, "generation": config.GENERATION_ENABLED,
-            "version": APP_VERSION, "author": APP_AUTHOR,
+            "version": APP_VERSION,
             # 静态资源的统一版本戳（HTML 里的 ?v= 就是它）：前端自检、排错时对一下
             "asset_version": asset_version.stamp()}
 
@@ -496,8 +498,11 @@ async def status():
     # 参数，把「导出本项目 / 这台画布」悄悄变成全量导出，必须在 UI 上先拦住
     return {
         "version": APP_VERSION,
-        "author": APP_AUTHOR,
         "asset_version": asset_version.stamp(),
+        # 作者与体验站：设置 → 关于 展示用。联系渠道（抖音）与在线体验的落点。
+        "author": APP_AUTHOR,
+        "author_douyin": APP_AUTHOR_DOUYIN,
+        "demo_url": APP_DEMO_URL,
         "edition": config.EDITION,
         "features": ["project-transfer", "canvas-transfer", "workflow-registry",
                      "workflow-promote", "external-models", "channel-plugins",

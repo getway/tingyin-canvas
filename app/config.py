@@ -66,8 +66,8 @@ def env(name: str, default: str = "") -> str:
 # 数据根与源码分离
 # ---------------------------------------------------------------------------
 # SIMPLE_HOME 是「一个变量搬走全部运行数据」的开关：
-#   Windows:     setx SIMPLE_HOME "%LOCALAPPDATA%\storyboard-canvas-lite"
-#   macOS/Linux: export SIMPLE_HOME="$HOME/.local/share/storyboard-canvas-lite"
+#   Windows:     setx SIMPLE_HOME "%LOCALAPPDATA%\tingyin-canvas"
+#   macOS/Linux: export SIMPLE_HOME="$HOME/.local/share/tingyin-canvas"
 # 未设置时保持老行为（仓库内 data/、assets/、logs/），保证 clone 即用。
 _HOME_ENV = env("HOME")
 HOME_ROOT = Path(_HOME_ENV).expanduser().resolve() if _HOME_ENV else ROOT

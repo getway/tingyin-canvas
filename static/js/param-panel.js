@@ -1371,7 +1371,6 @@
     try {
       var ed = await api('/api/edition');
       $('#appVersion').textContent = 'v' + (ed.version || '0.1.0');
-      $('#appAuthor').textContent = ed.author || 'getway';
     } catch (e) { /* 版本徽标不是关键 */ }
   }
 

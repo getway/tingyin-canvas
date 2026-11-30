@@ -7899,7 +7899,7 @@ def c124_license_layering_locked():
     assert "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION" in lic, \
         "LICENSE 不是 Apache 2.0 全文（不要只放摘要）"
     assert "MIT License" not in lic, "LICENSE 里混进了 MIT"
-    assert re.search(r"Copyright 2026 storyboard-canvas-lite contributors", lic), "附录版权行没填"
+    assert re.search(r"Copyright 2026 沈听音 \(tingyin-canvas contributors\)", lic), "附录版权行没填"
 
     ex = (ROOT / "examples" / "LICENSE").read_text(encoding="utf-8")
     assert ex.startswith("MIT License"), "examples/ 必须有一份 MIT 全文"

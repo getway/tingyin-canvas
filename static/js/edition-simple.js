@@ -2,7 +2,7 @@
  * 听音：本版本独有的收口脚本（只读 DOM，不改 h3-canvas.js 的结构）。
  *
  * 画布界面沿用统一基线（补丁层见 AGENTS.md 第 2 节登记），这里只做三件事：
- *   1. 顶栏版本徽标：版本号与作者统一由 /api/status 提供，前端不另存常量；
+ *   1. 顶栏版本徽标：版本号统一由 /api/status 提供，前端不另存常量；
  *   2. 给 <html> 打 edition 标记，方便样式与本版本其它脚本识别；
  *   3. 侧栏补一个「资产管理」入口（h3.html 与完整版共用导航结构，不在静态文件里加分叉）。
  * 生成入口不再隐藏：后端已实装本地 ComfyUI / H3 引擎 / 模型接入登记的厂商，
@@ -32,10 +32,9 @@ function loadAbout(tag) {
     .then(function (info) {
       if (!info) return;
       var ver = info.version ? ' v' + info.version : '';
-      var who = info.author ? ' · ' + info.author : '';
-      tag.textContent = '画布版' + ver + who;
+      tag.textContent = '画布版' + ver;
       var gen = info.generation ? '\n生成通道：已开启' : '\n生成通道：已关闭（SIMPLE_GENERATION_ENABLED=0）';
-      tag.title = TITLE + gen + (info.author ? '\n作者：' + info.author : '');
+      tag.title = TITLE + gen;
     })
     .catch(function () { });
 }

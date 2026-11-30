@@ -81,9 +81,11 @@ OpenAPI 标题、README / NOTICE 的产品名位置。
   `static/images/logo.png`；`<link rel="icon">` 16 页统一指向它，版本戳由出口注入（§8.1）。
   **不许往侧栏塞 `<img src="/static/images/logo.png">`**。
 - **不随品牌改名**（改了丢数据或破兼容）：`format` 值（`storyboard-canvas`、`storyboard-package`、
-  `storyboard-channel-plugin`）、`sourceType='libtv'` / `node.libtv` / `__libtv` 协议字段、
-  导出元数据 `generator.app`、导出 zip 文件名前缀、`SIMPLE_HOME` 默认目录名与 `.env` 里的路径注释、
-  `LICENSE` / `NOTICE` 的 `storyboard-canvas-lite contributors` 版权署名（法务归属，不是品牌）。
+  `storyboard-channel-plugin`）、`sourceType='libtv'` / `node.libtv` / `__libtv` 协议字段。
+  ~~导出元数据 `generator.app`、导出 zip 文件名前缀、`SIMPLE_HOME` 默认目录名与 `.env` 里的路径注释、
+  `LICENSE` / `NOTICE` 的 `storyboard-canvas-lite contributors` 版权署名~~
+  （2026-11-30 用户拍板：这些都是自家服务，统一改成 `tingyin-canvas`，旧值只出现在
+  旧导出文件里，导入链不校验 `generator.app`，改了不破兼容）。
 - `AGENTS.md` 历史日志、`tests/功能测试报告.md` 里的旧名属**归档记录**，不追溯改写。
 
 ## 3. 红线

@@ -224,6 +224,8 @@ setx SIMPLE_HOME "%LOCALAPPDATA%\tingyin-canvas"
 核心 Apache License 2.0（含专利授权与报复条款），`examples/` 下的示例与插件作者材料 **MIT**（分层授权）。
 可以商用、可以闭源分发、可以收费部署；条件是保留 `LICENSE` / `NOTICE` / 版权声明。
 
+版权所有 © 2026 沈听音（抖音同名）· 在线体验：[demo.oneops.top](https://demo.oneops.top/)
+
 分层授权与商标规则见 [LICENSING.md](LICENSING.md)，数据与隐私见 [PRIVACY.md](PRIVACY.md)，第三方依赖与声明见 [NOTICE](NOTICE)。
 
 仓库不包含任何模型权重；工作流里写的是占位符文件名，真实文件名由你在 `.env` 里指定。

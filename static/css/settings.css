@@ -534,6 +534,15 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 }
 .sm-mini:hover { background: var(--pill); color: var(--text); }
 .sm-mini:disabled { opacity: .5; cursor: default; }
+/* 关于栏的「在线体验」链接：.btn 样式只有带 shell.css 的页才有，
+   设置弹窗在画布页也会打开，这里自带一份最小样式。 */
+.sm-rows > a.btn {
+  display: inline-flex; align-items: center;
+  margin-top: 10px; padding: 6px 14px; border-radius: 8px;
+  border: 1px solid var(--line2); background: var(--card); color: var(--text2);
+  font-size: 12px; line-height: 1.4; text-decoration: none;
+}
+.sm-rows > a.btn:hover { background: var(--pill); color: var(--text); }
 
 /* 弹窗内提示：贴弹窗底部，不遮内容 */
 .sm-toast {

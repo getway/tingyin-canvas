@@ -195,6 +195,37 @@ def _number(source: dict[str, Any], key: str, low: float, high: float,
     return max(low, min(high, value))
 
 
+def _sidecar(raw: Any, base: str, where: str) -> dict[str, Any]:
+    """``upload`` / ``download`` 这类「附属端点」的统一校验。
+
+    它们和 submit / poll 是同一个形状（方法 + 同源路径 + 头），所以共用一套
+    红线：路径必须同源（否则一份配置就能把 Key 发去任意域名）、头里不许出现
+    密钥占位符。区别只在各自多出来的语义字段，由调用方接着补。
+
+    为什么要有这两段：很多视频接口（MiniMax / Seedance / Wan 系）的产物**不在
+    响应 JSON 里**，要再打一个 ``/videos/{id}/content`` 端点下二进制；参考图也
+    要求先换成上游自己的公网链接。没有这两段，这类厂商接不进来——不是「参数
+    填错」，是协议表达不了。
+    """
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    mode = str(raw.get("pathMode") or "append").lower()
+    if mode not in VALID_PATH_MODES:
+        raise ProtocolError(f"{where}.pathMode 只能是 append 或 origin")
+    method = str(raw.get("method") or ("POST" if where == "upload" else "GET")).upper()
+    if method not in VALID_METHODS:
+        raise ProtocolError(f"{where}.method 只能是 {'/'.join(VALID_METHODS)}")
+    rule = {
+        "method": method,
+        "path": _check_path(raw.get("path"), mode, base, where),
+        "pathMode": mode,
+        "headers": _check_headers(raw.get("headers"), where),
+    }
+    _scan_secret_placeholders(rule["path"], f"{where}.path")
+    _scan_secret_placeholders(rule["headers"], f"{where}.headers")
+    return rule
+
+
 def validate(protocol: Any, base: str = "") -> dict[str, Any]:
     """把协议收敛成可执行形状；任何一条红线不满足就抛 ProtocolError。"""
     proto = upgrade(protocol)
@@ -274,6 +305,15 @@ def validate(protocol: Any, base: str = "") -> dict[str, Any]:
         if "{{task_id}}" not in poll_clean["path"]:
             raise ProtocolError("poll.path 必须包含 {{task_id}}（否则每次都在查同一个固定地址）")
 
+    upload_clean = _sidecar(proto.get("upload"), base, "upload")
+    if upload_clean:
+        raw_upload = proto.get("upload") or {}
+        upload_clean["field"] = str(raw_upload.get("field") or "file")[:40]
+        upload_clean["url"] = str(raw_upload.get("url") or "").strip()
+        if not upload_clean["url"]:
+            raise ProtocolError("upload.url 要声明上传后链接在响应里的路径（如 data.url）")
+    download_clean = _sidecar(proto.get("download"), base, "download")
+
     _scan_secret_placeholders(submit_clean["body"], "submit.body")
     _scan_secret_placeholders(submit_clean["headers"], "submit.headers")
     _scan_secret_placeholders(submit_clean["path"], "submit.path")
@@ -281,9 +321,15 @@ def validate(protocol: Any, base: str = "") -> dict[str, Any]:
         _scan_secret_placeholders(poll_clean["path"], "poll.path")
         _scan_secret_placeholders(poll_clean["headers"], "poll.headers")
 
-    return {"version": VERSION, "submit": submit_clean, "response": response_clean,
-            "poll": poll_clean} if poll_clean else {
-                "version": VERSION, "submit": submit_clean, "response": response_clean}
+    out: dict[str, Any] = {"version": VERSION, "submit": submit_clean,
+                           "response": response_clean}
+    if poll_clean:
+        out["poll"] = poll_clean
+    if upload_clean:
+        out["upload"] = upload_clean
+    if download_clean:
+        out["download"] = download_clean
+    return out
 
 
 # --------------------------------------------------------------------- 渲染
@@ -350,7 +396,13 @@ def render(node: Any, ctx: dict[str, Any]) -> Any:
     whole = _whole(node)
     if whole is not None:
         value = _lookup(ctx, whole)
-        if isinstance(value, (dict, list)):
+        if isinstance(value, list):
+            # 数组占位必须落成 JSON 数组。字符串化后上游收到的是「一个元素，里面
+            # 塞了整串 JSON」，`image_urls` / `images` 这类字段直接 400。
+            # 空数组同样整段省略：`"audio_urls": []` 会被严格校验的接口拒掉
+            # （文档明说「用不到的字段不传，别传空」）。
+            return list(value) if value else OMIT
+        if isinstance(value, dict):
             return json.dumps(value, ensure_ascii=False)
         return value
     out = node
@@ -483,6 +535,8 @@ def preview(provider: dict[str, Any], model: dict[str, Any], ctx: dict[str, Any]
                     "form": request.get("data")},
         "response": proto["response"],
         "poll": proto.get("poll") or {},
+        "upload": proto.get("upload") or {},
+        "download": proto.get("download") or {},
         "omitted": omitted,
         "notes": _preview_notes(proto, ctx, omitted),
     }
@@ -498,6 +552,12 @@ def _preview_notes(proto: dict[str, Any], ctx: dict[str, Any],
         notes.append("提交阶段不重试（避免重复扣费），只有查询阶段按状态码重试")
     else:
         notes.append("同步：提交即拿结果，失败不重试")
+    if proto.get("upload"):
+        notes.append("参考图先传到 upload 端点换成公网链接，再随提交体发出"
+                     "（本地 /assets 路径上游取不到）")
+    if proto.get("download"):
+        notes.append("成片按任务号从 download 端点下载后落本地资产库"
+                     "（这类接口的响应里没有直链）")
     if omitted:
         notes.append("以下字段因为变量没有值，实际不会发出去（不是发空值）："
                      + "、".join(omitted))
@@ -573,6 +633,103 @@ def _parse(text: str, key: str) -> Any:
     except ValueError:
         raise ProtocolError(
             http_guard.scrub(f"上游返回的不是 JSON：{str(text)[:180]}", key)) from None
+
+
+def _upload_refs(provider: dict[str, Any], proto: dict[str, Any], ctx: dict[str, Any],
+                 key: str = "") -> None:
+    """把参考图换成上游能取到的公网链接，写回 ``ctx.refs``。
+
+    很多厂商只收公网 https 链接：本地文件要么直接拒收，要么当成字符串读。协议
+    里声明 ``upload`` 段就表示「先传给我，我再给你链接」——这里按声明逐张传，
+    把返回的链接写回 ``refs.images``，提交体里的 ``{{refs.images}}`` 自然拿到新值。
+
+    已经是 http(s) 的引用原样保留：用户可能本来就在填公网图，重复上传既慢又多
+    占一份对方存储。
+    """
+    rule = proto.get("upload") or {}
+    refs = ctx.get("refs") if isinstance(ctx.get("refs"), dict) else {}
+    images = [str(x) for x in (refs.get("images") or []) if str(x).strip()]
+    if not rule or not images:
+        return
+    from . import media  # 延迟导入：media 会拉 config，模块级导入没有收益
+
+    base = str(provider.get("base") or "")
+    url = _join(base, rule["path"], rule["pathMode"])
+    headers = dict(rule["headers"])
+    headers.update(_provider_static_headers(provider))
+    headers.update(_auth_headers(provider, key))
+    out: list[str] = []
+    for ref in images:
+        if ref.startswith(("http://", "https://")):
+            out.append(ref)
+            continue
+        path = media.resolve_local_media(ref)
+        if path is None:
+            raise ProtocolError(
+                f"参考图 {ref} 在本地找不到文件。它可能已被删除，或只存在于浏览器"
+                "缓存里——重新上传一次再生成")
+        try:
+            with path.open("rb") as fh, _client(url, READ_TIMEOUT) as client:
+                resp = client.request(
+                    rule["method"], url, headers=headers,
+                    files={rule["field"]: (path.name, fh, media.content_type_for(path))})
+        except httpx.HTTPError as exc:
+            raise ProtocolError(http_guard.scrub(_transport_reason(exc), key)) from None
+        reason = http_guard.check_response(resp.status_code, resp.text,
+                                           resp.headers.get("content-type", ""), key)
+        if reason:
+            raise ProtocolError(f"参考图上传失败：{reason}")
+        link = http_guard._walk(_parse(resp.text, key), rule["url"])
+        if not str(link or "").strip():
+            # 上传端点的返回结构各家不同（`{"url":…}` / `{"data":{"url":…}}`），
+            # 光说「没找到」用户没法改配置。把响应片段带上（过脱敏），一眼能看出
+            # upload.url 该写什么路径。
+            hint = http_guard.scrub(str(resp.text or "")[:240], key)
+            raise ProtocolError(
+                f"参考图上传后没拿到链接（按 {rule['url']} 解析）。响应片段：{hint}")
+        out.append(str(link).strip())
+    refs["images"] = out
+    ctx["refs"] = refs
+
+
+def _download_content(provider: dict[str, Any], proto: dict[str, Any], task_id: str,
+                      key: str = "") -> Optional[tuple[str, str]]:
+    """任务完成但响应里没有地址时，按 ``download`` 段把内容拉下来落本地。
+
+    这类接口（MiniMax / Seedance / Wan 系）的成片只能通过 content 端点取，响应
+    JSON 里只有状态与进度。**带鉴权头直接下**，不走 `external_api.download`：
+    那个函数不带 Key；跨域跳转时 httpx 会自动摘掉 Authorization，正好符合
+    「临时下载地址不要再带凭据」的要求。
+    """
+    rule = proto.get("download") or {}
+    if not rule:
+        return None
+    from . import media
+
+    base = str(provider.get("base") or "")
+    url = _join(base, str(rule["path"]).replace("{{task_id}}", str(task_id)),
+                rule["pathMode"])
+    headers = dict(rule["headers"])
+    headers.update(_provider_static_headers(provider))
+    headers.update(_auth_headers(provider, key))
+    try:
+        with _client(url, READ_TIMEOUT) as client:
+            resp = client.get(url, headers=headers, follow_redirects=True)
+    except httpx.HTTPError as exc:
+        raise ProtocolError(http_guard.scrub(_transport_reason(exc), key)) from None
+    if resp.status_code >= 400:
+        raise ProtocolError(http_guard.scrub(
+            f"下载成片失败：HTTP {resp.status_code} {resp.text[:160]}", key))
+    ctype = resp.headers.get("content-type", "").lower()
+    ext = ".mp4"
+    if "audio" in ctype:
+        ext = ".mp3"
+    elif "image" in ctype:
+        ext = ".png"
+    name = f"ext_{int(time.time() * 1000)}_{abs(hash(url)) % 100000:05d}{ext}"
+    target = media.media_path_for_save(name, "output")
+    target.write_bytes(resp.content)
+    return name, media.output_url(name, "output")
 
 
 def submit(provider: dict[str, Any], model: dict[str, Any], ctx: dict[str, Any],
@@ -685,7 +842,9 @@ def poll(provider: dict[str, Any], model: dict[str, Any], task_id: str,
         return {"state": "failed", "status": status, "urls": [], "raw": data,
                 "reason": detail[:200] or f"任务失败（状态 {state or '?'}）"}
     if state in success or (not success and urls):
-        if not urls:
+        if not urls and not (proto.get("download") or {}):
+            # 没有 download 段的协议，成功却拿不到地址就是配置错——当场报，
+            # 不要交给 run 再猜。声明了 download 的（成片另开端点取）走另一条。
             return {"state": "failed", "status": status, "raw": data,
                     "reason": "任务显示成功，但产物地址为空（检查 response.urls 路径）"}
         return {"state": "finished", "status": status, "urls": urls, "raw": data,
@@ -705,6 +864,11 @@ def run(provider: dict[str, Any], model: dict[str, Any], ctx: dict[str, Any], *,
     再用原 task_id 续查。
     """
     started = time.time()
+    peek = validate((model or {}).get("protocol") or {},
+                    str((provider or {}).get("base") or ""))
+    # 参考图必须先换成上游能取到的链接，再渲染提交体——否则 body 里的
+    # `{{refs.images}}` 还是本机的 `/assets/...`，上游拿到是一串没用的路径
+    _upload_refs(provider, peek, ctx, key)
     handle = submit(provider, model, ctx, key)
     if handle["mode"] == "sync":
         return handle
@@ -748,8 +912,24 @@ def run(provider: dict[str, Any], model: dict[str, Any], ctx: dict[str, Any], *,
                              "elapsed": int(time.time() - started)})
             continue
         if result["state"] == "finished":
+            urls = result["urls"]
+            if not urls:
+                # 响应里没有地址：这类厂商的成片只能从 `download` 端点取，JSON 里
+                # 只有状态。取不到才是真失败，不能报「成功但没有产物」交给前端
+                saved = _download_content(provider, proto, handle["task_id"], key)
+                if not saved:
+                    return {"mode": "async", "task_id": handle["task_id"],
+                            "state": "failed", "urls": [],
+                            "elapsed": int(time.time() - started),
+                            "message": "任务显示成功，但响应里没有产物地址。给这类厂商"
+                                       "声明 download 段（成片从哪个端点取），或检查 "
+                                       "response.urls 的字段路径"}
+                return {"mode": "async", "task_id": handle["task_id"], "state": "finished",
+                        "urls": [], "files": [saved], "raw": result.get("raw"),
+                        "usage": result.get("usage") or {},
+                        "elapsed": int(time.time() - started), "protocol": proto}
             return {"mode": "async", "task_id": handle["task_id"], "state": "finished",
-                    "urls": result["urls"], "raw": result.get("raw"),
+                    "urls": urls, "raw": result.get("raw"),
                     "usage": result.get("usage") or {},
                     "elapsed": int(time.time() - started), "protocol": proto}
         if result["state"] == "failed":
@@ -901,6 +1081,24 @@ def model_meta(data: Any) -> dict[str, dict[str, int]]:
     return out
 
 
+# 预设自带的参数声明：只声明「这一协议会用到的那几个通用字段」，**不写死可选值**
+# ——同一家中转站的型号之间，支持的清晰度与时长并不一样（H3 有 480p/768p/1440p，
+# 有的型号固定 15 秒），列一套档位等于替厂商撒谎。默认值留空时 `render()` 会把
+# 整个字段省略，上游就用型号自己的默认。
+# hardcode-ok: 与 presets() 同源——参数声明跟着协议走，迁到 _spec 会分成两处。
+PRESET_PARAMS: dict[str, dict[str, Any]] = {
+    "openai-videos": {
+        "resolution": {"label": "清晰度", "type": "text", "default": "",
+                       "hint": "按型号填，如 768p / 720p；留空用型号默认"},
+        "ratio": {"label": "画幅", "type": "text", "default": "",
+                  "hint": "如 16:9 / 9:16；留空用型号默认"},
+        "seconds": {"label": "时长（秒）", "type": "number", "default": "",
+                    "min": 1, "max": 60,
+                    "hint": "留空用型号默认；固定 15 秒的型号不要填"},
+    },
+}
+
+
 def presets() -> dict[str, dict[str, Any]]:
     """协议草稿：只放真跑通过的几种，别塞一堆没验证的模板。"""
     return {
@@ -932,6 +1130,38 @@ def presets() -> dict[str, dict[str, Any]]:
                        "headers": {}, "bodyMode": "json",
                        "body": {"prompt": "{{prompt}}", "n": 1}},
             "response": {"mode": "sync", "urls": "data[].url"},
+        }),
+        # OpenAI 风格视频任务（/v1/videos）：提交回任务号 → 轮询 → 内容从独立端点
+        # 下二进制。MiniMax / Seedance / Wan 系的中转站基本都是这个形状，所以做成
+        # 预设而不是给某一家写分支：换厂商只改 base 与型号名。
+        #
+        # 三个字段是这类接口的通用约定，不是某家私有：`image_urls` 收公网链接
+        # （本地图先过 upload 段换链接）、`seconds`/`resolution`/`ratio` 描述成片，
+        # 取不到值的字段会被 render 整段省略（固定 15 秒的型号不传 seconds 也合法）。
+        "openai-videos": validate({
+            "version": VERSION,
+            "submit": {"method": "POST", "path": "/v1/videos", "pathMode": "append",
+                       "headers": {}, "bodyMode": "json",
+                       "body": {"model": "{{params.model}}",
+                                "prompt": "{{prompt}}",
+                                "resolution": "{{params.resolution}}",
+                                "ratio": "{{params.ratio}}",
+                                "seconds": "{{params.seconds}}",
+                                "image_urls": "{{refs.images}}",
+                                "audio_urls": "{{refs.audios}}"}},
+            "upload": {"method": "POST", "path": "/v1/uploads", "pathMode": "append",
+                       "headers": {}, "field": "file", "url": "data.url"},
+            "response": {"mode": "async", "taskId": "id",
+                         "status": {"path": "status",
+                                    "success": ["completed", "succeeded"],
+                                    "pending": ["queued", "in_progress", "processing"],
+                                    "failed": ["failed", "error", "canceled"]},
+                         "error": "error.message"},
+            "download": {"method": "GET", "path": "/v1/videos/{{task_id}}/content",
+                         "pathMode": "append", "headers": {}},
+            "poll": {"method": "GET", "path": "/v1/videos/{{task_id}}", "pathMode": "append",
+                     "interval": 10, "backoff": 1.2, "maxInterval": 20,
+                     "maxWait": 1800, "maxRetries": 6},
         }),
     }
 
@@ -1107,5 +1337,6 @@ def starter_contract(policy_id: str, model_name: str,
                 body[key] = [{"role": "user", "content": "{{prompt}}"}]
     return {
         "protocol": proto,
-        "params": {"prompt": {"label": "提示词", "type": "text", "default": ""}},
+        "params": {"prompt": {"label": "提示词", "type": "text", "default": ""},
+                   **copy.deepcopy(PRESET_PARAMS.get(preset_name) or {})},
     }

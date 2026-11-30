@@ -1549,7 +1549,7 @@ mtime+size，或执行端 base 变了——时间只是兜底。导入路径传 
 | --- | --- | --- |
 | `app/secrets_store.py` | `ref → data/secrets/<ref>.key`（0600） | ref 严格白名单，含 `/` 或 `..` 直接拒；环境变量优先 |
 | `app/provider_store.py` | providers / models 两表 + 目录结果 | 模型 id 强制 `<provider>/<name>`；删连接前必须先删模型 |
-| `app/model_protocol.py` | 协议 v2 声明 + 校验 + 执行 | 同源、禁头、禁密钥占位、缺变量整字段省略、提交不重试 |
+| `app/model_protocol.py` | 协议 v2 声明 + 校验 + 执行（submit / response / poll + 可选 upload / download） | 同源、禁头、禁密钥占位、缺变量整字段省略、提交不重试 |
 | `app/provider_policies.py` | 接线策略表（纯数据） | `on_failure` 永远不许是「当作成功」；必须带 `# hardcode-audit: data-layer` |
 | `app/http_guard.py` | 八条防坑纯函数 | 200+错误体、三重脱敏、重定向白名单、余额 0 语义 |
 
@@ -1565,6 +1565,22 @@ mtime+size，或执行端 base 变了——时间只是兜底。导入路径传 
   `"{{w}}x{{h}}"` 在 h 缺失时会拼出 `"1024x"` —— 规则是**任一占位取不到值就整个字段省略**。
 - 命令行 `scripts/provider_cli.py`（add / key / model / preview / run / balance / migrate）：
   `preview` 不联网、Key 显示 `********`，先看清楚要发什么再 `run`。
+- **两段可选端点：`upload` / `download`**（2026-11-30 加，起因是接不进第三方视频）。
+  MiniMax / Seedance / Wan 系的中转站是「提交 → 轮询 → 内容单独下载」：成片**不在**
+  响应 JSON 里（只有 `status` / `progress`），要再打 `/v1/videos/{id}/content` 取二进制；
+  参考图也要求先换成上游的公网链接。没有这两段，界面填得再对也跑不通——不是参数错，
+  是协议表达不了。落地要点：
+  - `upload` 声明 `path` / `field`（multipart 字段名）/ `url`（链接在响应里的路径）；
+    已是 http(s) 的引用原样保留，本地 `/assets/...` 才上传；结果写回 `refs.images`，
+    提交体里的 `{{refs.images}}` 自然拿到新值。
+  - `download` 声明 `path`（含 `{{task_id}}`）；**带鉴权头直接下**，不走
+    `external_api.download`（那个不带 Key）。跨域跳转时 httpx 自动摘掉 Authorization，
+    正好符合「临时下载地址不要再带凭据」。
+  - 两段都受同源与禁密钥占位约束（`_sidecar()`），否则一份配置就能把 Key 发去别的域名。
+  - 产物落盘后由 `tasks_provider` 的 `files` 通道收口，与 `urls` 并存、不互相顶掉。
+  - 数组占位（`"image_urls": "{{refs.images}}"`）必须落成 **JSON 数组**，空数组整段省略；
+    字符串化会让上游把一个元素里的整串 JSON 当文件名。预设 `openai-videos` 对应策略
+    `openai-video`（目录源 static：`/models` 里只有对话模型，拉不到视频型号，必须手填）。
 - **`/api/provider-wizard/{test,catalog}` 是两个入口共用的一条只读探测**：模型接入的
   「添加厂商」向导，和设置 →「AI 助手」的「拉取模型」（见 §9.4）。两处都不落盘、
   只打 `GET /models`、失败不回显响应体。助手栏多带一个可选 `agent_id`：

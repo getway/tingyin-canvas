@@ -16572,6 +16572,91 @@ class CliEncodingTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, out)
 
 
+class VideoTaskProtocolTests(unittest.TestCase):
+    """/v1/videos 这类「提交 → 轮询 → 内容单独下载」的协议。
+
+    补这一层的起因（2026-11-30）：第三方中转站的 MiniMax H3 只能这样调——成片
+    不在响应 JSON 里（要按任务号再打 content 端点），参考图要换成上游的公网链接。
+    协议表达不了这两件事时，界面再正确也跑不通：用户会反复点「拉取模型」、手填
+    型号，最后收到 404 或「任务成功但没有产物」。
+    """
+
+    def setUp(self):
+        from app import model_protocol, provider_policies
+        self.mp, self.pp = model_protocol, provider_policies
+        self.vendor = {"base": "https://gougouapi.com",
+                       "auth": {"mode": "header", "header": "Authorization",
+                                "prefix": "Bearer "}}
+
+    def _ctx(self, **params):
+        return {"prompt": "女孩在海边转身", "params": params,
+                "refs": {"images": [], "videos": [], "audios": []}}
+
+    def _contract(self):
+        return self.mp.starter_contract("openai-video", "minimax H3",
+                                        "https://gougouapi.com")["protocol"]
+
+    def test_policy_is_wired_to_the_video_preset(self):
+        """策略 → 协议草稿这条链不能断：选错策略等于把视频请求发去对话端点。"""
+        row = self.pp.POLICIES["openai-video"]
+        self.assertEqual(row["protocol"]["default"], "openai-videos")
+        self.assertEqual(row["catalog"]["source"], "static",
+                         "视频目录不在 /models 里，不许声称能拉取")
+        self.assertFalse(self.pp.chat_allowed("openai-video"))
+
+    def test_started_contract_submits_to_videos_endpoint(self):
+        proto = self._contract()
+        self.assertEqual(proto["submit"]["path"], "/v1/videos")
+        self.assertEqual(proto["submit"]["body"]["model"], "minimax H3",
+                         "型号要烤成厂商的真实名字，上游不认我们的 id")
+
+    def test_body_omits_empty_and_keeps_arrays(self):
+        """参考图为空时整段省略；有图时必须是真数组。"""
+        model = {"protocol": self._contract()}
+        empty = self.mp.build(self.vendor, model, self._ctx())["json"]
+        self.assertNotIn("image_urls", empty)
+        self.assertNotIn("audio_urls", empty,
+                         "空数组会被严格校验的接口拒掉（文档明说用不到的字段不传）")
+        ctx = self._ctx()
+        ctx["refs"]["images"] = ["https://gougouapi.com/v1/uploads/a.jpg"]
+        body = self.mp.build(self.vendor, model, ctx)["json"]
+        self.assertEqual(body["image_urls"], ["https://gougouapi.com/v1/uploads/a.jpg"],
+                         "数组占位拼成字符串后，上游会把整串 JSON 当成一个文件名")
+
+    def test_seconds_keeps_integer_type(self):
+        body = self.mp.build(self.vendor, {"protocol": self._contract()},
+                             self._ctx(seconds=15))["json"]
+        self.assertEqual(body["seconds"], 15)
+        self.assertNotIsInstance(body["seconds"], str)
+
+    def test_download_path_uses_task_id(self):
+        rule = self._contract()["download"]
+        self.assertEqual(rule["method"], "GET")
+        self.assertEqual(rule["path"], "/v1/videos/{{task_id}}/content")
+
+    def test_upload_segment_requires_a_url_path(self):
+        """声明了上传端点却没写「链接在响应的哪」，等于传完拿不到地址。"""
+        with self.assertRaises(self.mp.ProtocolError):
+            self.mp.validate({"version": 2,
+                              "submit": {"path": "/v1/videos"},
+                              "response": {"mode": "async", "taskId": "data.id"},
+                              "upload": {"path": "/v1/uploads"}})
+
+    def test_poll_defaults_are_patient_enough_for_video(self):
+        """视频要几分钟到二十分钟；600s 的默认上限会在正常任务上提前报超时。"""
+        self.assertGreaterEqual(self._contract()["poll"]["maxWait"], 1200)
+
+    def test_sidecar_path_must_stay_on_the_same_origin(self):
+        """上传/下载端点也受同源约束，否则一份配置就能把 Key 发去任意域名。"""
+        with self.assertRaises(self.mp.ProtocolError):
+            self.mp.validate({"version": 2,
+                              "submit": {"path": "/v1/videos"},
+                              "response": {"mode": "async", "taskId": "data.id"},
+                              "download": {"path": "https://evil.example/v/{{task_id}}",
+                                           "pathMode": "origin"}},
+                             "https://gougouapi.com")
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

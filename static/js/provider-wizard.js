@@ -67,6 +67,7 @@
     'openai-compatible': '使用 Chat Completions、Bearer Key 和 OpenAI SSE；验证连接打 GET /models，不产生计费。',
     'local-openai': '本地 OpenAI 兼容服务；可不填 Key，验证连接打 GET /models。',
     'media-async': '通用 REST 媒体：提交 + 轮询，参考图按公网链接传；协议可在高级表单里改。',
+    'openai-video': 'OpenAI 视频任务（/v1/videos）：提交回任务号 → 轮询 → 按任务号下成片；参考图会自动换成上游公网链接。视频型号在下面手动填——/models 里只有对话模型，拉不到视频目录。',
     'media-sync': '通用 REST 同步返回，参考图按公网链接传；协议可在高级表单里改。',
     'generic-rest': '未分类外部 REST：只登记连接，协议骨架需要在高级表单里补齐。'
   };
@@ -512,6 +513,15 @@
     /* 本地服务允许不填 Key；其余协议的 Key 是硬要求，占位符直接把规矩说出来。 */
     $('pwKey').placeholder = (id === 'local-openai')
       ? '本地服务可留空' : '只写不读，保存后仅显示末四位';
+    /* 视频类接口的 /models 里只有对话模型，列出来全是无关项。与其让用户点一次
+       「拉取」看到一堆 4o / claude 再困惑，不如把话说在前面。 */
+    var empty = $('pwEmpty');
+    if (empty) {
+      empty.textContent = (id === 'openai-video')
+        ? '视频型号请手动填（例如 minimax H3，大小写与空格要和厂商文档一致）。'
+          + '这类接口的 /models 只有对话模型，拉取不会列出视频目录。'
+        : '还没有模型。点「拉取模型」向厂商要目录，或在下面手动输入模型 ID。';
+    }
   }
 
   /* ------------------------------------------------------------ 动作 */

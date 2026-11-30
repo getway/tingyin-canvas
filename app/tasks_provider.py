@@ -43,10 +43,18 @@ def run(task_id: str, request: dict, *, update, cancel_requested) -> None:
             "先到「模型接入」里设置，或配置它声明的环境变量")
 
     params = _params(request)
+    raw_refs = (request or {}).get("refs")
+    raw_refs = raw_refs if isinstance(raw_refs, dict) else {}
     ctx = {
         "prompt": str((request or {}).get("prompt") or ""),
         "params": dict(params.get("values") or {}),
-        "refs": {"images": list(params.get("images") or [])},
+        # 参考素材两条来源都认：画布把槽位放在顶层的 refs，应用页把图放在
+        # params.images。只读一处会让另一条链路永远发不出参考图。
+        "refs": {
+            "images": list(raw_refs.get("images") or params.get("images") or []),
+            "videos": list(raw_refs.get("videos") or params.get("videos") or []),
+            "audios": list(raw_refs.get("audios") or params.get("audios") or []),
+        },
     }
     started = time.time()
     update(task_id, status="submitting", workflow_name=model_id, started_at=started,
@@ -96,10 +104,18 @@ def run(task_id: str, request: dict, *, update, cancel_requested) -> None:
         return
 
     urls = list(out.get("urls") or [])
-    if not urls:
+    # `files` 是执行器已经落好盘的产物（成片只能从 content 端点取的厂商走这条），
+    # 与 urls 二选一或并存：并存时两种都要，不能只认一种丢掉另一半
+    saved = [tuple(x) for x in (out.get("files") or []) if isinstance(x, (list, tuple))]
+    if not urls and not saved:
         raise RuntimeError("模型返回成功，但响应里没有产物地址（去「模型接入」用本地预览核对字段路径）")
     # 产物一律落到本地资产库：外链可能过期、可能带鉴权串，不能直接交给前端
     items, buckets = [], {"image": [], "video": [], "audio": [], "file": []}
+    for name, local_url in saved:
+        kind = config.kind_of(str(name))
+        items.append({"url": local_url, "kind": kind, "name": name,
+                      "node_id": "", "class_type": "external"})
+        buckets.setdefault(kind, []).append(local_url)
     for url in urls:
         try:
             name, local_url = external_api.download(url)

@@ -57,6 +57,21 @@ POLICIES: dict[str, dict[str, Any]] = {
         "chat": {"supported": False, "stream_format": ""},
         "protocol": {"default": "rest-async"},
     },
+    # OpenAI 风格的视频任务（/v1/videos）：提交回任务号 → 轮询 → 内容单独下载。
+    # 目录接口是 OpenAI 的 /models，但那里只有对话模型，视频型号要手填——所以
+    # catalog.source 是 static，「拉取」不会假装列出了视频目录（红线条：不许把
+    # 静态候选当成目录已验证）。
+    "openai-video": {
+        "label": "OpenAI 视频（/v1/videos 异步任务）",
+        "catalog": {"source": "static", "initial": "empty", "refresh_merge": "merge",
+                    "on_failure": "static_unverified"},
+        "menu": {"group": "生成"},
+        "upload": {"impl": "multipart"},
+        "key_change": {"invalidate": True},
+        "probe": {"method": "GET", "path": "/models", "body": {}},
+        "chat": {"supported": False, "stream_format": ""},
+        "protocol": {"default": "openai-videos"},
+    },
     # 只做同步返回的轻量接口：图省事接一下，仍然走同一条执行器
     "media-sync": {
         "label": "通用 REST 同步返回",

@@ -824,6 +824,60 @@
           ]
         }
       }
+    },
+    {
+      "id": "builtin/audio-voiceclone-qwen3",
+      "ship": true,
+      "label": "音色克隆 · Qwen3-TTS（参考一条音色念台词）",
+      "short": "音色克隆",
+      "kind": "audio",
+      "workflow": "canvas/AUDIO-VoiceClone-Qwen3.json",
+      "note": "接一条 3-15 秒的人声当参考，写下要念的台词，出同音色的语音。只吃音频、不接图。",
+      "description": "Qwen3-TTS 1.7B-Base 零样本音色克隆：参考音先截前 8 秒并做响度归一化，只取声纹向量（不需要参考音频的转写文本），出片后再补一次响度。实测同一位说话人 Δ0.39 半音、异性交叉 11 半音以上。需要 ComfyUI 装 FB_Qwen3TTS 节点包，首次运行自动下载 1.7B 权重。",
+      "tags": [
+        "音色克隆",
+        "语音",
+        "TTS",
+        "Qwen3",
+        "本地"
+      ],
+      "mode": "audio",
+      "default": true,
+      "modes": [
+        "clone"
+      ],
+      "capabilities": {
+        "ref_slots": {
+          "image": 0,
+          "video": 0,
+          "audio": 1
+        }
+      },
+      "params": {
+        "prompt": {
+          "label": "台词",
+          "type": "text",
+          "hint": "要念的内容；参考音色只决定音色，不决定说什么"
+        },
+        "seed": {
+          "label": "随机种子",
+          "type": "number",
+          "min": 0,
+          "max": 2147483647,
+          "step": 1,
+          "default": -1,
+          "hint": "−1 = 每次随机；同一句台词换种子会换语气停顿，音色不变"
+        }
+      },
+      "inputs": {
+        "audios": {
+          "label": "参考音色",
+          "max": 1,
+          "accept": "audio"
+        }
+      },
+      "rev": "2026-11-29",
+      "recommended": true
     }
   ]
 }

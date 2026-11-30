@@ -135,6 +135,35 @@
       "note": "放大/分块精修时的瓦片边长，越大越吃显存、接缝越少。",
       "why": "显存相关，只有低显存机型才需要下调",
       "auto": false
+    },
+    {
+      "id": "ref_seconds",
+      "label": "参考音色取几秒",
+      "group": "other",
+      "type": "text",
+      "input": [
+        "end_time"
+      ],
+      "default_hint": "0:08",
+      "note": "从参考音频开头截多长做克隆样本，写成 m:ss（如 0:08）。3-15 秒最佳；太长更慢，也更容易把别人的语气带进来。",
+      "why": "参考样本的截取长度属于素材侧的显式选择，标准变量表里没有对应量纲",
+      "auto": false
+    },
+    {
+      "id": "audio_denoise_strength",
+      "label": "音频去噪强度",
+      "group": "sampling",
+      "type": "float",
+      "input": [
+        "audio_denoise_strength"
+      ],
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05,
+      "default_hint": 0.35,
+      "note": "H3 音频条件的去噪：越低口型越贴驱动音（模型即兴越少），越高模型越自由。对口型场景建议 0.15-0.35。",
+      "why": "口型贴合度与生成自由的权衡旋钮，只有带音频条件的 H3 模板有",
+      "auto": false
     }
   ]
 }

@@ -7473,6 +7473,43 @@ class ExternalChannelTests(Base):
         except self.ae.AppExecError as exc:
             assert "固定" in str(exc), exc
 
+    def test_v2_provider_model_is_fixed_not_comfyui(self):
+        """协议 v2 的外部模型（`data/providers.json`）也必须固定在自己厂商上。
+
+        回归 bug：`app_exec` 只问旧适配器 `external_models.json`，v2 登记的模型
+        认不出来就掉进 ComfyUI 分支——应用页把执行渠道显示成「本机 ComfyUI」，
+        还能让人改成别的本机渠道，可模型根本不在 ComfyUI 上跑。
+        v2 的渠道表里没有对应记录（`channels.by_provider` 返回 None），
+        名称要回落到厂商 label，而不是「应用默认」或本机渠道名。
+        """
+        from app import provider_store
+        v2_path = provider_store.path()
+        saved = v2_path.read_bytes() if v2_path.is_file() else None
+        try:
+            v2_path.write_text(json.dumps({
+                "version": 2,
+                "providers": [{"id": "v2cloud", "label": "V2 云",
+                               "base": "https://api.v2.example", "enabled": True}],
+                "models": [{"id": "v2cloud/t2i", "provider": "v2cloud",
+                            "label": "V2 文生图", "capability": "image", "enabled": True}],
+            }, ensure_ascii=False), encoding="utf-8")
+            cur = self.ae.targets_of("v2cloud/t2i")
+            assert cur["kind"] == "external" and cur["fixed"] is True, cur
+            assert cur["channel_name"] == "V2 云", cur
+            assert cur["channel_base"] == "https://api.v2.example", cur
+            assert cur["targets"] == [], cur
+            assert self.ae.resolve({"id": "v2cloud/t2i"}) == []
+            try:
+                self.ae.save_channel("v2cloud/t2i", "ch-local")
+                raise AssertionError("外部 API 应用不该被改成 ComfyUI 渠道")
+            except self.ae.AppExecError as exc:
+                assert "固定" in str(exc), exc
+        finally:
+            if saved is None:
+                v2_path.unlink(missing_ok=True)
+            else:
+                v2_path.write_bytes(saved)
+
     def test_external_channel_can_be_global_default(self):
         out = self._provider()
         self.ch.set_default(out["channel"])

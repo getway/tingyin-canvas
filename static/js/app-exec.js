@@ -117,12 +117,15 @@
       return c.id === d.effective_channel;
     })[0] || {};
     var models = ch.models || [];
+    /* v2 登记的厂商没有渠道行（channels.json 里不落盘），地址由后端另给
+       channel_base；两处取一个，别让用户看到一条没有地址的说明。 */
+    var base = d.channel_base || ch.base || '';
     return '<div class="ap-detail-sec-head"><b>执行渠道</b>' +
       '<span>外部 API 应用固定在所属渠道</span></div>' +
       '<div class="ap-exec-chan"><b>' + esc(d.channel_name || ch.name || '未绑定渠道') + '</b>' +
         '<span class="ap-exec-tag">外部 API</span></div>' +
       '<p class="ap-exec-hint">这个应用走自己的 REST 接口，固定在它所属的外部 API 渠道上' +
-        (ch.base ? '（' + esc(ch.base) + '）' : '') + '，不能换成 ComfyUI 渠道。' +
+        (base ? '（' + esc(base) + '）' : '') + '，不能换成 ComfyUI 渠道。' +
         (models.length > 1 ? ' 同一渠道下还有 ' + (models.length - 1) + ' 个模型。' : '') + '</p>' +
       '<div class="ap-exec-acts"><a class="ap-btn" href="/channels">去渠道页管理</a></div>';
   }

@@ -129,13 +129,24 @@
     paint: function () {}
   };
 
-  var runCh = { rows: [], name: '', effRow: null, probing: false };
+  var runCh = { rows: [], name: '', effRow: null, probing: false, fixed: false, base: '' };
 
   function paintRunHint() {
     var hint = $('#runChannelHint');
+    var stEl = $('#runChannelState');
+    if (runCh.fixed) {
+      /* 外部 API 模型没有 ComfyUI 节点可探，留着「状态未知」会被当成故障。
+         也别再说「跟随应用设置」，否则用户会以为能换渠道。 */
+      if (stEl) { stEl.className = 'chstat'; stEl.textContent = ''; }
+      if (!hint) return;
+      hint.textContent = '本次将用：' + runCh.name +
+        (runCh.base ? '（' + runCh.base + '）' : '') +
+        '，走外部 API 接口，不能换成 ComfyUI 渠道。';
+      return;
+    }
     var picked = state.runChannel ? CH.row(runCh.rows, state.runChannel) : null;
     var st = CH.of(picked || runCh.effRow);
-    CH.paint($('#runChannelState'), st);
+    CH.paint(stEl, st);
     if (!hint) return;
     var name = picked ? picked.name + ' · ' + picked.node_count + ' 台' : runCh.name;
     /* 离线要写出后果（「提交会失败」），只说「不可用」用户还是会点运行 */
@@ -148,6 +159,15 @@
   function paintRunChannels() {
     var sel = $('#runChannelSelect');
     if (!sel) return;
+    if (runCh.fixed) {
+      /* 外部 API 模型：只有一个固定渠道，下拉只做展示（disabled），
+         别把本机 ComfyUI 渠道列出来让用户以为能切过去。 */
+      sel.innerHTML = '<option value="">' + esc(runCh.name) + '（外部 API · 固定）</option>';
+      sel.disabled = true;
+      sel.onchange = null;
+      paintRunHint();
+      return;
+    }
     var opts = ['<option value="">跟随应用设置（' + esc(runCh.name) + '）' +
       esc(CH.suffix(runCh.effRow)) + '</option>'];
     runCh.rows.forEach(function (c) {
@@ -168,8 +188,13 @@
     runCh.rows = (d.channels || []).filter(function (c) {
       return c.protocol !== 'external';
     });
+    /* 外部 API 模型由后端标 fixed：渠道是厂商本身，不属于本机渠道表 */
+    runCh.fixed = !!(d.fixed || d.kind === 'external');
+    runCh.base = d.channel_base || '';
     runCh.name = d.channel_name || d.effective_channel || '应用默认';
     runCh.effRow = CH.row(runCh.rows, d.effective_channel);
+    var tip = $('#runChannelBlock .exec-save-tip');
+    if (tip) tip.hidden = runCh.fixed;   // 外部模型没有「长期默认」可在这里改
     paintRunChannels();
   }
 

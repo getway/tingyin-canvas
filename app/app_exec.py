@@ -141,12 +141,51 @@ def _listing(probe: bool = False) -> dict:
 
 
 def _external_model(model_id: str) -> Optional[dict]:
-    """外部 REST 模型：它固定跑在自己的服务商渠道上，不参与 ComfyUI 选机。"""
+    """外部 REST 模型：它固定跑在自己的服务商渠道上，不参与 ComfyUI 选机。
+
+    外部模型有两处登记，不能只认一处：
+      * 「模型接入」页的协议 v2 → `data/providers.json`（`provider_store`）；
+      * 老的 REST 适配器 → `data/external_models.json`（`external_api`）。
+    只问后者的后果：v2 登记的外部模型掉进 ComfyUI 分支，应用页把执行渠道
+    显示成「本机 ComfyUI」，还能被人改成别的本机渠道——模型根本不在那儿。
+    """
+    try:
+        from . import provider_store
+        hit = provider_store.model_of(model_id)
+    except Exception:  # noqa: BLE001 - 配置坏了按「不是外部模型」处理
+        hit = None
+    if hit is not None:
+        return hit
     try:
         from . import external_api
         return external_api.model_of(model_id)
     except Exception:  # noqa: BLE001 - 外部配置坏了按普通应用处理
         return None
+
+
+def _provider_face(pid: str) -> tuple[str, str]:
+    """外部模型所属厂商的展示名与地址（渠道表里没有这条厂商时兜底用）。
+
+    协议 v2 的 `providers.json` 只有厂商与模型两张表，`channels.json` 里没有
+    对应记录，`channels.by_provider` 必然返回 None；那时名称要回落到厂商的
+    label，否则应用页只能显示「应用默认」，用户看不出模型到底跑在哪一家。
+    """
+    if not pid:
+        return "", ""
+    try:
+        from . import provider_store
+        row = provider_store.provider_of(pid) or {}
+        if row:
+            return (str(row.get("label") or row.get("name") or ""),
+                    str(row.get("base") or ""))
+    except Exception:  # noqa: BLE001 - 读不到就试下一套
+        pass
+    try:
+        from . import external_api
+        row = external_api.provider_of(pid) or {}
+    except Exception:  # noqa: BLE001 - 两套都读不到就交给调用方兜底
+        row = {}
+    return str(row.get("label") or row.get("name") or ""), str(row.get("base") or "")
 
 
 def targets_of(model_id: str, probe: bool = False) -> dict:
@@ -158,11 +197,14 @@ def targets_of(model_id: str, probe: bool = False) -> dict:
     ext = _external_model(model_id)
     if ext is not None:
         listing = _listing(probe)
-        ch = channels.by_provider(str(ext.get("provider") or ""))
+        pid = str(ext.get("provider") or "")
+        ch = channels.by_provider(pid)
         rows = [c for c in listing.get("channels") or [] if c.get("enabled")]
+        face_name, face_base = _provider_face(pid)
         return {"model_id": model_id, "kind": "external",
                 "channel_id": (ch or {}).get("id", ""),
-                "channel_name": (ch or {}).get("name", ""),
+                "channel_name": str((ch or {}).get("name") or face_name or pid),
+                "channel_base": str((ch or {}).get("base") or face_base or ""),
                 "effective_channel": (ch or {}).get("id", ""),
                 "using": "provider", "auto": True, "fixed": True,
                 "targets": [], "channels": rows,

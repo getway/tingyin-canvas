@@ -53,6 +53,9 @@ let DURATION_UI = { min: 1, max: 30, step: 1, default: 5, options: [5, 10, 15], 
  * 工作流文件名的副本，换默认模板要改好几个文件。 */
 let VIDEO_TPL = '';
 let VOICE_TPL = '';
+/* 音色工具的门面（短名 / 全名）：面板胶囊要显示「这是哪个工具」，
+ * 以前写死了 LongCat 3.5B，换成 Qwen3 之后那句话就成了假话。 */
+let VOICE_TOOL = { label: '', short: '' };
 let VOICE_SEED_MAX = 2147483647;
 let VIDEO_SEED_MAX = 4294967295;
 
@@ -277,6 +280,8 @@ function applyUiSpec(spec) {
   const defaults = spec.defaults || {};
   if (defaults.video && defaults.video.workflow) VIDEO_TPL = defaults.video.workflow;
   if (defaults.audio && defaults.audio.workflow) VOICE_TPL = defaults.audio.workflow;
+  VOICE_TOOL = { label: String((defaults.audio || {}).label || ''),
+                 short: String((defaults.audio || {}).short || '') };
   const seedMax = spec.seed_max || {};
   if (seedMax.audio) VOICE_SEED_MAX = Number(seedMax.audio);
   if (seedMax.video) VIDEO_SEED_MAX = Number(seedMax.video);
@@ -2120,9 +2125,9 @@ function renderPanel() {
     paramPill.textContent = `${aspectOf(n)} · ${h3Pixels(mpOf(n))} · ${durationOf(n)}s`;
     renderRefPill(n, up);
   } else if (isVoiceGen(n)) {
-    modelPill.innerHTML = `<b>音色克隆</b><span style="opacity:.55">LongCat 3.5B · 本地</span>`;
-    modelPill.title = 'LongCat-VoiceClone：参考一条 3-15 秒音色，用提示词生成同音色语音';
-    paramPill.textContent = up.audios.length ? `参考音色 ${up.audios.length} 条 · 前 6s` : '未接参考音色';
+    modelPill.innerHTML = `<b>${esc(VOICE_TOOL.short || '音色克隆')}</b><span style="opacity:.55">本地 · 参考音色</span>`;
+    modelPill.title = VOICE_TOOL.label || (n.workflow || VOICE_TPL);
+    paramPill.textContent = up.audios.length ? `参考音色 ${up.audios.length} 条` : '未接参考音色';
     renderRefPill(n, up);
   } else if (kind === 'image') {
     const im = imageModelOf(n);
@@ -4265,7 +4270,7 @@ function genParamsOf(n, media) {
   } else if (isVoiceGen(n)) {
     const last = (Array.isArray(n.history) ? n.history[n.history.length - 1] : null) || {};
     Object.assign(gen, {
-      model: last.model || 'LongCat 音色克隆',
+      model: last.model || voiceToolName(),
       workflow: n.workflow || VOICE_TPL,
       seed: last.seed != null ? last.seed : seed
     });
@@ -5808,6 +5813,12 @@ function audioDurationOf(url) {
   });
 }
 
+/* 音色工具的名字：面板胶囊、运行日志、历史条目都从这里取一份，
+ * 不在各处写死某个具体模型的型号（换工具时整片文案要跟着变）。 */
+function voiceToolName() {
+  return VOICE_TOOL.short || VOICE_TOOL.label || '音色克隆';
+}
+
 /* 语音结果落节点：当前版本 + 历史列表 + 运行日志（首次生成与刷新恢复共用） */
 function applyVoiceResult(n, result, started, seed, prompt, refUrl) {
   const outs = pickOutputs(result, 'audio');
@@ -5821,7 +5832,7 @@ function applyVoiceResult(n, result, started, seed, prompt, refUrl) {
   n.history.push({
     url, prompt: prompt || '', seed, ts: Date.now(),
     name: `语音 v${n.history.length + 1}`,
-    model: 'LongCat 音色克隆', ref, runMs
+    model: voiceToolName(), ref, runMs
   });
   n.runStatus = 'succeeded';
   n.lastRunSecs = secs;
@@ -5829,7 +5840,7 @@ function applyVoiceResult(n, result, started, seed, prompt, refUrl) {
   if (!Array.isArray(state.canvas.logs)) state.canvas.logs = [];
   state.canvas.logs.unshift({
     status: 'success', createdAt: Date.now(), prompt: prompt || '',
-    model: 'LongCat 音色克隆', seed, outputs: [url],
+    model: voiceToolName(), seed, outputs: [url],
     refs: ref ? [ref] : [], runMs,
     nodeType: 'voice', unit: nodeTitle(n)
   });
@@ -5855,15 +5866,17 @@ async function runVoice(n) {
     const end = dur > 0.5 ? fmtClock(Math.min(6, Math.max(1, Math.round(dur)))) : '0:06';
     // seed 上限跟着工具走（音色克隆是 int32，超了 ComfyUI 直接 400）
     const seed = Math.floor(Math.random() * (VOICE_SEED_MAX || 2147483647));
-    /* 节点号与固定参数都在目录的 request 里（1.audio / 2.end_time / 7.seed …），
-       前端只递「参考音色的文件名 + 要念的台词 + 种子 + 裁剪终点」。 */
+    /* 节点号与固定参数都在目录的 request 里（1.audio / 2.end_time / 4.seed …），
+       前端只递「参考音色的文件名 + 要念的台词 + 种子 + 裁剪终点」。
+       裁剪长度用契约声明的参数名递（c_ref_seconds → 2.end_time）；
+       不递裸 end_time，那个名字没有落点，算出来也会被静默丢掉。 */
     const plan = await jsonFetch('/api/canvas/resources/compose', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         class: 'audio', tool: n.workflow || VOICE_TPL, node: n,
         /* ref_convert：H3 转换开关（工具栏）。开着服务端把 {{Mixed 1}} 写成 <Picture 1>，关着原文不动 */
         ref_convert: refConvertOn(),
-        values: { source: comfyName, end_time: end, prompt, seed }
+        values: { source: comfyName, c_ref_seconds: end, prompt, seed }
       })
     });
     const res = plan || {};
@@ -6183,7 +6196,7 @@ function createOutputFor(gen) {
  * request 声明决定，服务端组装不出来就如实报 missing，不会静默丢参数。
  */
 async function buildImageBody(n, model, ctx) {
-  const { prompt, seed, d, editSource, count } = ctx;
+  const { prompt, seed, d, editSource, count, refPics } = ctx;
   if (model.fromCatalog) {
     /* 组装用哪个工具，必须和「实际会执行的那个」一致：节点上接了内置/本地导入的
        模型（customModel）时，执行链是补丁层按 customModel 重写的，参数落点也只能
@@ -6197,13 +6210,27 @@ async function buildImageBody(n, model, ctx) {
     // 没声明 batch_size 的工具会忽略这个值，行为与改造前完全一致。
     const values = { prompt, seed, width: d.w, height: d.h,
                      batch_size: clamp(Number(count || 1), 1, 4) };
-    if (needsSourceOf(model)) {
+    /* 上游素材全部走 refs 通道，第几张落哪个槽由契约的 request.refs 声明
+       （和视频 runVideo 同一条路，那边从一开始就是全送）。以前这里只送
+       values.source 一张，模板里另外几个图片槽（431/447）就永远留着模板自带
+       样图：用户明明连了脸源图，提示词里的 <image2> 指的却是一张样图，
+       「人物替换怎么都不生效」（2026-11-29 实测）。这里不认模型名、不数张数：
+       模板声明几个槽就铺几个，只连一张时剩下的槽连同加载链一起摘掉。 */
+    const pics = Array.isArray(refPics) ? refPics.filter(Boolean) : [];
+    let refs = null;
+    if (pics.length) {
+      refs = { images: await Promise.all(pics.map(url => uploadToComfy(url, n))) };
+    } else if (needsSourceOf(model)) {
+      // 没有上游素材：节点自己上传过 / 有最终版的，仍按底图送（单图编辑的老路径）
       if (!editSource) throw new Error(`${model.label} 需要一张底图（先连线或上传）`);
       values.source = await uploadToComfy(editSource, n);
     }
+    const compose = { class: 'image', tool: toolId, node: n,
+                      ref_convert: refConvertOn(), values };
+    if (refs) compose.refs = refs;
     const out = await jsonFetch('/api/canvas/resources/compose', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ class: 'image', tool: toolId, node: n, ref_convert: refConvertOn(), values })
+      body: JSON.stringify(compose)
     });
     const res = out || {};
     if (res.missing && res.missing.length) {
@@ -6268,10 +6295,12 @@ async function runImage(n) {
   try {
     // 编辑模式需要一张底图：优先上游参考，其次节点自己当前的「最终版」
     let editSource = '';
+    /* 上游图片顺序 = 提示词里的 P1..Pn（面板缩略图编号同序），整体交给 refs 通道，
+       前端不再截成一张：截断的那一下就是「多图编辑永远只有第一张生效」的根因。 */
+    const refPics = up0.images.map(item => item.url);
     if (needsSourceOf(model)) {
-      const up = upstreamMedia(n.id);
       const own = finalImageUrl(n);
-      editSource = (up.images[0] && up.images[0].url) || own || '';
+      editSource = refPics[0] || own || '';
       if (!editSource) throw new Error(`${model.label} 需要一张底图（先连线或上传）`);
       /* 「保持原图比例」/「清晰度原图」：量底图真实像素，比例取底图宽高比
          （比例选了具体画幅就按那个画幅），长边取底图本身（清晰度选了档位就按档位）。
@@ -6302,7 +6331,7 @@ async function runImage(n) {
       const seed = Math.floor(Math.random() * (VIDEO_SEED_MAX || 4294967295));
       seeds.push(seed);
       const body = await buildImageBody(n, model,
-        { prompt: withStyle(n, prompt), seed, d, editSource,
+        { prompt: withStyle(n, prompt), seed, d, editSource, refPics,
           count: batchInWorkflow ? count : 1 });
       /* 节点号给补丁层认人：接了「接入模型」就靠它把请求改写成 /api/gen/tasks，
          不接时 snapshot 只是落一份跑片快照，与原行为一致 */
@@ -6351,7 +6380,8 @@ async function runImage(n) {
         model: model.label,
         seed: seeds[0] ?? '',
         outputs: imgs.slice(),
-        refs: editSource ? [editSource] : [],
+        // 日志里的参考素材：上游连了几张就是几张（不再只记第一张）
+        refs: refPics.length ? refPics.slice() : (editSource ? [editSource] : []),
         runMs: ts - startedAt,
         nodeType: 'image',
         unit: '图片'
@@ -6697,7 +6727,7 @@ function buildCanvasDocument() {
     version: CANVAS_DOC_VERSION,
     kind: 'h3',
     exported_at: new Date().toISOString(),
-    generator: { app: 'storyboard-canvas-lite', surface: 'h3' },
+    generator: { app: 'tingyin-canvas', surface: 'h3' },
     canvas: {
       title: String(state.title || canvas.title || '未命名画布').trim() || '未命名画布',
       icon: String(canvas.icon || '🎬'),

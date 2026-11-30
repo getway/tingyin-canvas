@@ -2,6 +2,8 @@
 
 Windows 安装包，双击就能用。和 `python run.py` 跑的是**同一个后端**，只是换了外壳（Tauri + WebView2）。
 
+**下载**：[夸克网盘](https://pan.quark.cn/s/14fcc3710ebd)（提取码 `9wnH`）→ `听音画布-版本专用/windows安装包`，按版本号挑最新的 `TingyinCanvas_<版本>_x64-setup.exe`。
+
 ---
 
 ## 一、装完是什么样

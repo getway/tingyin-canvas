@@ -333,6 +333,12 @@ def request_of(contract: dict, workflow: dict) -> dict:
                     # `Audio mode lock_source requires drive_audio`。
                     slot_rows["audios"].append(f"{node}.{inp}")
                     single_slot[var] = f"{node}.{inp}"
+                    if var == "source_audio":
+                        # 单参考音频就是模板的「底料」（音色克隆只有这一条人声）：
+                        # 与 input_image 同一规则写进 values.source。画布的音频节点
+                        # 不递 refs，只递上传后的文件名，缺这一步会在组装时报
+                        # 「缺少参数 source」——素材传上去了却落不进 LoadAudio。
+                        params["source"] = f"{node}.{inp}"
                 elif var in workflow_spec.DEDICATED_REF_VARS:
                     # 接续源这类：既不进批量桶（会让参考视频错位），也不能丢
                     # （契约里它是必填，模板里那台 LoadVideo 的输出还连着接续输入）。

@@ -1006,7 +1006,7 @@
       version: 1,
       kind: 'h3',
       exported_at: new Date().toISOString(),
-      generator: { app: 'storyboard-canvas-lite', surface: 'h3' },
+      generator: { app: 'tingyin-canvas', surface: 'h3' },
       canvas: {
         title: String(st.title || canvas.title || '未命名画布').trim() || '未命名画布',
         icon: String(canvas.icon || '🎬'),

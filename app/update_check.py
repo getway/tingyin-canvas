@@ -90,8 +90,15 @@ def compare(left: str, right: str) -> int:
     return 0
 
 
+# 自建清单可能比 GitHub 那套多给几个字段：强制更新、最低支持版本、包校验值。
+# 这里列成白名单并原样透传 —— 认得它们的调用方能用上，认不得的读不到也不影响。
+# 只收标量：清单是外部数据，不该让一个嵌套对象混进 `/api/update` 的结果里。
+EXTRA_FIELDS = ("force", "mandatory", "min_supported", "size", "sha256",
+                "published_at", "hosted", "channel", "below_floor")
+
+
 def normalize(payload: Any) -> Optional[dict]:
-    """把两种清单形状归一成 `{version, notes, url}`；缺版本号返回 None。"""
+    """把两种清单形状归一成 `{version, notes, url, ...}`；缺版本号返回 None。"""
     if not isinstance(payload, dict):
         return None
     version = str(payload.get("version") or payload.get("tag_name") or "").strip()
@@ -103,7 +110,12 @@ def normalize(payload: Any) -> Optional[dict]:
         # 清单里的 url 直接给用户点，只放行 http(s)：javascript: 之类的
         # 一旦进了前端 href 就是一个可点的脚注。
         url = ""
-    return {"version": version, "notes": notes[:2000], "url": url}
+    info = {"version": version, "notes": notes[:2000], "url": url}
+    for key in EXTRA_FIELDS:
+        value = payload.get(key)
+        if isinstance(value, (str, int, float, bool)):
+            info[key] = value
+    return info
 
 
 def _fetch(url: str, timeout: float) -> tuple[str, Any]:
@@ -119,7 +131,7 @@ def _fetch(url: str, timeout: float) -> tuple[str, Any]:
     except Exception as exc:  # noqa: BLE001 - 网络问题一律归到「没查成」
         return UNREACHABLE, f"连不上更新服务（{type(exc).__name__}）"
     if response.status_code == 404:
-        return NO_RELEASE, "这个仓库还没有发布过版本"
+        return NO_RELEASE, "更新服务上还没有发布过版本"
     if response.status_code in (403, 429):
         # GitHub 未登录限流是 403（不是 429），两者都按「稍后再试」处理，
         # 不能让用户以为项目没了新版本。
@@ -140,6 +152,9 @@ def _payload(url: str = "", timeout: float = 0.0, current: str = "") -> dict:
         "current": current,
         "latest": "",
         "available": False,
+        # force 默认 False：远端没说「必须升」时，前端只能当它是可选更新。
+        # 默认写成 True 会让每一个查不到清单的客户端都被判成「必须升级」。
+        "force": False,
         "notes": "",
         "url": "",
         "checked_at": 0.0,
@@ -164,6 +179,12 @@ def _payload(url: str = "", timeout: float = 0.0, current: str = "") -> dict:
     base["notes"] = info["notes"]
     base["url"] = info["url"]
     base["state"] = OK
+    # 自建清单的附加语义（强制更新 / 最低支持版本 / 校验值）直接落进结果。
+    # **本地不重算 force**：判定依赖服务端那条 min_supported 规则，本地没有这份
+    # 知识，重算只会把「必须升级」误判成「可选升级」。
+    for key in EXTRA_FIELDS:
+        if key in info:
+            base[key] = info[key]
     delta = compare(info["version"], current)
     if delta > 0:
         base["available"] = True

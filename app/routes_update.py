@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from . import channels, comfy, distribution, exec_pool, update_check
+from . import channels, comfy, distribution, exec_pool, notices, update_check
 
 router = APIRouter()
 
@@ -39,6 +39,18 @@ def read_dist(ensure_file: int = 0) -> dict:
     if ensure_file:
         distribution.ensure_file()
     return {"ok": True, **distribution.status()}
+
+
+# ---------------------------------------------------------------- 公告
+# 公告的源头在 hub（oneops.top/hub，管理后台发布），这里做一层带缓存的代理：
+# 前端只认本地 `/api/notices`，不直连公网。为什么不让前端直连：
+#   - 桌面 webview 对跨域 fetch 的行为随版本漂，代理让浏览器版与桌面版同路；
+#   - hub 不可达时前端要的是「安静地没有公告」，不是一条控制台报错——
+#     这个「降级成空列表」的语义在服务端做一次，所有页面都享受。
+@router.get("/api/notices")
+def read_notices(force: int = 0) -> dict:
+    """返回当前生效的公告列表；hub 不可达时返回空列表（不报错）。"""
+    return notices.status(force=bool(force))
 
 
 # ---------------------------------------------------------------- ComfyUI 显存

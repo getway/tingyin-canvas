@@ -338,6 +338,17 @@
       + '    <div class="sm-themes" id="smThemes"></div>'
       + '    <p class="sm-hint" id="smThemeHint"></p>'
       + '  </div>'
+      + '  <div class="sm-sec">'
+      + '    <h3>背景图</h3>'
+      + '    <p>给画布和其余页面挂一张自己的图。它和主题互不影响：换主题不动图，换图不改主题；'
+      + '       图会盖住主题自带的天幕，上面自动压一层随主题深浅变化的罩子，正文仍然看得清。</p>'
+      + '    <div class="sm-wall">'
+      + '      <button type="button" class="btn" data-wall-pick="1">选择图片…</button>'
+      + '      <button type="button" class="btn ghost" data-wall-clear="1">清除</button>'
+      + '      <span class="sm-hint" id="smWallState">当前：主题自带天幕</span>'
+      + '    </div>'
+      + '    <input type="file" id="smWallFile" accept="image/*" hidden>'
+      + '  </div>'
       + windowSizeHtml()
       + '</div>';
   }
@@ -457,6 +468,11 @@
   function aboutHtml() {
     return ''
       + '<div class="sm-tab" data-tab="about" hidden>'
+      + '  <div class="sm-sec">'
+      + '    <h3>作者</h3>'
+      /* 作者与体验站由 /api/status 下发（state.author 等），页面不存第二份地址。 */
+      + '    <div class="sm-rows" id="smAuthor"></div>'
+      + '  </div>'
       + '  <div class="sm-sec">'
       + '    <h3>本机环境</h3>'
       + '    <p>排错时对一下这几行：页面与静态资源的版本戳不一致，说明浏览器拿的是旧缓存。</p>'
@@ -765,7 +781,7 @@
     paintSub(cur);
     paintActs(id);
     if (id === 'general') { loadNet(); loadMcp(); loadAuth(); }
-    else if (id === 'appearance') { renderThemes(); loadWinSize(); }
+    else if (id === 'appearance') { renderThemes(); renderWall(); loadWinSize(); }
     else if (id === 'pipelines') loadAgents();
     else if (id === 'tools') loadToolLinks();
     else if (id === 'about') loadAbout();
@@ -1045,11 +1061,113 @@
     syncFade();
   }
 
+  /* ---------------------------------------------------------------- 背景图 */
+  /* 壁纸存在主题偏好的同一个 key 里（wall 字段），设置是唯一入口（AGENTS R20）：
+     画布左侧的主题面板只切主题，不再做第二套上传。上传走 /api/upload（落 assets），
+     存的是本站地址，重启后仍然有效；文件被清掉时自动退回主题天幕（CSS 里的
+     --ct-wall 拿不到图，浏览器就只画罩子，不报错、不白屏）。 */
+  var WALL = { busy: false };
+
+  function themeKeyName() {
+    if (window.__siteTheme && window.__siteTheme.KEY) return window.__siteTheme.KEY;
+    if (window.__ct && window.__ct.KEY) return window.__ct.KEY;
+    return '';
+  }
+
+  function wallNow() {
+    var k = themeKeyName();
+    if (!k) return '';
+    try {
+      var raw = JSON.parse(localStorage.getItem(k) || 'null');
+      return raw && typeof raw.wall === 'string' ? raw.wall : '';
+    } catch (e) { return ''; }
+  }
+
+  function writeWall(url) {
+    var k = themeKeyName();
+    if (!k) return;
+    var raw = {};
+    try { raw = JSON.parse(localStorage.getItem(k) || '{}') || {}; } catch (e) { raw = {}; }
+    if (url) raw.wall = url; else delete raw.wall;
+    try { localStorage.setItem(k, JSON.stringify(raw)); } catch (e) { /* 隐私模式：只本次生效 */ }
+    if (window.__themeRegistry && window.__themeRegistry.applyWall) {
+      window.__themeRegistry.applyWall(url || '');
+    }
+  }
+
+  function renderWall() {
+    var st = $('smWallState');
+    if (!st) return;
+    var cur = wallNow();
+    var name = cur ? decodeURIComponent(cur.split('/').pop() || '') : '';
+    st.textContent = WALL.busy ? '正在上传…'
+      : (cur ? '当前：' + name : '当前：主题自带天幕');
+    Array.prototype.forEach.call(document.querySelectorAll('[data-wall-pick]'), function (b) {
+      b.disabled = WALL.busy;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-wall-clear]'), function (b) {
+      b.disabled = WALL.busy || !cur;
+    });
+  }
+
+  async function uploadWall(file) {
+    if (!file || WALL.busy) return;
+    if (!/^image\//.test(file.type || '')) { toast('只能选图片文件', true); return; }
+    WALL.busy = true;
+    renderWall();
+    try {
+      var fd = new FormData();
+      fd.append('file', file);
+      var res = await fetch('/api/upload', { method: 'POST', body: fd, cache: 'no-store' });
+      var text = await res.text();
+      var data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
+      if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+      var url = (data.files && data.files[0] && data.files[0].url) || data.url || '';
+      if (!url) throw new Error('上传没有返回地址');
+      writeWall(url);
+      toast('背景图已更新');
+    } catch (err) {
+      toast('背景图上传失败：' + why(err), true);
+    } finally {
+      WALL.busy = false;
+      renderWall();
+    }
+  }
+
   /* ---------------------------------------------------------------- 关于 */
+
+  /* 作者信息块：抖音号 + 体验站。数据全部来自 /api/status（后端唯一来源，
+     app/__init__.py 是那份唯一清单）；接口挂了就整块不画，不留死链接。 */
+  function loadAuthor() {
+    var host = $('smAuthor');
+    if (!host) return;
+    var draw = function (s) {
+      if (!s || !s.author) { host.innerHTML = ''; return; }
+      var rows = [['作者', s.author]];
+      if (s.author_douyin) rows.push(['抖音', s.author_douyin]);
+      host.innerHTML = rows.map(function (r) {
+        return '<div class="sm-row"><span>' + esc(r[0]) + '</span><b>' + esc(r[1]) + '</b></div>';
+      }).join('');
+      if (s.demo_url && /^https?:\/\//.test(s.demo_url)) {
+        var a = document.createElement('a');
+        a.className = 'btn ghost';
+        a.href = s.demo_url;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.textContent = '在线体验 · ' + s.demo_url.replace(/^https?:\/\//, '');
+        host.appendChild(a);
+      }
+    };
+    if (state.status) { draw(state.status); return; }
+    api('/api/status').then(function (s) { state.status = s; draw(s); })
+      .catch(function () { host.innerHTML = ''; });
+  }
 
   function loadAbout(force) {
     var host = $('smAbout');
     if (!host) return;
+    loadAuthor();
     loadUpdate();
     loadDist();
     /* force：换过数据目录 / 改过配置后要拿最新值。先用缓存画一版（不闪空白），
@@ -1069,7 +1187,6 @@
     }
     var rows = [
       ['版本', 'v' + (s.version || '—')],
-      ['作者', s.author || '—'],
       ['静态版本戳', s.asset_version || '—'],
       /* 「数据目录」= 整个家（data / assets / logs 的上一级）。老后端没有
          home_dir，退回 data_dir 至少不会显示空行。 */
@@ -2067,6 +2184,13 @@
       var th = t.closest('[data-sm-theme]');
       if (th) { applyTheme(th.getAttribute('data-sm-theme')); return; }
 
+      if (t.closest('[data-wall-pick]')) {
+        var pick = $('smWallFile');
+        if (pick) pick.click();
+        return;
+      }
+      if (t.closest('[data-wall-clear]')) { writeWall(''); renderWall(); return; }
+
       var wr = t.closest('[data-win-ratio]');
       if (wr) { pickWinRatio(wr.getAttribute('data-win-ratio')); return; }
 
@@ -2132,6 +2256,15 @@
       }
       var box = t.closest('input[data-ag-model]');
       if (box) agToggleModel(box.getAttribute('data-ag-model'), !!box.checked);
+    });
+
+    /* 背景图：选完立刻上传，上传完立刻挂上（不等保存按钮 —— 这里没有保存按钮） */
+    root.addEventListener('change', function (ev) {
+      var t = ev.target;
+      if (!t || t.id !== 'smWallFile') return;
+      var f = t.files && t.files[0];
+      t.value = '';
+      if (f) uploadWall(f);
     });
 
     root.addEventListener('change', function (ev) {

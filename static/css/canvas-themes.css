@@ -520,6 +520,168 @@ html[data-h3-theme="amber"] .h3-media{background:#100c08}
 html[data-h3-theme="amber"] .h3-logo{background:linear-gradient(150deg,#e5b96a,#c9762f)}
 html[data-h3-theme="amber"] .h3-wire-dot{fill:#120e09;stroke:var(--h3w-dot-stroke,#e5b96a)}
 
+/* ============================ 主题 7 · 极光（玻璃天幕） ============================ */
+/* 与前面六套的差别不在配色，在「层」：背景是一整面缓慢漂移的极光天幕，
+   卡片 / 面板 / 侧栏是半透玻璃，压在它上面才有纵深。这套主题靠三件事成立：
+     1) 视口级天幕 —— 画布页在 .h3-board::before，自建页在 body 背景；
+        两边吃同一个 --ct-sky，改天幕只改那一份；
+     2) backdrop-filter —— 只在「数量少、面积大」的元素上给足（顶栏 / 面板 / 侧栏）；
+        节点卡片是几十张同时在场，只给 6px，全景视图里直接关掉（见文件末尾）；
+     3) 半透明的 --h3-card / --h3-bg-2 —— 底色不透明的话，玻璃等于没写。
+   三条少一条，这套就退化成「又一个深蓝主题」。 */
+html[data-h3-theme="aurora"]{
+  --h3-bg:#04080f;
+  --h3-bg-2:rgba(6,12,22,.72);
+  --h3-card:rgba(18,30,50,.62);
+  --h3-card-2:rgba(8,16,30,.66);
+  --h3-line:rgba(130,215,255,.14);
+  --h3-line-2:rgba(150,235,255,.28);
+  --h3-text:#eaf7ff;
+  --h3-text-2:#a6c2da;
+  --h3-text-3:#6b86a6;
+  --h3-accent:#5eead4;
+  --h3-accent-soft:rgba(94,234,212,.16);
+  --h3-pill:rgba(26,46,68,.62);
+  --h3-pill-hi:rgba(40,70,98,.82);
+  --h3-panel:rgba(8,16,28,.88);
+  color-scheme:dark;
+
+  /* 天幕：暗角 → 夜空压暗 → 极光帘幕（竖条纹）→ 两道主极光带 → 天顶光 → 星云 →
+     地平线与水面反射。顺序就是叠放顺序（CSS 里越靠前越在上）：暗角要在最上，
+     条纹要在色带下面，水面要在星云上面。
+     强度是调出来的：透明度低于 .15 的层在 1440×900 上几乎看不出（第一版就是这么死的）。 */
+  --ct-sky:
+    radial-gradient(ellipse 140% 108% at 50% 34%,transparent 48%,rgba(0,0,0,.4) 100%),
+    linear-gradient(180deg,rgba(2,5,12,.38) 0%,rgba(3,7,14,.1) 38%,transparent 60%),
+    conic-gradient(from 196deg at 26% -18%,transparent 0deg,rgba(94,234,212,.20) 7deg,transparent 14deg,rgba(120,255,236,.12) 19deg,transparent 26deg,rgba(120,190,255,.16) 33deg,transparent 42deg,rgba(150,120,255,.12) 50deg,transparent 60deg),
+    repeating-linear-gradient(101deg,rgba(140,255,240,.075) 0 3px,transparent 3px 34px),
+    linear-gradient(112deg,transparent 8%,rgba(94,234,212,.24) 26%,rgba(170,255,240,.32) 38%,rgba(96,190,255,.24) 49%,transparent 67%),
+    linear-gradient(64deg,transparent 28%,rgba(150,110,255,.24) 46%,rgba(130,100,255,.15) 58%,transparent 75%),
+    radial-gradient(ellipse 52% 38% at 68% -10%,rgba(130,255,232,.24),transparent 68%),
+    radial-gradient(ellipse 62% 46% at 10% 6%,rgba(50,110,255,.30),transparent 68%),
+    radial-gradient(ellipse 56% 44% at 92% 72%,rgba(120,70,255,.24),transparent 70%),
+    linear-gradient(to bottom,transparent 55%,rgba(120,220,240,.06) 62%,rgba(70,150,220,.15) 65%,rgba(8,34,80,.36) 100%),
+    radial-gradient(ellipse 84% 24% at 50% 100%,rgba(94,234,212,.22),transparent 72%);
+  --ct-sky-anim:ctAurora 28s ease-in-out infinite alternate;
+  /* 玻璃：大面积元素（顶栏 / 面板）用大 blur；节点卡片几十张同时在场，
+     单独写在 .h3-card 那条规则里用 8px，全景视图关掉（见下方）。 */
+  --h3-glass-panel:blur(20px) saturate(140%);
+}
+
+/* ---- 画布页：天幕 ---- */
+/* 天幕挂在 #h3app 上而不是只挂 .h3-board：侧栏与顶栏是玻璃，底下得有东西可透，
+   否则它们只是"深色块"，玻璃就成了摆设。画布区自己还有一层 .h3-board::before，
+   两者位置一致（都是视口级），看不出是两层。 */
+html[data-h3-theme="aurora"] #h3app{
+  background-image:var(--ct-sky);
+}
+html[data-h3-theme="aurora"] .h3-board::before{
+  content:'';position:absolute;inset:-6%;pointer-events:none;z-index:0;
+  background-image:var(--ct-sky);
+  animation:var(--ct-sky-anim);
+  will-change:transform;
+}
+/* inset 比视口大一圈，漂移时不会露边；只动 transform，不触发重绘 */
+@keyframes ctAurora{
+  from{transform:translate3d(-1.6%,0,0) scale(1.02)}
+  to{transform:translate3d(1.6%,-1.4%,0) scale(1.06)}
+}
+/* 系统设了「减少动效」就别漂：这层满屏，一直动会让人晕，也白烧 GPU */
+@media (prefers-reduced-motion: reduce){
+  html[data-h3-theme="aurora"]{--ct-sky-anim:none}
+}
+/* 近处尘埃：跟着画布缩放平移，压得很淡，只在 100% 附近看得见颗粒 */
+html[data-h3-theme="aurora"] .h3-grid{
+  background-image:
+    radial-gradient(1.5px 1.5px at 32px 48px,rgba(210,255,250,.7),transparent),
+    radial-gradient(1px 1px at 158px 112px,rgba(190,230,255,.55),transparent),
+    radial-gradient(1.2px 1.2px at 268px 36px,rgba(255,255,255,.45),transparent),
+    radial-gradient(1px 1px at 92px 216px,rgba(180,225,255,.4),transparent),
+    radial-gradient(1.3px 1.3px at 214px 254px,rgba(220,250,255,.5),transparent),
+    radial-gradient(.9px .9px at 306px 176px,rgba(255,255,255,.35),transparent);
+  background-size:352px 320px;
+  opacity:.55;
+}
+html[data-h3-theme="aurora"] .h3-board::after{
+  background:
+    radial-gradient(ellipse at 50% 32%,rgba(94,234,212,.07),transparent 60%),
+    radial-gradient(ellipse at 50% 130%,rgba(0,0,0,.4),transparent 62%);
+}
+
+/* ---- 画布页：玻璃件 ---- */
+html[data-h3-theme="aurora"] .h3-top{
+  background:rgba(4,9,18,.5);
+  border-bottom-color:rgba(130,215,255,.16);
+  backdrop-filter:var(--h3-glass-panel);
+}
+html[data-h3-theme="aurora"] .h3-top-center{
+  background:rgba(14,30,48,.5);
+  backdrop-filter:blur(12px) saturate(130%);
+}
+/* 侧栏里「图片 / 音频」这些吸顶分组头，基线是不透明的 --h3-bg-2。
+   玻璃侧栏里它就是一块黑板（下面没有实底可垫）。改成更透的深色 + 微模糊：
+   既要挡住滚上去的行，又不能把自己画成一块突兀的补丁。 */
+html[data-h3-theme="aurora"] .h3-side-nodes .h3-clip-group{
+  background:rgba(8,18,32,.78);
+  backdrop-filter:blur(10px) saturate(130%);
+}
+html[data-h3-theme="aurora"] .h3-side{
+  background-color:rgba(4,10,20,.44);
+  backdrop-filter:blur(20px) saturate(140%);
+  border-right-color:rgba(130,215,255,.14);
+}
+html[data-h3-theme="aurora"] .h3-card{
+  background:linear-gradient(158deg,rgba(46,74,110,.46),rgba(12,22,40,.44));
+  border-color:rgba(160,235,255,.26);
+  backdrop-filter:blur(8px) saturate(135%);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.14),
+    inset 0 0 0 1px rgba(140,230,255,.08),
+    0 24px 50px -26px rgba(0,6,18,.95);
+}
+html[data-h3-theme="aurora"] .h3-node:hover .h3-card{border-color:rgba(120,240,220,.45)}
+html[data-h3-theme="aurora"] .h3-node.sel .h3-card{
+  border-color:rgba(94,234,212,.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.12),
+    0 0 0 1px rgba(94,234,212,.4),
+    0 0 36px -8px rgba(94,234,212,.55),
+    0 22px 50px -20px rgba(0,110,150,.7);
+}
+html[data-h3-theme="aurora"] .h3-node.running .h3-card{border-color:rgba(94,234,212,.5)}
+/* 媒体区不能给实底：玻璃卡片一露黑框，前面所有层都白搭。
+   给一层很淡的深色（图片 contain 留白处仍然是深色，但底下极光能透一点上来）。 */
+html[data-h3-theme="aurora"] .h3-media{background:rgba(2,6,12,.42)}
+html[data-h3-theme="aurora"] .h3-panel{
+  background:var(--h3-panel);
+  backdrop-filter:var(--h3-glass-panel);
+  box-shadow:0 30px 80px rgba(0,8,20,.7),inset 0 0 0 1px rgba(120,220,255,.10);
+}
+html[data-h3-theme="aurora"] .h3-ctx{
+  background:rgba(8,18,32,.94);
+  backdrop-filter:blur(18px) saturate(140%);
+  box-shadow:0 24px 56px rgba(0,8,20,.8),inset 0 0 0 1px rgba(120,220,255,.10);
+}
+html[data-h3-theme="aurora"] .h3-fab-btn{
+  background:rgba(16,36,58,.8);
+  border-color:rgba(120,235,215,.32);
+  backdrop-filter:blur(14px);
+  box-shadow:0 0 20px -6px rgba(94,234,212,.5);
+}
+html[data-h3-theme="aurora"] .h3-logo{
+  background:linear-gradient(150deg,#2ee6c4,#5b8cff 58%,#a05bff);
+  box-shadow:0 4px 20px rgba(94,234,212,.42);
+}
+/* 端口是线上最亮的点：深底 + 青绿描边，缩略视图里也能读出从哪连到哪 */
+html[data-h3-theme="aurora"] .h3-wire-dot{
+  fill:#050c16;
+  stroke:rgba(150,240,230,.85);
+  stroke-width:1.4;
+}
+/* 全景视图（缩到很小）里几十张卡同时开着 backdrop-filter，GPU 会先画黑块再补内容，
+   这是上一套玻璃皮肤实测掉的帧。这一档只留边框光晕，玻璃关掉。 */
+html[data-h3-theme="aurora"] #board.h3-far .h3-card{backdrop-filter:none}
+
 /* ============================ 设置面板 ============================ */
 .ct-fab{
   width:30px;height:30px;display:grid;place-items:center;border-radius:9px;
@@ -709,7 +871,8 @@ html[data-h3-theme="paper"],
 html[data-h3-theme="starmap"],
 html[data-h3-theme="neon"],
 html[data-h3-theme="blueprint"],
-html[data-h3-theme="amber"]{
+html[data-h3-theme="amber"],
+html[data-h3-theme="aurora"]{
   --bg:var(--h3-bg);
   --bg2:var(--h3-bg-2);
   --card:var(--h3-card);
@@ -791,7 +954,8 @@ html[data-h3-theme="paper"] .home-shell,
 html[data-h3-theme="starmap"] .home-shell,
 html[data-h3-theme="neon"] .home-shell,
 html[data-h3-theme="blueprint"] .home-shell,
-html[data-h3-theme="amber"] .home-shell{
+html[data-h3-theme="amber"] .home-shell,
+html[data-h3-theme="aurora"] .home-shell{
   --h-panel:var(--h3-card);
   --h-panel-2:var(--h3-card-2);
   --h-line:var(--h3-line);
@@ -819,4 +983,103 @@ html[data-h3-theme="paper"] .home-shell{
     linear-gradient(to right,rgba(242,243,246,.55),transparent 34%);
   --h-veil-sm:linear-gradient(to bottom,rgba(242,243,246,.1),rgba(242,243,246,.5));
   --h-title-grad:linear-gradient(96deg,#191c24 4%,#1f46c0 46%,#5b2ea6 88%);
+}
+
+/* ==================== 极光：自建页外壳（2026-11-30） ====================
+ * 画布页的天幕挂在 .h3-board::before；自建页没有画布，天幕直接铺在 body 上
+ * （fixed，滚动时不动，才像"天"，不像是贴在内容上的背景图）。
+ * 侧栏 / 顶栏 / 弹窗是玻璃：面积大、数量少，blur 给足。
+ * 列表卡片不加 blur —— 一页几十张卡同时开 backdrop-filter 会掉帧，而天幕本身
+ * 就是大面积柔和渐变，不模糊也看不出边界；半透明的 --card 已经够透。
+ */
+html[data-h3-theme="aurora"] body{
+  background-color:#04080f;
+  background-image:var(--ct-sky);
+  background-attachment:fixed;
+}
+html[data-h3-theme="aurora"] .side{
+  background:rgba(6,12,22,.56);
+  backdrop-filter:blur(22px) saturate(140%);
+  border-right-color:rgba(130,215,255,.14);
+}
+html[data-h3-theme="aurora"] .topbar{
+  background:rgba(4,9,18,.5);
+  backdrop-filter:blur(20px) saturate(140%);
+  border-bottom-color:rgba(130,215,255,.14);
+}
+html[data-h3-theme="aurora"] .modal-card{
+  background:rgba(10,18,32,.93);
+  backdrop-filter:blur(24px) saturate(140%);
+  box-shadow:0 30px 90px rgba(0,8,20,.75),inset 0 0 0 1px rgba(120,220,255,.10);
+}
+html[data-h3-theme="aurora"] .st-panel{
+  background:rgba(10,18,32,.86);
+  backdrop-filter:blur(22px) saturate(140%);
+}
+/* 首页外壳自带一层不透明底（.home-shell 的 background 简写里含 --h-bg），
+   不覆盖的话 body 的天幕会被整块盖掉 —— 这里把天幕接到最底层，光晕颜色换成
+   同一套青绿 / 紫，罩层压薄，让极光透上来。 */
+html[data-h3-theme="aurora"] .home-shell{
+  --h-glow-1:rgba(94,234,212,.14);
+  --h-glow-2:rgba(140,110,255,.12);
+  --h-veil:
+    radial-gradient(58% 46% at 22% 22%,rgba(94,234,212,.10),transparent 70%),
+    radial-gradient(64% 58% at 100% 0%,rgba(4,8,15,.45),transparent 62%),
+    linear-gradient(to right,rgba(4,8,15,.45),transparent 34%);
+  --h-veil-sm:linear-gradient(to bottom,rgba(4,8,15,.08),rgba(4,8,15,.45));
+  --h-side:rgba(6,12,22,.5);
+  --h-topbar:rgba(4,9,18,.45);
+  /* 首页大标题：白 → 青绿 → 淡紫，跟着天幕走，别用默认那套蓝紫 */
+  --h-title-grad:linear-gradient(96deg,#ffffff 4%,#8ff5e0 44%,#b9a6ff 88%);
+  background-color:#04080f;
+  background-image:
+    radial-gradient(1100px 620px at 78% -8%,var(--h-glow-1),transparent 62%),
+    radial-gradient(760px 520px at 8% 108%,var(--h-glow-2),transparent 66%),
+    var(--ct-sky);
+  background-attachment:fixed;
+}
+
+/* ==================== 自定义背景（任何主题都能挂） ====================
+ * html[data-ct-wall="1"] 与 --ct-wall 由 theme-registry.js 的 applyWall 写上去；
+ * --ct-wall 是 url("...")，只接受本站 /assets、/api/view 与 http(s)（JS 里校验）。
+ *
+ * 壁纸会盖掉主题自带的天幕——用户就是来看图的，不该被渐变糊住；
+ * 但上面必须压一层罩子保证文字可读，且罩子**随主题深浅换**：
+ * 深色主题压黑，纸白主题压白。只压黑的话，纸白主题挂一张白底壁纸，
+ * 正文立刻看不见（这不是概率问题，是必然）。
+ *
+ * 画布页要同时喂两个层（#h3app 与 .h3-board::before），否则侧栏透不到图、
+ * 画布区却是图，中间会有一条接缝。
+ */
+html[data-ct-wall="1"]{
+  --ct-wall-veil:linear-gradient(180deg,rgba(3,7,14,.62),rgba(3,7,14,.44) 40%,rgba(3,7,14,.66));
+}
+html[data-h3-theme="paper"][data-ct-wall="1"]{
+  --ct-wall-veil:linear-gradient(180deg,rgba(248,249,252,.82),rgba(248,249,252,.74) 40%,rgba(248,249,252,.86));
+}
+html[data-ct-wall="1"] #h3app{
+  background-image:var(--ct-wall-veil),var(--ct-wall);
+  background-size:cover,cover;
+  background-position:center,center;
+}
+html[data-ct-wall="1"] .h3-board::before{
+  content:'';position:absolute;inset:0;pointer-events:none;z-index:0;
+  background-image:var(--ct-wall-veil),var(--ct-wall);
+  background-size:cover,cover;
+  background-position:center,center;
+  animation:none;
+}
+html[data-ct-wall="1"] body{
+  background-color:#04080f;
+  background-image:var(--ct-wall-veil),var(--ct-wall);
+  background-size:cover,cover;
+  background-position:center center;
+  background-attachment:fixed,fixed;
+}
+html[data-ct-wall="1"] .home-shell{
+  background-color:#04080f;
+  background-image:var(--ct-wall-veil),var(--ct-wall);
+  background-size:cover,cover;
+  background-position:center center;
+  background-attachment:fixed;
 }

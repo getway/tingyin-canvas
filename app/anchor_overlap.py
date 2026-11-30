@@ -13,6 +13,11 @@ H3 的段间锚点会占掉开头 22 帧（0.9167s @24fps），`H3AnchorTrim` �
     接续源尾音(0.9167s) + 本段驱动音  →  拼成一个 wav  →  写回 drive_audio
     请求时长 + 0.9167（132 自动加，224 按 17k+5 算帧，920 裁掉 22 帧）
 
+    声明 quantize 时（2026-11-30）：132 直接写网格总长，锚点窗保持 22 帧不动，
+    网格差额由驱动音**尾部**补静音补齐 —— 生成帧数与音频窗精确等长，模型没有
+    空档可消化。差额绝不能靠拉长锚点窗补：910 固定只裁 22 帧，窗拉多长它都
+    裁 22 帧，多出的上一段尾音会留在出片开头（实测口型提前 200~500ms）。
+
 契约声明（模板同名 `.config.json`，没有这条的模板完全不受影响）：
 
     "anchor_window": {"frames": 22, "fps": 24, "overlap_audio": true,
@@ -58,13 +63,35 @@ def window_of(workflow: str) -> Optional[dict]:
         return None
     if frames <= 0 or fps <= 0:
         return None
+    quant = _quantize_of(win, fps)
     return {
         "frames": frames,
         "fps": fps,
         "seconds": round(frames / fps, 6),
         "overlap_audio": bool(win.get("overlap_audio")),
         "style_anchor": bool(win.get("style_anchor")),
+        "quantize": quant,
     }
+
+
+def _quantize_of(win: dict, fps: float) -> Optional[dict]:
+    """契约里的出帧网格声明；没有声明返回 None（不做网格对齐）。
+
+    {"mod": 17, "offset": 5} 表示出帧数被量化到 `17k+5`。这是 H3 采样链的
+    协议常量（模板 224 表达式同一张网格），放声明里而不是代码里，别的网格
+    （比如 8 的倍数）来时只改契约。
+    """
+    raw = win.get("quantize")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        mod = int(raw.get("mod") or 0)
+        offset = int(raw.get("offset") or 0)
+    except (TypeError, ValueError):
+        return None
+    if mod <= 0 or offset < 0 or offset >= mod:
+        return None
+    return {"mod": mod, "offset": offset, "fps": fps}
 
 
 def _contract(workflow: str) -> dict:
@@ -102,16 +129,47 @@ def compensate(workflow: str, request: dict) -> dict:
     if not win:
         return request
     seconds = win["seconds"]
+    quant = win.get("quantize")
+    note_quant = None
+    total = None
+    if quant:
+        # 出帧网格对齐（2026-11-30，二版修正）：请求时长+锚点窗后若不落在网格上，
+        # 模板的取整表达式会**向上**凑到 17k+5，生成比音频窗长 0.17~0.46s —— 多出
+        # 的空档由模型自行消化，口型整体漂移（S8 实测前 2s 唇动超前 400ms）。
+        # 牡丹亭铁律「窗长必须 = 实际生成时长」。但补齐方向有讲究：
+        #   ① 锚点窗 seconds 保持 22 帧不动 —— 910/920 固定只裁契约帧数，窗被
+        #      拉长它也只裁 22 帧，多出的上一段尾音留在出片开头（一版实测：
+        #      模型音轨落点提前 200~500ms，方向性错误）。
+        #   ② 时长落点直接写网格总长 total = grid(用户时长 + 22帧)，224 换算幂等。
+        #   ③ 驱动音尾部补/裁静音到 total - 22帧（_concat 的 total 语义），
+        #      尾部静音落在段尾，不进前段口型区。
+        # 读不到用户时长就不对齐，维持原行为（+0.9167 不动网格）。
+        user_seconds = _user_seconds(request, workflow)
+        if user_seconds is not None:
+            total = _grid_seconds(user_seconds + seconds, quant)
+            note_quant = dict(quant, total=total)
     merged = ""
     if win["overlap_audio"]:
-        merged = _overlap_audio(request, workflow, seconds)
+        merged = _overlap_audio(request, workflow, seconds, total)
+    if not merged and note_quant and win["overlap_audio"]:
+        # 吃驱动音的模板没拼出重叠音频（缺接续源/驱动音等）：网格对齐就不成立
+        # —— 时长写了网格总长而音频没跟上，音画照样错位。回退原行为。
+        # 不吃驱动音的模板（WF-15）没有「音频窗」这回事，对齐照常生效。
+        note_quant = None
+        total = None
     # 时长补偿必须跟音频成对：没有重叠音就不要把请求拉长（那是旧错位）。
     if merged or not win["overlap_audio"]:
-        _add_window(request, workflow, seconds)
+        # quantize 模式下落点值还是用户时长 D，要加的增量 = total - D
+        # （非 quantize 时 total 为 None，加的还是锚点窗 22 帧）。
+        add = round(total - user_seconds, 6) if total is not None else seconds
+        _add_window(request, workflow, add)
     note = {
-        "frames": win["frames"], "fps": win["fps"], "seconds": seconds,
-        "overlap_audio": bool(merged), "source": Path(merged).name if merged else "",
+        "frames": win["frames"], "fps": win["fps"],
+        "seconds": seconds, "overlap_audio": bool(merged),
+        "source": Path(merged).name if merged else "",
     }
+    if note_quant:
+        note["quantize"] = note_quant
     if win["style_anchor"]:
         note["style_anchor"] = _style_anchor(request, workflow)
     request["anchor_window"] = note
@@ -215,7 +273,42 @@ def _file_key(path: Path) -> str:
 # --------------------------------------------------------------------- 内部
 
 
-def _overlap_audio(request: dict, workflow: str, seconds: float) -> str:
+def _grid_seconds(seconds: float, quant: dict) -> float:
+    """把时长向上对齐到出帧网格（`17k+5` 这类），返回对齐后的秒数。
+
+    与模板帧数表达式同一方向（向上凑格），保证生成帧数恰好铺满音频窗：
+    窗长 = 生成帧数/fps，H3AnchorTrim 裁掉锚点窗后音画同时落回本段起点。
+    """
+    fps = float(quant.get("fps") or 24)
+    mod = int(quant["mod"])
+    offset = int(quant["offset"])
+    frames = max(offset, int(round(seconds * fps)))
+    frames += (offset - frames % mod) % mod
+    return round(frames / fps, 6)
+
+
+def _user_seconds(request: dict, workflow: str) -> Optional[float]:
+    """读请求里的用户原始时长（vars 或 params 落点），读不到返回 None。"""
+    variables = request.get("vars")
+    if isinstance(variables, dict) and "duration_seconds" in variables:
+        try:
+            return float(variables["duration_seconds"])
+        except (TypeError, ValueError):
+            return None
+    params = request.get("params")
+    if not isinstance(params, dict):
+        return None
+    node_id, input_path = _standard(workflow, "duration_seconds")
+    if not node_id:
+        node_id, input_path = "132", "value"
+    try:
+        return float(_slot_value(params, node_id, input_path))
+    except (TypeError, ValueError):
+        return None
+
+
+def _overlap_audio(request: dict, workflow: str, seconds: float,
+                   total: Optional[float] = None) -> str:
     """把接续源尾音拼到驱动音前，返回执行端文件名；拼不出来返回空串。"""
     context = _context_name(request)
     variables = request.get("vars")
@@ -223,13 +316,13 @@ def _overlap_audio(request: dict, workflow: str, seconds: float) -> str:
         drive = str(variables.get("drive_audio") or "").strip()
         if not (drive and context):
             return ""
-        merged = _merge(context, drive, seconds)
+        merged = _merge(context, drive, seconds, total)
         variables["drive_audio"] = merged
         return merged
     slot = _drive_slot(request, workflow)
     if not slot or not context:
         return ""
-    merged = _merge(context, slot["name"], seconds)
+    merged = _merge(context, slot["name"], seconds, total)
     slot["node"].setdefault("inputs", {})["audio"] = merged
     return merged
 
@@ -447,13 +540,19 @@ def _silence(seconds: float, rate: int, channels: int) -> Optional[Path]:
     return out if _size_ok(out) else None
 
 
-def _concat(tail: Path, drive: Path, rate: int, channels: int, seconds: float) -> Optional[Path]:
+def _concat(tail: Path, drive: Path, rate: int, channels: int, seconds: float,
+            total: Optional[float] = None) -> Optional[Path]:
     """尾音 + 驱动音拼一条 wav，尾音长度**精确**补到锚点窗。
 
     为什么要在图里 `atrim+apad` 再算一遍长度：AAC 解码出来的尾段实测比标称短
     10~20ms（实测 2.52s 的片子取 0.917s 只拿到 0.897s）。短这 20ms，裁完 22 帧后
     驱动音就比画面早两成帧 —— 单看一帧不明显，连着几段接就累积成「口型追不上」。
     补的静音落在**尾音末尾**，正好在 920 裁掉的窗口里，不会进成片。
+
+    `total`（2026-11-30，quantize 契约）：拼接结果的**总长**目标。牡丹亭铁律
+    「窗长必须 = 实际生成时长」：驱动音比本段短/长时，差额在尾部补静音/裁齐，
+    保证整条 wav 精确等于网格生成时长 —— 模型不再有空档可消化，口型不漂。
+    不传 total 维持旧行为（尾音补齐 + 驱动音原样）。
     """
     ff = media_tools.ffmpeg_exe()
     if not ff:
@@ -462,9 +561,14 @@ def _concat(tail: Path, drive: Path, rate: int, channels: int, seconds: float) -
     os.close(fd)
     out = Path(raw)
     layout = "mono" if channels == 1 else "stereo"
+    drive_chain = (f"[1:a]aformat=sample_rates={rate}:channel_layouts={layout}[d];")
+    if total:
+        drive_chain = (f"[1:a]aformat=sample_rates={rate}:channel_layouts={layout},"
+                       f"apad=whole_dur={max(total - seconds, 0):.6f},"
+                       f"atrim=end={max(total - seconds, 0):.6f}[d];")
     graph = (f"[0:a]aformat=sample_rates={rate}:channel_layouts={layout},"
              f"atrim=end={seconds:.6f},apad=whole_dur={seconds:.6f}[t];"
-             f"[1:a]aformat=sample_rates={rate}:channel_layouts={layout}[d];"
+             f"{drive_chain}"
              f"[t][d]concat=n=2:v=0:a=1[o]")
     cmd = [ff, "-hide_banner", "-loglevel", "error", "-y",
            "-i", str(tail), "-i", str(drive),
@@ -476,22 +580,27 @@ def _concat(tail: Path, drive: Path, rate: int, channels: int, seconds: float) -
     return out if _size_ok(out) else None
 
 
-def _merge(context: str, drive: str, seconds: float) -> str:
-    """拼出带重叠的驱动音并传到执行端，返回 ComfyUI 侧文件名。"""
+def _merge(context: str, drive: str, seconds: float,
+           total: Optional[float] = None) -> str:
+    """拼出带重叠的驱动音并传到执行端，返回 ComfyUI 侧文件名。
+
+    `total`：quantize 契约下拼接结果的目标总长（= 网格生成时长），尾音补齐
+    锚点窗后驱动音再补/裁静音到总长；不传则驱动音原样接在窗后。
+    """
     ctx_path = _local_path(context)
     drive_path = _local_path(drive)
     if not ctx_path or not drive_path:
         raise AnchorError("锚点接续需要上一段成片与驱动音频，但有一个读不到；"
                           "请确认接续源与音频都已上传")
     rate, channels = _probe_audio(drive_path)
-    name = _merged_name(ctx_path, drive_path, seconds)
+    name = _merged_name(ctx_path, drive_path, seconds, total)
     target = media.media_path_for_save(name, "input")
     if not (target.is_file() and _size_ok(target)):
         tail = _tail_audio(ctx_path, seconds, rate, channels)
         if not tail:
             raise AnchorError("锚点接续需要 ffmpeg 拼接重叠音频；先装 ffmpeg（或让它进 PATH）再重试")
         try:
-            joined = _concat(tail, drive_path, rate, channels, seconds)
+            joined = _concat(tail, drive_path, rate, channels, seconds, total)
             if not joined:
                 raise AnchorError("重叠音频拼接失败：驱动音频可能不是 ffmpeg 能解的格式")
             target.write_bytes(joined.read_bytes())
@@ -514,7 +623,8 @@ def _tail_audio(context: Path, seconds: float, rate: int, channels: int) -> Opti
     return tail or _silence(seconds, rate, channels)
 
 
-def _merged_name(context: Path, drive: Path, seconds: float) -> str:
+def _merged_name(context: Path, drive: Path, seconds: float,
+                 total: Optional[float] = None) -> str:
     """按「两个素材 + 锚点窗」算名字：同一对素材重复提交直接复用，不重复跑 ffmpeg。"""
     digest = hashlib.sha1()
     for path in (context, drive):
@@ -524,6 +634,8 @@ def _merged_name(context: Path, drive: Path, seconds: float) -> str:
         except OSError:
             digest.update(path.name.encode("utf-8"))
     digest.update(f"|{seconds:.6f}".encode("utf-8"))
+    if total:
+        digest.update(f"|T{total:.6f}".encode("utf-8"))
     return f"anchor_{digest.hexdigest()[:12]}.wav"
 
 

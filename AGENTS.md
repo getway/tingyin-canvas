@@ -81,9 +81,11 @@ OpenAPI 标题、README / NOTICE 的产品名位置。
   `static/images/logo.png`；`<link rel="icon">` 16 页统一指向它，版本戳由出口注入（§8.1）。
   **不许往侧栏塞 `<img src="/static/images/logo.png">`**。
 - **不随品牌改名**（改了丢数据或破兼容）：`format` 值（`storyboard-canvas`、`storyboard-package`、
-  `storyboard-channel-plugin`）、`sourceType='libtv'` / `node.libtv` / `__libtv` 协议字段、
-  导出元数据 `generator.app`、导出 zip 文件名前缀、`SIMPLE_HOME` 默认目录名与 `.env` 里的路径注释、
-  `LICENSE` / `NOTICE` 的 `storyboard-canvas-lite contributors` 版权署名（法务归属，不是品牌）。
+  `storyboard-channel-plugin`）、`sourceType='libtv'` / `node.libtv` / `__libtv` 协议字段。
+  ~~导出元数据 `generator.app`、导出 zip 文件名前缀、`SIMPLE_HOME` 默认目录名与 `.env` 里的路径注释、
+  `LICENSE` / `NOTICE` 的 `storyboard-canvas-lite contributors` 版权署名~~
+  （2026-11-30 用户拍板：这些都是自家服务，统一改成 `tingyin-canvas`，旧值只出现在
+  旧导出文件里，导入链不校验 `generator.app`，改了不破兼容）。
 - `AGENTS.md` 历史日志、`tests/功能测试报告.md` 里的旧名属**归档记录**，不追溯改写。
 
 ## 3. 红线
@@ -408,6 +410,17 @@ curl http://127.0.0.1:3200/api/status
 的版本详情/脚注复用它补「用时」。顺带给基线「N 个版本对比」窗口（`openCompare`，
 视频版脚注只有「v3 · 10.0s」）按 `data-cmp-item` 反查补时间。
 CSS 在 `h3.html` 静态引入（与 `canvas-node-stack.css` 同一种做法），js 加一行 defer。
+（2026-11-29 追加 `canvas-pan-middle.js`：滚珠（中键）按住也能拖动画布 —— 用户
+「鼠标左键拖动画布 增加一个 鼠标滚珠按住也能拖动」。基线 `bindBoard` 的入口是
+`if (e.button !== 0) return`（R3 不改基线），补丁层在 `#board` 上 **capture** 接管
+`button === 1`：`mousedown` 立刻 `preventDefault`（否则 Chromium 开自动滚动圆盘，
+松手后页面自己还在滚＝用户眼里的「画布卡死」）；平移只写 `state.view.x/y` +
+`__h3.applyView()`，与左键同一条通道，不自己算 transform；**不碰选中态**
+（中键是「挪一下看看」，不清 `selId`、不收面板，左键拖空白才清）。收尾认三处：
+`mouseup(1)`、`mousemove` 里 `buttons & 4 === 0`、`blur`/`visibilitychange` ——
+上游 `releaseGestures` 只管它自己的 drag，补丁层漏一处就会「不按键也一直跟着飘」。
+面板 / 菜单 / 顶栏里的中键原样放行；补丁层弹窗挂在 body 上，压根不进 `#board`。
+用例 `c268`（真浏览器：位移 140/90 精确跟手、松手收干净、选中态保留、左键平移没被带坏）。）
 上面的清单是 §4.2 既有口径，完整引入顺序一律以 `h3.html` 为准。）
 
 - `h3.html` 只静态引入 `canvas-node-ux.css` 与 `canvas-boot-boost.css`，其余 `canvas-*.css`
@@ -571,6 +584,46 @@ WCAG 相对亮度」算比值，<3:1 的列出来。覆盖 6 套主题 × 7 个�
 
 已知不修的：画布节点上的 `.h3-playbar`（白字直接压在缩略图上）属基线 `h3-canvas.css`（R3），
 只在悬停/选中时出现，且不随主题变化，本轮不动；要改得两个仓库同步。
+
+### 8.4 主题清单只有一份 + 极光主题与自定义背景（2026-11-30）
+
+**症状**：用户拿着别人用同款画布做的效果来要「炫酷主题」，而主题表当时在
+`site-theme.js`（自建页）与 `canvas-theme.js`（画布页）里**各抄了一份**——加一套皮肤要改两处，
+漏一处就是「画布能选、主页看不见」，且两边的 key/label 会慢慢漂。
+
+落地规则：
+
+| 层 | 规则 |
+|---|---|
+| 唯一来源 | `static/js/theme-registry.js` 的 `THEMES`：`key / label / hint / bg / accent` 五项人人要，`soft / wire / preset`（连线基调）只有画布用 |
+| 加载顺序 | 17 个页面都在各自主题脚本**之前**同步引入它（`<script>` 无 defer）。顺序反了不报错，只会安静退化成「只有原味」——`c132` 同时在源码里锁住先后 |
+| 降级 | 两个脚本各留一条 `key:'default'` 兜底：注册表没加载时页面仍可用，不会白屏。这**不是第二份清单**，不随主题增长 |
+| 新增一套主题 | ① 注册表加一条；② `canvas-themes.css` 加 `html[data-h3-theme="<key>"]` 一段，并把它加进「站点外壳变量映射」与「首页跟随主题」两个选择器列表（漏加 → 画布好看、别的页面还是旧配色） |
+| 禁用 | 代码里不许 `if (theme === 'xxx')` 分支。主题差异全部写在 CSS 选择器与注册表字段里 |
+
+**极光（`aurora`）**：这套主题的差别不在配色而在「层」，三条缺一条就退化成「又一个深蓝主题」：
+
+1. **天幕**：多层渐变（夜空压暗 → 极光帘幕条纹 → 两道主色带 → 天顶光 → 星云 → 地平线与水面）
+   存在 `--ct-sky` 里，画布页挂在 `.h3-board::before`，自建页挂在 `body`。**两侧吃同一份变量**，
+   改天幕只改那一处。视口级、不随 world 缩放，只跑一个 28s 的 `transform` 漂移动画。
+2. **玻璃**：`backdrop-filter` 只给「面积大、数量少」的元素（顶栏 / 侧栏 / 面板 / 右键菜单，20px）。
+   节点卡片是几十张同时在场，只给 8px，且 `#board.h3-far`（全景视图）里直接关掉——
+   几十张卡同时开 backdrop 会让 GPU 先画黑块再补内容。
+3. **半透明色板**：`--h3-card` / `--h3-bg-2` 必须是 rgba。底色不透明，玻璃等于没写。
+   侧栏的吸顶分组头（`.h3-clip-group`）基线是实底 `--h3-bg-2`，要单独换成「更透的深色 + 微模糊」，
+   否则它是玻璃侧栏里的一块黑板。
+
+**自定义背景（任何主题都能挂）**：`--ct-wall`（`url("...")`）+ `html[data-ct-wall="1"]`，
+写入由 `theme-registry.js::applyWall()` 独家负责（只接受 `/`、`http(s)://`，挡 `javascript:`）。
+壁纸盖掉天幕，但上面压一层罩子保证可读，罩子**随主题深浅换**（深色压黑、纸白压白）——
+只压黑的话，纸白主题挂白底图正文立刻看不见。画布页要同时喂 `#h3app` 与 `.h3-board::before`
+两个层，否则侧栏与画布之间会有接缝。
+
+- 上传入口只有设置 → 外观（R20），走既有 `/api/upload` 落 `assets/input`，地址存主题偏好的
+  同一个 key 的 `wall` 字段；画布左侧的主题面板只切主题，不做第二套上传。
+- 壁纸不进 `S`（画布存档结构）：`normalize()` 只管主题与连线，混进去会把存档带脏。
+- 用例：`c133_aurora_theme_and_wallpaper`（注册表唯一来源、极光 CSS 段落与两处映射登记、
+  `applyWall` 真跑一遍含非法协议、两脚本开页与跨页同步、设置里走既有上传接口）。
 
 ## 9. 页面与设置
 
@@ -2457,6 +2510,36 @@ runnable 过滤 / refs 槽位展开与清槽 / 口型 drive 改写 / 固定模�
 - 新增外链不许另开一套：页面里照常写 `target="_blank"` 即可。
 - 用户视角的说法（点外链走系统浏览器、应用内页面当前窗打开）写在 `docs/DESKTOP.md` 第六节，
   改行为时两边一起改。
+
+## 20.5 版本更新与公告服务（hub，oneops.top/hub）
+
+### 20.5.1 两端架构：发布在 `tingyin-admin`，消费在画布
+
+- **服务端是独立仓库** `git@github.com:getway/tingyin-admin.git`
+  （本地 `Desktop/gitcode2/tingyin-admin`），FastAPI 单进程 + sqlite 单文件，
+  部署在 oneops.top（`/opt/tingyin-admin`，systemd `tingyin-admin`，nginx `location /hub`
+  → 127.0.0.1:3202）。**改服务端去那个仓库改**，这个仓库只有客户端消费侧。
+- 公开接口（无鉴权，给所有客户端）：`/hub/v1/latest?current=X.Y.Z`（版本检查，
+  形状兼容 `app/update_check.py::normalize()`）、`/hub/v1/notices`（生效中的公告）、
+  `/hub/dl/<版本>`（302 到安装包直链）、`/hub/healthz`。
+- 管理后台 `https://oneops.top/hub/admin`：白名单外的来源一律 404（含页面壳），
+  密码 + TOTP 两段登录 + CSRF + 限流锁定。发布 = 后台上传安装包（自动算 sha256/size、
+  只留最新 3 版）；公告 = 级别 info/warn/critical + 时间窗 + 置顶。
+- 客户端三个消费口，全部走本地后端代理，前端不直连公网：
+  `/api/update`（`app/update_check.py`，缓存 6h/失败 5min）、`/api/notices`
+  （`app/notices.py`，缓存 10min，**失败静默返回空列表**——公告是装饰性信息，
+  拉不到不许在侧栏挂红色报错）、`/api/dist`（网盘兜底，见 §9 的 distribution）。
+- 前端入口只在 `static/js/side-dist.js` 一处：先问 `/api/update`，`available` 时
+  亮橙色「新版本 vX.Y.Z」直链安装包；hub 没接住才回落「网盘下载」；公告是版本行
+  旁一枚小圆点（critical 红色），点击 alert 正文。两条腿都失败时侧栏安静如常。
+- 更新源地址在 `app/config.py`：`UPDATE_URL` / `HUB_NOTICES_URL`（两个独立变量，
+  **不从 URL 推导公告地址**——换自建源的人可能只要更新不要公告）。
+- 发版流程不变（§20.2 打包 → `dist_check.py --write --upload` 上传夸克），
+  **新增最后一步**：把同一份 `-setup.exe` 在 hub 后台上传一次（或
+  `curl -F file=@... https://oneops.top/hub/admin/api/releases/upload`）。
+  网盘与 hub 是两条并行货架，hub 快（服务器直链）、网盘稳（历史版本全量）。
+- 强制更新语义：后台给版本设 `min_supported` 时，低于它的客户端会收到
+  `force=true`；客户端本地**不重算** force（`update_check.py` 有注释），判定权在服务端。
 
 ## 21. 代码地图
 

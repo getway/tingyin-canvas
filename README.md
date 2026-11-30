@@ -6,14 +6,16 @@
 
 **👉 在线体验：[demo.oneops.top](https://demo.oneops.top/)** — 不用装、不用注册，浏览器直接开一个画布试。
 
-![Version](https://img.shields.io/badge/version-0.2.39-6366f1)
+**⬇️ Windows 桌面版：[夸克网盘下载](https://pan.quark.cn/s/14fcc3710ebd)**（提取码 `9wnH`）— 不用装 Python、不用命令行，双击安装包就能用。网盘里看 `听音画布-版本专用/windows安装包`，按版本号挑最新的那个；装法与升级见 [DESKTOP.md](docs/DESKTOP.md)。
+
+![Version](https://img.shields.io/badge/version-0.2.41-6366f1)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-6-22c55e)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-6b7280)
 [![Live Demo](https://img.shields.io/badge/live%20demo-demo.oneops.top-22c55e)](https://demo.oneops.top/)
 
-[在线体验](https://demo.oneops.top/) · [它解决什么](#它解决什么) · [功能](#功能) · [界面](#界面) · [跑起来](#跑起来) · [模板](#模板) · [三种跑法](#三种跑法一套后端) · [文档](#文档) · [许可](#许可)
+[在线体验](https://demo.oneops.top/) · [Windows 下载](https://pan.quark.cn/s/14fcc3710ebd) · [它解决什么](#它解决什么) · [功能](#功能) · [界面](#界面) · [跑起来](#跑起来) · [模板](#模板) · [三种跑法](#三种跑法一套后端) · [文档](#文档) · [许可](#许可)
 
 ---
 
@@ -165,7 +167,7 @@ setx SIMPLE_HOME "%LOCALAPPDATA%\tingyin-canvas"
 | 跑法 | 启动 | 界面 | 适合 |
 | --- | --- | --- | --- |
 | 终端 / 浏览器 | `python run.py` | 系统浏览器 | 开发、局域网、服务器 |
-| 桌面壳 | TingyinCanvas 安装包（Tauri 2 + WebView2） | 独立窗口 | 交付给不碰命令行的用户 |
+| 桌面壳 | [TingyinCanvas 安装包](https://pan.quark.cn/s/14fcc3710ebd)（夸克网盘，提取码 `9wnH`） | 独立窗口 | 交付给不碰命令行的用户 |
 | Agent / MCP | 设置里打开 MCP 服务 | 无界面 | Claude Desktop、Cursor、WorkBuddy |
 
 三种方式跑的是**同一套后端，只换外壳**：桌面版启动前先探测端口，已有实例在跑就直接复用；关窗口时只回收它自己拉起的进程。桌面版端口固定 `3200`（被占用时在 3200–3209 内顺延），配在 MCP 客户端里的地址不会因为重启或升级失效。安装与升级见 [DESKTOP.md](docs/DESKTOP.md)。
@@ -223,6 +225,8 @@ setx SIMPLE_HOME "%LOCALAPPDATA%\tingyin-canvas"
 
 核心 Apache License 2.0（含专利授权与报复条款），`examples/` 下的示例与插件作者材料 **MIT**（分层授权）。
 可以商用、可以闭源分发、可以收费部署；条件是保留 `LICENSE` / `NOTICE` / 版权声明。
+
+版权所有 © 2026 沈听音（抖音同名）· 在线体验：[demo.oneops.top](https://demo.oneops.top/)
 
 分层授权与商标规则见 [LICENSING.md](LICENSING.md)，数据与隐私见 [PRIVACY.md](PRIVACY.md)，第三方依赖与声明见 [NOTICE](NOTICE)。
 

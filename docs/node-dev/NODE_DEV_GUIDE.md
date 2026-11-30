@@ -159,7 +159,7 @@ curl -X POST http://127.0.0.1:3200/api/canvas/node-types/validate \
 
 ## 5. 路径 C：配方工具包（workflowInline 思路）
 
-**适用场景**：想让"做什么"随节点/zip 走，换配方不改主程序。这是你旧版 `storyboard-canvas-lite` 的 `workflowInline` 思路在画布工具包上的落地。
+**适用场景**：想让"做什么"随节点/zip 走，换配方不改主程序。这是画布工具包对早期 `workflowInline` 思路的落地。
 
 **三段式**：
 1. **配方随节点走**：配方写进 `node["x-compose"]`，借 `node_spec` 的 `x-` 透传到前端节点声明

@@ -613,6 +613,14 @@ def check_plugin_ui(rep: Report) -> None:
 
 
 def main() -> int:
+    # 先切 UTF-8 再 print：Windows 英文区域（CI runner）控制台默认 cp1252，
+    # 这个脚本第一行输出就是中文，不切会 UnicodeEncodeError 直接退出 1。
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from app.sysenv import setup_console
+
+    setup_console()
+
     parser = argparse.ArgumentParser(description="开源发布检查（AGENTS.md 第 3 节）")
     parser.add_argument("--tier", choices=["repo", "release"], default="repo")
     args = parser.parse_args()

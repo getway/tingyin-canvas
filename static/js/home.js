@@ -391,7 +391,6 @@
       const v = edition.value.version || '';
       const ver = $('#appVersion'); if (ver) ver.textContent = 'v' + v;
       const foot = $('#footVer'); if (foot) foot.textContent = 'v' + v;
-      const au = $('#appAuthor'); if (au) au.textContent = edition.value.author || '';
     }
   }
 

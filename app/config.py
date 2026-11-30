@@ -66,8 +66,8 @@ def env(name: str, default: str = "") -> str:
 # 数据根与源码分离
 # ---------------------------------------------------------------------------
 # SIMPLE_HOME 是「一个变量搬走全部运行数据」的开关：
-#   Windows:     setx SIMPLE_HOME "%LOCALAPPDATA%\storyboard-canvas-lite"
-#   macOS/Linux: export SIMPLE_HOME="$HOME/.local/share/storyboard-canvas-lite"
+#   Windows:     setx SIMPLE_HOME "%LOCALAPPDATA%\tingyin-canvas"
+#   macOS/Linux: export SIMPLE_HOME="$HOME/.local/share/tingyin-canvas"
 # 未设置时保持老行为（仓库内 data/、assets/、logs/），保证 clone 即用。
 _HOME_ENV = env("HOME")
 HOME_ROOT = Path(_HOME_ENV).expanduser().resolve() if _HOME_ENV else ROOT
@@ -172,11 +172,19 @@ NODE_GUARD = env("NODE_GUARD", "1") not in ("0", "false", "False", "off")
 
 # 版本更新检查：只查「有没有新版本」，不下载、不安装、不替换任何文件。
 # 默认开；离线部署或不想让本机发外部请求时 SIMPLE_UPDATE_CHECK=off 整块关掉。
-# URL 可指向自建清单（形状见 app/update_check.py），国内环境可换镜像。
+# 默认指向自建的清单服务（`<域名>/hub/v1/latest`，形状见 app/update_check.py），
+# 它同时提供公告。自己另建发布渠道的，用 UPDATE_URL 覆盖这一个变量即可。
 UPDATE_CHECK = env("UPDATE_CHECK", "1").lower() not in {"0", "false", "off", "no"}
 UPDATE_URL = env(
     "UPDATE_URL",
-    "https://api.github.com/repos/getway/storyboard-canvas-lite/releases/latest",
+    "https://oneops.top/hub/v1/latest",
+).strip()
+# 公告与更新同源：把 UPDATE_URL 的 `/v1/latest` 换成 `/v1/notices` 即公告地址。
+# 单独一个变量而非从 UPDATE_URL 推导：自建发布渠道的人可能只想要更新不要公告
+# （置空即关），推导会把「换更新源」和「公告跟着走」两件事悄悄绑死。
+HUB_NOTICES_URL = env(
+    "HUB_NOTICES_URL",
+    "https://oneops.top/hub/v1/notices",
 ).strip()
 # 检查是短请求，超时给短一点：宁可这次没查成，也不要在设置页上转五秒以上。
 UPDATE_TIMEOUT = float(env("UPDATE_TIMEOUT", "5") or 5)

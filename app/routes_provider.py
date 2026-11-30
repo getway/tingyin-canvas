@@ -138,11 +138,12 @@ def set_provider_key(provider_id: str, payload: dict = Body(default={})):
 
 @router.post("/api/model-providers/{provider_id}/test")
 def test_provider(provider_id: str, payload: dict = Body(default={})):
-    """测试连接：默认打 `/models`（只读、不扣费），可用 body.path 改。"""
+    """测试连接：打连接声明的只读端点（默认 `/models`），可用 body.path 改。"""
     provider = provider_store.provider_of(provider_id)
     if provider is None:
         raise HTTPException(status_code=404, detail=f"找不到 provider {provider_id}")
-    path = str(payload.get("path") or "/models")
+    path = str(payload.get("path") or "").strip() or provider_policies.probe_path(
+        str(provider.get("policy_id") or ""), str(provider.get("probe_path") or ""))
     result = model_protocol.probe(provider, path, "GET", provider_store.key_of(provider))
     result.pop("raw", None)  # 响应体可能很大，也可能含账号信息，不回前端
     return result
@@ -159,7 +160,8 @@ def refresh_catalog(provider_id: str, payload: dict = Body(default={})):
         # 静态目录的厂商：没有「刷新」这回事，直接告诉用户候选来自本地登记
         return {"catalog": provider_store.catalog_result(
             provider_id, fetched=None, error="这个连接没有目录接口")}
-    path = str(payload.get("path") or "/models")
+    path = str(payload.get("path") or "").strip() or provider_policies.probe_path(
+        str(provider.get("policy_id") or ""), str(provider.get("probe_path") or ""))
     probe = model_protocol.probe(provider, path, "GET", provider_store.key_of(provider))
     if not probe.get("ok"):
         return {"catalog": provider_store.catalog_result(
@@ -228,7 +230,8 @@ def adopt_catalog(provider_id: str, payload: dict = Body(default={})):
             # 只写 id/分类会造出跑不起来的空壳：列表「0 参数」、详情页没提示词框、
             # 运行报「submit.path 不能为空」。按策略补一份最小可跑契约再落盘。
             starter = model_protocol.starter_contract(
-                str(provider.get("policy_id") or ""), item["name"], provider)
+                str(provider.get("policy_id") or ""), item["name"], provider,
+                capability=str(item.get("capability") or ""))
             extra = meta.get(str(item.get("name") or "")) or {}
             provider_store.upsert_model({**item, "provider": provider_id,
                                          **starter, **extra})

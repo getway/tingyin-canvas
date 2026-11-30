@@ -99,6 +99,25 @@ def _clean_auth(raw: Any) -> dict:
             "query": str(src.get("query") or "api_key").strip()[:64]}
 
 
+def _clean_protocols(raw: Any) -> dict[str, str]:
+    """能力 → 协议草稿名。键允许 `"*"` 表示兜底；值只是名字，不认识的在取用处回落。"""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in list(raw.items())[:8]:
+        name = str(value or "").strip()[:40]
+        if name:
+            out[str(key or "*").strip().lower()[:24] or "*"] = name
+    return out
+
+
+def _clean_probe_path(raw: Any) -> str:
+    """「测试连接」的只读端点。写成 `{"path": "/v1/models"}` 或直接给字符串都认。"""
+    if isinstance(raw, dict):
+        raw = raw.get("path")
+    return str(raw or "").strip()[:200]
+
+
 def _clean_vendor(raw: Any) -> tuple[Optional[dict], str]:
     """一条厂商的校验与归一：返回 (厂商, 错误说明)。"""
     if not isinstance(raw, dict):
@@ -122,7 +141,10 @@ def _clean_vendor(raw: Any) -> tuple[Optional[dict], str]:
             continue
         models.append({"name": name,
                        "label": str(item.get("label") or name).strip()[:80],
-                       "capability": str(item.get("capability") or "").strip().lower()})
+                       "capability": str(item.get("capability") or "").strip().lower(),
+                       # 型号级协议：同一家既有 `/v1/videos` 又有 `/v1/video/generations`
+                       # 时，光按能力分不开，型号自己带一层最准。空 = 按能力/策略走。
+                       "protocol": str(item.get("protocol") or "").strip()[:40]})
     return {
         "id": vid,
         "label": str(raw.get("label") or vid).strip()[:60],
@@ -137,6 +159,11 @@ def _clean_vendor(raw: Any) -> tuple[Optional[dict], str]:
         "note": str(raw.get("note") or "").strip()[:400],
         "sites": sites,
         "models": models,
+        # 接线偏好（可选）：这家该套哪份协议草稿、测试连接打哪个只读端点。
+        # 一家常有几种形状不同的端点（成片在 `metadata.url` 还是 `data.result_url`），
+        # 所以按能力声明，型号还能在 models[] 里单独再声明一层。都不写 = 跟策略默认。
+        "protocols": _clean_protocols(raw.get("protocols")),
+        "probe_path": _clean_probe_path(raw.get("probe")),
     }, ""
 
 
@@ -219,6 +246,8 @@ def candidates(vendor: dict) -> list[dict]:
                            taken=tuple(used))
         if item.get("label"):
             row["label"] = str(item["label"])[:80]
+        if item.get("protocol"):
+            row["protocol"] = str(item["protocol"])[:40]
         used.append(row["id"])
         rows.append(row)
     return rows

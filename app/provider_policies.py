@@ -129,6 +129,25 @@ def catalog_rule(policy_id: str) -> dict[str, Any]:
     return dict(get(policy_id).get("catalog") or {})
 
 
+def probe_path(policy_id: str, override: str = "") -> str:
+    """「测试连接 / 拉目录」打哪个只读端点。
+
+    优先级：连接上声明的（厂商预设带的 `probe`）→ 策略里的 GET 探测 → `/models`。
+
+    写死 `/models` 是个坑：有的站 `/models` 是官网首页，返回 200 HTML，探测显示
+    「连接可用」却根本没验到 Key；有的站目录在 `/v1/models`。所以让最了解自己的
+    那一层说话（策略表 / 厂商预设），都没说才回落到 OpenAI 惯例。
+    """
+    given = str(override or "").strip()
+    if given:
+        return given
+    rule = get(policy_id).get("probe") or {}
+    # 带 body 的探测是 POST ping（对话模型），拉目录借用它会把 GET 打到 POST 端点上
+    if str(rule.get("method") or "GET").upper() == "GET" and str(rule.get("path") or "").strip():
+        return str(rule["path"]).strip()
+    return "/models"
+
+
 def chat_allowed(policy_id: str) -> bool:
     """只有声明了流式文本格式的策略才允许进对话/Agent。
 

@@ -72,7 +72,7 @@ def _draft(payload: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
     policy_id = str(payload.get("policy_id") or vendor.get("policy_id")
                     or provider_policies.DEFAULT_POLICY).strip()
     if policy_id not in provider_policies.POLICIES:
-        raise provider_store.StoreError(f"未知的对话协议：{policy_id}")
+        raise provider_store.StoreError(f"未知的接口协议：{policy_id}")
     key = str(payload.get("key") or "").strip()
     auth = payload.get("auth") if isinstance(payload.get("auth"), dict) else {}
     if not auth and vendor:
@@ -85,6 +85,12 @@ def _draft(payload: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
         "label": str(payload.get("label") or "自定义接口").strip()[:60],
         "base": base,
         "policy_id": policy_id,
+        # 接线偏好随厂商预设带出来（协议草稿 / 只读探测端点）。自定义接口可以直接
+        # 在表单里给，等价于「这家不在预设表里，我自己声明」。
+        "protocols": (payload.get("protocols")
+                      if isinstance(payload.get("protocols"), dict)
+                      else dict(vendor.get("protocols") or {})),
+        "probe_path": str(payload.get("probe_path") or vendor.get("probe_path") or ""),
         "auth": {
             "mode": mode,
             "header": str(auth.get("header") or "Authorization")[:64],
@@ -133,10 +139,13 @@ def _short_id(label: str) -> str:
     return hit
 
 
-def _protocol_for(policy_id: str, model_name: str, base: str = "") -> dict[str, Any]:
-    """按策略 + 连接地址取可跑的最小契约（含 prompt 参数）。实现放在 model_protocol，
-    与「目录采纳」共用同一份，避免两条登记路径又各长出一套空壳模型。"""
-    return model_protocol.starter_contract(policy_id, model_name, base)["protocol"]
+def _probe_path(payload: dict[str, Any], draft: dict[str, Any], policy_id: str) -> str:
+    """表单填的 → 厂商预设带的 → 策略里的 GET 探测 → `/models`。判定只有一份
+    （`provider_policies.probe_path`），连接页的「测试连接」用的是同一个。"""
+    given = str(payload.get("path") or "").strip()
+    if given:
+        return given
+    return provider_policies.probe_path(policy_id, str(draft.get("probe_path") or ""))
 
 
 def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, Any]]:
@@ -179,12 +188,12 @@ def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, 
 
 @router.post("/api/provider-wizard/test")
 def wizard_test(payload: dict = Body(default={})):
-    """验证连接：GET /models，只读、不扣费、不落盘。"""
+    """验证连接：打策略声明的只读端点（默认 `/models`），不扣费、不落盘。"""
     try:
-        draft, key, _ = _draft(_with_saved_agent(payload))
+        draft, key, policy_id = _draft(_with_saved_agent(payload))
     except ERRORS as exc:
         _bad(exc)
-    result = model_protocol.probe(draft, "/models", "GET", key)
+    result = model_protocol.probe(draft, _probe_path(payload, draft, policy_id), "GET", key)
     result.pop("raw", None)
     result.pop("models", None)       # 拉目录是另一个按钮的事，别混在一起
     return result
@@ -202,7 +211,7 @@ def wizard_catalog(payload: dict = Body(default={})):
         draft, key, policy_id = _draft(payload)
     except ERRORS as exc:
         _bad(exc)
-    path = str(payload.get("path") or "/models").strip()
+    path = _probe_path(payload, draft, policy_id)
     result = model_protocol.probe(draft, path, "GET", key)
     result.pop("raw", None)
     if not result.get("ok"):
@@ -251,11 +260,18 @@ def wizard_commit(payload: dict = Body(default={})):
             "auth": draft["auth"], "headers": draft["headers"],
             "notes": str(payload.get("notes") or "")[:400],
             "domains": domains,
+            "protocols": draft["protocols"], "probe_path": draft["probe_path"],
         })
         if key:
             provider_store.set_key(pid, key)
+        # 型号级的协议声明（厂商预设里逐个型号写的）优先于「按能力」那一层：
+        # 同一家既有 /v1/videos 又有 /v1/video/generations 时，只有型号名能分清。
+        by_model = {str(m.get("name") or ""): str(m.get("protocol") or "")
+                    for m in (preset.get("models") or [])}
         for row in rows:
-            starter = model_protocol.starter_contract(policy_id, row["real"], draft["base"])
+            starter = model_protocol.starter_contract(
+                policy_id, row["real"], draft,
+                capability=row["capability"], preset=by_model.get(row["real"], ""))
             provider_store.upsert_model({
                 # id 走规范化 slug；name 留厂商真实型号名（`Qwen/Qwen3-8B` 这种带 / 的
                 # 名字进不了 id，但上游只认它，所以两者必须分开存）。

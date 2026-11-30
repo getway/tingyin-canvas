@@ -44,6 +44,36 @@
       ]
     },
     {
+      "id": "zzai",
+      "label": "ZZ AI",
+      "abbr": "ZZ",
+      "tone": "violet",
+      "desc": "中转站：视频（Seedance / MiniMax H3）、图片、音频、3D、对话一套 Key。",
+      "policy_id": "openai-video",
+      "protocols": { "image": "task-image", "*": "task-video" },
+      "probe": { "path": "/v1/models" },
+      "domains": ["video", "image"],
+      "auth": { "mode": "header", "header": "Authorization", "prefix": "Bearer " },
+      "console": "https://www.zzai.app",
+      "docs": "https://www.zzai.app/docs/",
+      "note": "地址只填到域名（https://api.seedance.nz），再加 /v1 会变成 /v1/v1/videos 报 404。视频有两套形状：Seedance 系走 /v1/videos（成片地址在 metadata.url），MiniMax H3 系走 /v1/video/generations（成片在 data.result_url）——下面预设型号已按型号挂好协议，手填新型号时注意端点别套错。",
+      "sites": [
+        { "id": "main", "label": "主站", "base": "https://api.seedance.nz" }
+      ],
+      "models": [
+        { "name": "seedance-2.0-mini-t2v", "capability": "video", "protocol": "videos-metadata" },
+        { "name": "seedance-2.0-pro-t2v", "capability": "video", "protocol": "videos-metadata" },
+        { "name": "seedance-2.0-standard-multi", "capability": "video", "protocol": "videos-metadata" },
+        { "name": "minimax-h3-comfyui-max", "capability": "video", "protocol": "task-video" },
+        { "name": "minimax-h3-comfyui-max-10020", "capability": "video", "protocol": "task-video" },
+        { "name": "minimax-h3-comfyui-max-10021", "capability": "video", "protocol": "task-video" },
+        { "name": "minimax-h3-comfyui-charswap", "capability": "video", "protocol": "task-video" },
+        { "name": "seedream-v5-pro-t2i", "capability": "image", "protocol": "task-image" },
+        { "name": "seedream-v5-pro-i2i", "capability": "image", "protocol": "task-image" },
+        { "name": "seedream-v5-flash-t2i", "capability": "image", "protocol": "task-image" }
+      ]
+    },
+    {
       "id": "siliconflow",
       "label": "硅基流动",
       "abbr": "SF",

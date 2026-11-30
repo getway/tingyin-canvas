@@ -67,7 +67,7 @@
     'openai-compatible': '使用 Chat Completions、Bearer Key 和 OpenAI SSE；验证连接打 GET /models，不产生计费。',
     'local-openai': '本地 OpenAI 兼容服务；可不填 Key，验证连接打 GET /models。',
     'media-async': '通用 REST 媒体：提交 + 轮询，参考图按公网链接传；协议可在高级表单里改。',
-    'openai-video': 'OpenAI 视频任务（/v1/videos）：提交回任务号 → 轮询 → 按任务号下成片；参考图会自动换成上游公网链接。视频型号在下面手动填——/models 里只有对话模型，拉不到视频目录。',
+    'openai-video': '视频 / 图片异步任务：提交回任务号 → 轮询 → 取成片，参考素材会自动换成上游公网链接。型号可以直接勾下面的预设；手填时大小写与空格要和厂商文档一致。',
     'media-sync': '通用 REST 同步返回，参考图按公网链接传；协议可在高级表单里改。',
     'generic-rest': '未分类外部 REST：只登记连接，协议骨架需要在高级表单里补齐。'
   };
@@ -125,7 +125,7 @@
     + '          <input id="pwLabel" type="text" maxlength="60" placeholder="给这条连接起个名字"></label>'
     + '        <div class="pw-field" id="pwSiteField" hidden><span>API 站点</span>'
     + '          <select id="pwSite"></select></div>'
-    + '        <div class="pw-field" id="pwPolicyField"><span>对话协议</span>'
+    + '        <div class="pw-field" id="pwPolicyField"><span>接口协议</span>'
     + '          <select id="pwPolicy"></select>'
     + '          <em id="pwPolicyNote"></em></div>'
     + '        <div class="pw-grid2">'
@@ -151,7 +151,7 @@
     + '            <label class="pw-field"><span>备注（可选）</span>'
     + '              <input id="pwNotes" type="text" placeholder="例如：走代理、限流 10 次/分"></label>'
     + '          </div>'
-    + '          <p>参考图怎么发由「对话协议」对应的接线策略决定（base64 / 公网链接），'
+    + '          <p>参考图怎么发由「接口协议」对应的接线策略决定（base64 / 公网链接），'
     + '            这里不额外登记图床；需要自定义上传端点时，在高级表单里补请求头与协议。</p>'
     + '        </details>'
     + '        <div class="pw-sec pw-sec-models"><b>启用模型</b>'
@@ -513,13 +513,17 @@
     /* 本地服务允许不填 Key；其余协议的 Key 是硬要求，占位符直接把规矩说出来。 */
     $('pwKey').placeholder = (id === 'local-openai')
       ? '本地服务可留空' : '只写不读，保存后仅显示末四位';
-    /* 视频类接口的 /models 里只有对话模型，列出来全是无关项。与其让用户点一次
-       「拉取」看到一堆 4o / claude 再困惑，不如把话说在前面。 */
+    /* 视频类接口的 /models 里往往只有对话模型，列出来全是无关项。但有的厂商自己
+       声明了目录端点（probe_path）——那种就该让用户点「拉取」。按厂商声明说话，
+       不按协议名一刀切。 */
     var empty = $('pwEmpty');
     if (empty) {
+      var hasCatalog = !!(state.vendor && state.vendor.probe_path);
       empty.textContent = (id === 'openai-video')
-        ? '视频型号请手动填（例如 minimax H3，大小写与空格要和厂商文档一致）。'
-          + '这类接口的 /models 只有对话模型，拉取不会列出视频目录。'
+        ? (hasCatalog
+            ? '点「拉取模型」按这家声明的目录端点要型号；也可以直接手填（大小写与空格要和文档一致）。'
+            : '视频型号请手动填（例如 minimax H3，大小写与空格要和厂商文档一致）。'
+              + '这类接口的 /models 只有对话模型，拉取不会列出视频目录。')
         : '还没有模型。点「拉取模型」向厂商要目录，或在下面手动输入模型 ID。';
     }
   }

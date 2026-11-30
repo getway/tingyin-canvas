@@ -648,8 +648,7 @@ def _upload_refs(provider: dict[str, Any], proto: dict[str, Any], ctx: dict[str,
     """
     rule = proto.get("upload") or {}
     refs = ctx.get("refs") if isinstance(ctx.get("refs"), dict) else {}
-    images = [str(x) for x in (refs.get("images") or []) if str(x).strip()]
-    if not rule or not images:
+    if not rule:
         return
     from . import media  # 延迟导入：media 会拉 config，模块级导入没有收益
 
@@ -658,37 +657,44 @@ def _upload_refs(provider: dict[str, Any], proto: dict[str, Any], ctx: dict[str,
     headers = dict(rule["headers"])
     headers.update(_provider_static_headers(provider))
     headers.update(_auth_headers(provider, key))
-    out: list[str] = []
-    for ref in images:
-        if ref.startswith(("http://", "https://")):
-            out.append(ref)
+    # 三类素材走同一个上传端点：这类中转站的素材接口按文件内容判类型，不按参数。
+    # 只传图会让「带参考音频的视频模型」发出本机 `/assets/...` 路径，上游读不到，
+    # 报错还只指向那个字段——所以按 refs 里实际存在的种类逐个处理。
+    for kind in ("images", "audios", "videos"):
+        items = [str(x) for x in (refs.get(kind) or []) if str(x).strip()]
+        if not items:
             continue
-        path = media.resolve_local_media(ref)
-        if path is None:
-            raise ProtocolError(
-                f"参考图 {ref} 在本地找不到文件。它可能已被删除，或只存在于浏览器"
-                "缓存里——重新上传一次再生成")
-        try:
-            with path.open("rb") as fh, _client(url, READ_TIMEOUT) as client:
-                resp = client.request(
-                    rule["method"], url, headers=headers,
-                    files={rule["field"]: (path.name, fh, media.content_type_for(path))})
-        except httpx.HTTPError as exc:
-            raise ProtocolError(http_guard.scrub(_transport_reason(exc), key)) from None
-        reason = http_guard.check_response(resp.status_code, resp.text,
-                                           resp.headers.get("content-type", ""), key)
-        if reason:
-            raise ProtocolError(f"参考图上传失败：{reason}")
-        link = http_guard._walk(_parse(resp.text, key), rule["url"])
-        if not str(link or "").strip():
-            # 上传端点的返回结构各家不同（`{"url":…}` / `{"data":{"url":…}}`），
-            # 光说「没找到」用户没法改配置。把响应片段带上（过脱敏），一眼能看出
-            # upload.url 该写什么路径。
-            hint = http_guard.scrub(str(resp.text or "")[:240], key)
-            raise ProtocolError(
-                f"参考图上传后没拿到链接（按 {rule['url']} 解析）。响应片段：{hint}")
-        out.append(str(link).strip())
-    refs["images"] = out
+        out: list[str] = []
+        for ref in items:
+            if ref.startswith(("http://", "https://")):
+                out.append(ref)
+                continue
+            path = media.resolve_local_media(ref)
+            if path is None:
+                raise ProtocolError(
+                    f"参考素材 {ref} 在本地找不到文件。它可能已被删除，或只存在于浏览器"
+                    "缓存里——重新上传一次再生成")
+            try:
+                with path.open("rb") as fh, _client(url, READ_TIMEOUT) as client:
+                    resp = client.request(
+                        rule["method"], url, headers=headers,
+                        files={rule["field"]: (path.name, fh, media.content_type_for(path))})
+            except httpx.HTTPError as exc:
+                raise ProtocolError(http_guard.scrub(_transport_reason(exc), key)) from None
+            reason = http_guard.check_response(resp.status_code, resp.text,
+                                               resp.headers.get("content-type", ""), key)
+            if reason:
+                raise ProtocolError(f"参考素材上传失败：{reason}")
+            link = http_guard._walk(_parse(resp.text, key), rule["url"])
+            if not str(link or "").strip():
+                # 上传端点的返回结构各家不同（`{"url":…}` / `{"data":{"url":…}}`），
+                # 光说「没找到」用户没法改配置。把响应片段带上（过脱敏），一眼能看出
+                # upload.url 该写什么路径。
+                hint = http_guard.scrub(str(resp.text or "")[:240], key)
+                raise ProtocolError(
+                    f"参考素材上传后没拿到链接（按 {rule['url']} 解析）。响应片段：{hint}")
+            out.append(str(link).strip())
+        refs[kind] = out
     ctx["refs"] = refs
 
 
@@ -1096,6 +1102,30 @@ PRESET_PARAMS: dict[str, dict[str, Any]] = {
                     "min": 1, "max": 60,
                     "hint": "留空用型号默认；固定 15 秒的型号不要填"},
     },
+    # 下面三种是「时长必须是字符串」的接口（`"seconds": "5"`）。用 number 类型会发出
+    # 数字 5，严格校验的上游直接 400，所以声明成 text，让用户自己写 "5" / "-1"。
+    "videos-metadata": {
+        "resolution": {"label": "清晰度", "type": "text", "default": "",
+                       "hint": "如 480p / 1080p；留空用型号默认"},
+        "ratio": {"label": "画幅", "type": "text", "default": "",
+                  "hint": "如 16:9 / 9:16；留空用型号默认"},
+        "seconds": {"label": "时长（秒）", "type": "text", "default": "",
+                    "hint": "字符串，如 5；-1 让模型自己选；留空用默认"},
+    },
+    "task-video": {
+        "resolution": {"label": "清晰度", "type": "text", "default": "",
+                       "hint": "如 480p / 768p / 1440p；留空用型号默认"},
+        "ratio": {"label": "画幅", "type": "text", "default": "",
+                  "hint": "如 16:9 / 9:16；留空用型号默认"},
+        "seconds": {"label": "时长（秒）", "type": "text", "default": "",
+                    "hint": "字符串，如 3 / 5；留空用默认"},
+    },
+    "task-image": {
+        "resolution": {"label": "清晰度", "type": "text", "default": "",
+                       "hint": "如 1k / 2k；留空用型号默认"},
+        "output_format": {"label": "输出格式", "type": "text", "default": "",
+                          "hint": "jpeg / png；留空用型号默认"},
+    },
 }
 
 
@@ -1162,6 +1192,83 @@ def presets() -> dict[str, dict[str, Any]]:
             "poll": {"method": "GET", "path": "/v1/videos/{{task_id}}", "pathMode": "append",
                      "interval": 10, "backoff": 1.2, "maxInterval": 20,
                      "maxWait": 1800, "maxRetries": 6},
+        }),
+        # 同一个 /v1/videos，但成片地址在 `metadata.url`、生成参数收在 `metadata` 里。
+        # 与上一份的差别全在字段名和嵌套位置，所以各留一份草稿，不在代码里按厂商名分流。
+        # 注意 `metadata.url` 在未完成时是空串：`_urls()` 只吃 http(s)，空串自然被忽略。
+        "videos-metadata": validate({
+            "version": VERSION,
+            "submit": {"method": "POST", "path": "/v1/videos", "pathMode": "append",
+                       "headers": {}, "bodyMode": "json",
+                       "body": {"model": "{{params.model}}",
+                                "prompt": "{{prompt}}",
+                                "seconds": "{{params.seconds}}",
+                                "images": "{{refs.images}}",
+                                "metadata": {"resolution": "{{params.resolution}}",
+                                             "ratio": "{{params.ratio}}"}}},
+            "upload": {"method": "POST", "path": "/v1/files/upload", "pathMode": "append",
+                       "headers": {}, "field": "file", "url": "url"},
+            "response": {"mode": "async", "taskId": "id", "urls": "metadata.url",
+                         "status": {"path": "status",
+                                    "success": ["completed"],
+                                    "pending": ["queued", "in_progress"],
+                                    "failed": ["failed", "canceled"]},
+                         "error": "error.message", "usage": "usage.amount"},
+            "download": {"method": "GET", "path": "/v1/videos/{{task_id}}/content",
+                         "pathMode": "append", "headers": {}},
+            "poll": {"method": "GET", "path": "/v1/videos/{{task_id}}", "pathMode": "append",
+                     "interval": 5, "backoff": 1.2, "maxInterval": 20,
+                     "maxWait": 3600, "maxRetries": 6},
+        }),
+        # 「通用任务」族：提交回任务号，查询回 `{code, data:{status, result_url}}`。
+        # 状态是大写枚举（SUCCESS / FAILURE），`poll()` 两边都转小写比，所以这里写
+        # 原样大小写即可。视频 / 图片 / 音频 / 3D 只有提交路径不同，响应结构一致——
+        # 所以按「路径」各留一份，而不是给每家用一份。
+        "task-video": validate({
+            "version": VERSION,
+            "submit": {"method": "POST", "path": "/v1/video/generations",
+                       "pathMode": "append", "headers": {}, "bodyMode": "json",
+                       "body": {"model": "{{params.model}}",
+                                "prompt": "{{prompt}}",
+                                "seconds": "{{params.seconds}}",
+                                "images": "{{refs.images}}",
+                                "metadata": {"resolution": "{{params.resolution}}",
+                                             "ratio": "{{params.ratio}}",
+                                             "audio_urls": "{{refs.audios}}"}}},
+            "upload": {"method": "POST", "path": "/v1/files/upload", "pathMode": "append",
+                       "headers": {}, "field": "file", "url": "url"},
+            "response": {"mode": "async", "taskId": "id", "urls": "data.result_url",
+                         "status": {"path": "data.status",
+                                    "success": ["SUCCESS"],
+                                    "pending": ["NOT_START", "SUBMITTED", "IN_PROGRESS",
+                                                "MODAL"],
+                                    "failed": ["FAILURE"]},
+                         "error": "data.fail_reason", "usage": "data.usage.amount"},
+            "poll": {"method": "GET", "path": "/v1/video/generations/{{task_id}}",
+                     "pathMode": "append", "interval": 5, "backoff": 1.2,
+                     "maxInterval": 20, "maxWait": 3600, "maxRetries": 6},
+        }),
+        "task-image": validate({
+            "version": VERSION,
+            "submit": {"method": "POST", "path": "/v1/image/generations",
+                       "pathMode": "append", "headers": {}, "bodyMode": "json",
+                       "body": {"model": "{{params.model}}",
+                                "prompt": "{{prompt}}",
+                                "images": "{{refs.images}}",
+                                "metadata": {"resolution": "{{params.resolution}}",
+                                             "output_format": "{{params.output_format}}"}}},
+            "upload": {"method": "POST", "path": "/v1/files/upload", "pathMode": "append",
+                       "headers": {}, "field": "file", "url": "url"},
+            "response": {"mode": "async", "taskId": "id", "urls": "data.result_url",
+                         "status": {"path": "data.status",
+                                    "success": ["SUCCESS"],
+                                    "pending": ["NOT_START", "SUBMITTED", "IN_PROGRESS",
+                                                "MODAL"],
+                                    "failed": ["FAILURE"]},
+                         "error": "data.fail_reason", "usage": "data.usage.amount"},
+            "poll": {"method": "GET", "path": "/v1/image/generations/{{task_id}}",
+                     "pathMode": "append", "interval": 4, "backoff": 1.2,
+                     "maxInterval": 15, "maxWait": 900, "maxRetries": 6},
         }),
     }
 
@@ -1297,8 +1404,32 @@ def a2a_image_contract(model_name: str) -> dict[str, Any]:
     }
 
 
-def starter_contract(policy_id: str, model_name: str,
-                     provider: Any = None) -> dict[str, Any]:
+def _preset_for(provider: Any, capability: str = "", preset: str = "") -> str:
+    """取这条连接该套哪份协议草稿。找不到返回空串（调用方回落到策略默认）。
+
+    优先级：型号自己带的 → 连接按能力声明的 → 空（= 策略默认）。
+
+    为什么需要前两级：一家中转站常有几种形状不同的接口（`/v1/videos` 的成片在
+    `metadata.url`，`/v1/video/generations` 的在 `data.result_url`），「一家一份
+    草稿」表达不了这种差异。把选择写进数据（厂商预设 / 型号行），代码里就不必
+    按厂商名或型号名分流——加一家只需加数据。
+    """
+    table = presets()
+    name = str(preset or "").strip()
+    if name in table:
+        return name
+    if isinstance(provider, dict):
+        declared = provider.get("protocols")
+        if isinstance(declared, dict):
+            for key in (str(capability or "").strip().lower(), "*"):
+                name = str(declared.get(key) or "").strip()
+                if name in table:
+                    return name
+    return ""
+
+
+def starter_contract(policy_id: str, model_name: str, provider: Any = None,
+                     capability: str = "", preset: str = "") -> dict[str, Any]:
     """给「目录采纳 / 向导登记」的型号一份能跑起来的最小契约：protocol + params。
 
     为什么必须有这个函数：以前采纳目录只写 id / 分类（`capability.declare`），
@@ -1314,16 +1445,23 @@ def starter_contract(policy_id: str, model_name: str,
     2026-11-18 补：策略不能代表厂商的全部端点。A2A Fans 的目录接口是 OpenAI
     风格，但生图端点是 /images/generations；传进 provider（或它的 base）后按域名
     纠正分流，避免一键添加把已修好的生图模型再写回 /chat/completions。
+
+    2026-12-01 补：`capability` / `preset` 两个入参让「型号级 / 能力级」的协议声明
+    生效（见 `_preset_for`）。默认值不传时行为与以前完全一致。
     """
     provider_base = provider if isinstance(provider, str) else (
         (provider or {}).get("base") if isinstance(provider, dict) else "")
     if is_a2a_fans_base(provider_base):
         return a2a_image_contract(model_name)
-    preset_name = str(((provider_policies.get(policy_id).get("protocol") or {})
-                       .get("default") or ""))
-    preset = presets().get(preset_name)
+    table = presets()
+    fallback = str(((provider_policies.get(policy_id).get("protocol") or {})
+                    .get("default") or ""))
+    preset_name = _preset_for(provider, capability, preset) or fallback
+    preset = table.get(preset_name) or table.get(fallback)
     if not preset:
         return {"protocol": {}, "params": {}}
+    if preset_name not in table:      # 声明了不存在的草稿：如实退回策略默认那份
+        preset_name = fallback
     proto = copy.deepcopy(preset)
     body = ((proto.get("submit") or {}).get("body") or {})
     if isinstance(body, dict):

@@ -16657,6 +16657,131 @@ class VideoTaskProtocolTests(unittest.TestCase):
                              "https://gougouapi.com")
 
 
+class VendorDeclaredProtocolTests(unittest.TestCase):
+    """厂商预设可以声明「自家几种接口形状分别用哪份协议草稿」。
+
+    起因（2026-12-01）：接 ZZ AI 时发现一家站同时有三种形状——`/v1/videos` 的成片
+    在 `metadata.url`、`/v1/video/generations` 和 `/v1/image/generations` 的在
+    `data.result_url`。用「一家一份草稿」表达不了，用「按厂商名写 if」又是下一个
+    没人敢动的分支。解法：草稿选择进数据（能力级 `protocols` + 型号级 `protocol`），
+    代码只按声明找。
+    """
+
+    def setUp(self):
+        from app import model_protocol, provider_policies, vendor_catalog
+        self.mp, self.pp, self.vc = model_protocol, provider_policies, vendor_catalog
+        self.vendor = self.vc.get("zzai")
+
+    def _proto(self, name, capability="", preset=""):
+        return self.mp.starter_contract("openai-video", name, self.vendor,
+                                        capability=capability, preset=preset)["protocol"]
+
+    def test_vendor_entry_is_readable(self):
+        self.assertIsNotNone(self.vendor, "ZZ AI 应该是一条内置厂商预设")
+        self.assertEqual(self.vendor["auth"]["prefix"], "Bearer ")
+        self.assertEqual(self.vendor["base"] if "base" in self.vendor else
+                         self.vendor["sites"][0]["base"], "https://api.seedance.nz",
+                         "地址只到域名，带 /v1 会拼成 /v1/v1/videos")
+
+    def test_model_level_protocol_wins_over_capability(self):
+        """两个都是视频型号，但端点不同：只有型号名分得清。"""
+        h3 = self._proto("minimax-h3-comfyui-max", "video", "task-video")
+        seed = self._proto("seedance-2.0-mini-t2v", "video", "videos-metadata")
+        self.assertEqual(h3["submit"]["path"], "/v1/video/generations")
+        self.assertEqual(h3["poll"]["path"], "/v1/video/generations/{{task_id}}")
+        self.assertEqual(h3["response"]["urls"], "data.result_url")
+        self.assertEqual(seed["submit"]["path"], "/v1/videos")
+        self.assertEqual(seed["response"]["urls"], "metadata.url")
+
+    def test_capability_map_covers_unlisted_models(self):
+        """目录里拉到、预设没列的型号：按能力那一层兜底，不能退回对话协议。"""
+        img = self._proto("品牌方新出的某个图", "image")
+        self.assertEqual(img["submit"]["path"], "/v1/image/generations")
+        self.assertEqual(img["poll"]["path"], "/v1/image/generations/{{task_id}}")
+        vid = self._proto("品牌方新出的某个视频", "video")
+        self.assertEqual(vid["submit"]["path"], "/v1/video/generations")
+
+    def test_unknown_preset_falls_back_to_declared_chain(self):
+        """数据写错不生成空壳：认不出的草稿名继续往下找，最后退回策略默认。"""
+        # 认不出的型号级草稿 → 按能力那一层兜底（不能直接掉回对话协议）
+        proto = self._proto("minimax-h3-comfyui-max", "video", "not-a-preset")
+        self.assertEqual(proto["submit"]["path"], "/v1/video/generations")
+        # 连接没声明 protocols、也没给能力的裸调用 → 策略默认
+        plain = self.mp.starter_contract("openai-video", "m", "https://x.example",
+                                         preset="not-a-preset")["protocol"]
+        self.assertEqual(plain["submit"]["path"], "/v1/videos")
+
+    def test_legacy_call_without_declaration_is_unchanged(self):
+        """不传 capability / preset 的老调用点行为必须一模一样。"""
+        plain = self.mp.starter_contract("openai-video", "minimax H3",
+                                         "https://gougouapi.com")["protocol"]
+        self.assertEqual(plain["submit"]["path"], "/v1/videos")
+        self.assertEqual(plain["response"]["urls"], "", "老草稿不带 urls 字段")
+        self.assertIn("download", plain)
+
+    def test_seconds_stays_string_for_task_family(self):
+        """这类接口的 seconds 是字符串：发数字会被严格校验的上游 400。"""
+        ctx = {"prompt": "x", "params": {"seconds": "5"},
+               "refs": {"images": [], "audios": [], "videos": []}}
+        model = {"protocol": self._proto("minimax-h3-comfyui-max", "video", "task-video")}
+        body = self.mp.build({"base": "https://api.seedance.nz"}, model, ctx)["json"]
+        self.assertEqual(body["seconds"], "5")
+        self.assertIsInstance(body["seconds"], str)
+
+    def test_probe_path_prefers_connection_declaration(self):
+        """探测端点分层：连接声明 > 策略里那条 GET > /models。
+
+        写死 /models 的坑是真实存在的：ZZ AI 的 `/models` 返回官网首页（200 HTML），
+        「验证连接」会显示成功却根本没验到 Key。
+        """
+        self.assertEqual(self.vendor["probe_path"], "/v1/models")
+        self.assertEqual(self.pp.probe_path("openai-video", self.vendor["probe_path"]),
+                         "/v1/models")
+        self.assertEqual(self.pp.probe_path("openai-video", ""), "/models")
+
+    def test_upload_segment_handles_audio_refs(self):
+        """参考音频也要换成上游链接：只传图会让带音频参考的视频模型发出本机路径。"""
+        from pathlib import Path
+        from app import config
+
+        ref = Path(config.INPUT_DIR) / "_unit_probe_ref.mp3"
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_bytes(b"ID3\x04\x00")
+        seen = []
+
+        class _Resp:
+            status_code = 200
+            text = '{"url": "https://cdn.example/u/1.mp3"}'
+            headers = {"content-type": "application/json"}
+
+        class _Client:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def request(self, method, url, headers=None, files=None):
+                seen.append(list(files or {}))
+                return _Resp()
+
+        proto = self.mp.validate({"version": 2,
+                                  "submit": {"path": "/v1/video/generations"},
+                                  "response": {"mode": "async", "taskId": "id"},
+                                  "upload": {"path": "/v1/files/upload", "url": "url"}})
+        ctx = {"prompt": "x", "params": {},
+               "refs": {"images": [], "audios": [f"/assets/input/{ref.name}"], "videos": []}}
+        original = self.mp._client
+        self.mp._client = lambda url, timeout: _Client()
+        try:
+            self.mp._upload_refs({"base": "https://api.seedance.nz"}, proto, ctx, "k")
+        finally:
+            self.mp._client = original
+            ref.unlink(missing_ok=True)
+        self.assertEqual(seen, [["file"]], "音频应走同一个上传端点，字段还是 file")
+        self.assertEqual(ctx["refs"]["audios"], ["https://cdn.example/u/1.mp3"])
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

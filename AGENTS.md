@@ -1571,8 +1571,10 @@ mtime+size，或执行端 base 变了——时间只是兜底。导入路径传 
   参考图也要求先换成上游的公网链接。没有这两段，界面填得再对也跑不通——不是参数错，
   是协议表达不了。落地要点：
   - `upload` 声明 `path` / `field`（multipart 字段名）/ `url`（链接在响应里的路径）；
-    已是 http(s) 的引用原样保留，本地 `/assets/...` 才上传；结果写回 `refs.images`，
-    提交体里的 `{{refs.images}}` 自然拿到新值。
+    已是 http(s) 的引用原样保留，本地 `/assets/...` 才上传；结果写回同一类 `refs`
+    （images / audios / videos 都走这一个端点——素材接口按文件内容判类型，
+    只传图会让「带参考音频的视频模型」发出本机路径），提交体里的 `{{refs.*}}`
+    自然拿到新值。
   - `download` 声明 `path`（含 `{{task_id}}`）；**带鉴权头直接下**，不走
     `external_api.download`（那个不带 Key）。跨域跳转时 httpx 自动摘掉 Authorization，
     正好符合「临时下载地址不要再带凭据」。
@@ -1581,9 +1583,25 @@ mtime+size，或执行端 base 变了——时间只是兜底。导入路径传 
   - 数组占位（`"image_urls": "{{refs.images}}"`）必须落成 **JSON 数组**，空数组整段省略；
     字符串化会让上游把一个元素里的整串 JSON 当文件名。预设 `openai-videos` 对应策略
     `openai-video`（目录源 static：`/models` 里只有对话模型，拉不到视频型号，必须手填）。
+- **一家可以有几种形状，草稿选择进数据**（2026-12-01，接 ZZ AI 时定）。
+  同一家中转站常见 `/v1/videos`（成片在 `metadata.url`）与 `/v1/video/generations`
+  （成片在 `data.result_url`）并存，图片又是第三种；「一家一份草稿」表达不了，
+  「按厂商名写 if」就是下一个没人敢动的分支。现在的取用顺序（`_preset_for`）：
+  型号行 `protocol` → 连接 `protocols[<能力>]` → `protocols["*"]` → 策略默认。
+  对应数据位置：`vendors.json` 的 `models[].protocol` 与厂商级 `protocols`；
+  落库后在 `provider_store` 的连接记录里（`protocols` / `probe_path`）。
+  - 新增草稿前先看现有三份够不够：`openai-videos`（扁平参数 + `/v1/uploads`）、
+    `videos-metadata`（参数收在 `metadata` + `/v1/files/upload`）、
+    `task-video` / `task-image`（通用任务族，`data.status` 大写枚举 + `data.result_url`）。
+  - `seconds` 是**字符串**的接口必须把参数声明成 `text`：`number` 会发数字 5，
+    严格校验的上游直接 400。
+- **探测端点不许写死 `/models`**（同日起）。`provider_policies.probe_path()` 是唯一
+  判定：连接声明的 `probe_path` → 策略里的 GET 探测 → `/models`。真实踩点：ZZ AI 的
+  `/models` 是**官网首页**（200 HTML），写死它会让「验证连接」显示成功却根本没验到
+  Key；它的目录在 `/v1/models`。向导的 test / catalog 与连接页的测试连接共用这一份。
 - **`/api/provider-wizard/{test,catalog}` 是两个入口共用的一条只读探测**：模型接入的
   「添加厂商」向导，和设置 →「AI 助手」的「拉取模型」（见 §9.4）。两处都不落盘、
-  只打 `GET /models`、失败不回显响应体。助手栏多带一个可选 `agent_id`：
+  只打 `provider_policies.probe_path()` 给出的只读端点、失败不回显响应体。助手栏多带一个可选 `agent_id`：
   `_with_saved_agent()` 在 `base` / `key` 空着时从 `agent_store.get_agent(raw=True)`
   取一次明文 Key 补进**本次请求**的 payload（不回传、不写盘、不进日志），
   否则编辑一条存过 Key 的助手永远 401。`commit` 不接受 `agent_id`（写盘路径只认表单）。

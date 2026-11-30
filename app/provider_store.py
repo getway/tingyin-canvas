@@ -310,6 +310,23 @@ def public_provider(row: dict[str, Any]) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- 写
 
+def _clean_protocols(raw: Any) -> dict[str, str]:
+    """`protocols` 归一：能力 → 协议草稿名（`"*"` 为兜底）。
+
+    这里只管存，不做白名单校验——草稿表在 `model_protocol.presets()` 里，而
+    provider_store 引它会绕成循环导入。不认识的草稿名由取用方（starter_contract）
+    如实退回策略默认，不会造出跑不起来的模型。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in list(raw.items())[:12]:
+        name = str(value or "").strip()[:40]
+        if name:
+            out[str(key or "*").strip().lower()[:24] or "*"] = name
+    return out
+
+
 def _normalize_auth(payload: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
     src = dict(existing or {})
     given = payload.get("auth") if isinstance(payload.get("auth"), dict) else {}
@@ -365,6 +382,15 @@ def upsert_provider(payload: dict[str, Any], provider_id: str = "") -> dict[str,
         "domains": domains_mod.normalize(
             payload.get("domains") if payload.get("domains") is not None
             else (existing or {}).get("domains") or []),
+        # 接线偏好，来自厂商预设（见 vendor_catalog）：
+        #   protocols   按能力声明该套哪份协议草稿，`"*"` 是兜底，空表 = 跟策略默认；
+        #   probe_path  「测试连接 / 拉目录」打哪个只读端点。
+        # 存成数据而不是写死在某家的分支里：同一家常有多种形状的端点，加一家只加数据。
+        "protocols": _clean_protocols(
+            payload.get("protocols") if payload.get("protocols") is not None
+            else (existing or {}).get("protocols")),
+        "probe_path": str(payload.get("probe_path") if payload.get("probe_path") is not None
+                          else (existing or {}).get("probe_path") or "").strip()[:200],
         "created_at": (existing or {}).get("created_at") or _now(),
         "updated_at": _now(),
     }

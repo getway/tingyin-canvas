@@ -1,0 +1,127 @@
+{
+  "1": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": "example_source_video.mp4"
+    },
+    "_meta": {
+      "title": "输入视频"
+    }
+  },
+  "2": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "1",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "拆出帧、音频与帧率"
+    }
+  },
+  "3": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "model-kandinsky-vsr2-dit.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "超分 DiT"
+    }
+  },
+  "4": {
+    "class_type": "Kandinsky6SRVAELoader",
+    "inputs": {
+      "kvae_checkpoint": "model-kandinsky-vsr2-kvae.safetensors"
+    },
+    "_meta": {
+      "title": "超分 KVAE"
+    }
+  },
+  "5": {
+    "class_type": "Kandinsky6LatentUpscalerLoader",
+    "inputs": {
+      "latent_upscaler_checkpoint": "model-kandinsky-vsr2-lu.safetensors",
+      "target_scale": "2x"
+    },
+    "_meta": {
+      "title": "latent 放大器"
+    }
+  },
+  "6": {
+    "class_type": "Kandinsky6VSRUpscale",
+    "inputs": {
+      "sr_model": [
+        "3",
+        0
+      ],
+      "sr_vae": [
+        "4",
+        0
+      ],
+      "images": [
+        "2",
+        0
+      ],
+      "seed": 42,
+      "steps": 2,
+      "tiles_batch_size": 1,
+      "scale": "2.25x",
+      "overlap": 0.2,
+      "frame_rate": [
+        "2",
+        2
+      ],
+      "target_resolution": "none",
+      "latent_upscaler": [
+        "5",
+        0
+      ],
+      "audio": [
+        "2",
+        1
+      ],
+      "use_nabla": false
+    },
+    "_meta": {
+      "title": "视频超分"
+    }
+  },
+  "7": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "images": [
+        "6",
+        0
+      ],
+      "fps": [
+        "6",
+        1
+      ],
+      "audio": [
+        "6",
+        2
+      ],
+      "codec": "h264"
+    },
+    "_meta": {
+      "title": "合成输出"
+    }
+  },
+  "8": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": [
+        "7",
+        0
+      ],
+      "filename_prefix": "upscale/kandinsky-vsr2-x2",
+      "format": "mp4",
+      "codec": "auto"
+    },
+    "_meta": {
+      "title": "保存视频"
+    }
+  }
+}

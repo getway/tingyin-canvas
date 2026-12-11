@@ -1,0 +1,15 @@
+{
+  "format": "vendor-plugin-defaults",
+  "version": 1,
+  "vendor": "zzai",
+  "label": "ZZ AI",
+  "base": "https://api.seedance.nz",
+  "token_env": "",
+  "probe_path": "/v1/models",
+  "protocols": {
+    "image": "task-image",
+    "*": "task-video"
+  },
+  "model_count": 22,
+  "note": "出厂配置只读；用户改动落在插件自己的 config_dir，不写包。Key 值不进包，只写变量名。"
+}

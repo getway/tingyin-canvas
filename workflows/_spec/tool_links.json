@@ -1,0 +1,142 @@
+{
+  "schema": "tool-links/v1",
+  "note": "画布工具入口 → 应用/工作流 的联动清单。一处只写一条：加一个工具入口只改这里；用户想换背后那条工作流，改的是数据目录里的 tool_links.json（设置 → 画布工具），不动这份出厂默认。`default` 为空表示这条入口出厂不带实现（例如视频高清：仓库里有两条视频超分应用，但它们依赖官方节点包与权重，没装就绑上去只会撞「节点没装」，所以出厂不绑；用户装好后在面板里绑，没绑就如实不显示入口）。",
+  "fields": {
+    "id": "槽位 id，前端按它取绑定；加新入口时新增一条，别在代码里再写一份",
+    "label": "设置页与菜单上显示的名字",
+    "entry": "这个入口在画布上的位置，给设置页当说明（用户不必猜「放大」到底在哪个菜单里）",
+    "group": "这条入口出现在画布哪个菜单分组：image.upscale（图片右键 → 图片基础操作 → 放大图片… 的选档里）/ image.mask（蒙版工作室：局部重绘 / 移除 / 扩图）/ image.tools（图片右键「我的工具」）/ video.tools（视频右键「视频工具」）。菜单按这个字段渲染，所以加一条入口不用改前端",
+    "tip": "可选。菜单里那句灰字说明；不写就由前端按当前绑定生成一句",
+    "accept": "image / video：这个工具吃哪种素材，决定候选应用怎么筛、画布上挂哪个菜单",
+    "kinds": "候选应用的目录 kind 白名单；空数组 = 不限（只按 accept 的输入槽筛）",
+    "needs": "最少要几个输入槽（局部重绘要「底图 + 蒙版」两张，所以是 2）",
+    "default": "出厂绑定的应用 id；空串 = 未绑定",
+    "tiers": "可选。这条入口会在跑之前问一档，两种形态：长边档 {\"kind\":\"long_side\",\"param\":\"c_long_side\",\"sides\":[2048,4096,6144]}（值是像素数）；倍数档 {\"kind\":\"factor\",\"param\":\"c_upscale_factor\",\"values\":[\"x2\",\"x4\"]}（值原样递给应用，多半是字符串枚举，不做数字转换）。param 写应用目录 params 里声明的键名（不是节点输入名）；应用没声明这个参数时不问、也不传（别把不认识的参数硬塞给它）。不写 kind 按长边档算。"
+  },
+  "user_file": "用户的改动落在数据目录的 tool_links.json，三个小节：slots（槽位 → 应用 id，空串 = 关掉这条入口）、channels（槽位 → 渠道 id，空串 = 跟随画布，any = 随机可用）、custom（用户自己加的槽位，字段与上面一致，id 一律 custom. 开头）。出厂清单一个字不改。",
+  "slots": [
+    {
+      "id": "image.upscale.fast",
+      "label": "×4 快速放大",
+      "entry": "图片右键 → 图片基础操作 → 放大图片…（第一档）",
+      "group": "image.upscale",
+      "tip": "本地超分，秒级，只补细节不改构图",
+      "accept": "image",
+      "kinds": [
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/upscale-esrgan"
+    },
+    {
+      "id": "image.upscale",
+      "label": "图片高清修复",
+      "entry": "图片右键 → 图片基础操作 → 放大图片…（2K / 4K / 6K）",
+      "group": "image.upscale",
+      "tip": "先放大到目标长边再修细节，越大越慢",
+      "accept": "image",
+      "kinds": [
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/upscale-kandinsky-sr2",
+      "tiers": {
+        "kind": "factor",
+        "param": "c_upscale_factor",
+        "values": [
+          "x2",
+          "x4"
+        ]
+      }
+    },
+    {
+      "id": "image.upscale.sr",
+      "label": "AI 超分（倍数）",
+      "entry": "图片右键 → 图片基础操作 → 放大图片…（×2 / ×4）",
+      "group": "image.upscale",
+      "tip": "扩散超分：按倍数放大并重画细节",
+      "accept": "image",
+      "kinds": [
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/upscale-kandinsky-sr2",
+      "tiers": {
+        "kind": "factor",
+        "param": "c_upscale_factor",
+        "values": [
+          "x2",
+          "x4"
+        ]
+      }
+    },
+    {
+      "id": "video.upscale",
+      "label": "视频高清放大",
+      "entry": "视频右键 → 视频工具 → 高清放大…",
+      "group": "video.tools",
+      "tip": "用关联的应用把这段视频放大；产物落新节点，原片不动",
+      "accept": "video",
+      "kinds": [
+        "upscale",
+        "video-generic",
+        "video-h3"
+      ],
+      "needs": {
+        "videos": 1
+      },
+      "default": "builtin/vsr-kandinsky-sr2-x2"
+    },
+    {
+      "id": "image.inpaint",
+      "label": "局部重绘",
+      "entry": "图片右键 → AI 图像工具 → 局部重绘…",
+      "group": "image.mask",
+      "accept": "image",
+      "kinds": [
+        "image",
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/qwen21-turbo-inpaint"
+    },
+    {
+      "id": "image.remove",
+      "label": "元素移除",
+      "entry": "图片右键 → AI 图像工具 → 元素移除…",
+      "group": "image.mask",
+      "accept": "image",
+      "kinds": [
+        "image",
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/qwen21-turbo-remove"
+    },
+    {
+      "id": "image.outpaint",
+      "label": "扩图",
+      "entry": "图片右键 → AI 图像工具 → 扩图…",
+      "group": "image.mask",
+      "accept": "image",
+      "kinds": [
+        "image",
+        "upscale"
+      ],
+      "needs": {
+        "images": 1
+      },
+      "default": "builtin/qwen21-turbo-outpaint"
+    }
+  ]
+}

@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="/static/images/logo.png" type="image/png">
+<title>消息中心</title>
+<link rel="stylesheet" href="/static/css/shell.css">
+<link rel="stylesheet" href="/static/css/app-nav.css">
+<link rel="stylesheet" href="/static/css/messages.css">
+<script src="/static/js/theme-registry.js"></script>
+<script src="/static/js/site-theme.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.1" y="8.6" width="2.6" height="6.8" rx="1.3" fill="currentColor" opacity=".5"/><rect x="6.4" y="5.4" width="2.6" height="13.2" rx="1.3" fill="currentColor" opacity=".72"/><rect x="10.7" y="3" width="2.6" height="18" rx="1.3" fill="currentColor"/><rect x="15" y="6.6" width="2.6" height="10.8" rx="1.3" fill="currentColor" opacity=".8"/><rect x="19.3" y="9.6" width="2.6" height="4.8" rx="1.3" fill="currentColor" opacity=".45"/></svg>
+      </div>
+      <div>
+        <div class="brand-name">听音</div>
+        <div class="brand-sub">消息中心 · 通知收件箱</div>
+      </div>
+    </div>
+    <div class="side-scroll" id="appNav"></div>
+    <div class="side-foot">
+      <div class="side-meta"><span id="appVersion">版本检查中…</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <h1>消息中心</h1>
+      <span class="count" id="msgCount">读取中…</span>
+      <div class="spacer"></div>
+      <button class="btn ghost" type="button" id="msgRefresh" title="从服务端重新拉一次系统公告">刷新公告</button>
+      <button class="btn primary" type="button" id="msgReadAll" title="把所有未读消息标为已读">全部标为已读</button>
+      <a class="btn ghost" href="/tasks" title="去看任务账本">任务记录</a>
+    </header>
+
+    <div class="content mc-body">
+      <div class="mc-head">
+        <div>
+          <h2>任务通知与系统公告，一处收齐。</h2>
+          <p>生成成功或失败会自动落到这里；公告从服务端拉取，按条目去重。已读状态保存在本机运行数据目录，刷新页面不会变回未读。</p>
+        </div>
+        <div class="mc-stat" id="mcStat">
+          <div><b id="statTotal">—</b><span>全部消息</span></div>
+          <div><b id="statUnread">—</b><span>未读</span></div>
+          <div><b id="statTask">—</b><span>任务通知</span></div>
+          <div><b id="statSystem">—</b><span>系统公告</span></div>
+        </div>
+      </div>
+
+      <div class="mc-filters">
+        <label class="field mc-search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+          <input id="msgQ" type="search" placeholder="搜索标题或正文，空格分词" autocomplete="off">
+        </label>
+        <select id="msgType" class="mc-sel" title="按消息类型过滤">
+          <option value="">全部类型</option>
+          <option value="task">任务通知</option>
+          <option value="system">系统公告</option>
+        </select>
+        <select id="msgState" class="mc-sel" title="按已读状态过滤">
+          <option value="">全部状态</option>
+          <option value="unread">未读</option>
+          <option value="read">已读</option>
+        </select>
+        <select id="msgLevel" class="mc-sel" title="按级别过滤">
+          <option value="">全部级别</option>
+          <option value="critical">失败 / 重要</option>
+          <option value="warn">提醒</option>
+          <option value="success">完成</option>
+          <option value="info">公告</option>
+        </select>
+        <button class="btn primary" type="button" id="msgQuery">查询</button>
+        <button class="btn ghost" type="button" id="msgReset">重置</button>
+      </div>
+
+      <div class="mc-bulk" id="mcBulk" hidden>
+        <span id="mcSelected">已选 0 条</span>
+        <button class="btn ghost" type="button" data-bulk="read">标为已读</button>
+        <button class="btn ghost" type="button" data-bulk="unread">标为未读</button>
+        <button class="btn danger" type="button" data-bulk="delete">删除</button>
+      </div>
+
+      <div class="mc-table-wrap">
+        <table class="mc-table">
+          <thead>
+            <tr>
+              <th class="c-check"><input type="checkbox" id="msgAll" title="全选本页"></th>
+              <th class="c-kind">类型</th>
+              <th class="c-title">消息</th>
+              <th class="c-time">时间</th>
+              <th class="c-state">状态</th>
+              <th class="c-act">操作</th>
+            </tr>
+          </thead>
+          <tbody id="msgRows">
+            <tr><td colspan="6" class="mc-empty">读取中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="mc-pager" id="msgPager"></div>
+      <p class="mc-foot">消息保存在本机运行数据目录（<code>data/messages.json</code>）；删除只做标记，不会抹掉已有记录。系统公告由服务端从公告源拉取，读取失败时安静地当作没有公告。</p>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="msgToast"></div>
+<script src="/static/js/app-nav.js"></script>
+<script src="/static/js/messages.js"></script>
+<script src="/static/js/side-dist.js"></script>
+<script src="/static/js/settings-modal.js"></script>
+</body>
+</html>

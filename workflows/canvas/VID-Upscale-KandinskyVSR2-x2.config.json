@@ -1,0 +1,131 @@
+{
+  "spec_version": 2,
+  "title": "视频超分 · ×2.25",
+  "workflow": "canvas/VID-Upscale-KandinskyVSR2-x2.json",
+  "profile": "full",
+  "custom_quota": 1,
+  "expose_extra": [],
+  "outputs": {
+    "primary": {
+      "node": "8",
+      "kind": "video"
+    },
+    "all": [
+      {
+        "node": "8",
+        "kind": "video"
+      }
+    ],
+    "routes": [
+      {
+        "node": "8",
+        "kind": "video",
+        "role": "primary",
+        "label": "视频超分结果",
+        "stage": 1,
+        "depth": 1,
+        "only": 1
+      }
+    ]
+  },
+  "locked": [
+    {
+      "node": "3",
+      "input": "unet_name",
+      "value": "model-kandinsky-vsr2-dit.safetensors",
+      "reason": "超分 DiT 权重走占位符映射（换模型改 SIMPLE_MODEL_MAP）；步数是按这套权重调的，不做成旋钮"
+    },
+    {
+      "node": "4",
+      "input": "kvae_checkpoint",
+      "value": "model-kandinsky-vsr2-kvae.safetensors",
+      "reason": "KVAE 与 DiT 是同一次发布的配套组件，单独换会解不出 latent"
+    },
+    {
+      "node": "5",
+      "input": "latent_upscaler_checkpoint",
+      "value": "model-kandinsky-vsr2-lu.safetensors",
+      "reason": "latent 放大器与 DiT 配套；同一个权重文件里同时带 2x 与 4x 两个档"
+    },
+    {
+      "node": "5",
+      "input": "target_scale",
+      "value": "2x",
+      "reason": "放大档必须与超分节点的 scale 配套（2x/2.25x 用 2x 档，4x 用 4x 档），配错会被节点当场拒掉；换倍数要换绑另一条应用"
+    },
+    {
+      "node": "6",
+      "input": "scale",
+      "value": "2.25x",
+      "reason": "这条模板固定这个倍数；它与 latent 放大器的档位必须一致，而一个参数只能落一个输入，所以倍数不做成旋钮，换倍数换绑另一条应用"
+    },
+    {
+      "node": "6",
+      "input": "steps",
+      "value": 2,
+      "reason": "这套权重是 2 步蒸馏版，步数按它训练时的调度走，多给步数不会更清晰"
+    },
+    {
+      "node": "6",
+      "input": "overlap",
+      "value": 0.2,
+      "reason": "分块重叠是接缝与显存的折中基线，属实现细节"
+    },
+    {
+      "node": "6",
+      "input": "target_resolution",
+      "value": "none",
+      "reason": "输出尺寸由倍数决定，不再二次缩放到某个目标分辨率"
+    },
+    {
+      "node": "6",
+      "input": "use_nabla",
+      "value": false,
+      "reason": "稀疏注意力首次运行要编译内核；默认关掉走 ComfyUI 选定的注意力后端，免得第一次跑卡在编译上"
+    },
+    {
+      "node": "8",
+      "input": "filename_prefix",
+      "value": "upscale/kandinsky-vsr2-x2",
+      "reason": "产物目录固定，输出解析依赖它"
+    }
+  ],
+  "standard": [
+    {
+      "var": "source_video",
+      "node": "1",
+      "input": "file",
+      "scale": {
+        "kind": "identity"
+      },
+      "kind": "slot",
+      "required": true
+    },
+    {
+      "var": "seed",
+      "node": "6",
+      "input": "seed",
+      "scale": {
+        "kind": "identity"
+      }
+    }
+  ],
+  "custom": [
+    {
+      "id": "c_tiles_batch_size",
+      "node": "6",
+      "input": "tiles_batch_size",
+      "label": "分块批大小",
+      "type": "int",
+      "default": 1,
+      "min": 1,
+      "max": 16,
+      "step": 1,
+      "group": "post",
+      "reason": "一次同时跑几块：调大更快也更吃显存，是低显存机型唯一需要动的旋钮",
+      "source": "user",
+      "range": "explicit"
+    }
+  ],
+  "fields": []
+}

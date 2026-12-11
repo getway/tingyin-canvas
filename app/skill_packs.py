@@ -1,0 +1,378 @@
+# -*- coding: utf-8 -*-
+# hardcode-audit: data-layer —— 上限与扩展名白名单是数据，不是端点/模型表。
+"""技能包：把「一个目录的规则库」装进运行数据，按需分页读原文。
+
+为什么要有这一层
+----------------
+技能正文进上下文的预算只有几百字（`agent_pipelines.SKILL_IN_CONTEXT`），
+而一套创作规则库动辄上百 KB：直接导入只会被截成一段残稿，模型照着残段自由
+发挥，比没有技能更糟。所以包的正文**一律不进上下文**，上下文只给索引
+（包名 + 技能名 + 用途 + 怎么读），正文由 `skill.read` 分页读原文。
+
+三条规矩
+--------
+1. **只装文本**：`.md` / `.txt` / `.json`。包里的脚本一律不装 —— 第三方可执行
+   代码不该进我们的运行数据（R6），装进来也只是「看起来能跑」的假入口。
+2. **只读原文，不做摘要**：摘要会漂移，漂移的摘要排在原文之前比没有更糟。
+   `read_page` 只做分页，不改一个字。
+3. **游标绑内容指纹**：文件被改过之后旧游标立刻失效，不会把两版内容拼成一页。
+
+路径安全：包内相对路径一律归一化后判定，`..`、绝对路径、盘符、符号链接越界、
+扩展名不在白名单，全部拒绝并给能照着改的中文原因。
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+import shutil
+import time
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from . import agent_pipelines, config, import_guard, skill_standard
+
+ALLOWED_EXT = frozenset({".md", ".txt", ".json"})
+MAX_FILES = 600
+MAX_TOTAL = 16 * 1024 * 1024
+MAX_FILE = 1024 * 1024
+PAGE_DEFAULT = 4000
+PAGE_MAX = 8000
+MAX_INDEX_CHARS = 1800
+SKILL_NAME = "SKILL.md"
+MAX_SKILL_DEPTH = 3
+# 索引段的标题：只定义一处，注入方靠它判断「上下文里是不是已经有这段」，
+# 两边各写一份字符串迟早失配，失配的表现是这段被拼两遍。
+INDEX_HEAD = "【技能包索引"
+
+_FM = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
+
+
+class PackError(Exception):
+    """包操作不合法。自带 HTTP 状态码，接口层直接用。"""
+
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def root() -> Path:
+    return config.DATA_DIR / "prompt-skills" / "packs"
+
+
+def trash() -> Path:
+    return root() / ".trash"
+
+
+def source_root() -> Path:
+    """源目录：上游规则库 clone 的地方（`<SIMPLE_HOME>/skill-sources`）。
+
+    与 `root()` 的区别：这里是**源**（能 git pull、能自己改），`packs/` 里是
+    只读快照。路径只由后端枚举给界面 —— `source_dir` 能读本机任意目录的文本，
+    让用户手打路径等于把「读哪里」交给输入框。
+    """
+    return config.HOME_ROOT / "skill-sources"
+
+
+def list_sources() -> list[dict[str, Any]]:
+    """源目录下的候选（每个子目录一个）；目录不存在就是空，不报错。"""
+    base = source_root()
+    if not base.is_dir():
+        return []
+    return [{"name": path.name, "path": str(path)}
+            for path in sorted(base.iterdir())
+            if path.is_dir() and not path.name.startswith(".")]
+
+
+# ---------------------------------------------------------------- 路径判定
+
+def _norm_rel(value: str) -> str:
+    """包内相对路径归一化；一切能跳出包内的写法都在这里拒掉。"""
+    raw = str(value or "").strip().replace("\\", "/")
+    if not raw or "\x00" in raw:
+        raise PackError("路径不能为空")
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        raise PackError("只收包内相对路径：%s" % raw[:60])
+    parts: list[str] = []
+    for part in raw.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise PackError("路径不能跳出技能包：%s" % raw[:60])
+        parts.append(part)
+    if not parts:
+        raise PackError("路径不能为空")
+    return "/".join(parts)
+
+
+def _skipped(rel: str) -> bool:
+    """隐藏目录 / 隐藏文件一律不装（.git、.github 之类不是规则）。"""
+    return any(part.startswith(".") for part in rel.split("/"))
+
+
+def _pack_dir(pack_id: str) -> Path:
+    pid = str(pack_id or "").strip()
+    if not agent_pipelines.ID_RE.match(pid):
+        raise PackError("技能包 id 不合法：%s" % pid[:40])
+    target = root() / pid
+    if not target.is_dir():
+        raise PackError("没有这个技能包：%s" % pid, 404)
+    return target
+
+
+def _safe_file(pack: Path, rel: str) -> Path:
+    norm = _norm_rel(rel)
+    if Path(norm).suffix.lower() not in ALLOWED_EXT:
+        raise PackError("只读文本文件（.md / .txt / .json）：%s" % norm[:60])
+    base = pack.resolve()
+    try:
+        resolved = (pack / norm).resolve()
+    except OSError as exc:
+        raise PackError("读不到这个文件：%s" % str(exc)[:80]) from exc
+    if not resolved.is_relative_to(base):
+        raise PackError("路径不能跳出技能包：%s" % norm[:60])
+    if not resolved.is_file():
+        raise PackError("包里没有这个文件：%s" % norm[:60], 404)
+    return resolved
+
+
+# ---------------------------------------------------------------- 清单
+
+def _pack_files(pack: Path) -> list[tuple[str, int]]:
+    rows: list[tuple[str, int]] = []
+    for path in sorted(pack.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(pack).as_posix()
+        if _skipped(rel) or path.suffix.lower() not in ALLOWED_EXT:
+            continue
+        rows.append((rel, path.stat().st_size))
+    return rows
+
+
+def _front(path: Path) -> dict[str, str]:
+    """只读 frontmatter 的 name / version / description，不读正文（R8）。"""
+    try:
+        head = path.read_text(encoding="utf-8", errors="replace")[:4000]
+    except OSError:
+        return {"name": path.parent.name, "version": "", "desc": ""}
+    end = head.find("\n---", 3) if head.startswith("---") else -1
+    if end < 0:
+        return {"name": path.parent.name, "version": "", "desc": ""}
+    front: dict[str, str] = {}
+    for line in head[3:end].split("\n"):
+        m = _FM.match(line.strip())
+        if m:
+            front[m.group(1).lower()] = m.group(2).strip().strip('"').strip("'")
+    return {"name": front.get("name") or path.parent.name,
+            "version": front.get("version", ""),
+            "desc": front.get("description", "")[:160]}
+
+
+def _skills(pack: Path, rows: list[tuple[str, int]] | None = None) -> list[dict[str, Any]]:
+    """包里的技能清单，按「带的规则库多少」降序 —— 总控通常是最重的那一个。"""
+    rows = _pack_files(pack) if rows is None else rows
+    out: list[dict[str, Any]] = []
+    for rel, _size in rows:
+        if Path(rel).name != SKILL_NAME or rel.count("/") > MAX_SKILL_DEPTH:
+            continue
+        prefix = rel.rsplit("/", 1)[0] + "/" if "/" in rel else ""
+        weight = sum(1 for other, _s in rows if other.startswith(prefix))
+        out.append({"path": rel, "files": weight, **_front(pack / rel)})
+    out.sort(key=lambda row: (-row["files"], row["path"]))
+    return out
+
+
+def summary(pack_id: str) -> dict[str, Any]:
+    pack = _pack_dir(pack_id)
+    rows = _pack_files(pack)
+    skills = _skills(pack, rows)
+    return {"id": pack_id, "skills": skills, "files": len(rows),
+            "bytes": sum(size for _rel, size in rows),
+            "entry": skills[0]["path"] if skills else ""}
+
+
+def list_packs() -> list[dict[str, Any]]:
+    base = root()
+    if not base.is_dir():
+        return []
+    return [summary(path.name) for path in sorted(base.iterdir())
+            if path.is_dir() and not path.name.startswith(".")]
+
+
+def files(pack_id: str) -> dict[str, Any]:
+    """包内文件 + 全部技能（带用途）。索引里只给入口，其余细节从这里现查。"""
+    pack = _pack_dir(pack_id)
+    rows = _pack_files(pack)
+    return {"id": pack_id, "total": len(rows), "skills": _skills(pack, rows),
+            "files": [{"path": rel, "bytes": size} for rel, size in rows[:MAX_FILES]]}
+
+
+# ---------------------------------------------------------------- 读原文
+
+def _cursor_offset(cursor: str, digest: str) -> int:
+    raw = str(cursor or "").strip()
+    if not raw:
+        return 0
+    offset, _sep, mark = raw.partition(":")
+    if not offset.isdigit() or mark != digest[:12]:
+        raise PackError("游标已失效（文件内容变了），请从头再读一遍", 409)
+    return int(offset)
+
+
+def read_page(pack_id: str, path: str, cursor: str = "", limit: int = 0) -> dict[str, Any]:
+    """分页读一份原文。返回的 content 一字不改，只切页。"""
+    pack = _pack_dir(pack_id)
+    target = _safe_file(pack, path)
+    if target.stat().st_size > MAX_FILE:
+        raise PackError("这个文件超过上限（%d KB），不整读：%s"
+                        % (MAX_FILE // 1024, str(path)[:60]))
+    text = target.read_text(encoding="utf-8", errors="replace")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    offset = _cursor_offset(cursor, digest)
+    size = max(1, min(PAGE_MAX, int(limit or PAGE_DEFAULT)))
+    chunk = text[offset:offset + size]
+    nxt = offset + len(chunk)
+    done = nxt >= len(text)
+    return {"id": pack_id, "path": _norm_rel(path), "content": chunk,
+            "offset": offset, "chars": len(text), "complete": done,
+            "next_cursor": "" if done else "%d:%s" % (nxt, digest[:12]),
+            "sha256": digest}
+
+
+def index_doc() -> str:
+    """拼进上下文的那一段：只给索引与读法，不给正文。"""
+    rows = list_packs()
+    if not rows:
+        return ""
+    lines = [INDEX_HEAD + " · 正文不在上下文里】",
+             "用 skill.files(pack) 列包内文件与全部技能，用 skill.read(pack, path, cursor) 分页读原文；"
+             "禁止凭印象复述规则，必须读到原文再动笔。"]
+    used = sum(len(line) + 1 for line in lines)
+    for pack in rows:
+        skill = (pack["skills"] or [{}])[0]
+        version = (" v" + str(skill.get("version"))) if skill.get("version") else ""
+        line = "- %s（%s%s）：%s｜入口 %s｜共 %d 个技能 / %d 个文件" % (
+            pack["id"], skill.get("name", ""), version, str(skill.get("desc") or "")[:100],
+            pack["entry"] or "（包里没有 SKILL.md）", len(pack["skills"]), pack["files"])
+        if used + len(line) + 1 > MAX_INDEX_CHARS:
+            break                      # 整行取舍：宁可少一个包，也不把一行切成半句
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 装与卸
+
+def _retire(dest: Path) -> str:
+    """把一个包移进回收站（R2：只增不毁，删了还能捞回来）。"""
+    trash().mkdir(parents=True, exist_ok=True)
+    target = trash() / ("%s.%s" % (dest.name, time.strftime("%Y%m%d-%H%M%S")))
+    shutil.move(str(dest), str(target))
+    return target.name
+
+
+def _write_pack(dest: Path, rows: list[tuple[str, bytes]]) -> None:
+    if dest.exists():
+        _retire(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    for rel, data in rows:
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
+def _guard(rel: str, size: int, seen: int, total: int) -> None:
+    if size > MAX_FILE:
+        raise PackError("单个文件超过上限（%d KB）：%s" % (MAX_FILE // 1024, rel[:60]))
+    if seen >= MAX_FILES or total > MAX_TOTAL:
+        raise PackError("技能包超过上限（%d 个文件 / %d MB）"
+                        % (MAX_FILES, MAX_TOTAL // 1024 // 1024))
+
+
+PROBLEM_LIMIT = 6
+
+
+def _format_problems(problems: list[str]) -> str:
+    """把标准判定的结论拼成一句能照着改的中文（超出的折叠成计数）。"""
+    head = "这不是标准的 Agent Skills 包（%d 处不合规）：" % len(problems)
+    shown = problems[:PROBLEM_LIMIT]
+    tail = "；另有 %d 处同类问题" % (len(problems) - len(shown)) if len(problems) > len(shown) else "" 
+    return head + "；".join(shown) + tail
+
+
+def _install(pack_id: str, rows: list[tuple[str, bytes]], replace: bool) -> dict[str, Any]:
+    """先按 Agent Skills 标准判定，再落盘 —— 不合格的包一个字节都不写。"""
+    problems = skill_standard.check_pack(rows)
+    if problems:
+        raise PackError(_format_problems(problems), 422)
+    pid = str(pack_id or "").strip()
+    if not agent_pipelines.ID_RE.match(pid):
+        raise PackError("技能包 id 只能用小写字母、数字、点、下划线、连字符：%s" % pid[:40])
+    dest = root() / pid
+    if dest.exists() and not replace:
+        raise PackError("已经装过 %s（要覆盖请带 replace）" % pid, 409)
+    _write_pack(dest, rows)
+    return summary(pid)
+
+
+def install_from_dir(source: str, pack_id: str = "", replace: bool = False) -> dict[str, Any]:
+    """从本机目录装一个包。只收白名单扩展名，脚本一律跳过。"""
+    src = Path(str(source or "").strip()).expanduser()
+    if not src.is_dir():
+        raise PackError("源目录不存在：%s" % str(src)[:120])
+    rows: list[tuple[str, bytes]] = []
+    total = 0
+    for path in sorted(src.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(src).as_posix()
+        if _skipped(rel) or path.suffix.lower() not in ALLOWED_EXT:
+            continue
+        size = path.stat().st_size
+        total += size
+        _guard(rel, size, len(rows), total)
+        rows.append((rel, path.read_bytes()))
+    if not rows:
+        raise PackError("这个目录里没有可装的文本文件（.md / .txt / .json）")
+    return _install(pack_id or src.name.lower(), rows, replace)
+
+
+def install_from_zip(raw: bytes, pack_id: str = "", replace: bool = False) -> dict[str, Any]:
+    """从 zip 装一个包。路径归一化与导入沙箱同一套，符号链接与越界一律拒。"""
+    if not raw:
+        raise PackError("zip 是空的")
+    if len(raw) > MAX_TOTAL:
+        raise PackError("zip 超过 %d MB" % (MAX_TOTAL // 1024 // 1024), 413)
+    rows: list[tuple[str, bytes]] = []
+    total = 0
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_FILES * 4:
+            raise PackError("zip 条目过多（%d）" % len(infos))
+        for info in infos:
+            if info.is_dir():
+                continue
+            rel = import_guard._safe_member(info.filename)   # noqa: SLF001 - 与导入沙箱同一套
+            if rel is None:
+                raise PackError("zip 里有非法路径：%s" % str(info.filename)[:60])
+            if _skipped(rel) or Path(rel).suffix.lower() not in ALLOWED_EXT:
+                continue
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                raise PackError("zip 里不允许符号链接：%s" % rel[:60])
+            size = int(info.file_size or 0)
+            total += size
+            _guard(rel, size, len(rows), total)
+            rows.append((rel, zf.read(info)))
+    if not rows:
+        raise PackError("zip 里没有可装的文本文件（.md / .txt / .json）")
+    heads = {rel.split("/")[0] for rel, _data in rows}
+    guess = heads.pop() if len(heads) == 1 and "/" in rows[0][0] else "pack"
+    return _install(pack_id or guess.lower(), rows, replace)
+
+
+def uninstall(pack_id: str) -> dict[str, Any]:
+    """卸载 = 移进回收站，不真删（R2）。"""
+    dest = _pack_dir(pack_id)
+    return {"ok": True, "id": pack_id, "trashed": _retire(dest)}

@@ -1,0 +1,128 @@
+/* 工作流体检弹窗（static/js/workflow-health.js 专用）。
+ * 应用库与画布共用：挂 body、独立浮层，颜色走 --h3-* 再回落 shell 的卡片变量，
+ * 深浅主题都成立（不写死深色底，否则纸白主题下面板一片黑）。
+ */
+.wfhealth-mask {
+  position: fixed; inset: 0; z-index: 2147483500;
+  display: grid; place-items: center; padding: 24px;
+  background: rgba(0, 0, 0, .52);
+  --wf-panel: var(--h3-panel, var(--card, #22242c));
+  --wf-line: var(--h3-line-2, var(--line2, #363a48));
+  --wf-text: var(--h3-text, var(--text, #eceef4));
+  --wf-text2: var(--h3-text-2, var(--text2, #a2a7b6));
+  --wf-text3: var(--h3-text-3, var(--text3, #7b8191));
+  backdrop-filter: blur(2px);
+}
+.wfhealth-mask[hidden] { display: none !important; }
+html.wfhealth-open { overflow: hidden; }
+
+.wfhealth-panel {
+  width: min(760px, 100%); max-height: min(84vh, 900px);
+  display: flex; flex-direction: column;
+  background: var(--wf-panel); color: var(--wf-text);
+  border: 1px solid var(--wf-line); border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .35);
+  overflow: hidden;
+}
+.wfhealth-body { overflow: auto; padding: 16px 18px 20px; }
+
+.wfhealth-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding-bottom: 10px; border-bottom: 1px solid var(--wf-line); margin-bottom: 12px;
+}
+.wfhealth-head b { font-size: 15px; font-weight: 600; margin-right: 8px; }
+.wfhealth-sub { display: block; margin-top: 5px; font-size: 11.5px; color: var(--wf-text3); }
+.wfhealth-head-acts { display: flex; gap: 8px; flex-shrink: 0; }
+
+.wfhealth-tag {
+  display: inline-block; font-size: 10.5px; line-height: 16px; padding: 0 7px;
+  border-radius: 999px; border: 1px solid currentColor; vertical-align: 2px;
+}
+.wfhealth-tag.lv-error { color: #e5484d; }
+.wfhealth-tag.lv-warn { color: #d9a036; }
+.wfhealth-tag.lv-ok { color: #3fb950; }
+
+.wfhealth-notice {
+  margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; font-size: 12px;
+  background: rgba(63, 185, 80, .12); color: var(--wf-text); line-height: 1.6;
+}
+.wfhealth-last {
+  margin-bottom: 12px; padding: 9px 11px; border-radius: 8px; font-size: 12px;
+  background: rgba(120, 130, 150, .12); color: var(--wf-text2);
+}
+.wfhealth-last.bad { background: rgba(229, 72, 77, .1); }
+.wfhealth-last b { color: var(--wf-text); font-weight: 600; }
+.wfhealth-last pre {
+  margin: 6px 0 0; white-space: pre-wrap; word-break: break-word;
+  font: 11.5px/1.65 ui-monospace, Consolas, monospace; color: var(--wf-text2);
+  max-height: 120px; overflow: auto;
+}
+
+.wfhealth-item {
+  border: 1px solid var(--wf-line); border-left-width: 3px; border-radius: 10px;
+  padding: 10px 12px; margin-bottom: 10px;
+}
+.wfhealth-item.lv-error { border-left-color: #e5484d; }
+.wfhealth-item.lv-warn { border-left-color: #d9a036; }
+.wfhealth-item.lv-ok { border-left-color: #3fb950; }
+.wfhealth-item-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  font-size: 13px; margin-bottom: 4px;
+}
+.wfhealth-detail {
+  margin: 4px 0 6px; white-space: pre-wrap; word-break: break-word;
+  font: 11.5px/1.7 ui-monospace, Consolas, monospace; color: var(--wf-text2);
+}
+.wfhealth-steps {
+  margin: 6px 0 6px 18px; padding: 0; font-size: 12px; line-height: 1.85;
+  color: var(--wf-text2);
+}
+.wfhealth-steps li { margin: 0 0 2px; }
+.wfhealth-paths { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.wfhealth-path {
+  font: 11px/1.5 ui-monospace, Consolas, monospace; color: var(--wf-text2);
+  background: rgba(120, 130, 150, .13); border: 1px solid transparent;
+  border-radius: 6px; padding: 3px 7px; cursor: pointer; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wfhealth-path:hover { border-color: var(--wf-line); color: var(--wf-text); }
+
+.wfhealth-acts { display: flex; gap: 8px; margin-top: 8px; }
+.wfhealth-btn {
+  font-size: 12px; line-height: 26px; padding: 0 12px; border-radius: 7px;
+  border: 1px solid var(--wf-line); background: transparent; color: var(--wf-text);
+  cursor: pointer;
+}
+.wfhealth-btn:hover { background: rgba(120, 130, 150, .14); }
+.wfhealth-btn.primary { background: var(--wf-text); color: var(--wf-panel); border-color: transparent; }
+.wfhealth-btn.primary:hover { opacity: .88; }
+.wfhealth-btn:disabled { opacity: .55; cursor: default; }
+
+.wfhealth-empty {
+  padding: 26px 10px; text-align: center; font-size: 12.5px; color: var(--wf-text3);
+}
+.wfhealth-empty.bad { color: #e5484d; }
+
+/* 列表行上的状态点：应用库一屏几十行，只给一个小圆点，不塞文字。
+   灰 = 还没检查过（不假装正常）。 */
+.wf-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  margin-right: 6px; vertical-align: 1px; background: #8b91a0; flex: 0 0 auto;
+}
+.wf-dot.lv-ok { background: #3fb950; }
+.wf-dot.lv-warn { background: #d9a036; }
+.wf-dot.lv-error { background: #e5484d; }
+.wf-dot.stale { opacity: .45; }
+
+/* 详情卡里的「可用性」块 */
+.ap-health {
+  border: 1px solid var(--line2, #363a48); border-radius: 10px;
+  padding: 10px 12px; margin: 10px 0 4px;
+}
+.ap-health-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  font-size: 12.5px; margin-bottom: 6px;
+}
+.ap-health-head .wfhealth-tag { vertical-align: 0; }
+.ap-health-line { font-size: 12px; color: var(--text2, #a2a7b6); line-height: 1.8; }
+.ap-health-acts { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }

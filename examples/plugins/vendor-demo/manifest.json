@@ -1,0 +1,403 @@
+{
+  "format": "storyboard-channel-plugin",
+  "version": 2,
+  "id": "demo.vendor-example",
+  "appid": "demo.vendor-example",
+  "name": "示例聚合站（第三方 API 适配起点）",
+  "vendor": "community",
+  "description": "最小可跑的厂商插件：一家站、两份契约（图片 / 视频各一）、三条型号。把 sites[].base 换成你自己的站、把契约里的 path 换成你的端点，就能接任何 REST 风格的生成 API。装完在「模型接入 → 新建连接」里选「示例聚合站」，只填 Key。",
+  "profile": "vendor",
+  "profile_version": 1,
+  "protocol": "rest",
+  "capabilities": [
+    "image",
+    "video"
+  ],
+  "entry": "ui/index.html",
+  "permissions": [
+    "config.read"
+  ],
+  "registration": {
+    "key_env": ""
+  },
+  "paths": {
+    "data": "data",
+    "config": "user-config"
+  },
+  "settings": [
+    {
+      "key": "base",
+      "label": "接口地址",
+      "type": "url",
+      "required": true,
+      "default": "https://api.example.com",
+      "hint": "只写域名；/v1 这类前缀由契约的 path 自带，别在这里重复"
+    },
+    {
+      "key": "token_env",
+      "label": "Key 环境变量名",
+      "type": "text",
+      "hint": "想用 .env 里的 Key 就填变量名（如 EXAMPLE_API_KEY）；直接在连接里填 Key 则留空"
+    },
+    {
+      "key": "timeout",
+      "label": "超时（秒）",
+      "type": "number",
+      "default": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "只读目录探测",
+      "protocol": "rest",
+      "endpoint": "/v1/models"
+    }
+  ],
+  "defaults": {
+    "base": "https://api.example.com"
+  },
+  "inject": {
+    "models": false,
+    "workflows": false,
+    "group": "外部 API"
+  },
+  "vendor_preset": {
+    "id": "example",
+    "label": "示例聚合站",
+    "abbr": "EX",
+    "tone": "info",
+    "desc": "演示用聚合站：一个 Key 同时出图与视频，接口形状是最常见的「提交拿任务号 → 轮询取产物」。",
+    "policy_id": "media-async",
+    "protocols": {
+      "image": "demo-image",
+      "video": "demo-video",
+      "*": "demo-image"
+    },
+    "probe": {
+      "path": "/v1/models"
+    },
+    "domains": [
+      "image",
+      "video"
+    ],
+    "auth": {
+      "mode": "header",
+      "header": "Authorization",
+      "prefix": "Bearer "
+    },
+    "docs": "https://example.com/docs",
+    "note": "这是演示包：base 指向 example.com，不会真的生成。换成你自己的站即可用；地址只到域名，路径由契约自带。",
+    "sites": [
+      {
+        "id": "main",
+        "label": "主站",
+        "base": "https://api.example.com"
+      }
+    ],
+    "models": [
+      {
+        "name": "example-image-1",
+        "label": "Example Image 1",
+        "capability": "image",
+        "protocol": "demo-image"
+      },
+      {
+        "name": "example-video-1",
+        "label": "Example Video 1",
+        "capability": "video",
+        "protocol": "demo-video"
+      }
+    ]
+  },
+  "contracts": {
+    "demo-image": {
+      "label": "示例图像生成（提交 + 轮询）",
+      "capability": "image",
+      "updated": "2026-12-10",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/images/generations",
+          "pathMode": "append",
+          "headers": {},
+          "body": {
+            "model": "{{params.model}}",
+            "prompt": "{{prompt}}",
+            "size": "{{params.aspect_ratio}}",
+            "resolution": "{{params.tier}}",
+            "n": "{{params.count}}",
+            "seed": "{{params.seed}}",
+            "watermark": "{{params.watermark}}",
+            "response_format": "url",
+            "images": "{{refs.images}}"
+          },
+          "bodyMode": "json"
+        },
+        "response": {
+          "mode": "async",
+          "urls": "data.urls",
+          "taskId": "id",
+          "text": "",
+          "error": "error.message",
+          "balance": "",
+          "usage": "data.usage",
+          "status": {
+            "path": "status",
+            "success": [
+              "succeeded"
+            ],
+            "pending": [
+              "queued",
+              "running"
+            ],
+            "failed": [
+              "failed",
+              "canceled"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/tasks/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 3.0,
+          "backoff": 1.5,
+          "maxInterval": 15.0,
+          "maxWait": 600.0,
+          "maxRetries": 4,
+          "retryStatuses": [
+            429,
+            500,
+            502,
+            503,
+            504
+          ]
+        }
+      },
+      "params": {
+        "aspect_ratio": {
+          "label": "画面比例",
+          "type": "select",
+          "default": "1:1",
+          "options": [
+            {
+              "value": "1:1",
+              "label": "1:1 方形"
+            },
+            {
+              "value": "16:9",
+              "label": "16:9 横屏"
+            },
+            {
+              "value": "9:16",
+              "label": "9:16 竖屏"
+            },
+            {
+              "value": "4:3",
+              "label": "4:3 横屏"
+            },
+            {
+              "value": "3:4",
+              "label": "3:4 竖屏"
+            }
+          ]
+        },
+        "tier": {
+          "default": "1K",
+          "options": [
+            {
+              "value": "1K"
+            },
+            {
+              "value": "2K"
+            }
+          ]
+        },
+        "count": {
+          "default": 1
+        },
+        "seed": {},
+        "watermark": {
+          "label": "AI 水印",
+          "type": "bool",
+          "default": false
+        }
+      }
+    },
+    "demo-video": {
+      "label": "示例视频生成（提交 + 轮询）",
+      "capability": "video",
+      "updated": "2026-12-10",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/generations",
+          "pathMode": "append",
+          "headers": {},
+          "body": {
+            "model": "{{params.model}}",
+            "prompt": "{{prompt}}",
+            "aspect_ratio": "{{params.aspect_ratio}}",
+            "resolution": "{{params.tier}}",
+            "duration": "{{params.duration}}",
+            "seed": "{{params.seed}}",
+            "generate_audio": "{{params.generate_audio}}",
+            "images": "{{refs.images}}",
+            "videos": "{{refs.videos}}",
+            "audios": "{{refs.audios}}"
+          },
+          "bodyMode": "json"
+        },
+        "response": {
+          "mode": "async",
+          "urls": "data.urls",
+          "taskId": "id",
+          "text": "",
+          "error": "error.message",
+          "balance": "",
+          "usage": "data.usage",
+          "status": {
+            "path": "status",
+            "success": [
+              "succeeded"
+            ],
+            "pending": [
+              "queued",
+              "running"
+            ],
+            "failed": [
+              "failed",
+              "canceled"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/tasks/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 3.0,
+          "backoff": 1.5,
+          "maxInterval": 15.0,
+          "maxWait": 900.0,
+          "maxRetries": 4,
+          "retryStatuses": [
+            429,
+            500,
+            502,
+            503,
+            504
+          ]
+        }
+      },
+      "params": {
+        "aspect_ratio": {
+          "label": "画面比例",
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9",
+              "label": "16:9 横屏"
+            },
+            {
+              "value": "9:16",
+              "label": "9:16 竖屏"
+            },
+            {
+              "value": "1:1",
+              "label": "1:1 方形"
+            }
+          ]
+        },
+        "duration": {
+          "label": "时长（秒）",
+          "type": "text",
+          "default": "5",
+          "hint": "按秒填数字；厂商只收枚举时改成 select 并列 options"
+        },
+        "tier": {
+          "options": [
+            {
+              "value": "480p"
+            },
+            {
+              "value": "720p"
+            },
+            {
+              "value": "1080p"
+            }
+          ]
+        },
+        "seed": {},
+        "generate_audio": {
+          "label": "生成声音",
+          "type": "bool",
+          "default": true
+        }
+      }
+    }
+  },
+  "models": [
+    {
+      "id": "example/example-image-1",
+      "label": "Example Image 1",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "image"
+      ],
+      "outputs": [
+        "image"
+      ],
+      "capabilities": {
+        "ops": [
+          "image.t2i",
+          "image.edit",
+          "image.r2i"
+        ],
+        "maxImageReferences": 4
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "demo-image",
+      "billing": "credits",
+      "vendor": "example",
+      "vendor_label": "示例聚合站"
+    },
+    {
+      "id": "example/example-video-1",
+      "label": "Example Video 1",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v",
+          "video.i2v",
+          "video.flf2v",
+          "video.r2v"
+        ],
+        "maxImageReferences": 4,
+        "maxVideoReferences": 2,
+        "maxAudioReferences": 2
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "demo-video",
+      "billing": "credits",
+      "vendor": "example",
+      "vendor_label": "示例聚合站"
+    }
+  ]
+}

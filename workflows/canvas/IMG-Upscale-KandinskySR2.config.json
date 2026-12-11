@@ -1,0 +1,102 @@
+{
+  "spec_version": 2,
+  "title": "图像超分 · 细节重建",
+  "workflow": "canvas/IMG-Upscale-KandinskySR2.json",
+  "profile": "full",
+  "custom_quota": 2,
+  "expose_extra": [],
+  "outputs": {
+    "primary": {
+      "node": "3",
+      "kind": "image"
+    },
+    "all": [
+      {
+        "node": "3",
+        "kind": "image"
+      }
+    ],
+    "routes": [
+      {
+        "node": "3",
+        "kind": "image",
+        "role": "primary",
+        "label": "超分结果",
+        "stage": 1,
+        "depth": 1,
+        "only": 1
+      }
+    ]
+  },
+  "locked": [
+    {
+      "node": "2",
+      "input": "model",
+      "value": "model-kandinsky-sr2-1.safetensors",
+      "reason": "超分权重走占位符映射（换模型改 SIMPLE_MODEL_MAP）；界面上不再暴露第二组权重"
+    },
+    {
+      "node": "2",
+      "input": "memory_mode",
+      "value": "low_vram",
+      "reason": "低显存档把扩散块从内存流式喂进显卡，是默认能跑起来的档位；整卡驻留更吃显存，不做成旋钮"
+    }
+  ],
+  "standard": [
+    {
+      "var": "input_image",
+      "node": "1",
+      "input": "image",
+      "scale": {
+        "kind": "identity"
+      },
+      "kind": "slot",
+      "required": true,
+      "slot": {
+        "kind": "image",
+        "loader": "LoadImage",
+        "index": 0,
+        "node_input": "image"
+      }
+    }
+  ],
+  "custom": [
+    {
+      "id": "c_upscale_factor",
+      "node": "2",
+      "input": "upscale_factor",
+      "label": "放大倍数",
+      "type": "enum",
+      "group": "size",
+      "default": "x4",
+      "options": [
+        "x1",
+        "x2",
+        "x4"
+      ],
+      "option_labels": {
+        "x1": "1 倍（只重建细节，不放大）",
+        "x2": "2 倍",
+        "x4": "4 倍"
+      },
+      "reason": "放大倍数是相对原图的倍数，标准变量里的画幅与像素说的是输出尺寸，两者不是一回事，只能在这一层表达",
+      "source": "user"
+    },
+    {
+      "id": "c_creativity",
+      "node": "2",
+      "input": "creativity",
+      "label": "创意强度",
+      "type": "int",
+      "group": "sampling",
+      "default": 4,
+      "min": 0,
+      "max": 8,
+      "step": 1,
+      "reason": "重绘强度是这条模型自己的标定刻度（0 最保守、8 最能补细节），标准变量层没有对应语义",
+      "source": "user",
+      "range": "explicit"
+    }
+  ],
+  "fields": []
+}

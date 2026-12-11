@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="/static/images/logo.png" type="image/png">
+<title>内部版功能</title>
+<link rel="stylesheet" href="/static/css/shell.css">
+<link rel="stylesheet" href="/static/css/app-nav.css">
+<link rel="stylesheet" href="/static/css/channels.css">
+<script src="/static/js/theme-registry.js"></script>
+<script src="/static/js/site-theme.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.1" y="8.6" width="2.6" height="6.8" rx="1.3" fill="currentColor" opacity=".5"/><rect x="6.4" y="5.4" width="2.6" height="13.2" rx="1.3" fill="currentColor" opacity=".72"/><rect x="10.7" y="3" width="2.6" height="18" rx="1.3" fill="currentColor"/><rect x="15" y="6.6" width="2.6" height="10.8" rx="1.3" fill="currentColor" opacity=".8"/><rect x="19.3" y="9.6" width="2.6" height="4.8" rx="1.3" fill="currentColor" opacity=".45"/></svg>
+      </div>
+      <div>
+        <div class="brand-name">听音</div>
+        <div class="brand-sub">内部版功能</div>
+      </div>
+    </div>
+    <div class="side-scroll" id="appNav"></div>
+    <div class="side-foot">
+      <div class="side-meta"><span class="dot" id="engineDot"></span><span id="engineText">检查服务…</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <h1 id="egTitle">内部版功能</h1>
+      <span class="count">这一版没有集成</span>
+    </header>
+
+    <div class="ch-body">
+      <div class="ch-intro">
+        <div>
+          <h2>这一项只随内部版发布</h2>
+          <p>开源版把它整块剔掉了：<b>不是开关关着，是实现代码不在这台机器上</b>。
+             所以改配置、翻设置都打不开它，也没有隐藏的密码框 —— 想用只能换内部版。</p>
+          <p>开源版该有的都在：画布、画布管理、资产库、ComfyUI 与本机外部 API 生成通道，
+             一样不少。缺的只有下面这一项。</p>
+        </div>
+      </div>
+
+      <div id="egMount"></div>
+
+      <div class="ch-foot">
+        获取方式与联系方式由当前版本的配置给出，不写死在这一页里。<br>
+        网页版服务属于第三方，通过浏览器自动化访问可能违反其用户条款，账号风险由使用者自行承担。
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="pm-toast" id="toast" hidden></div>
+<script src="/static/js/app-nav.js"></script>
+<script src="/static/js/edition-gate.js"></script>
+<script>
+(function () {
+  /* 侧栏状态灯：这一页只报服务在不在，不探生成端（没有生成端可探）。 */
+  fetch('/api/status', { cache: 'no-store' }).then(function (r) { return r.json(); })
+    .then(function () {
+      var d = document.getElementById('engineDot');
+      var t = document.getElementById('engineText');
+      if (d) d.classList.add('ok');
+      if (t) t.textContent = '服务在线';
+    })
+    .catch(function () {
+      var t = document.getElementById('engineText');
+      if (t) t.textContent = '服务离线';
+    });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZZ AI 厂商插件</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <h1>ZZ AI 厂商插件</h1>
+      <p class="sub">示例包 · 配置与契约随包走 · 只经数据桥读取</p>
+    </div>
+    <span class="pill" id="state">等待主程序握手…</span>
+  </header>
+
+  <section class="card">
+    <h2>出厂配置</h2>
+    <p class="hint">包内 config/ 只读；这里显示的是安装包自带的站点与协议声明，不含 Key。</p>
+    <pre id="factory">读取中…</pre>
+    <div class="row">
+      <button type="button" id="btnRefresh">重新读取</button>
+      <span class="src" id="factorySrc"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>主项目模型目录</h2>
+    <p class="hint">只读查看画布 / AI 应用共用的目录；本插件不直接写主项目数据。</p>
+    <ul class="list" id="models"><li>读取中…</li></ul>
+  </section>
+
+  <section class="card">
+    <h2>怎么开始</h2>
+    <ol class="steps">
+      <li>到「模型接入 → 新建连接」，厂商选 <strong>ZZ AI</strong>。</li>
+      <li>接口地址已预填到域名，只填你自己的 Key 环境变量名。</li>
+      <li>点「测连接」打 <code>/v1/models</code>，只读、不生成、不扣费。</li>
+      <li>拉取目录或确认预设型号后，画布与 AI 应用库就会出现对应模型。</li>
+    </ol>
+  </section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

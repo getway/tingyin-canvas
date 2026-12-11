@@ -1,0 +1,514 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="/static/images/logo.png" type="image/png">
+<title>分镜台</title>
+<link rel="stylesheet" href="/static/css/h3-canvas.css">
+<!-- 画布补丁层：下面这几个样式表静态引入，其余 canvas-*.css 由各自脚本运行时注入 -->
+<link rel="stylesheet" href="/static/css/canvas-node-ux.css">
+<!-- 多选节点后的「+」与「引用选中的 N 个节点」菜单（canvas-multi-plus.js；不改基线） -->
+<link rel="stylesheet" href="/static/css/canvas-multi-plus.css">
+<!-- 多图节点「叠片」标记：卡片后面铺两层缩略图 + 「N 版」角标加图标（不改基线） -->
+<link rel="stylesheet" href="/static/css/canvas-node-stack.css">
+<!-- 节点头部的「生成时间 · 用时」角标（不改基线） -->
+<link rel="stylesheet" href="/static/css/canvas-node-time.css">
+<link rel="stylesheet" href="/static/css/canvas-boot-boost.css">
+<link rel="stylesheet" href="/static/css/canvas-gpu-thin.css">
+<!-- 空画布入口排版 + #board 裁剪语义（clip 而非 hidden，见文件头注释；不改基线） -->
+<link rel="stylesheet" href="/static/css/canvas-empty-entry.css">
+<!-- 节点参数浮层里的自定义 LoRA（最多 3 路串联；不改基线） -->
+<link rel="stylesheet" href="/static/css/canvas-lora-picker.css">
+<!-- 卡片式选模型弹窗（节点菜单「全部模型」与应用页共用一份实现） -->
+<link rel="stylesheet" href="/static/css/model-picker.css">
+<!-- 快捷键浮层（「更多」菜单 → #keysModal，或按 ?；键位表唯一一份，不改基线） -->
+<link rel="stylesheet" href="/static/css/canvas-keys.css">
+<!-- 分步新手引导：遮罩高亮 + 说明卡（顶栏「新手引导」chip；不改基线） -->
+<link rel="stylesheet" href="/static/css/canvas-guide.css">
+<!-- 顶栏胶囊组：系统状态 / 一键清理 / 打赏 / GitHub（不改基线） -->
+<link rel="stylesheet" href="/static/css/canvas-topbar-hub.css">
+</head>
+<body>
+<div id="h3app">
+
+  <!-- 左侧菜单 -->
+  <aside class="h3-side" id="side" data-guide="sideNav">
+    <div class="h3-side-top">
+      <a class="h3-logo" href="/" title="听音首页" aria-label="听音首页">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.1" y="8.6" width="2.6" height="6.8" rx="1.3" fill="currentColor" opacity=".5"/><rect x="6.4" y="5.4" width="2.6" height="13.2" rx="1.3" fill="currentColor" opacity=".72"/><rect x="10.7" y="3" width="2.6" height="18" rx="1.3" fill="currentColor"/><rect x="15" y="6.6" width="2.6" height="10.8" rx="1.3" fill="currentColor" opacity=".8"/><rect x="19.3" y="9.6" width="2.6" height="4.8" rx="1.3" fill="currentColor" opacity=".45"/></svg>
+      </a>
+      <div class="h3-side-name">听音</div>
+    </div>
+
+    <div class="h3-side-scroll">
+      <div class="h3-side-group">工作台</div>
+      <button class="h3-nav on" data-act="nav-here" title="分镜台"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14M15 5v14M3 10h18"/></svg><span>分镜台</span></button>
+      <button class="h3-nav" data-act="nav-list" title="画布管理"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>画布管理</span></button>
+      <button class="h3-nav" data-act="nav-image" title="图片生成（走本地工作流）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4 4 3 3-2 4 3"/></svg><span>图片生成</span></button>
+      <button class="h3-nav" data-act="nav-edit" title="图片编辑（走本地工作流）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20h4l10-10a2.8 2.8 0 10-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg><span>图片编辑</span></button>
+      <button class="h3-nav" data-act="nav-voice" title="音频生成 · 音色克隆（参考一条音色，用提示词生成语音）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M8.5 21h7"/></svg><span>音频生成</span></button>
+      <button class="h3-nav" data-act="nav-assets" title="资产管理：图片 / 视频 / 音频"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg><span>资产管理</span></button>
+      <button class="h3-nav" data-act="nav-prompts" title="提示词库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h16M4 12h10M4 18h13"/></svg><span>提示词库</span></button>
+
+      <div class="h3-side-group">新建</div>
+      <button class="h3-nav" data-act="add-image" title="上传素材（图片 / 视频 / 音频，按文件类型落素材卡）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4 4 3 3-2 4 3"/></svg><span>素材</span></button>
+      <button class="h3-nav" data-act="add-audio" title="音频（参考音频 / 配乐）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.6"/><circle cx="16.5" cy="16" r="2.6"/></svg><span>音频</span></button>
+      <button class="h3-nav" data-act="add-video" title="视频片段"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5l5 2.5-5 2.5z"/></svg><span>视频片段</span></button>
+      <button class="h3-nav" data-act="add-prompt" title="提示词"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h16M4 12h10M4 18h13"/></svg><span>提示词</span></button>
+
+    </div>
+
+    <div class="h3-side-nodes">
+      <div class="h3-side-group">节点 <span class="h3-side-count" id="sideCount"></span></div>
+      <div class="h3-side-filter" id="sideFilter">
+        <button data-side="all" title="全部节点">全部</button>
+        <button data-side="video" title="视频镜头 / 视频素材">视频</button>
+        <button data-side="image" title="图片节点">图片</button>
+        <button data-side="audio" title="音频节点">音频</button>
+        <button data-side="text" title="提示词 / 文本节点">文本</button>
+      </div>
+      <div class="h3-side-clips" id="sideClips"></div>
+    </div>
+
+    <div class="h3-side-foot">
+      <button class="h3-nav" data-act="help" title="使用说明"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 16v.01M12 13c0-1.7 2-2 2-3.6A2.4 2.4 0 0011.6 7 2.4 2.4 0 009.2 9.4"/></svg><span>使用说明</span></button>
+      <button class="h3-nav" id="sideToggle" title="折叠菜单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 6l-6 6 6 6"/></svg><span>折叠菜单</span></button>
+    </div>
+  </aside>
+
+  <div class="h3-main">
+
+  <!-- 顶部：极简三段式 -->
+  <header class="h3-top">
+    <div class="h3-top-left">
+      <button class="h3-icon-btn" id="btnBack" title="返回画布管理" aria-label="返回画布管理">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
+      </button>
+      <div class="h3-title-wrap">
+        <input id="canvasTitle" class="h3-title" value="未命名画布" spellcheck="false" data-guide="canvasTitle">
+        <div class="h3-sub"><span id="canvasMeta">0 段</span><span class="h3-dot"></span><span id="saveState">已同步</span></div>
+      </div>
+    </div>
+
+    <div class="h3-top-center" data-guide="topCenter">
+      <button class="h3-chip" data-act="tidy" title="选择排版模板"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>排版模板</span></button>
+      <button class="h3-chip" data-act="fit" title="适配视图"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span>适配视图</span></button>
+      <div class="h3-more">
+        <button class="h3-chip" data-act="more" data-guide="moreMenu" title="更多（导出 / 导入 / 快捷键 / 说明）" aria-label="更多"><span>更多</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 9l6 6 6-6"/></svg></button>
+        <div class="h3-menu" id="moreMenu">
+          <button data-act="template"><span>插入六段式骨架</span><em>当前节点</em></button>
+          <button data-act="duplicate"><span>复制此画布</span></button>
+          <button data-act="save-version"><span>保存版本</span><em>永久留档</em></button>
+          <button data-act="versions"><span>版本历史</span></button>
+          <button data-act="export-canvas"><span>导出画布</span><em>JSON</em></button>
+          <button data-act="import-canvas"><span>导入画布</span><em>JSON</em></button>
+          <button data-act="reload"><span>重新载入</span></button>
+          <button data-act="keys"><span>键盘快捷键</span><em>?</em></button>
+          <button data-act="help"><span>使用说明</span></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="h3-top-right">
+      <!-- 分步引导入口：常驻顶栏，id 不叫 btnHelp（那个会被 topbar-tools 收进隐藏容器） -->
+      <button class="h3-chip h3-guide-chip" id="btnGuide" title="新手引导" aria-label="新手引导">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.4v.2"/></svg><span>新手引导</span>
+      </button>
+      <button class="h3-chip" data-act="save" title="立即保存（Ctrl/⌘ + S）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h7V3M8 16h8"/></svg><span>保存</span>
+      </button>
+      <!-- 快捷键入口已收进「更多」菜单（2026-12-11 用户口径）；按 ? 仍随时可开，
+           键位表在 #keysModal，全仓只有这一份。 -->
+      <div class="h3-zoom">
+        <button class="h3-icon-btn" id="btnZoomOut"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12h14"/></svg></button>
+        <span id="zoomLabel">100%</span>
+        <button class="h3-icon-btn" id="btnZoomIn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg></button>
+      </div>
+      <button class="h3-icon-btn" id="btnOpLog" title="操作日志（含接口提交的提示词）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18.5" cy="17.5" r="2.5"/></svg></button>
+      <button class="h3-icon-btn" id="btnHelp" title="说明"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 16v.01M12 13c0-1.7 2-2 2-3.6A2.4 2.4 0 0011.6 7 2.4 2.4 0 009.2 9.4"/></svg></button>
+    </div>
+  </header>
+
+  <!-- 画布 -->
+  <main class="h3-board" id="board" data-guide="board">
+    <div class="h3-grid" id="grid"></div>
+    <svg class="h3-wires" id="wires"><g id="wireLayer"></g></svg>
+    <div class="h3-world" id="world">
+      <div id="nodeLayer"></div>
+    </div>
+    <div class="h3-empty" id="emptyState" data-guide="boardEmpty">
+      <div class="h3-empty-in">
+        <h2>这块画布还是空的</h2>
+        <p>直接生成图片当首帧，或上传参考图后新建视频片段；点任意节点即可编辑提示词。</p>
+        <div class="h3-empty-btns">
+          <button class="h3-primary" data-act="add-imagegen">生成图片</button>
+          <button class="h3-ghost" data-act="add-video">新建视频片段</button>
+          <button class="h3-ghost" data-act="add-image">上传图片</button>
+          <button class="h3-ghost" data-act="add-audio">上传音频</button>
+        </div>
+        <div class="h3-empty-more">
+          <button data-act="add-imageedit">图片编辑</button>
+          <i>·</i>
+          <button data-act="add-voice">音频生成</button>
+          <i>·</i>
+          <button data-act="add-longform">长视频 · 整曲</button>
+          <i>·</i>
+          <button data-act="add-prompt">提示词</button>
+        </div>
+      </div>
+    </div>
+    <div class="h3-toast" id="toast"></div>
+  </main>
+
+  </div><!-- /h3-main -->
+
+  <!-- 浮动提示词面板 -->
+  <div class="h3-panel" id="panel" hidden>
+    <div class="h3-panel-head" title="拖动面板 · 双击复位">
+      <span class="h3-panel-title" id="panelTitle"></span>
+      <div class="h3-panel-tools" id="panelTools"></div>
+      <button class="h3-panel-close" id="panelClose" title="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="h3-panel-refs" id="panelRefs"></div>
+    <div class="h3-panel-history" id="panelHistory" hidden></div>
+    <div class="h3-panel-prompt">
+      <div id="promptBox" class="h3-prompt-editor" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" data-placeholder="写这一镜要发生什么：人物、动作、情绪、镜头运动、光影与声音。"></div>
+      <div class="h3-panel-prompt-foot">
+        <span id="promptCount">0 字</span>
+        <!-- 引用转换开关：放脚注不放工具栏（工具栏单行已溢出，塞进去看不见） -->
+        <button type="button" class="h3-refconv" id="refConvBtn" aria-pressed="true">引用转换 开</button>
+        <span class="h3-hint" id="promptHint"></span>
+        <button class="h3-undo-adapt" id="undoAdapt" hidden>撤销适配</button>
+      </div>
+    </div>
+    <div class="h3-panel-error" id="panelError" hidden></div>
+    <div class="h3-panel-run" id="panelRun" hidden>
+      <div class="h3-run-track"><i id="runTrack"></i></div>
+      <span class="h3-run-text" id="runText">生成中</span>
+    </div>
+
+    <div class="h3-panel-bar">
+      <button class="h3-pill h3-pill-model" id="modelPill"></button>
+      <button class="h3-pill" id="paramPill"></button>
+      <button class="h3-pill h3-pill-ghost" id="refPill" title="参考素材"></button>
+      <div class="h3-bar-spacer"></div>
+      <button class="h3-run" id="runBtn" title="生成">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+      </button>
+    </div>
+
+    <!-- 参数弹层 -->
+    <div class="h3-pop" id="popover" hidden></div>
+
+    <!-- 右下角缩放柄 -->
+    <div class="h3-panel-resize" id="panelResize" title="拖动调整面板大小"></div>
+  </div>
+
+  <!-- 预览 -->
+  <div class="h3-lightbox" id="lightbox" hidden><div class="h3-lb-inner" id="lbInner"></div></div>
+
+  <!-- 操作日志（含接口 / 脚本提交） -->
+  <div class="h3-modal h3-cmp-modal" id="opLogModal" hidden>
+    <div class="h3-modal-card h3-cmp-card" style="width:min(900px,94vw)">
+      <div class="h3-cmp-head">
+        <h3 id="opLogTitle">画布操作日志</h3>
+        <div class="h3-cmp-actions">
+          <span class="h3-oplog-tip">点条目展开提示词</span>
+          <button class="h3-panel-close" id="opLogClose" title="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="h3-oplog-list" id="opLogList"></div>
+    </div>
+  </div>
+
+  <!-- 画布命名版本：永久留档，和「每次保存前的自动备份（留 30 份）」不是一回事 -->
+  <div class="h3-modal h3-cmp-modal" id="verHistModal" hidden>
+    <div class="h3-modal-card h3-cmp-card" style="width:min(840px,94vw)">
+      <div class="h3-cmp-head">
+        <h3 id="verHistTitle">画布版本</h3>
+        <div class="h3-cmp-actions">
+          <button class="h3-cmp-btn" id="verHistCreate">打一个版本</button>
+          <button class="h3-panel-close" id="verHistClose" title="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="h3-oplog-list" id="verHistList"></div>
+      <p class="h3-modal-note">命名版本永久保留；每段提示词的指纹都存在版本里，恢复前会先把当前状态自动留一版，恢复本身也可回退。</p>
+    </div>
+  </div>
+
+  <!-- 多版本对比 -->
+  <div class="h3-modal h3-cmp-modal" id="compareModal" hidden>    <div class="h3-modal-card h3-cmp-card">
+      <div class="h3-cmp-head">
+        <h3 id="compareTitle">多版本对比</h3>
+        <div class="h3-cmp-actions">
+          <button class="h3-cmp-btn" id="comparePrompts" hidden title="逐行对比各版提示词：相同行淡化，增删行标色">提示词对比</button>
+          <button class="h3-cmp-btn" id="compareSound" hidden title="切换声音：静音 / 各版同时出声">声音：静音</button>
+          <button class="h3-cmp-btn" id="comparePlay">同步播放</button>
+          <button class="h3-cmp-btn" id="comparePause">全部暂停</button>
+          <button class="h3-panel-close" id="compareClose" title="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="h3-cmp-grid" id="compareGrid"></div>
+      <p class="h3-modal-note" id="compareNote">默认静音同步播放。点「声音：静音」让各版同时出声，或点某一条的 🔊 只听这一版；「提示词对比」逐行比对各版提示词，相同行淡化、增删行标色。</p>
+    </div>
+  </div>
+
+  <!-- 单版提示词 -->
+  <div class="h3-modal" id="verModal" hidden>
+    <div class="h3-modal-card h3-ver-card">
+      <div class="h3-cmp-head">
+        <h3 id="verTitle">版本提示词</h3>
+        <div class="h3-cmp-actions">
+          <button class="h3-cmp-btn" id="verApply">套用这版提示词</button>
+          <button class="h3-panel-close" id="verClose" title="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="h3-ver-meta" id="verMeta"></div>
+      <pre class="h3-ver-prompt" id="verPrompt"></pre>
+    </div>
+  </div>
+
+  <!-- 帮助 -->
+  <div class="h3-modal" id="helpModal" hidden>
+    <div class="h3-modal-card h3-modal-card-wide">
+      <h3>H3 画布 · 使用说明</h3>
+      <ul>
+        <li><b>左侧菜单</b>：工作台切换 / 新建节点 / 镜头列表。点「镜头」里的 C01、C02 直接飞到那一段并打开提示词；底部可折叠成图标栏，状态会记住。</li>
+        <li><b>点击节点</b>：浮出提示词面板，直接改文字，改动立即存盘。</li>
+        <li><b>面板位置</b>：抓顶部标题栏拖动；右下角手柄缩放；双击标题栏复位。拖动后位置和大小会记住。</li>
+        <li><b>参考图</b>：点参考缩略图把 <code>&lt;Picture N&gt;</code> 插到光标处；Shift+点击是预览。</li>
+        <li><b>快捷键</b>：顶栏「更多」→「键盘快捷键」（或按 <code>?</code>）随时打开键位表；<code>Ctrl/⌘ + S</code> 立即保存；Esc 关闭面板 / 预览 / 对比。</li>
+        <li><b>复制节点</b>：点中节点后 <code>Ctrl/⌘ + C</code> 复制、<code>Ctrl/⌘ + V</code> 粘贴（右键菜单同样有）。提示词、图片/视频版本池会带上，粘到同一块或另一块画布都可以；连线要重新接。</li>
+        <li><b>保存</b>：视频卡片播放条最右侧的磁盘按钮 = 立即保存这个镜头。全局 <code>Ctrl+S</code> 同样立即保存。</li>
+        <li><b>参考图</b>：从左侧连线接入即成为 <code>&lt;Picture N&gt;</code>，顺序按连线顺序；也可以本地上传。</li>
+        <li><b>双击空白</b>：在鼠标位置原地新建视频片段 / 提示词 / 图片 / 音频。</li>
+        <li><b>集数</b>：分镜带 <code>episode</code> 字段时，卡片标题和左侧镜头列表显示「第 N 集」；新建分镜沿用当前画布的集数。</li>
+        <li><b>拖动</b>：拖节点标题移动，拖空白处平移，滚轮缩放，方向键微调。</li>
+        <li><b>连线</b>：从节点右侧圆点拖到目标节点即可；点连线中点可删除。</li>
+      </ul>
+      <p class="h3-kb-note">键位表不放在这个弹窗里：点顶栏「更多」→ <span class="h3-kb-key">键盘快捷键</span>（或直接按 <span class="h3-kb-key">?</span>）打开，随时可看。</p>
+      <button class="h3-ghost" type="button" data-act="keys">打开快捷键表</button>
+      <button class="h3-ghost" type="button" data-act="guide">重看新手引导</button>
+
+      <p class="h3-modal-note">画布界面与完整版一致：主题与连线样式、远景适配、节点下方提示词条、资产面板、选中节点工具条都在。<b>生成通道已实装</b>：本地 ComfyUI（H3 引擎 + 通用工作流）与「模型接入」登记的厂商都能提交，每次提交会留一条「跑片快照」可复现。仍未实现的只有提示词改写与 AI 助手对话（接口回 501），写提示词、摆节点、导出画布都不受影响。</p>
+      <button class="h3-primary" id="helpClose">知道了</button>
+    </div>
+  </div>
+
+  <!-- 快捷键（2026-12-09 用户：「把快捷键放到画布上比较显眼的位置」）。
+       键位表全仓只有这一份：帮助弹窗里只留一句指针，不再复制第二份清单。 -->
+  <div class="h3-modal" id="keysModal" hidden>
+    <div class="h3-modal-card h3-modal-card-wide h3-keys-card">
+      <div class="h3-keys-head">
+        <h3>键盘快捷键</h3>
+        <button class="h3-keys-close" type="button" id="keysClose" title="关闭（Esc）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="h3-keys-body">
+        <p class="h3-kb-note"><span class="h3-kb-key">Ctrl</span> = Windows / Linux，<span class="h3-kb-key">⌘</span> = macOS。在输入框里打字时下面会失效——例外三条：<span class="h3-kb-key">Esc</span> <span class="h3-kb-key">Ctrl+S</span> <span class="h3-kb-key">Ctrl+,</span> 输入框内也生效。</p>
+
+        <div class="h3-kb-grid">
+          <section class="h3-kb-card">
+            <h4><span class="h3-kb-ico">🔍</span>视图</h4>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">+</span><span class="h3-kb-key">-</span></div><div class="h3-kb-what">放大 / 缩小</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">0</span></div><div class="h3-kb-what">适配视图</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">↑</span><span class="h3-kb-key">↓</span><span class="h3-kb-key">←</span><span class="h3-kb-key">→</span></div><div class="h3-kb-what">移动节点 1px，按住 <span class="h3-kb-key">Shift</span> 一步 10px</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Esc</span></div><div class="h3-kb-what">逐层关闭：菜单 → 拖线 → 弹层 → 面板 <em>输入框内也生效</em></div></div>
+          </section>
+
+          <section class="h3-kb-card h3-kb-card-wide2">
+            <h4><span class="h3-kb-ico">✏️</span>编辑</h4>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+</i><span class="h3-kb-key">Z</span></div><div class="h3-kb-what">撤销</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+</i><span class="h3-kb-key">Shift</span><i>+</i><span class="h3-kb-key">Z</span></div><div class="h3-kb-what">重做</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+</i><span class="h3-kb-key">C</span><span class="h3-kb-sep">/</span><span class="h3-kb-key">Ctrl</span><i>+</i><span class="h3-kb-key">V</span></div><div class="h3-kb-what">复制 / 粘贴节点（带提示词与版本池，可跨画布；剪贴板是图片文件时 <b>V</b> 贴成图片节点）</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+</i><span class="h3-kb-key">A</span></div><div class="h3-kb-what">全选节点</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+</i><span class="h3-kb-key">G</span></div><div class="h3-kb-what">建组（选中 ≥2）</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+</i><span class="h3-kb-key">Shift</span><i>+</i><span class="h3-kb-key">G</span></div><div class="h3-kb-what">解组</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+</i><span class="h3-kb-key">Enter</span></div><div class="h3-kb-what">提示词框 / 工具条里立即生成</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+</i><span class="h3-kb-key">S</span></div><div class="h3-kb-what">立即保存 <em>输入框内也生效</em></div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+</i><span class="h3-kb-key">,</span></div><div class="h3-kb-what">打开设置 <em>输入框内也生效</em></div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Del</span></div><div class="h3-kb-what">只删选中的<b>连线</b>（键盘不删单选节点）；多选模式下删多选节点（弹确认框）</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">@</span></div><div class="h3-kb-what">提示词框内唤出参考素材选择器</div></div>
+          </section>
+
+          <section class="h3-kb-card">
+            <h4><span class="h3-kb-ico">🖱️</span>多选（Ctrl 起手）</h4>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+拖框</i></div><div class="h3-kb-what">框选加选节点</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Ctrl</span><i>+点节点</i></div><div class="h3-kb-what">切换该节点选中态</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">拖动</span></div><div class="h3-kb-what">拖任一已选节点，全部一起移动</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">Esc</span></div><div class="h3-kb-what">取消框选 / 清空多选</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">按住 Ctrl</span></div><div class="h3-kb-what">图片对比浮层鼠标穿透</div></div>
+          </section>
+
+          <section class="h3-kb-card h3-kb-card-wide2">
+            <h4><span class="h3-kb-ico">🪟</span>浮层内</h4>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">←</span><span class="h3-kb-key">→</span></div><div class="h3-kb-what">图片对比移分割线 / 历史卡片换版本 / 截帧台逐帧</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">A</span><span class="h3-kb-key">B</span><span class="h3-kb-key">S</span></div><div class="h3-kb-what">对比浮层：看整幅 A / 看整幅 B / 交换左右</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">空格</span></div><div class="h3-kb-what">对比视频播放 / 暂停</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">,</span><span class="h3-kb-key">.</span></div><div class="h3-kb-what">对比视频逐帧（按住 Shift 跳 10 帧）</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">B</span><span class="h3-kb-key">E</span><span class="h3-kb-key">R</span><span class="h3-kb-key">L</span></div><div class="h3-kb-what">蒙版工作室：画笔 / 橡皮 / 矩形 / 套索</div></div>
+            <div class="h3-kb-row"><div class="h3-kb-keys"><span class="h3-kb-key">[</span><span class="h3-kb-key">]</span></div><div class="h3-kb-what">蒙版笔刷大小 ±6px</div></div>
+          </section>
+        </div>
+
+        <p class="h3-kb-note">平移画布没有快捷键：左键拖空白或中键拖。站内确认框开着时画布快捷键全部暂停。</p>
+      </div>
+      <div class="h3-keys-foot">
+        <span class="h3-keys-tip">按 <span class="h3-kb-key">?</span> 随时打开 · <span class="h3-kb-key">Esc</span> 关闭</span>
+        <button class="h3-ghost" type="button" id="keysToHelp">使用说明</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="h3-fab" id="fab">
+    <button class="h3-fab-btn" id="fabBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 5v14M5 12h14"/></svg></button>
+    <div class="h3-fab-menu" id="fabMenu">
+      <button data-act="add-image" title="上传素材：图片 / 视频 / 音频">素材（上传）</button>
+      <button data-act="add-audio">音频（上传）</button>
+      <button data-act="add-video">视频片段</button>
+      <button data-act="add-longform">长视频 · 整曲</button>
+      <button data-act="add-prompt">提示词</button>
+      <button data-act="add-imagegen">图片生成</button>
+      <button data-act="add-imageedit">图片编辑</button>
+      <button data-act="add-voice">音频生成</button>
+    </div>
+  </div>
+
+  <input type="file" id="fileImage" accept="image/*,video/*,audio/*" multiple hidden>
+  <input type="file" id="fileAudio" accept="audio/*" hidden>
+  <input type="file" id="importCanvasFile" accept=".json,application/json" hidden>
+</div>
+<!-- 存盘防覆盖守卫：包 window.fetch，必须排在基线画布脚本之前（补丁层，不改基线） -->
+<script src="/static/js/canvas-save-guard.js"></script>
+<script src="/static/js/h3-canvas.js"></script>
+<!-- 画面风格库 / 角色版式：读 __h3 的状态与渲染钩子，必须排在 h3-canvas.js 之后 -->
+<script src="/static/js/canvas-style.js" defer></script>
+<!-- 画布补丁层：顺序有依赖（asset-bridge 要先于 node-dock），别按字母重排 -->
+<script src="/static/js/task-cancel.js" defer></script>
+<script src="/static/js/theme-registry.js"></script>
+<script src="/static/js/canvas-theme.js" defer></script>
+<!-- 顶栏右列：齿轮「设置」按钮（开全局设置弹窗）+ 低频工具退场，画布页不再有侧栏设置项 -->
+<script src="/static/js/canvas-topbar-tools.js" defer></script>
+<!-- 顶栏胶囊组：系统状态 / 一键清理 / 打赏 / GitHub（地址来自 /api/status，不改基线） -->
+<script src="/static/js/canvas-topbar-hub.js" defer></script>
+<!-- 追加：更多菜单里的「导出画布包（.zip）」，与列表页默认口径一致 -->
+<script src="/static/js/canvas-export-menu.js" defer></script>
+<script src="/static/js/h3-anchor-source.js" defer></script>
+<script src="/static/js/gg-inline-workflow.js" defer></script>
+<!-- 工作流互通入口已撤（2026-11-12 用户口径），画布不再挂互通跳转桥 -->
+<script src="/static/js/canvas-node-ux.js" defer></script>
+<!-- 生成过程预览：把任务轮询里的采样预览帧铺到生成中的节点上（不改基线） -->
+<script src="/static/js/canvas-gen-preview.js" defer></script>
+<script src="/static/js/canvas-asset-bridge.js" defer></script>
+<!-- 听音 追加：站内深色弹窗（替代原生 confirm / 选择列表；不改基线） -->
+<script src="/static/js/canvas-dialog.js" defer></script>
+<!-- 可用性体检：生成失败时底栏「排查」打开的同一份报告（应用库也用这一份） -->
+<script src="/static/js/workflow-health.js" defer></script>
+<script src="/static/js/canvas-node-dock.js" defer></script>
+<script src="/static/js/canvas-agent.js" defer></script>
+<!-- 流水线执行面板：执行在后端线程，这块面板负责把过程（trace 增量）画出来。
+     收起 = 只是不看，任务照跑；重开从偏移 0 回放整段历史。 -->
+<script src="/static/js/pipeline-run-panel.js" defer></script>
+<script src="/static/js/canvas-wire-select.js" defer></script>
+<!-- 中键（滚珠按下）拖动画布：基线只认左键，这里补一条同通道的平移 -->
+<script src="/static/js/canvas-pan-middle.js" defer></script>
+<script src="/static/js/canvas-far-mode.js" defer></script>
+<!-- 远景态缩略图降档：缩放低于 0.26 时卡片只有 86px，img/poster 换最省档（96，1~2KB），
+     近景按视口恢复；阈值/最省档与 h3-canvas.js 的 THUMB_TIERS 同源（__h3ThumbTier） -->
+<script src="/static/js/canvas-far-media.js" defer></script>
+<script src="/static/js/canvas-ref-click.js" defer></script>
+<script src="/static/js/canvas-boot-boost.js" defer></script>
+<script src="/static/js/canvas-wire-endpoint.js" defer></script>
+<!-- 听音 追加：画布工具联动（右键「放大 / 局部重绘 / 视频高清」背后是哪个应用，见设置 → 画布工具） -->
+<script src="/static/js/tool-links.js" defer></script>
+<script src="/static/js/canvas-img-context.js" defer></script>
+<script src="/static/js/canvas-version-prompt.js" defer></script>
+<script src="/static/js/canvas-prompt-ai.js" defer></script>
+<!-- 听音 追加：本地媒体工具（图片裁剪 / 旋转 / 翻转，视频截帧；不改基线） -->
+<script src="/static/js/canvas-media-tools.js" defer></script>
+<!-- 听音 追加：蒙版工作室（遮罩笔刷 / 蒙版导入 / 扩图画板；走 __mt.derive 落新节点） -->
+<script src="/static/js/canvas-mask-studio.js" defer></script>
+<script src="/static/js/canvas-layout-tidy.js" defer></script>
+<script src="/static/js/canvas-image-crop.js" defer></script>
+<script src="/static/js/canvas-frame-studio.js" defer></script>
+<!-- 听音 追加：音频素材工具（右键菜单 / 灯箱试听 / 裁剪工坊；依赖 __mt.derive，须在其后） -->
+<script src="/static/js/canvas-audio-tools.js" defer></script>
+<script src="/static/js/canvas-longform.js" defer></script>
+<!-- 听音 追加：节点生成历史（大图 + 参数详情 + 多版本对比；不改基线） -->
+<!-- 听音 追加：从服务端任务账本补回「跑完但没接回」的版本（见 canvas-task-recover.js；不改基线） -->
+<script src="/static/js/canvas-task-recover.js" defer></script>
+<script src="/static/js/canvas-gen-history.js" defer></script>
+<!-- 听音 追加：多图节点「叠片」标记（一张卡藏了几张，看边缘就知道；不改基线） -->
+<script src="/static/js/canvas-node-stack.js" defer></script>
+<!-- 听音 追加：节点画幅自适应（竖版/横版按素材真实比例排，去掉黑边；不改基线） -->
+<script src="/static/js/canvas-media-fit.js" defer></script>
+<!-- 听音 追加：卡片清晰度档位（默认按源图分辨率出图：1K 起、2K/4K 等比；不改基线） -->
+<script src="/static/js/canvas-img-quality.js" defer></script>
+<!-- 听音 追加：节点头部的生成时间角标（时间 + 这一轮用时；不改基线） -->
+<script src="/static/js/canvas-node-time.js" defer></script>
+<!-- 听音 独有：节点调用「已接入的模型」（见 AGENTS.md 第 2 节） -->
+<script src="/static/js/canvas-model-menu.js" defer></script>
+<!-- 卡片式选模型弹窗：canvas-model-menu 的「全部模型」入口调它 -->
+<script src="/static/js/model-picker.js" defer></script>
+<!-- 听音 独有：版本徽标（见 AGENTS.md 第 2 节；徽标由 topbar-tools 收进隐藏容器，不再占顶栏） -->
+<script src="/static/js/edition-simple.js" defer></script>
+<!-- 听音 独有：工作流互通入口（ComfyUI ⇄ 画布，见 AGENTS.md 5.3） -->
+<!-- 听音 追加：统一侧栏四组重排（见 AGENTS.md 4.4；不改 h3-canvas.js/css 基线） -->
+<script src="/static/js/canvas-app-nav.js" defer></script>
+<!-- 听音 追加：侧栏默认收起到 logo + 小三角下拉（菜单项不常驻，点开才出；不改 R3 基线） -->
+<script src="/static/js/canvas-side-dropdown.js" defer></script>
+<!-- 听音 追加：统一视频模型选择器（见 AGENTS.md 4.4；接管 #modelPill，不改 h3-canvas.js 基线） -->
+<script src="/static/js/canvas-video-models.js" defer></script>
+<!-- 听音 追加：H3 本地准备向导（三步引导；清单来自 /api/h3/setup，不改 h3-canvas.js 基线） -->
+<script src="/static/js/h3-setup.js" defer></script>
+<!-- 听音 追加：Ctrl+左键框选 / 节点素材批量移动（见 AGENTS.md 4.4；不改基线） -->
+<script src="/static/js/canvas-multi-select.js" defer></script>
+<!-- 听音 追加：多选后一键「引用选中的节点」新建下游（见 AGENTS.md 4.4；不改基线，须在 multi-select 之后） -->
+<script src="/static/js/canvas-multi-plus.js" defer></script>
+<!-- 听音 追加：节点分组（组框 / 组头拖动整组移动 / 整组执行 / 解组，见 AGENTS.md 4.4；不改基线） -->
+<script src="/static/js/canvas-groups.js" defer></script>
+<!-- 听音 追加：左下角小地图（节点缩略 + 视口框，点击/拖动定位，双击全览；不改基线） -->
+<script src="/static/js/canvas-minimap.js" defer></script>
+<!-- 听音 追加：选中两张图片的滑动对比（拖分割线擦除，看位移；不改基线） -->
+<script src="/static/js/canvas-img-compare.js" defer></script>
+<!-- 听音 追加：左侧节点列表搜索（与分类筛选叠加；DOM 后处理，不改基线） -->
+<script src="/static/js/canvas-side-search.js" defer></script>
+<!-- 听音 追加：生成工具选项 + 全部产物写进画布节点（见 AGENTS.md 4.4；须最后加载，包住任务轮询） -->
+<script src="/static/js/canvas-gen-capture.js" defer></script>
+<!-- 听音 追加：画布节点标准（外部节点角标 + 类型目录，见 AGENTS.md 第 12 节；不改基线） -->
+<script src="/static/js/canvas-node-standard.js" defer></script>
+<!-- 听音 追加：自定义节点的参数区（展示型 / 生成型共用一份字段渲染，见 AGENTS.md 13.9） -->
+<script src="/static/js/canvas-node-fields.js" defer></script>
+<!-- 听音 追加：自定义节点的界面与执行（按类型声明的 ui / runtime 渲染，见 AGENTS.md 13.9） -->
+<script src="/static/js/canvas-custom-node.js" defer></script>
+<!-- 听音 追加：自定义类型上架到「添加节点」菜单 + Markdown 卡片（不改基线，须在最后） -->
+<script src="/static/js/canvas-ext-nodes.js" defer></script>
+<!-- 听音 追加：视频合成台卡片的剪映式时间线条 + 一键合成（不改基线，须在 custom-node 之后） -->
+<script src="/static/js/canvas-compose-card.js" defer></script>
+<script src="/static/js/canvas-live-bridge.js" defer></script>
+<!-- 画布级执行源：顶栏「执行源」chip + 弹层（渠道 / 渠道内机器 / 并发 / 本机浏览器）。
+     本脚本会包一层 window.fetch 给 /api/gen/tasks 补 channel_id，所以必须排在所有
+     包过 fetch 的补丁之后（gen-capture / gen-preview / model-menu 都在上面）。 -->
+<script src="/static/js/canvas-exec-source.js" defer></script>
+<script src="/static/js/settings-modal.js"></script>
+<!-- 听音 追加：节点参数浮层里的自定义 LoRA（最多 3 路，候选来自 /api/lora/options；
+     不改基线，须排在 model-menu 之后 —— 换模型时它要清掉过期的 LoRA 字段） -->
+<script src="/static/js/canvas-lora-picker.js" defer></script>
+<!-- 听音 追加：「更多」菜单 → #keysModal（键位表唯一一份，帮助弹窗只留指针） -->
+<script src="/static/js/canvas-keys.js" defer></script>
+<!-- 听音 追加：顶栏「新手引导」chip → 分步遮罩引导（补丁层，不改基线） -->
+<script src="/static/js/canvas-guide.js" defer></script>
+</body>
+</html>

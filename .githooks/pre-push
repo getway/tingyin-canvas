@@ -1,0 +1,135 @@
+#!/bin/sh
+# 两道门：① 推 origin（公共库）只许开源树；② 推 master 必须走合并流程。
+#
+# ① origin 是**公共库**，装的是开源版；内部版（豆包、网页助手）只进 private。
+#    `dev` 跟踪 private/dev，裸 `git push` 落在私有库，这是默认路径。往 origin
+#    推必须由 `scripts/oss_export.py` 产出 —— 这里机械查两件事：
+#      * 这次要推的树里没有内部版路径（清单来自 app/edition.py，唯一来源）；
+#      * 这段历史里没有碰过那些路径（否则即使当前树干净，旧提交仍带着内部代码）。
+#    确需强推（发布流程重写历史时）：
+#        ALLOW_ORIGIN_INTERNAL=1 git push origin ...
+#
+# ② pre-commit 拦的是本地提交，但如果有人在分支上攒了提交、然后
+#    `git push origin feat/xxx:master` 就绕过了。所以推 master 时再查一次：
+#    这段历史里必须存在合并提交（git merge --no-ff 产生的），否则视为没走分支流程。
+#        ALLOW_MASTER_PUSH=1 git push origin master
+set -u
+
+remote_name="${1:-}"
+protected="refs/heads/master refs/heads/main"
+zero="0000000000000000000000000000000000000000"
+
+# 找一个能跑起来的 python：优先项目 venv（依赖齐、不受 PATH 干扰）。
+find_py() {
+    for cand in .venv/Scripts/python.exe .venv/bin/python python3 python; do
+        if [ -x "$cand" ]; then
+            echo "$cand"
+            return 0
+        fi
+        if command -v "$cand" >/dev/null 2>&1; then
+            command -v "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+check_origin() {
+    local_sha="$1"
+    py=$(find_py) || {
+        echo "[hook] 找不到 python，无法校验开源树。推 origin 必须校验 ——" >&2
+        echo "[hook] 装个 python，或确需跳过：ALLOW_ORIGIN_INTERNAL=1 git push ..." >&2
+        return 1
+    }
+    drop=$("$py" scripts/oss_export.py --print-drop 2>/dev/null) || drop=""
+    if [ -z "$drop" ]; then
+        echo "[hook] 读不到剔除清单（app/edition.py）。推 origin 必须能校验。" >&2
+        return 1
+    fi
+    # 临时文件放 `.git/` 里：git-bash 的 /tmp 会撞上安全删除闸，还容易被清理策略收走。
+    list=".git/oss-drop-paths.txt"
+    printf '%s\n' "$drop" > "$list" || return 1
+
+    if git ls-tree -r --name-only "$local_sha" 2>/dev/null | grep -F -f "$list" >/dev/null; then
+        echo "" >&2
+        echo "  ✗ 这次要推的树里有内部版文件，不能进公共库 origin。" >&2
+        git ls-tree -r --name-only "$local_sha" 2>/dev/null | grep -F -f "$list" \
+            | sed 's/^/      /' | head -20 >&2
+        rm -f "$list"
+        cat >&2 <<'EOF'
+
+    正确做法：先导出开源树，再推那棵树
+        python scripts/oss_export.py --check --worktree     # 提交前自验
+        python scripts/oss_export.py --out <目录>            # 导出
+    内部版提交请推私有库（`git push` 默认就是 private）。
+
+EOF
+        return 1
+    fi
+    # 当前树干净还不够：旧提交里若含内部代码，推上去等于把历史一起公开。
+    hit=$(git rev-list -1 "$local_sha" -- $(cat "$list" | sed 's:/$::') 2>/dev/null)
+    rm -f "$list"
+    if [ -n "$hit" ]; then
+        echo "" >&2
+        echo "  ✗ 这段历史里出现过内部版路径（最近一条：$(echo "$hit" | cut -c1-8)）。" >&2
+        echo "    即使当前树干净，旧提交仍带着内部代码 —— 公共库要从干净树重写历史。" >&2
+        echo "" >&2
+        return 1
+    fi
+    return 0
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    # 删分支、首次建分支没有树可查，跳过。
+    if [ "$local_sha" != "$zero" ] && [ "$remote_name" = "origin" ]; then
+        if [ "${ALLOW_ORIGIN_INTERNAL:-0}" = "1" ]; then
+            echo "[hook] ALLOW_ORIGIN_INTERNAL=1：跳过开源树校验（$remote_ref）" >&2
+        else
+            check_origin "$local_sha" || exit 1
+        fi
+    fi
+
+    case " $protected " in
+    *" $remote_ref "*)
+        ;;
+    *)
+        continue
+        ;;
+    esac
+
+    if [ "${ALLOW_MASTER_PUSH:-0}" = "1" ]; then
+        echo "[hook] ALLOW_MASTER_PUSH=1：允许直推 $remote_ref" >&2
+        continue
+    fi
+
+    # 首次推送（远程还没有这个分支）：放行，否则没法建库。
+    if [ "$remote_sha" = "$zero" ]; then
+        continue
+    fi
+    # 没有新提交（比如只更新标签指向）也放行。
+    if [ "$local_sha" = "$remote_sha" ]; then
+        continue
+    fi
+
+    merges=$(git rev-list --merges "$remote_sha..$local_sha" --count 2>/dev/null || echo 0)
+    if [ "${merges:-0}" -gt 0 ]; then
+        continue
+    fi
+
+    cat >&2 <<EOF
+
+  ✗ 这次推送没有合并提交，看起来是把分支上的改动直接推到了 master。
+
+    正确做法（合并后推送）：
+        git switch master
+        git merge --no-ff dev
+        git push origin master
+
+    确实需要直推：
+        ALLOW_MASTER_PUSH=1 git push origin master
+
+EOF
+    exit 1
+done
+
+exit 0

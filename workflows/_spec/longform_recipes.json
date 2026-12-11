@@ -1,0 +1,43 @@
+{
+ "schema": "longform-recipes/v1",
+ "note": "长视频编排配方清单（每条 = 一种长视频类型）。编排代码（app/longform.py）从这里读默认模板与段长，不写死模板名——加一种类型 = 加一条数据。first_workflow：段1（无接续源）；continuation_workflows：第 2 段起的接续模板清单（按序取，末项兜底循环）；模板本体在 workflows/canvas/，同名 .config.json 是参数契约（锚点窗声明 anchor_window 也在那里）。orchestration: \"whole\" 表示单工作流内部自己分块接续（如 Continuum），编排不分段、整曲一次提交，target_seconds 此时是「单块秒数」（模板内部 chunks×chunk_seconds 由编排按音频时长换算）。用户覆盖：data/longform.json 按 id 覆盖（暂未开放，留扩展位）。",
+ "recipes": [
+  {
+   "id": "h3-song",
+   "ship": true,
+   "label": "整曲唱段（H3 口型 · 自动分段衔接）",
+   "purpose": "longform",
+   "kind": "video-h3",
+   "first_workflow": "canvas/WF-14-h3-lipsync-canvas.json",
+   "continuation_workflows": ["canvas/WF-16-h3-lipsync-anchor.json"],
+   "target_seconds": 12,
+   "target_seconds_min": 2,
+   "target_seconds_max": 12,
+   "aspect_ratio": "16:9 (Widescreen)",
+   "megapixels": 0.7,
+   "default_prompt": "人物正面朝向镜头演唱：嘴随着歌声一张一合，口型与歌词逐字对上，咬字清晰可见；听到歌声立即开口，第一个音符就不落拍地张嘴；换气停顿结束后马上恢复演唱口型，绝不保持闭口静止；头部随旋律轻微律动，肩膀自然起伏；眼神有情绪，表情投入；镜头固定不推不拉，画面稳定连贯。",
+   "note": "40 秒以上的完整歌曲 + 参考图 + 提示词：闭口分段 → 段1 独立生成、段2+ 锚点衔接 → 对齐合并铺原曲音轨。",
+   "hint": "段1 用 first_workflow（无接续源）；第 2 段起用 continuation_workflows（锚点接续上一段成片，锚点窗自动补偿）。唱歌音轨必须连续：合并时每段裁到驱动音长去掉网格静音垫，音轨直铺原曲。",
+   "rev": "2026-12-06"
+  },
+  {
+   "id": "h3-song-continuum",
+   "ship": true,
+   "label": "整曲唱段（H3 口型 · Continuum 模型内接续）",
+   "purpose": "longform",
+   "kind": "video-h3",
+   "orchestration": "whole",
+   "first_workflow": "canvas/WF-17-h3-continuum.json",
+   "continuation_workflows": [],
+   "target_seconds": 5,
+   "target_seconds_min": 1,
+   "target_seconds_max": 6,
+   "aspect_ratio": "Auto from First Image",
+   "megapixels": 0.3,
+   "default_prompt": "人物正面朝向镜头演唱：嘴随着歌声一张一合，口型与歌词逐字对上，听到歌声立即开口；头部随旋律轻微律动，镜头固定，画面稳定连贯。",
+   "note": "整曲音频 + 参考图 + 提示词：单条工作流内部按 chunk 推进生成（模型看得见前段），音画在 AssembleSeam 内拼装，无段间 ffmpeg 合并。",
+   "hint": "orchestration=whole：不分段不合并，整曲音频一次提交；时长账目 = chunks×chunk_seconds（模板契约锁定 chunk_seconds=5），编排按音频实长换算 chunks 交给模板；产物音轨即驱动音连续版，直接转存不铺轨。",
+   "rev": "2026-12-07"
+  }
+ ]
+}

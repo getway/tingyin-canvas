@@ -1,0 +1,193 @@
+/* canvas-topbar-hub.css —— 顶栏「帮助联系」+ 侧栏左下角系统读数（补丁层，不改 R3 基线）
+ *
+ * 2026-12-11 用户两轮口径：打赏/GitHub 合并成一颗「帮助联系」；显存/内存读数挪到
+ * 左侧菜单栏左下角，旁边挂一键清理。快捷键 chip 撤掉，入口进「更多」菜单（在 h3.html）。
+ * 颜色只读 --h3-* 主题令牌；浮层挂 body 用 fixed，避开侧栏 overflow:hidden。
+ */
+.h3-hub-slot { position: relative; display: inline-flex; }
+
+.h3-hub-pill {
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
+  background: var(--h3-panel, rgba(255, 255, 255, .06));
+  color: var(--h3-text, #e8ebf2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: none;
+  transition: border-color .14s, background .14s, transform .14s;
+}
+.h3-hub-pill:hover {
+  border-color: var(--h3-accent, #5b8cff);
+  background: var(--h3-accent-soft, rgba(91, 140, 255, .16));
+}
+.h3-hub-pill:active { transform: translateY(1px); }
+.h3-hub-pill svg { width: 14px; height: 14px; flex: 0 0 auto; }
+
+/* 帮助联系：橙色，和原来打赏那颗显眼胶囊同色系 */
+.h3-hub-help {
+  color: #fdba74;
+  border-color: rgba(249, 115, 22, .45);
+  background: rgba(249, 115, 22, .14);
+}
+.h3-hub-help:hover {
+  color: #ffedd5;
+  border-color: rgba(249, 115, 22, .8);
+  background: rgba(249, 115, 22, .24);
+}
+
+/* 侧栏左下角：显存/内存读数 + 一键清理，贴着侧栏底部 */
+.h3-side-sys {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-top: auto;
+  padding: 8px 6px 2px;
+  border-top: 1px solid var(--h3-line, rgba(255, 255, 255, .1));
+  min-width: 0;
+}
+.h3-side-sys-read,
+.h3-side-sys-free {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--h3-text-2, #a8adb8);
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.h3-side-sys-read {
+  flex: 1 1 auto;
+  overflow: hidden;
+  padding: 4px 3px;
+  font-variant-numeric: tabular-nums;
+}
+.h3-side-sys-read:hover { color: var(--h3-text, #e8ebf2); background: rgba(255, 255, 255, .06); }
+.h3-side-sys-main { color: var(--h3-text, #e8ebf2); font-weight: 600; }
+.h3-side-sys-ram { color: var(--h3-text-2, #a8adb8); }
+.h3-side-sys-read.is-offline .h3-side-sys-main { color: #f87171; }
+.h3-side-sys-read svg,
+.h3-side-sys-free svg { width: 13px; height: 13px; flex: none; }
+.h3-side-sys-free {
+  flex: none;
+  padding: 4px 6px;
+  color: #86efac;
+  border-color: rgba(34, 197, 94, .35);
+  background: rgba(34, 197, 94, .1);
+}
+.h3-side-sys-free:hover { color: #dcfce7; border-color: rgba(34, 197, 94, .7); background: rgba(34, 197, 94, .2); }
+.h3-side-sys-free:disabled { opacity: .55; cursor: default; }
+
+/* 侧栏折叠成图标条时读数条也收成纯图标：文字隐掉，两颗按钮竖排，别把 52px 侧栏撑破 */
+#h3app.side-min .h3-side-sys,
+#h3app.side-drop-fold .h3-side-sys {
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 0 2px;
+  align-items: center;
+}
+#h3app.side-min .h3-side-sys span,
+#h3app.side-drop-fold .h3-side-sys span { display: none; }
+#h3app.side-min .h3-side-sys-read,
+#h3app.side-min .h3-side-sys-free,
+#h3app.side-drop-fold .h3-side-sys-read,
+#h3app.side-drop-fold .h3-side-sys-free { padding: 5px; justify-content: center; }
+
+/* 浮层：body fixed，跟随触发元素定位；配色跟主题 */
+.h3-hub-pop {
+  position: fixed;
+  z-index: 95;
+  width: min(340px, calc(100vw - 24px));
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
+  background: var(--h3-panel, #171a21);
+  color: var(--h3-text, #e8ebf2);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .45);
+  cursor: default;
+}
+.h3-hub-pop h4 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.h3-hub-pop .h3-hub-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 4px 0; font-size: 12px;
+}
+.h3-hub-pop .h3-hub-row span:first-child { color: var(--h3-text-2, #a8adb8); }
+.h3-hub-pop .h3-hub-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.h3-hub-meter {
+  height: 5px; border-radius: 999px; margin: 3px 0 8px;
+  background: var(--h3-pill, rgba(255, 255, 255, .08)); overflow: hidden;
+}
+.h3-hub-meter i { display: block; height: 100%; border-radius: 999px; background: var(--h3-accent, #5b8cff); transition: width .3s; }
+.h3-hub-meter.hot i { background: #f87171; }
+.h3-hub-note { margin: 8px 0 0; font-size: 11px; line-height: 1.5; color: var(--h3-text-2, #a8adb8); }
+.h3-hub-qr {
+  display: block; width: 190px; max-width: 100%; height: auto;
+  margin: 6px auto 8px; border-radius: 10px; background: #fff;
+}
+.h3-hub-links { display: flex; flex-wrap: wrap; }
+.h3-hub-link {
+  display: inline-flex; align-items: center; gap: 5px;
+  margin: 2px 8px 2px 0; padding: 5px 9px;
+  border-radius: 8px; border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
+  background: transparent;
+  color: var(--h3-text, #e8ebf2); font-size: 12px; text-decoration: none; cursor: pointer;
+}
+.h3-hub-link:hover { border-color: var(--h3-accent, #5b8cff); color: var(--h3-accent, #5b8cff); }
+.h3-hub-copy {
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
+  background: transparent; color: var(--h3-text, #e8ebf2);
+  border-radius: 7px; padding: 3px 8px; font-size: 11px; cursor: pointer;
+}
+.h3-hub-copy:hover { border-color: var(--h3-accent, #5b8cff); }
+.h3-hub-code { font-family: ui-monospace, Menlo, Consolas, monospace; }
+
+/* toast：清理结果反馈 */
+.h3-hub-toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+  z-index: 300; max-width: min(520px, calc(100vw - 32px));
+  padding: 9px 16px; border-radius: 10px;
+  background: var(--h3-panel, #1b1f27); color: var(--h3-text, #e8ebf2);
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
+  box-shadow: 0 12px 36px rgba(0, 0, 0, .45);
+  font-size: 12px; line-height: 1.5;
+}
+.h3-hub-toast.is-err { border-color: rgba(248, 113, 113, .6); color: #fca5a5; }
+
+/* 顶栏默认纯图标（2026-12-11 用户：「上面还是太多了，默认搞成图标节省空间」）。
+ * 只隐藏文字的视觉，不删 DOM —— 引导 byText / e2e 静态断言照常命中；
+ * 图标靠 title 辨认（适配视图 / 更多在 h3.html 补了 title，其余本就有）。
+ * 缩放百分比是状态读数不是按钮标签，保留。不改 R3 基线 h3-canvas.css。 */
+.h3-top .h3-chip { width: 30px; padding: 0; justify-content: center; }
+.h3-top .h3-chip > span { display: none; }
+.h3-hub-pill { width: 30px; padding: 0; justify-content: center; }
+.h3-hub-help-text { display: none; }
+
+/* 常用功能留文字且放大（2026-12-11 用户：「排版和设置常用功能还是需要文字显示大一点」）。
+ * 「排版模板」在 h3.html 静态，#topToolsBtn 由 canvas-topbar-tools.js 注入；
+ * 都带 h3-chip，靠更具体的选择器盖过上面的图标化规则。基线字号 12.5px，这里提到 14px 加粗。 */
+.h3-top .h3-chip[data-act="tidy"],
+.h3-top .h3-chip#topToolsBtn {
+  width: auto;
+  padding: 0 11px;
+  gap: 6px;
+  justify-content: flex-start;
+}
+.h3-top .h3-chip[data-act="tidy"] > span,
+.h3-top .h3-chip#topToolsBtn > span {
+  display: inline;
+  font-size: 14px;
+  font-weight: 600;
+}

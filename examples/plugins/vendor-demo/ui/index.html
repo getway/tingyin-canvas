@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>示例聚合站插件</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <h1>示例聚合站插件</h1>
+      <p class="sub">最小厂商插件 · 一家站 + 两份契约 + 三条型号</p>
+    </div>
+    <span class="pill" id="state">等待主程序握手…</span>
+  </header>
+
+  <section class="card">
+    <h2>这个包装了什么</h2>
+    <table class="tbl">
+      <tbody>
+        <tr><th>厂商</th><td>示例聚合站（<code>example</code>）</td></tr>
+        <tr><th>站点</th><td><code>https://api.example.com</code> · Bearer 鉴权</td></tr>
+        <tr><th>只读探测</th><td><code>GET /v1/models</code></td></tr>
+        <tr><th>契约</th><td><code>demo-image</code> · <code>demo-video</code>（都是提交 + 轮询）</td></tr>
+        <tr><th>型号</th><td><code>example/example-image-1</code> · <code>example/example-video-1</code></td></tr>
+        <tr><th>模式</th><td>图片：文生图 / 图生图 / 参考生图　视频：文生 / 图生 / 首尾帧 / 参考生</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>出厂配置（包内只读）</h2>
+    <p class="hint">这里显示 <code>config/defaults.json</code> 的内容。它不含任何 Key。</p>
+    <pre id="factory">读取中…</pre>
+    <div class="row">
+      <button type="button" id="btnRefresh">重新读取</button>
+      <span class="src" id="factorySrc"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>怎么用起来</h2>
+    <ol class="steps">
+      <li>到「模型接入 → 新建连接」，厂商选 <strong>示例聚合站</strong>。</li>
+      <li>接口地址已预填；只填你自己的 Key（或填 Key 的环境变量名）。</li>
+      <li>点「测连接」打 <code>/v1/models</code>：只读、不生成、不扣费。</li>
+      <li>拉取目录或确认预设型号后，画布与 AI 应用库就会出现这两条型号。</li>
+    </ol>
+    <p class="hint">把 <code>sites[].base</code> 和契约里的 <code>path</code> 换成你自己的站，这个包就能接真实 API。</p>
+  </section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

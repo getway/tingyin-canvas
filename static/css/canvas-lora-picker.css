@@ -1,0 +1,89 @@
+/* LoRA 选择器（canvas-lora-picker.js）的样式。
+ * 复用基线浮层的 .h3-pop-sec / .h3-select 语义，只补「一行 = 下拉 + 强度 + 删除」
+ * 这三件基线没有的排版。颜色一律走 --h3-* 变量，跟着主题走。 */
+
+.h3-lora-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.h3-lora-row .h3-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.h3-lora-num {
+  width: 58px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--h3-line, rgba(127, 127, 137, .28));
+  background: var(--h3-fill-2, rgba(127, 127, 137, .08));
+  color: var(--h3-text, inherit);
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+}
+
+.h3-lora-num:focus {
+  outline: none;
+  border-color: var(--h3-accent, #4c8dff);
+}
+
+.h3-lora-del {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--h3-line, rgba(127, 127, 137, .28));
+  background: none;
+  color: var(--h3-text-2, #6a6a72);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.h3-lora-del:hover {
+  color: var(--h3-danger, #e2574c);
+  border-color: var(--h3-danger, #e2574c);
+}
+
+.h3-lora-add {
+  width: 100%;
+  margin-top: 2px;
+  padding: 5px 0;
+  border-radius: 7px;
+  border: 1px dashed var(--h3-line, rgba(127, 127, 137, .4));
+  background: none;
+  color: var(--h3-text-2, #6a6a72);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.h3-lora-add:hover {
+  color: var(--h3-accent, #4c8dff);
+  border-color: var(--h3-accent, #4c8dff);
+}
+
+.h3-lora-note {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--h3-text-2, #6a6a72);
+}
+
+/* 参数区（#cmmParams / .cp-sec）里那一块：段标题由 cp-sec 负责，
+   这里只把内边距压一点，别在参数表单里多出一层大块留白。 */
+.cp-sec.cp-lora > [data-lora-block] {
+  padding: 0;
+}
+
+.cp-sec.cp-lora .h3-lora-row {
+  margin-bottom: 7px;
+}
+

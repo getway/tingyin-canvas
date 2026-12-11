@@ -1,0 +1,95 @@
+/* 消息中心：列表 / 筛选 / 批量操作。颜色只吃 shell 主题变量。 */
+.mc-body { padding-bottom: 46px; }
+
+.mc-head {
+  display: flex; align-items: stretch; gap: 18px; flex-wrap: wrap;
+  padding: 16px 18px; margin-bottom: 14px; border: 1px solid var(--line);
+  border-radius: var(--r, 14px); background: var(--card);
+}
+.mc-head > div:first-child { flex: 1; min-width: 280px; }
+.mc-head h2 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.mc-head p { margin: 0; color: var(--text2); font-size: 12px; line-height: 1.75; max-width: 720px; }
+.mc-stat { display: flex; gap: 8px; align-self: center; }
+.mc-stat > div {
+  min-width: 84px; padding: 10px 12px; border-radius: 10px;
+  background: var(--card2); border: 1px solid var(--line); text-align: center;
+}
+.mc-stat b { display: block; font-size: 17px; line-height: 1.25; }
+.mc-stat span { font-size: 10.5px; color: var(--text3); }
+
+.mc-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.mc-search { width: min(340px, 100%); }
+.mc-search svg { width: 14px; height: 14px; }
+.mc-sel {
+  height: 32px; padding: 0 9px; border-radius: 9px; font-size: 12.5px;
+  background: var(--card2); border: 1px solid var(--line); color: var(--text);
+  outline: none; cursor: pointer;
+}
+.mc-sel:focus { border-color: var(--accent); }
+
+.mc-bulk {
+  display: flex; align-items: center; gap: 8px; padding: 9px 12px; margin-bottom: 10px;
+  border: 1px solid var(--accent-soft); border-radius: 10px;
+  background: var(--accent-soft); color: var(--st-on-accent); font-size: 12px;
+}
+.mc-bulk .btn { height: 28px; font-size: 11.5px; }
+
+.mc-table-wrap {
+  border: 1px solid var(--line); border-radius: var(--r, 14px);
+  background: var(--card); overflow-x: auto;
+}
+.mc-table { width: 100%; border-collapse: collapse; table-layout: fixed; min-width: 860px; }
+.mc-table th, .mc-table td {
+  padding: 11px 12px; text-align: left; border-bottom: 1px solid var(--line);
+  font-size: 12px; vertical-align: middle;
+}
+.mc-table th { color: var(--text3); font-size: 11px; font-weight: 500; background: var(--card2); }
+.mc-table tbody tr:last-child td { border-bottom: 0; }
+.mc-table tbody tr:hover td { background: var(--st-wash); }
+.mc-table tbody tr.mc-unread td { background: rgba(91, 140, 255, .055); }
+.mc-table .c-check { width: 38px; }
+.mc-table .c-kind { width: 96px; }
+.mc-table .c-time { width: 132px; }
+.mc-table .c-state { width: 78px; }
+.mc-table .c-act { width: 178px; }
+.mc-empty { padding: 48px 12px !important; text-align: center; color: var(--text3); }
+
+.mc-kind-tag {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px;
+  padding: 0 8px; border-radius: 6px; font-size: 10.5px; white-space: nowrap;
+  background: var(--pill); color: var(--text2);
+}
+.mc-kind-tag.task { color: var(--tone-accent); background: rgba(91, 140, 255, .13); }
+.mc-kind-tag.system { color: var(--tone-violet); background: rgba(156, 118, 230, .13); }
+.mc-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.mc-dot.read { background: var(--text3); }
+.mc-title b { display: block; font-size: 12.5px; font-weight: 600; }
+.mc-title small {
+  display: block; margin-top: 3px; color: var(--text2); font-size: 11px; line-height: 1.5;
+  max-width: 480px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mc-level { margin-left: 7px; padding: 1px 6px; border-radius: 5px; font-size: 10px; font-weight: 500; }
+.mc-level.success { color: var(--tone-ok); background: rgba(65, 209, 154, .12); }
+.mc-level.critical { color: var(--tone-danger); background: rgba(255, 92, 92, .12); }
+.mc-level.warn { color: var(--tone-warn); background: rgba(217, 158, 74, .14); }
+.mc-level.info { color: var(--tone-info); background: rgba(91, 140, 255, .14); }
+.mc-time { color: var(--text3); font-variant-numeric: tabular-nums; }
+.mc-state { font-size: 11.5px; color: var(--text3); }
+.mc-state.on { color: var(--st-on-accent); }
+.mc-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.mc-acts .btn { height: 26px; padding: 0 8px; font-size: 11px; }
+.mc-link { color: var(--st-on-accent); font-size: 11px; }
+.mc-link:hover { text-decoration: underline; }
+
+.mc-pager { display: flex; align-items: center; justify-content: flex-end; gap: 7px; padding: 14px 2px; }
+.mc-pager .btn { height: 28px; min-width: 28px; padding: 0 9px; font-size: 11.5px; }
+.mc-pager .btn.on { background: var(--accent-soft); color: var(--st-on-accent); }
+.mc-pager span { color: var(--text3); font-size: 11.5px; }
+.mc-foot { color: var(--text3); font-size: 11px; line-height: 1.8; margin: 4px 2px 0; }
+.mc-foot code { color: var(--text2); }
+
+@media (max-width: 860px) {
+  .mc-stat { flex-wrap: wrap; }
+  .mc-stat > div { min-width: 70px; }
+  .mc-head h2 { font-size: 13px; }
+}

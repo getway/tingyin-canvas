@@ -388,11 +388,16 @@
     }
   }
 
-  /* 上传一个文件并建节点；有选中节点时自动连线（对齐 uploadFiles 的 linkTo 规则） */
+  /* 上传一个文件并建节点。
+     **不连到「当前选中」的节点**（2026-12-12 用户两次报同一件事）：这条路径吃的是
+     外部剪贴板/拖进来的文件，用户只是想「把这几张放上画布」，并不知道此刻选中的是
+     哪个生成节点。原先照抄 uploadFiles 的 `linkTo = selId` 规则，结果一次性粘 6 张
+     就凭空长出 6 条长线，全扇进那一个节点（现场：画布右侧一个输入口收 15 条线，
+     看着像「复制来的节点自动连上了本地节点」）。连线只认显式动作：面板「＋」上传
+     （uploadFiles 的 panelId）、左＋「插入素材」选了宿主（linkToNode）、拖线到卡片。 */
   async function importExternal(files, at) {
     const s = st();
     if (!s || !files || !files.length) return;
-    const linkTo = s.selId && (s.nodes || []).some(x => x.id === s.selId) ? s.selId : '';
     const cx = at && Number.isFinite(at.x) ? at.x : 0;
     const cy = at && Number.isFinite(at.y) ? at.y : 0;
     let lastId = '';
@@ -413,7 +418,6 @@
       s.nodes.push(node);
       lastId = node.id;
       if (blobUrl) pending.set(node.id, { blobUrl });
-      if (linkTo) s.connections.push({ id: uid('conn'), from: node.id, to: linkTo });
       /* 先铺占位卡面 + 补渲染（新节点要立刻可见），连线下轮上游 render 时一起画 */
       renderBridgeSafe();
       repaintPendingNodes();
@@ -452,7 +456,7 @@
     }
     scheduleSaveSafe();
     /* 选中最后一个（与 uploadFiles 完成后的行为一致） */
-    if (lastId && !linkTo) {
+    if (lastId) {
       const last = (st().nodes || []).find(x => x.id === lastId);
       if (last) { s.selId = last.id; forceRepaintNode(lastId); }
     }

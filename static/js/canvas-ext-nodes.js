@@ -75,11 +75,7 @@
     }
     return null;
   }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.esc(s); }
   function toast(msg, bad) {
     var x = h3();
     if (x && x.toast) x.toast(msg, bad);
@@ -381,15 +377,17 @@
     return true;
   }
 
-  function decorate() {
+  function decorate(cards) {
     if (en.off) return;
     var st = stateOf();
     var layer = document.getElementById('nodeLayer');
     if (!st || !layer) return;
-    var els = layer.querySelectorAll('.h3-node');
+    var els = cards || layer.querySelectorAll('.h3-node');
+    var byId = new Map();
+    (st.nodes || []).forEach(function (n) { if (n) byId.set(String(n.id), n); });
     for (var i = 0; i < els.length; i += 1) {
       var el = els[i];
-      var n = nodeById(el.getAttribute('data-id') || el.dataset.id);
+      var n = byId.get(el.getAttribute('data-id') || el.dataset.id);
       if (!n) continue;
       var typeId = String(n.type || '');
       var decl = en.types[typeId];
@@ -397,13 +395,14 @@
          正是「禁用」要达到的效果。但要留一个标记说明「为什么它停了」——
          否则卡片退回基线空图卡，看起来像坏了而不是被关掉了。 */
       if (!decl) {
-        el.classList.remove('h3-extnode');
-        paintOffTag(el, en.disabled[typeId] ? typeId : '');
+        if (el.classList.contains('h3-extnode')) el.classList.remove('h3-extnode');
+        if (en.disabled[typeId] || el.classList.contains('h3-extoff')) {
+          paintOffTag(el, en.disabled[typeId] ? typeId : '');
+        }
         continue;
       }
       paintOffTag(el, '');
-      if (displayOnly(decl)) el.classList.add('h3-extnode');
-      else el.classList.remove('h3-extnode');
+      el.classList.toggle('h3-extnode', displayOnly(decl));
       var render = String(decl['x-render'] || '').toLowerCase();
       if (render) {
         var paint = RENDERERS[render];
@@ -412,6 +411,11 @@
       }
       paintPlaceholder(el, decl);
     }
+    decorateEditor(st);
+  }
+
+  function decorateEditor(st) {
+    if (!st || en.off) return;
     paintPanel();
     paintDock(st);
     paintFields();
@@ -425,10 +429,10 @@
     var tag = el.querySelector('.en-off-tag');
     if (!typeId) {
       if (tag) tag.remove();
-      el.classList.remove('h3-extoff');
+      if (el.classList.contains('h3-extoff')) el.classList.remove('h3-extoff');
       return;
     }
-    el.classList.add('h3-extoff');
+    if (!el.classList.contains('h3-extoff')) el.classList.add('h3-extoff');
     if (!tag) {
       tag = document.createElement('span');
       tag.className = 'en-off-tag';
@@ -511,7 +515,7 @@
     }
     var title = document.getElementById('panelTitle');
     if (title) {
-      title.textContent = decl.label || decl.id;
+      if (title.textContent !== (decl.label || decl.id)) title.textContent = decl.label || decl.id;
       title.title = decl.id + '（自定义节点）';
     }
     var box = document.getElementById('promptBox');
@@ -861,15 +865,69 @@
     createNode(btn.getAttribute('data-ext'), point);
   });
 
-  /* 菜单、节点层、面板都是基线在画，用 DOM 变更当信号，40ms 合并一次 */
+  /* 平移也会重写缩放读数。只看菜单、编辑区与重建的卡片，避免一个文本
+     变化触发全画布扫卡和 class 写入。目录变化仍由 load() 主动全量刷新。 */
   var pending = 0;
+  var dirtyCards = new Set();
   function schedule() {
     if (pending) return;
-    pending = setTimeout(function () { pending = 0; paintMenu(false); decorate(); }, 40);
+    pending = setTimeout(function () {
+      pending = 0;
+      var st = stateOf();
+      var cards = Array.from(dirtyCards).filter(function (el) { return el.isConnected; });
+      dirtyCards.clear();
+      if (cards.length) decorate(cards);
+      else decorateEditor(st);
+    }, 40);
   }
-  var observer = new MutationObserver(schedule);
-  observer.observe(document.body, {
-    childList: true, subtree: true
+  var nodeLayer = document.getElementById('nodeLayer');
+  if (nodeLayer) new MutationObserver(function (records) {
+    records.forEach(function (m) {
+      if (m.target === nodeLayer) {
+        m.addedNodes.forEach(function (el) {
+          if (el.nodeType === 1 && el.matches('.h3-node')) dirtyCards.add(el);
+        });
+      } else if (m.target.matches('.h3-node, .h3-card, .h3-media')) {
+        var el = m.target.closest('.h3-node');
+        if (el) dirtyCards.add(el);
+      }
+    });
+    if (dirtyCards.size) schedule();
+  }).observe(nodeLayer, { childList: true, subtree: true });
+
+  function watchEditor(el) {
+    if (!el) return;
+    new MutationObserver(schedule).observe(el, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['hidden']
+    });
+  }
+  function watchMenu(menu) {
+    if (!menu) return;
+    function refresh() { if (!menu.hidden) paintMenu(false); }
+    new MutationObserver(refresh).observe(menu, { attributes: true, attributeFilter: ['hidden'] });
+    refresh();
+  }
+  watchEditor(document.getElementById('panel'));
+  watchEditor(document.querySelector('.nd-dock'));
+  watchMenu(menuEl());
+  /* 坞和新建菜单由其他脚本稍后直接挂到 body。 */
+  new MutationObserver(function (records) {
+    records.forEach(function (m) {
+      m.addedNodes.forEach(function (el) {
+        if (el.nodeType !== 1) return;
+        if (el.matches('.h3-createmenu')) watchMenu(el);
+        if (el.matches('.nd-dock')) { watchEditor(el); schedule(); }
+      });
+    });
+  }).observe(document.body, { childList: true });
+  document.addEventListener('input', function (e) {
+    if (!e.target.closest('#panel, .nd-dock')) return;
+    var st = stateOf();
+    var el = st && document.getElementById('n_' + (st.panelId || st.selId));
+    if (el && el.classList.contains('h3-extnode')) {
+      dirtyCards.add(el);
+      schedule();
+    }
   });
 
   /* ---------------------------------------------------------- 导出带上类型 */

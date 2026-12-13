@@ -1,0 +1,271 @@
+/* canvas-topbar-hub.css —— 顶栏「帮助联系」+ 侧栏顶部系统读数（补丁层，不改 R3 基线）
+ *
+ * 2026-12-11：打赏/GitHub 合并成一颗「帮助联系」；显存/内存读数挪到左侧菜单栏底部。
+ * 2026-12-13 用户：「左下角的显存和内存，可以放到上面了，就是以小图标体现，鼠标放上去
+ * 可以看趋势详情，可以有多渠道的数据」—— 读数条改成侧栏顶部三颗小钮 + 悬停浮层
+ * （趋势折线 / 执行端规格 / 渠道清单），浮层里保留「清理显存」。
+ * 颜色只读 --h3-* 主题令牌；浮层挂 body 用 fixed，避开侧栏 overflow:hidden。
+ */
+.h3-hub-slot { position: relative; display: inline-flex; }
+
+.h3-hub-pill {
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
+  background: var(--h3-panel, rgba(255, 255, 255, .06));
+  color: var(--h3-text, #e8ebf2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: none;
+  transition: border-color .14s, background .14s, transform .14s;
+}
+.h3-hub-pill:hover {
+  border-color: var(--h3-accent, #5b8cff);
+  background: var(--h3-accent-soft, rgba(91, 140, 255, .16));
+}
+.h3-hub-pill:active { transform: translateY(1px); }
+.h3-hub-pill svg { width: 14px; height: 14px; flex: 0 0 auto; }
+
+/* 帮助联系：橙色，和原来打赏那颗显眼胶囊同色系 */
+.h3-hub-help {
+  color: #fdba74;
+  border-color: rgba(249, 115, 22, .45);
+  background: rgba(249, 115, 22, .14);
+}
+.h3-hub-help:hover {
+  color: #ffedd5;
+  border-color: rgba(249, 115, 22, .8);
+  background: rgba(249, 115, 22, .24);
+}
+
+/* 侧栏顶部：一颗「系统状态」小钮（2026-12-13 第三轮用户口径「只保留一个」）
+ * 前一版三颗（显存 / 内存 / 渠道）点开是同一个浮层，等于三个入口一份内容；
+ * 现在一颗同时读三件事：底部 2px 细条 = 显存占用，右上小圆点 = 有没有执行端在线，
+ * 文字与趋势在浮层里（浮层仍挂 body，避开侧栏 overflow:hidden）。 */
+.h3-sys-dots {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  flex: none;
+}
+.h3-sys-dot-btn {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--h3-text-2, #a8adb8);
+  cursor: pointer;
+}
+.h3-sys-dot-btn:hover {
+  color: var(--h3-text, #e8ebf2);
+  background: rgba(255, 255, 255, .07);
+  border-color: var(--h3-line, rgba(255, 255, 255, .14));
+}
+.h3-sys-dot-btn svg { width: 13px; height: 13px; }
+.h3-sys-bar {
+  position: absolute;
+  left: 3px; right: 3px; bottom: 2px;
+  height: 2px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, .12);
+  overflow: hidden;
+}
+.h3-sys-bar > i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 2px;
+  background: var(--h3-accent, #5b8cff);
+  transition: width .4s;
+}
+.h3-sys-dot-btn.is-hot .h3-sys-bar > i { background: #f87171; }
+.h3-sys-dot-btn.is-offline { color: #f87171; }
+.h3-sys-dot-live {
+  position: absolute;
+  top: 2px; right: 2px;
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  background: var(--h3-text-2, #6b7280);
+}
+.h3-sys-dot-btn.is-on .h3-sys-dot-live { background: #41d19a; }
+.h3-sys-dot-btn.is-off .h3-sys-dot-live { background: #f87171; }
+/* 折叠成图标条时那一颗居中，别把 52px 宽撑破 */
+#h3app.side-min .h3-sys-dots,
+#h3app.side-drop-fold .h3-sys-dots { margin: 0 auto; }
+
+/* 浮层里的读数块与趋势 */
+.h3-hub-pop .h3-sys-block {
+  padding: 8px 0 2px;
+  border-bottom: 1px solid var(--h3-line, rgba(255, 255, 255, .1));
+}
+.h3-hub-pop .h3-sys-block.is-off { opacity: .7; }
+.h3-sys-block-h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--h3-text-2, #a8adb8);
+}
+.h3-sys-block-h b { color: var(--h3-text, #e8ebf2); font-variant-numeric: tabular-nums; }
+.h3-sys-spark-wrap { height: 34px; margin: 4px 0 0; color: var(--h3-accent, #5b8cff); }
+.h3-sys-spark { display: block; width: 100%; height: 34px; }
+.h3-sys-sec {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h3-text, #e8ebf2);
+}
+.h3-sys-sec span { color: var(--h3-text-2, #a8adb8); font-weight: 400; }
+.h3-sys-chan {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  font-size: 11.5px;
+  min-width: 0;
+}
+.h3-sys-dot {
+  flex: none;
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--h3-text-2, #6b7280);
+}
+.h3-sys-chan.on .h3-sys-dot { background: #41d19a; }
+.h3-sys-chan.off .h3-sys-dot { background: #f87171; }
+.h3-sys-chan-name {
+  max-width: 118px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h3-text, #e8ebf2);
+}
+.h3-sys-chan em { font-style: normal; color: var(--h3-text-2, #a8adb8); font-size: 10.5px; }
+.h3-sys-chan b {
+  margin-left: auto;
+  font-weight: 500;
+  color: var(--h3-text-2, #a8adb8);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.h3-sys-spec { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--h3-line, rgba(255, 255, 255, .1)); }
+.h3-sys-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.h3-sys-tip { margin-left: auto; font-size: 10.5px; color: var(--h3-text-2, #a8adb8); }
+.h3-sys-free {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(34, 197, 94, .35);
+  background: rgba(34, 197, 94, .1);
+  color: #86efac;
+  font-size: 11.5px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.h3-sys-free:hover { color: #dcfce7; border-color: rgba(34, 197, 94, .7); background: rgba(34, 197, 94, .2); }
+.h3-sys-free:disabled { opacity: .55; cursor: default; }
+.h3-sys-free svg { width: 13px; height: 13px; flex: none; }
+
+/* 浮层：body fixed，跟随触发元素定位；配色跟主题 */
+.h3-hub-pop {
+  position: fixed;
+  z-index: 95;
+  width: min(340px, calc(100vw - 24px));
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
+  background: var(--h3-panel, #171a21);
+  color: var(--h3-text, #e8ebf2);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .45);
+  cursor: default;
+}
+.h3-hub-pop h4 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.h3-hub-pop .h3-hub-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 4px 0; font-size: 12px;
+}
+.h3-hub-pop .h3-hub-row span:first-child { color: var(--h3-text-2, #a8adb8); }
+.h3-hub-pop .h3-hub-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.h3-hub-meter {
+  height: 5px; border-radius: 999px; margin: 3px 0 8px;
+  background: var(--h3-pill, rgba(255, 255, 255, .08)); overflow: hidden;
+}
+.h3-hub-meter i { display: block; height: 100%; border-radius: 999px; background: var(--h3-accent, #5b8cff); transition: width .3s; }
+.h3-hub-meter.hot i { background: #f87171; }
+.h3-hub-note { margin: 8px 0 0; font-size: 11px; line-height: 1.5; color: var(--h3-text-2, #a8adb8); }
+.h3-hub-qr {
+  display: block; width: 190px; max-width: 100%; height: auto;
+  margin: 6px auto 8px; border-radius: 10px; background: #fff;
+}
+.h3-hub-links { display: flex; flex-wrap: wrap; }
+.h3-hub-link {
+  display: inline-flex; align-items: center; gap: 5px;
+  margin: 2px 8px 2px 0; padding: 5px 9px;
+  border-radius: 8px; border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
+  background: transparent;
+  color: var(--h3-text, #e8ebf2); font-size: 12px; text-decoration: none; cursor: pointer;
+}
+.h3-hub-link:hover { border-color: var(--h3-accent, #5b8cff); color: var(--h3-accent, #5b8cff); }
+.h3-hub-copy {
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
+  background: transparent; color: var(--h3-text, #e8ebf2);
+  border-radius: 7px; padding: 3px 8px; font-size: 11px; cursor: pointer;
+}
+.h3-hub-copy:hover { border-color: var(--h3-accent, #5b8cff); }
+.h3-hub-code { font-family: ui-monospace, Menlo, Consolas, monospace; }
+
+/* toast：清理结果反馈 */
+.h3-hub-toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+  z-index: 300; max-width: min(520px, calc(100vw - 32px));
+  padding: 9px 16px; border-radius: 10px;
+  background: var(--h3-panel, #1b1f27); color: var(--h3-text, #e8ebf2);
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
+  box-shadow: 0 12px 36px rgba(0, 0, 0, .45);
+  font-size: 12px; line-height: 1.5;
+}
+.h3-hub-toast.is-err { border-color: rgba(248, 113, 113, .6); color: #fca5a5; }
+
+/* 顶栏默认纯图标（2026-12-11 用户：「上面还是太多了，默认搞成图标节省空间」）。
+ * 只隐藏文字的视觉，不删 DOM —— 引导 byText / e2e 静态断言照常命中；
+ * 图标靠 title 辨认（适配视图 / 更多在 h3.html 补了 title，其余本就有）。
+ * 缩放百分比是状态读数不是按钮标签，保留。不改 R3 基线 h3-canvas.css。 */
+.h3-top .h3-chip { width: 30px; padding: 0; justify-content: center; }
+.h3-top .h3-chip > span { display: none; }
+.h3-hub-pill { width: 30px; padding: 0; justify-content: center; }
+.h3-hub-help-text { display: none; }
+
+/* 常用功能留文字且放大（2026-12-11 用户：「排版和设置常用功能还是需要文字显示大一点」）。
+ * 「排版模板」在 h3.html 静态，#topToolsBtn 由 canvas-topbar-tools.js 注入；
+ * 都带 h3-chip，靠更具体的选择器盖过上面的图标化规则。基线字号 12.5px，这里提到 14px 加粗。 */
+.h3-top .h3-chip[data-act="tidy"],
+.h3-top .h3-chip#topToolsBtn {
+  width: auto;
+  padding: 0 11px;
+  gap: 6px;
+  justify-content: flex-start;
+}
+.h3-top .h3-chip[data-act="tidy"] > span,
+.h3-top .h3-chip#topToolsBtn > span {
+  display: inline;
+  font-size: 14px;
+  font-weight: 600;
+}

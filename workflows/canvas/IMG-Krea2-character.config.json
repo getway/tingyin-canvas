@@ -1,0 +1,677 @@
+{
+  "spec_version": 2,
+  "title": "KREA2人物资产流",
+  "workflow": "canvas/IMG-Krea2-character.json",
+  "profile": "libtv",
+  "custom_quota": 2,
+  "expose_extra": [],
+  "outputs": {},
+  "locked": [
+    {
+      "node": "3",
+      "input": "vae_name",
+      "value": "qwen_image_vae.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "2",
+      "input": "clip_name",
+      "value": "qwen3vl_4b_fp8_scaled.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "2",
+      "input": "type",
+      "value": "krea2",
+      "reason": "type 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "2",
+      "input": "device",
+      "value": "default",
+      "reason": "device 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "169",
+      "input": "unet_name",
+      "value": "krea2_raw_int8_convrot.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "169",
+      "input": "weight_dtype",
+      "value": "default",
+      "reason": "weight_dtype 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "193",
+      "input": "purge_cache",
+      "value": true,
+      "reason": "布尔开关决定链路分支，应交由模板作者维护"
+    },
+    {
+      "node": "193",
+      "input": "purge_models",
+      "value": true,
+      "reason": "布尔开关决定链路分支，应交由模板作者维护"
+    },
+    {
+      "node": "22",
+      "input": "batch_size",
+      "value": 1,
+      "reason": "batch_size 不在开放面 libtv 内，保持模板原值"
+    },
+    {
+      "node": "163",
+      "input": "upscale_method",
+      "value": "bicubic",
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "163",
+      "input": "scale_by",
+      "value": 1.5,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "112",
+      "input": "unet_name",
+      "value": "seedvr2_7b_int8_convrot.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "112",
+      "input": "weight_dtype",
+      "value": "default",
+      "reason": "weight_dtype 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "108",
+      "input": "purge_cache",
+      "value": true,
+      "reason": "布尔开关决定链路分支，应交由模板作者维护"
+    },
+    {
+      "node": "108",
+      "input": "purge_models",
+      "value": true,
+      "reason": "布尔开关决定链路分支，应交由模板作者维护"
+    },
+    {
+      "node": "109",
+      "input": "tile_size",
+      "value": 512,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "109",
+      "input": "overlap",
+      "value": 128,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "109",
+      "input": "temporal_size",
+      "value": 4096,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "109",
+      "input": "temporal_overlap",
+      "value": 8,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "107",
+      "input": "color_correction_method",
+      "value": "lab",
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "111",
+      "input": "tile_size",
+      "value": 512,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "111",
+      "input": "overlap",
+      "value": 128,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "111",
+      "input": "temporal_size",
+      "value": 4096,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "111",
+      "input": "temporal_overlap",
+      "value": 8,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "161",
+      "input": "add_noise",
+      "value": "enable",
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "161",
+      "input": "steps",
+      "value": 12,
+      "reason": "steps 属采样基线，默认固定；需要可改用 --expose"
+    },
+    {
+      "node": "161",
+      "input": "cfg",
+      "value": 1.5,
+      "reason": "cfg 属采样基线，默认固定；需要可改用 --expose"
+    },
+    {
+      "node": "161",
+      "input": "sampler_name",
+      "value": "euler",
+      "reason": "sampler_name 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "161",
+      "input": "scheduler",
+      "value": "simple",
+      "reason": "scheduler 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "161",
+      "input": "start_at_step",
+      "value": 0,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "161",
+      "input": "end_at_step",
+      "value": 8,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "161",
+      "input": "return_with_leftover_noise",
+      "value": "disable",
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "162",
+      "input": "add_noise",
+      "value": "enable",
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "162",
+      "input": "noise_seed",
+      "value": 210,
+      "reason": "seed 已由其他节点暴露，同名变量只能有一个，保持模板原值"
+    },
+    {
+      "node": "162",
+      "input": "steps",
+      "value": 12,
+      "reason": "steps 属采样基线，默认固定；需要可改用 --expose"
+    },
+    {
+      "node": "162",
+      "input": "cfg",
+      "value": 1,
+      "reason": "cfg 属采样基线，默认固定；需要可改用 --expose"
+    },
+    {
+      "node": "162",
+      "input": "sampler_name",
+      "value": "euler",
+      "reason": "sampler_name 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "162",
+      "input": "scheduler",
+      "value": "simple",
+      "reason": "scheduler 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "162",
+      "input": "start_at_step",
+      "value": 6,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "162",
+      "input": "end_at_step",
+      "value": 999,
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "162",
+      "input": "return_with_leftover_noise",
+      "value": "disable",
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "110",
+      "input": "seed",
+      "value": 468646330443518,
+      "reason": "seed 已由其他节点暴露，同名变量只能有一个，保持模板原值"
+    },
+    {
+      "node": "110",
+      "input": "steps",
+      "value": 1,
+      "reason": "steps 属采样基线，默认固定；需要可改用 --expose"
+    },
+    {
+      "node": "110",
+      "input": "cfg",
+      "value": 1,
+      "reason": "cfg 属采样基线，默认固定；需要可改用 --expose"
+    },
+    {
+      "node": "110",
+      "input": "sampler_name",
+      "value": "euler",
+      "reason": "sampler_name 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "110",
+      "input": "scheduler",
+      "value": "simple",
+      "reason": "scheduler 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "110",
+      "input": "denoise",
+      "value": 1,
+      "reason": "denoise 属采样基线，默认固定；需要可改用 --expose"
+    },
+    {
+      "node": "113",
+      "input": "vae_name",
+      "value": "ema_vae_fp16.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "115",
+      "input": "resize_type",
+      "value": "scale by multiplier",
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "115",
+      "input": "resize_type.multiplier",
+      "value": 2,
+      "reason": "upscale 不在开放面 libtv 内，保持模板原值"
+    },
+    {
+      "node": "115",
+      "input": "scale_method",
+      "value": "lanczos",
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "182",
+      "input": "lora_name",
+      "value": "Krea2_TextFusion_Refusal_Reduction.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "172",
+      "input": "text",
+      "value": "泛黄，发绿，模糊，低分辨率，低质量图像，扭曲的肢体，诡异的外观，丑陋，AI感，噪点，网格感，JPEG压缩条纹，异常的肢体，水印，乱码，意义不明的字符，泛蓝，画面破碎撕裂，",
+      "reason": "negative_prompt 不在开放面 libtv 内，保持模板原值"
+    },
+    {
+      "node": "23",
+      "input": "multiple",
+      "value": 16,
+      "reason": "multiple 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "120",
+      "input": "unet_name",
+      "value": "krea2_turbo_mxfp8.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "120",
+      "input": "weight_dtype",
+      "value": "default",
+      "reason": "weight_dtype 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "219",
+      "input": "lora_name",
+      "value": "krea2-Cc-天魔-身材.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "220",
+      "input": "lora_name",
+      "value": "krea2-Cc风情万种-风格.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "142",
+      "input": "guhai_ig",
+      "value": "",
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "200",
+      "input": "rgthree_comparer",
+      "value": {
+        "images": [
+          {
+            "name": "A",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_pkimi_00009_.png&type=temp&subfolder=&rand=0.11869994288187757",
+            "img": {}
+          },
+          {
+            "name": "B",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_pkimi_00010_.png&type=temp&subfolder=&rand=0.6567133951119681",
+            "img": {}
+          }
+        ]
+      },
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "168",
+      "input": "rgthree_comparer",
+      "value": {
+        "images": [
+          {
+            "name": "A",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_msnhx_00009_.png&type=temp&subfolder=&rand=0.9776375433926556",
+            "img": {}
+          },
+          {
+            "name": "B",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_msnhx_00010_.png&type=temp&subfolder=&rand=0.7140857877487305",
+            "img": {}
+          }
+        ]
+      },
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "106",
+      "input": "rgthree_comparer",
+      "value": {
+        "images": [
+          {
+            "name": "A",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_zsptp_00009_.png&type=temp&subfolder=&rand=0.8879548246821708",
+            "img": {}
+          },
+          {
+            "name": "B",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_zsptp_00010_.png&type=temp&subfolder=&rand=0.5113487034044852",
+            "img": {}
+          }
+        ]
+      },
+      "reason": "标准变量表达不了；放开会占用自定义配额"
+    },
+    {
+      "node": "237",
+      "input": "filename_prefix",
+      "value": "TE_MAN_%Y-%m-%d-%H-%M-%S",
+      "reason": "filename_prefix 属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "220",
+      "input": "strength_model",
+      "value": 0.65,
+      "reason": "custom_params.json 无对应预设（或超出配额 2），保持模板原值"
+    }
+  ],
+  "standard": [
+    {
+      "var": "prompt",
+      "node": "7",
+      "input": "text",
+      "scale": {
+        "kind": "identity"
+      },
+      "default": "一位成年东方女性化身月宫神女，近距离电影肖像，拥有清雅自然的东方五官、乌黑长发、清澈深邃的眼睛和安静疏离的神情，皮肤保留真实毛孔、细小绒毛和自然明暗变化。她身穿月白色真丝交领长衣，外罩轻薄银灰纱衣，衣领绣有克制的流云与月纹，发间佩戴白玉、珍珠和银色月轮组成的精致发冠。巨大的朦胧圆月位于她身后形成天然光环，冷白月光从侧前方柔和照亮面部，淡金色轮廓光穿透发丝和薄纱，背景是虚化的云海、玉石栏杆和悬空宫阙。85mm portrait lens, live-action Chinese fantasy film still, photorealistic East Asian beauty, natural skin texture, cinematic moonlight, soft golden rim light, realistic silk and jade materials, silver blue and pale gold palette, shallow depth of field, high-end costume editorial photography, no text, no watermark."
+    },
+    {
+      "var": "seed",
+      "node": "161",
+      "input": "noise_seed",
+      "scale": {
+        "kind": "identity"
+      }
+    },
+    {
+      "var": "aspect_ratio",
+      "node": "23",
+      "input": "aspect_ratio",
+      "scale": {
+        "kind": "identity"
+      },
+      "default": "9:16 (Portrait Widescreen)"
+    },
+    {
+      "var": "megapixels",
+      "node": "23",
+      "input": "megapixels",
+      "scale": {
+        "kind": "identity"
+      },
+      "default": 1
+    }
+  ],
+  "custom": [
+    {
+      "id": "c_lora_strength",
+      "node": "182",
+      "input": "strength_model",
+      "preset": "lora_strength",
+      "label": "LoRA 强度",
+      "type": "float",
+      "group": "model",
+      "default": 0.8,
+      "reason": "LoRA 是模板私有资产，标准变量层没有、也不该有对应语义",
+      "note": "H3 模板的 turbo LoRA 基线是 0.75：低于 0.5 风格会掉，高于 1.0 容易过曝并出现糊边。",
+      "source": "catalog",
+      "min": 0.0,
+      "max": 1.5,
+      "step": 0.05
+    },
+    {
+      "id": "c_lora_strength_219",
+      "node": "219",
+      "input": "strength_model",
+      "preset": "lora_strength",
+      "label": "LoRA 强度（节点 219）",
+      "type": "float",
+      "group": "model",
+      "default": 1,
+      "reason": "LoRA 是模板私有资产，标准变量层没有、也不该有对应语义",
+      "note": "H3 模板的 turbo LoRA 基线是 0.75：低于 0.5 风格会掉，高于 1.0 容易过曝并出现糊边。 节点 219",
+      "source": "catalog",
+      "min": 0.0,
+      "max": 1.5,
+      "step": 0.05
+    }
+  ],
+  "fields": [
+    {
+      "id": "f_prompt",
+      "node": "7",
+      "input": "text",
+      "name": "提示词",
+      "type": "text",
+      "default": "一位成年东方女性化身月宫神女，近距离电影肖像，拥有清雅自然的东方五官、乌黑长发、清澈深邃的眼睛和安静疏离的神情，皮肤保留真实毛孔、细小绒毛和自然明暗变化。她身穿月白色真丝交领长衣，外罩轻薄银灰纱衣，衣领绣有克制的流云与月纹，发间佩戴白玉、珍珠和银色月轮组成的精致发冠。巨大的朦胧圆月位于她身后形成天然光环，冷白月光从侧前方柔和照亮面部，淡金色轮廓光穿透发丝和薄纱，背景是虚化的云海、玉石栏杆和悬空宫阙。85mm portrait lens, live-action Chinese fantasy film still, photorealistic East Asian beauty, natural skin texture, cinematic moonlight, soft golden rim light, realistic silk and jade materials, silver blue and pale gold palette, shallow depth of field, high-end costume editorial photography, no text, no watermark.",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": true
+    },
+    {
+      "id": "f_ref_image_1",
+      "node": "150",
+      "input": "image",
+      "name": "参考图 1",
+      "type": "image",
+      "default": "krea2-hq_1793141169_3c0e5d7789.png",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_ref_image_2",
+      "node": "152",
+      "input": "image",
+      "name": "参考图 2",
+      "type": "image",
+      "default": "krea2-hq_1793320634_529a28434a_1793320634_70c0fb.png",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_ref_image_3",
+      "node": "154",
+      "input": "image",
+      "name": "参考图 3",
+      "type": "image",
+      "default": "krea2_1793137598_e240bb1c31.png",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_ref_image_4",
+      "node": "149",
+      "input": "image",
+      "name": "参考图 4",
+      "type": "image",
+      "default": "krea2-hq_1793140099_b19be0b22d.png",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_ref_image_5",
+      "node": "242",
+      "input": "image",
+      "name": "参考图 5",
+      "type": "image",
+      "default": "Krea2-USD-20261103001401_00001__1793636624_856193.png",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_aspect_ratio",
+      "node": "23",
+      "input": "aspect_ratio",
+      "name": "画面比例",
+      "type": "enum",
+      "default": "9:16 (Portrait Widescreen)",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [
+        "16:9 (Widescreen)",
+        "9:16 (Portrait Widescreen)",
+        "1:1 (Square)",
+        "4:3 (Standard)",
+        "3:4 (Portrait Standard)",
+        "21:9 (Ultrawide)",
+        "2:3 (Portrait Photo)",
+        "3:2 (Photo)"
+      ],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_megapixels",
+      "node": "23",
+      "input": "megapixels",
+      "name": "百万像素",
+      "type": "float",
+      "default": 1,
+      "min": 0.1,
+      "max": 4,
+      "step": 0.1,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_seed",
+      "node": "161",
+      "input": "noise_seed",
+      "name": "随机种子",
+      "type": "int",
+      "default": -1,
+      "min": -1,
+      "max": 9007199254740991,
+      "step": 1,
+      "options": [],
+      "random_enabled": true,
+      "bind_prompt": null
+    },
+    {
+      "id": "c_lora_strength",
+      "node": "182",
+      "input": "strength_model",
+      "name": "LoRA 强度",
+      "type": "float",
+      "default": 0.8,
+      "min": 0.0,
+      "max": 1.5,
+      "step": 0.05,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "c_lora_strength_219",
+      "node": "219",
+      "input": "strength_model",
+      "name": "LoRA 强度（节点 219）",
+      "type": "float",
+      "default": 1,
+      "min": 0.0,
+      "max": 1.5,
+      "step": 0.05,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    }
+  ],
+  "mini_cards": {}
+}

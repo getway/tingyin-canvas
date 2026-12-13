@@ -38,7 +38,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from . import config, diag, media, media_tools
+from . import config, diag, media, media_tools, node_meta, workflow_probe
 
 
 class AnchorError(Exception):
@@ -199,7 +199,7 @@ def _style_anchor(request: dict, workflow: str) -> str:
         return ""
     if any(_slot_value(params, node_id, path) for node_id, path in slots):
         return ""                                   # 已经有参考图，不插手
-    context = _context_name(request)
+    context = _context_name(request, workflow)
     if not context:
         return ""
     try:
@@ -298,9 +298,9 @@ def _user_seconds(request: dict, workflow: str) -> Optional[float]:
     params = request.get("params")
     if not isinstance(params, dict):
         return None
-    node_id, input_path = _standard(workflow, "duration_seconds")
+    node_id, input_path = _duration_target(workflow)
     if not node_id:
-        node_id, input_path = "132", "value"
+        return None
     try:
         return float(_slot_value(params, node_id, input_path))
     except (TypeError, ValueError):
@@ -310,7 +310,7 @@ def _user_seconds(request: dict, workflow: str) -> Optional[float]:
 def _overlap_audio(request: dict, workflow: str, seconds: float,
                    total: Optional[float] = None) -> str:
     """把接续源尾音拼到驱动音前，返回执行端文件名；拼不出来返回空串。"""
-    context = _context_name(request)
+    context = _context_name(request, workflow)
     variables = request.get("vars")
     if isinstance(variables, dict):
         drive = str(variables.get("drive_audio") or "").strip()
@@ -340,10 +340,9 @@ def _add_window(request: dict, workflow: str, seconds: float) -> None:
     params = request.get("params")
     if not isinstance(params, dict):
         return
-    node_id, input_path = _standard(workflow, "duration_seconds")
+    node_id, input_path = _duration_target(workflow)
     if not node_id:
-        # 契约没声明时长落点就退回老模板的 132（WF-15 / WF-16 / 半壶纱都是这台）。
-        node_id, input_path = "132", "value"
+        return
     try:
         total = round(float(_slot_value(params, node_id, input_path)) + seconds, 4)
     except (TypeError, ValueError):
@@ -382,6 +381,45 @@ def _drive_slot(request: dict, workflow: str) -> Optional[dict]:
 def _audio_name(node: dict) -> str:
     inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
     return str(inputs.get("audio") or node.get("audio") or "").strip()
+
+
+def _duration_target(workflow: str) -> tuple[str, str]:
+    """「这次申请几秒」的落点：契约声明优先，其次图上真的装秒数的那个旋钮。
+
+    以前契约没声明就退回写死的 "132"（H3 模板的 PrimitiveInt）。模板换一颗旋钮就
+    读到 None —— 时长补偿静默跳过，接续段短 0.9167s 而没有任何报错。
+    """
+    node_id, path = _standard(workflow, "duration_seconds")
+    if node_id and path:
+        return node_id, path
+    graph = _graph(workflow)
+    hit = workflow_probe.field_target(graph, workflow_probe.DURATION_FIELDS) if graph else None
+    return (str(hit[0]), str(hit[1])) if hit else ("", "")
+
+
+_GRAPH_CACHE: dict = {}
+
+
+def _graph(workflow: str) -> dict:
+    """模板图本身（只读、按名字缓存）。没有契约作伴时，锚点补偿只能自己读图。"""
+    name = str(workflow or "")
+    if not name:
+        return {}
+    cached = _GRAPH_CACHE.get(name)
+    if cached is not None:
+        return cached
+    from .workflows import load
+
+    try:
+        graph = load(name)
+    except Exception as exc:  # noqa: BLE001 - 模板读不到时上层会报，这里只当没有
+        diag.note("anchor_overlap.graph", exc, name)
+        graph = {}
+    graph = graph if isinstance(graph, dict) else {}
+    if len(_GRAPH_CACHE) > 32:
+        _GRAPH_CACHE.clear()
+    _GRAPH_CACHE[name] = graph
+    return graph
 
 
 def _standard(workflow: str, var: str) -> tuple[str, str]:
@@ -449,27 +487,69 @@ def _ref_node(ref) -> str:
 
 # --------------------------------------------------------------------- 内部
 
-def _context_name(request: dict) -> str:
-    """接续源在请求里的位置：画布补丁层写 params["900"].file，契约通道写 vars.context_video。
+def _context_name(request: dict, workflow: str = "") -> str:
+    """接续源在请求里的位置：契约声明优先，其次「图里那台没被参考槽占用的视频加载器」。
 
     两种 params 形态都要认：补丁层写的是扁平 `{"file": "x.mp4"}`（走 apply_params 合并），
     模板自带锚点链的提交体里是完整节点 `{"class_type": "LoadVideo", "inputs": {"file": ...}}`。
     早先只认前一种，于是「模板自带锚点链」那条路上风格锚永远拿不到源文件名。
+
+    节点号不写死：以前是「key == 900 就算接续源」，模板换个编号就读不到，风格锚静默
+    失效。现在先问契约（`context_video` 的落点），问不到才在图上找**唯一**那台没有
+    被任何参考槽引用的视频加载器；有多台就如实返回空串，不猜。
     """
     params = request.get("params") if isinstance(request.get("params"), dict) else {}
+    node_id = _standard(workflow, "context_video")[0] if workflow else ""
+    if node_id:
+        name = _video_name(params.get(node_id))
+        if name:
+            return name
+    referenced = set(_link_ids(params))
+    loose: list[str] = []
     for key, value in params.items():
+        if not str(key).isdigit() or str(key) in referenced:
+            continue
         if not isinstance(value, dict):
             continue
-        inputs = value.get("inputs") if isinstance(value.get("inputs"), dict) else {}
-        name = str(value.get("file") or inputs.get("file") or "").strip()
-        if name and str(key).isdigit():
-            stem = str(key)
-            # 只认接续源那台 LoadVideo 的落点：契约里它叫 context_video，没契约的老模板
-            # 靠节点号 900。别的 LoadVideo 参数不该被当成接续源。
-            if stem == "900":
-                return name
+        if node_meta.kind_of(str(value.get("class_type") or "")) not in ("", "video"):
+            continue
+        name = _video_name(value)
+        if name:
+            loose.append(name)
+    if len(loose) == 1:
+        return loose[0]
     variables = request.get("vars") if isinstance(request.get("vars"), dict) else {}
     return str(variables.get("context_video") or "").strip()
+
+
+def _video_name(node) -> str:
+    """一台（可能只是补丁的）视频加载节点当前指向的文件名。"""
+    if not isinstance(node, dict):
+        return ""
+    name = node_meta.filename_of(node)
+    if name:
+        return name
+    inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+    for field in ("file", "video", "video_file"):
+        value = node.get(field) if field in node else inputs.get(field)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _link_ids(value) -> list[str]:
+    """params 里所有连线引用的节点号（含嵌套补丁）。"""
+    out: list[str] = []
+    if isinstance(value, dict):
+        for sub in value.values():
+            out.extend(_link_ids(sub))
+    elif isinstance(value, list):
+        if len(value) == 2 and str(value[0]).isdigit() and isinstance(value[1], int):
+            out.append(str(value[0]))
+        else:
+            for sub in value:
+                out.extend(_link_ids(sub))
+    return out
 
 
 def _local_path(name: str) -> Optional[Path]:

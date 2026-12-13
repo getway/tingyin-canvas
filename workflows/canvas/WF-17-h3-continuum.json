@@ -1,0 +1,219 @@
+{
+ "1": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "model-continuum-unet.safetensors",
+   "weight_dtype": "default"
+  },
+  "_meta": {
+   "title": "H3 底模（fl2va pruned int8 · Continuum 验证版）"
+  }
+ },
+ "2": {
+  "class_type": "MiniMaxH3MemoryEfficientSageAttentionPatch",
+  "inputs": {
+   "model": ["1", 0]
+  },
+  "_meta": {
+   "title": "显存优化注意力补丁"
+  }
+ },
+ "3": {
+  "class_type": "CLIPLoader",
+  "inputs": {
+   "clip_name": "model-continuum-clip.safetensors",
+   "type": "minimax",
+   "device": "default"
+  },
+  "_meta": {
+   "title": "CLIP H3 文本编码器（qwen3vl 32B nvfp4）"
+  }
+ },
+ "4": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "model-continuum-video-vae.safetensors"
+  },
+  "_meta": {
+   "title": "H3 视频 VAE（int8）"
+  }
+ },
+ "5": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "model-vae-1.safetensors"
+  },
+  "_meta": {
+   "title": "H3 音频 VAE（fp32）"
+  }
+ },
+ "6": {
+  "class_type": "KSamplerSelect",
+  "inputs": {
+   "sampler_name": "res_multistep"
+  },
+  "_meta": {
+   "title": "采样器（res_multistep · 官方示例同款）"
+  }
+ },
+ "7": {
+  "class_type": "BasicScheduler",
+  "inputs": {
+   "model": ["2", 0],
+   "scheduler": "simple",
+   "steps": 20,
+   "denoise": 1.0
+  },
+  "_meta": {
+   "title": "步数调度（simple · 20 步）"
+  }
+ },
+ "10": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example_continuum_first_frame.png"
+  },
+  "_meta": {
+   "title": "首帧参考图（画布上传）"
+  }
+ },
+ "11": {
+  "class_type": "LoadAudio",
+  "inputs": {
+   "audio": "example_continuum_song.mp3"
+  },
+  "_meta": {
+   "title": "驱动音频（整曲 · 画布上传）"
+  }
+ },
+ "14": {
+  "class_type": "H3ContinuumReferenceAudios",
+  "inputs": {},
+  "_meta": {
+   "title": "参考音频集合（空 · 音色锁定用）"
+  }
+ },
+ "15": {
+  "class_type": "H3ContinuumReferenceImagesV39",
+  "inputs": {
+   "reference_use": "Per chunk",
+   "reference_r1_chunks": "1",
+   "reference_r2_chunks": "off",
+   "reference_r3_chunks": "off",
+   "reference_r4_chunks": "off",
+   "reference_r5_chunks": "off",
+   "reference_r6_chunks": "off",
+   "reference_r7_chunks": "off",
+   "reference_r8_chunks": "off",
+   "reference_r9_chunks": "off",
+   "reference_image_1": ["10", 0]
+  },
+  "_meta": {
+   "title": "参考图分块策略（第 1 图作 chunk 1 参考；后续块接续由 Continuum 上下文完成）"
+  }
+ },
+ "20": {
+  "class_type": "H3ContinuumSamplerV39",
+  "inputs": {
+   "model": ["2", 0],
+   "clip": ["3", 0],
+   "video_vae": ["4", 0],
+   "sampler": ["6", 0],
+   "sigmas": ["7", 0],
+   "sequence_prompt": "（在画布视频卡片里填写演唱提示词）",
+   "prompt_mode": "Timeline",
+   "chunks": 3,
+   "chunk_seconds": 5.0,
+   "aspect": "Auto from First Image",
+   "preset": "Custom",
+   "custom_mp": 0.3,
+   "continuity": "Balanced — 22 frames",
+   "base_seed": 0,
+   "audio_continuity": true,
+   "diagnostics": "Detailed Report",
+   "reroll_from_chunk": "Auto",
+   "reroll_nonce": 0,
+   "strict_compatibility": true,
+   "debug": false,
+   "show_preview": false,
+   "run_storage": "Off",
+   "run_name": "tingyin-continuum",
+   "reference_size": "Match Output",
+   "project_id": "",
+   "video_reference_size": "Efficient - 0.4 MP",
+   "continuation_backend": "Standard",
+   "generation_mode": "Full Run",
+   "review_action": "Continue / Next",
+   "take_group": 0,
+   "take_revision_id": "",
+   "take_action": "Automatic",
+   "size_source": "First Image",
+   "width": 544,
+   "height": 306,
+   "first_frame": ["10", 0],
+   "driving_audio": ["11", 0],
+   "audio_vae": ["5", 0],
+   "audio_references": ["14", 0],
+   "reference_images": ["15", 0]
+  },
+  "_meta": {
+   "title": "Continuum 整曲采样（内部按 chunks 分块推进，块间模型内接续）"
+  }
+ },
+ "30": {
+  "class_type": "H3DecodeCacheHelper",
+  "inputs": {
+   "cache_mode": "Auto",
+   "ram_budget_mb": 256,
+   "disk_budget_gb": 8,
+   "reset_token": 0,
+   "video_samples": ["20", 0],
+   "video_vae": ["4", 0],
+   "audio_samples": ["20", 1],
+   "audio_vae": ["5", 0]
+  },
+  "_meta": {
+   "title": "分块 VAE 解码缓存（视频落盘 / 音频驻内存）"
+  }
+ },
+ "31": {
+  "class_type": "H3ContinuumAssembleSeamV35",
+  "inputs": {
+   "exact_total_duration": true,
+   "audio_seam": "Auto",
+   "video_seam": "Auto",
+   "buffer_backend": "Auto",
+   "diagnostics": "Detailed Report",
+   "images": ["30", 0],
+   "audio": ["30", 1],
+   "assembly_plan": ["20", 2],
+   "driving_audio": ["20", 4]
+  },
+  "_meta": {
+   "title": "分块拼装 + 接缝校正（音轨直出驱动音连续版）"
+  }
+ },
+ "32": {
+  "class_type": "CreateVideo",
+  "inputs": {
+   "fps": 24,
+   "images": ["31", 0],
+   "audio": ["31", 1]
+  },
+  "_meta": {
+   "title": "封装视频（24fps + 音轨）"
+  }
+ },
+ "33": {
+  "class_type": "SaveVideo",
+  "inputs": {
+   "filename_prefix": "video/tingyin_continuum",
+   "format": "auto",
+   "codec": "auto",
+   "video": ["32", 0]
+  },
+  "_meta": {
+   "title": "落盘成片"
+  }
+ }
+}

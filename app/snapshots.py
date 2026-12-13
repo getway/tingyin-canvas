@@ -37,14 +37,13 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
-from . import config, media, workflow_slots
+from . import (config, gen_semantic, media, node_meta, workflow_probe,
+               workflow_slots)
 
 LOCK = threading.RLock()
 SNAPSHOT_VERSION = 1
 MAX_SNAPSHOTS_PER_CANVAS = 500
 INDEX_NAME = "index.json"
-MEDIA_TYPES = {"LoadImage": ("image", "image"), "LoadAudio": ("audio", "audio"),
-               "LoadVideo": ("video", "file")}
 SEED_KEYS = ("noise_seed", "seed")
 # 提示词 → 画布/单元 的反查缓存：调用方（脚本、第三方接口）不一定带 snapshot 上下文，
 # 靠提示词全文反查归属，比要求每个调用方都传参更可靠。
@@ -140,21 +139,52 @@ def _fingerprint(path) -> dict:
 # --------------------------------------------------------------------- 结构解析
 
 def _h3_node(workflow: dict) -> tuple[str, dict]:
-    """找 H3 主节点：先认节点类，再退到 autogrow 槽位键，最后兜底 136。
+    """找 H3 主节点：先认「带 prompt 的条件节点」，再退到 autogrow 槽位键，最后兜底 136。
 
     模板里的槽位可能一个都没接线（纯文本基线就是这种），所以不能只靠 ref_images.*。
+    `MiniMaxH3*` 这个前缀不够用：一条链上可能同时挂着条件节点和音频后处理节点
+    （官方 `MiniMaxH3AudioLock` 也是这个前缀，但它没有 prompt、不算「这一段」的
+    主节点，认错会让快照记下错的 h3_id 与实际秒数）。
     """
+    fallback: Optional[tuple[str, dict]] = None
     for node_id, node in (workflow or {}).items():
-        if isinstance(node, dict) and str(node.get("class_type") or "").startswith("MiniMaxH3"):
+        if not isinstance(node, dict):
+            continue
+        if not str(node.get("class_type") or "").startswith("MiniMaxH3"):
+            continue
+        if "prompt" in (node.get("inputs") or {}):
             return str(node_id), node
+        if fallback is None:
+            fallback = (str(node_id), node)
+    if fallback is not None:
+        return fallback
     for node_id, node in (workflow or {}).items():
         if not isinstance(node, dict):
             continue
         inputs = node.get("inputs") or {}
         if any(str(key).startswith(workflow_slots.SLOT_PREFIXES) for key in inputs):
             return str(node_id), node
-    node = (workflow or {}).get("136")
-    return "136", node if isinstance(node, dict) else {}
+    # 三条路都没中：如实返回空（以前兜底成写死的 136，模板换了节点号就静默记错主节点）
+    return "", {}
+
+
+def _audio_mode(workflow: dict, h3: dict) -> str:
+    """这次怎么处理音频：条件节点自带的 `audio_mode` 优先，否则看音频锁定节点。
+
+    模板换节点后字段名会变（第三方条件节点叫 `audio_mode`，官方 `MiniMaxH3AudioLock`
+    叫 `mode`），但快照要回答的问题不变 —— 这次是「锁原声」还是「重绘 / 不碰」。
+    按 class_type 认，不按节点号：同一个模板换成另一颗锁定节点也照样记得到。
+    """
+    value = (h3.get("inputs") or {}).get("audio_mode") or ""
+    if value:
+        return str(value)
+    for node in (workflow or {}).values():
+        if not isinstance(node, dict):
+            continue
+        if str(node.get("class_type") or "") != "MiniMaxH3AudioLock":
+            continue
+        return str((node.get("inputs") or {}).get("mode") or "")
+    return ""
 
 
 def collect_seeds(workflow: dict) -> dict:
@@ -171,13 +201,8 @@ def collect_seeds(workflow: dict) -> dict:
 
 
 def _media_filename(node: dict) -> str:
-    inputs = (node or {}).get("inputs") or {}
-    class_type = str(node.get("class_type") or "")
-    _, key = MEDIA_TYPES.get(class_type, ("", "image"))
-    value = inputs.get(key)
-    if isinstance(value, list):          # 引用式写法：["文件名", 0]
-        value = value[0] if value else ""
-    return str(value or "")
+    """这台素材节点指向的文件名；字段名问 node_meta（第三方加载器也认得）。"""
+    return node_meta.filename_of(node)
 
 
 def media_refs(workflow: dict) -> list[dict]:
@@ -204,9 +229,10 @@ def media_refs(workflow: dict) -> list[dict]:
         if not isinstance(node, dict):
             continue
         class_type = str(node.get("class_type") or "")
-        if class_type not in MEDIA_TYPES:
+        info = node_meta.loader_info(class_type)
+        if not info:
             continue
-        kind, _ = MEDIA_TYPES[class_type]
+        kind = str(info["kind"])
         filename = _media_filename(node)
         if not filename:
             continue
@@ -316,7 +342,7 @@ def capture(request: dict, workflow: dict, meta: Optional[dict] = None, *,
     canvas_id = _safe_key(ctx.get("canvas_id") or "")
     snapshot_id = new_id()
     seeds = collect_seeds(workflow)
-    seed = _primary_seed(seeds)
+    seed = _primary_seed(workflow)
     h3_id, h3 = _h3_node(workflow)
     apply_seconds = _apply_seconds(workflow, h3)
 
@@ -347,7 +373,7 @@ def capture(request: dict, workflow: dict, meta: Optional[dict] = None, *,
         "apply_seconds": apply_seconds,
         "h3_node": h3_id,
         "h3_mode": (h3.get("inputs") or {}).get("task_type") or "",
-        "audio_mode": (h3.get("inputs") or {}).get("audio_mode") or "",
+        "audio_mode": _audio_mode(workflow, h3),
         "workflow": {"sha256": wf_sha, "bytes": len(wf_blob.encode("utf-8")),
                      "file": f"{snapshot_id}.wf.json",
                      "node_count": len(workflow)},
@@ -371,17 +397,33 @@ def capture(request: dict, workflow: dict, meta: Optional[dict] = None, *,
     return rec
 
 
-def _primary_seed(seeds: dict):
+def _primary_seed(workflow: dict):
+    """这次用的种子：优先采样器自己那颗，其次任意一颗。
+
+    以前写死成 H3 主采样器的那个节点号（129）：换一份模板就退化成「字典里的第一颗」，
+    而字典顺序来自 JSON 键顺序 —— 快照里记的种子与实际跑的那颗不一定是一回事。
+    """
+    seeds = collect_seeds(workflow)
     if not seeds:
         return None
-    return seeds.get("129", next(iter(seeds.values())))
+    for node_id, node in (workflow or {}).items():
+        if str(node_id) not in seeds or not isinstance(node, dict):
+            continue
+        if str(node.get("class_type") or "") in gen_semantic.SAMPLER_CLASSES:
+            return seeds[str(node_id)]
+    return next(iter(seeds.values()))
 
 
 def _apply_seconds(workflow: dict, h3: dict):
-    """申请的秒数：前端写在 132.value（= 申请值，不是最终出片时长）。"""
-    value = ((workflow.get("132") or {}).get("inputs") or {}).get("value")
-    if isinstance(value, (int, float)):
-        return float(value)
+    """申请的秒数（= 申请值，不是最终出片时长）。
+
+    落点按**语义字段名**找（`duration_seconds` / `duration` / `length` …），不再写死
+    某个模板的 `132.value`：模板换一颗旋钮，这里就会记成「没申请秒数」，而快照是
+    复现的唯一依据。
+    """
+    hit = workflow_probe.field_target(workflow, workflow_probe.DURATION_FIELDS)
+    if hit and isinstance(hit[2], (int, float)) and not isinstance(hit[2], bool):
+        return float(hit[2])
     length = (h3.get("inputs") or {}).get("length")
     if isinstance(length, (int, float)):
         return round(float(length) / 24.0, 3)
@@ -554,16 +596,17 @@ def _media_signature(rec: dict) -> list[dict]:
 
 # --------------------------------------------------------------------- 复现
 
-def rerun(snapshot_id: str, overrides: Optional[dict] = None) -> dict:
+def rerun(snapshot_id: str, overrides: Optional[dict] = None, *, submit=None) -> dict:
     """按快照原样重跑。
 
     - 用快照里的 workflow 副本 inline 提交，不重新走模板与 spec 映射
     - 显式传 vars.seed，绕开 build_workflow 的随机化（否则 seed 会被重掷）
     - 素材先对齐：ComfyUI input 里同名文件哈希不符时从快照记录的路径复制过去
     - overrides["dry_run"] 只做素材校验与参数重建，不提交（验证复现路径时不占显卡）
-    """
-    from . import tasks  # 延迟导入：tasks 依赖本模块
 
+    `submit` 由调用方给（任务表的 submit）：本模块只负责「把快照还原成一份请求」，
+    不依赖任务表 —— 任务表提交时要读本模块固化快照，再回头 import 就成了环。
+    """
     rec = get(snapshot_id)
     overrides = overrides or {}
     workflow = get_workflow(snapshot_id)
@@ -606,7 +649,9 @@ def rerun(snapshot_id: str, overrides: Optional[dict] = None) -> dict:
     }
     if seed is None:
         request.pop("vars")
-    submitted = tasks.submit(request)
+    if submit is None:
+        raise HTTPException(status_code=500, detail="按快照重跑需要任务表：调用方没给 submit")
+    submitted = submit(request)
     return {"snapshot_id": snapshot_id, "task_id": submitted["task_id"],
             "seed": seed, "media_checked": len(rec.get("media") or [])}
 

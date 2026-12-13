@@ -172,3 +172,25 @@
   .cdlg-mask { padding: 12px; }
   .cdlg-card { width: 96vw; }
 }
+
+/* v5（2026-12-12）：siteToast —— alert 的站内形态。页面自带 #toast 容器时优先用
+   容器（样式各页自管），没有才挂这颗角标：右下暗卡，淡入淡出，不打断页面。 */
+.cdlg-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 24px;
+  z-index: 2147483600;
+  max-width: min(420px, 86vw);
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--cdlg-line, #343846);
+  background: var(--cdlg-bg, #22242c);
+  color: var(--cdlg-text, #eceef4);
+  font: 13.5px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .4);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity .22s, transform .22s;
+}
+.cdlg-toast.on { opacity: 1; transform: translateY(0); }
+.cdlg-toast.bad { border-color: rgba(226, 92, 92, .55); }

@@ -4,6 +4,48 @@
 
 ---
 
+## 两个仓库：内部版 / 开源版
+
+同一份代码有两种形态，分别进两个仓库 —— 明细与硬规矩见 `AGENTS.md` §4.5，这里只放操作：
+
+| remote | 仓库 | 装什么 | 推法 |
+| --- | --- | --- | --- |
+| `private` | 私有库 | 内部版全集（豆包 + 网页助手 + 视频生成预览） | `git push`（`dev` 的上游，默认路径） |
+| `origin` | 公共库 | 开源版：内部版模块整块不存在 | 只推 `oss_export.py` 导出的树 |
+
+**内部版**（日常就是这条，不需要额外动作）：
+
+```bash
+git push                      # 落 private/dev
+python desktop/scripts/build_backend.py --edition internal --check
+```
+
+**开源版**（发布时才做，先自验再导出）：
+
+```bash
+python scripts/oss_export.py --check --worktree   # 提交前自验：剔除生效 + 服务照常起
+python scripts/oss_export.py --check --ref dev    # 发布前验提交
+python scripts/oss_export.py --out <仓库外目录>    # 导出（别导出到仓库里，见 §4.8）
+```
+
+导出的树自带 `.gitignore`，直接提交并推公共库：
+
+```bash
+cd <仓库外目录>
+git init -b dev
+git remote add origin git@github.com:getway/tingyin-canvas.git
+git add -A && git commit -m "release: <版本> 开源版"
+git push --force origin dev        # 强推：公共库历史里不许留内部代码
+```
+
+`pre-push` 会替你再查一遍：树里有内部路径、或**这段历史**里出现过内部路径，都会拒推
+（`ALLOW_ORIGIN_INTERNAL=1` 只给重写历史那一次用，并在提交信息里写明理由）。
+
+> **别用 `git push origin dev` 直接推开发分支**：`dev` 带 `app/doubao/` 等内部模块，推上去等于公开实现。
+> 反向也一样 —— 内部版功能不要往公共库的树里补，补了 `--check` 当场红。
+
+---
+
 ## 发布前
 
 ### Windows 安装包（一键）
@@ -104,9 +146,13 @@ python scripts/release_check.py --json    # CI 用
 5. **包内核对**：冻结前端在 `desktop/src-tauri/resources/backend/_internal/static/`，
    壳在 `desktop/src-tauri/target/release/*.exe`，各 `grep` 一个本版才有的字符串
 6. **`python scripts/dist_check.py --write --upload`**：写 `data/distribution.json`、
-   复制到发布目录、上传网盘
+   复制到发布目录、上传网盘。**同时生成 `data/update-manifest.json`** —— 把它原样
+   上传成更新服务的 `/v1/latest`（服务器只放这份 JSON，不放包；契约见 AGENTS §20.5.1）。
+   清单里的 `version` / `size` / `sha256` 与网盘那份包同源，客户端据此判断有没有新版、
+   并在取回包后核对是不是同一份。
 7. **同步桌面数据目录那份 `distribution.json`**（见上，两套不是同一个文件）
 8. **确认 `tauri.conf.json` 的 diff 只有 version 一行** —— `identifier` / `productName`
    一改，升级就变成另装一套，用户的画布「消失」了
-9. 提交到 `dev`，别直接推 `master`
+9. 提交到 `dev`，别直接推 `master`；**内部版提交只推 `private`**（裸 `git push` 就是），
+   开源版另走上面的导出轨道 —— 别把 `dev` 推给 `origin`
 

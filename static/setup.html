@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="/static/images/logo.png" type="image/png">
+<title>首次设置 · 数据目录与管理员密码</title>
+<link rel="stylesheet" href="/static/css/shell.css">
+<link rel="stylesheet" href="/static/css/setup.css">
+<script src="/static/js/theme-registry.js"></script>
+<script src="/static/js/site-theme.js"></script>
+</head>
+<body>
+<main class="su-page">
+  <div class="su-card">
+    <header class="su-head">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.1" y="8.6" width="2.6" height="6.8" rx="1.3" fill="currentColor" opacity=".5"/><rect x="6.4" y="5.4" width="2.6" height="13.2" rx="1.3" fill="currentColor" opacity=".72"/><rect x="10.7" y="3" width="2.6" height="18" rx="1.3" fill="currentColor"/><rect x="15" y="6.6" width="2.6" height="10.8" rx="1.3" fill="currentColor" opacity=".8"/><rect x="19.3" y="9.6" width="2.6" height="4.8" rx="1.3" fill="currentColor" opacity=".45"/></svg>
+      </div>
+      <div>
+        <h1>首次设置</h1>
+        <div class="sub" id="suSub">读取状态…</div>
+      </div>
+      <span class="su-badge" id="suBadge" hidden></span>
+    </header>
+
+    <ol class="su-steps" id="suSteps">
+      <li id="suStep1"><span class="n">1</span><span class="label">数据目录</span></li>
+      <li class="bar"></li>
+      <li id="suStep2"><span class="n">2</span><span class="label">管理员密码</span></li>
+      <li class="bar"></li>
+      <li id="suStep3"><span class="n">3</span><span class="label">完成</span></li>
+    </ol>
+
+    <section class="su-body" id="suBody">
+      <p class="su-note">正在读取这台部署的状态…</p>
+    </section>
+
+    <div class="su-foot">
+      <span>向导默认关闭（<code>SIMPLE_SETUP_WIZARD=0</code>）；打开后只提示远程访问，本机回环不拦。</span>
+      <a href="/">回到首页</a>
+    </div>
+  </div>
+</main>
+
+<noscript>
+  <p style="padding:16px;text-align:center">这一步需要 JavaScript：关掉脚本会让上面的按钮不可用。</p>
+</noscript>
+
+<script>
+/* 首次设置向导。三条规矩：
+ *  1) 每个按钮只发一个请求，失败就把后端原话显示出来（错误区在面板顶部，不弹窗）；
+ *  2) 数据目录「先检查、再复制」两步：`migrate:false` 先算体量给用户看，确认后才落盘；
+ *  3) 复制完必须明说「重启后生效」——数据根是启动期常量，当前进程还在写旧目录。
+ * 接口实现在 app/routes_setup.py，状态判定在 app/setup_guard.py，这里不重复判断。 */
+(function () {
+  'use strict';
+
+  var API = '/api/setup';
+  var api = window.TingyinAPI;
+  var esc = window.TingyinDOM.esc;
+
+  var S = {
+    info: null,       // GET /api/setup 的快照
+    step: 1,
+    plan: null,       // 预检结果（migrate:false）
+    applied: null,    // 复制结果（migrate:true）
+    target: '',       // 输入框里那一条路径（重绘时保住）
+    busy: false,
+    error: ''
+  };
+
+  function el(id) { return document.getElementById(id); }
+
+  function bytes(n) {
+    n = Number(n) || 0;
+    if (n <= 0) return '0 B';
+    var unit = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0;
+    while (n >= 1024 && i < unit.length - 1) { n /= 1024; i += 1; }
+    return (i === 0 ? n : n.toFixed(n >= 100 ? 0 : 1)) + ' ' + unit[i];
+  }
+
+  function errBox() {
+    return S.error ? '<div class="su-err">' + esc(S.error) + '</div>' : '';
+  }
+
+  function btn(act, label, kind, extra) {
+    return '<button class="btn ' + (kind || 'ghost') + '" type="button" data-act="' + act + '"'
+      + (S.busy ? ' disabled' : '') + (extra || '') + '>' + esc(label) + '</button>';
+  }
+
+  /* ------------------------------------------------------------ 绘制 */
+
+  function paintSteps() {
+    var done = S.info && S.info.done;
+    [1, 2, 3].forEach(function (n) {
+      var li = el('suStep' + n);
+      if (!li) return;
+      li.className = done || n < S.step ? 'ok' : (n === S.step ? 'on' : '');
+      li.querySelector('.n').textContent = done || n < S.step ? '✓' : String(n);
+    });
+  }
+
+  function p1() {
+    var info = S.info;
+    var head = '<h2>数据目录</h2>'
+      + '<p class="su-note">画布、素材、素材库索引都在这个目录下。'
+      + '<strong>远程部署时把它指到挂载卷上</strong>，重建容器数据才不会丢。</p>'
+      + '<div class="su-field"><label>当前目录</label><code>' + esc(info.home) + '</code></div>';
+
+    if (info.home_pinned) {
+      return head + '<div class="su-warn">' + esc(info.home_note) + '</div>'
+        + errBox()
+        + '<div class="su-actions"><span class="grow"></span>'
+        + btn('next', '下一步', 'primary') + '</div>';
+    }
+
+    var plan = '';
+    if (S.plan) {
+      plan = '<div class="su-plan"><dl>'
+        + '<dt>目标</dt><dd>' + esc(S.plan.target) + '</dd>'
+        + '<dt>要复制</dt><dd>' + S.plan.files + ' 个文件 · ' + bytes(S.plan.bytes) + '</dd>'
+        + '<dt>目标现状</dt><dd>' + (S.plan.empty ? '空目录' : '已有内容，同名文件会被覆盖')
+        + '（旧目录不删，随时能改回来）</dd>'
+        + '</dl></div>';
+    }
+
+    return head
+      + '<div class="su-field"><label for="suTarget">新目录</label>'
+      + '<div class="su-row">'
+      + '<input id="suTarget" type="text" spellcheck="false" value="' + esc(S.target) + '"'
+      + ' placeholder="例如 /data 或 /mnt/disk/tingyin" autocomplete="off">'
+      + btn('check', '检查这个位置') + '</div>'
+      + '<p class="su-hint">填服务器上的绝对路径。文件多、体积大时复制要几分钟；'
+      + '目录可以是空的，也可以已有内容。</p></div>'
+      + plan + errBox()
+      + '<div class="su-actions">' + btn('keep', '沿用当前目录')
+      + (S.plan ? btn('apply', '开始复制', 'primary') : '')
+      + '<span class="grow"></span></div>';
+  }
+
+  function p2() {
+    return '<h2>管理员密码<span class="su-opt">可选</span></h2>'
+      + '<p class="su-note">可以现在设，也可以<strong>跳过</strong>：跳过就不设账号，'
+      + '这台机器谁拿到地址都能进，之后在「设置 → 常规 → 访问鉴权」补上即可。'
+      + '密码只存 PBKDF2 派生值，配置文件里看不到明文。</p>'
+      + '<div class="su-field"><label for="suUser">账号</label>'
+      + '<input id="suUser" type="text" value="admin" autocomplete="username" spellcheck="false"></div>'
+      + '<div class="su-field"><label for="suPass">密码</label>'
+      + '<input id="suPass" type="password" autocomplete="new-password" placeholder="不填就点下面的「跳过」">'
+      + '</div>'
+      + '<div class="su-field"><label for="suPass2">再输一次</label>'
+      + '<input id="suPass2" type="password" autocomplete="new-password"></div>'
+      + '<p class="su-hint">忘了密码的补救办法：删掉数据目录里的 auth.json，'
+      + '或设环境变量 SIMPLE_AUTH_DISABLED=1 重启。</p>'
+      + errBox()
+      + '<div class="su-actions">' + btn('prev', '上一步')
+      + btn('skip', '跳过，不设密码') + '<span class="grow"></span>'
+      + btn('account', '保存并继续', 'primary') + '</div>';
+  }
+
+  function p3() {
+    var info = S.info;
+    var home = (S.applied && S.applied.target) || info.home;
+    var restarted = !!(S.applied && S.applied.restart_needed);
+    var hasPass = !!(info.auth && info.auth.has_password);
+    return '<h2>最后一步</h2>'
+      + '<ul class="su-summary">'
+      + '<li><span>数据目录</span><code>' + esc(home) + '</code></li>'
+      + '<li><span>管理员</span>'
+      + (hasPass ? '<b>' + esc(info.auth.username || 'admin') + '</b>' : '<b>未设置</b>')
+      + '</li>'
+      + '<li><span>访问鉴权</span>'
+      + (hasPass ? '<b>已开启</b>' : '<b class="su-warnword">未开启（任何人可进）</b>')
+      + '</li>'
+      + '</ul>'
+      + (restarted ? '<div class="su-warn">新目录要<strong>重启后生效</strong>：'
+        + '容器环境执行 docker restart &lt;容器名&gt;，源码部署重跑启动命令。'
+        + '当前进程仍在写旧目录（' + esc(info.home) + '），数据不会丢。</div>' : '')
+      + (hasPass
+        ? '<p class="su-note" style="margin-top:14px">点下面的按钮后，浏览器会弹出原生登录框，'
+          + '用刚才设的账号密码进去。之后每次打开都会问一次，浏览器可以记住。</p>'
+        : '<p class="su-note" style="margin-top:14px">这一步没有设密码：'
+          + '这台部署现在谁都能打开。想补上就进「设置 → 常规 → 访问鉴权」。</p>')
+      + errBox()
+      + '<div class="su-actions"><span class="grow"></span>'
+      + btn('finish', '完成，进入', 'primary') + '</div>';
+  }
+
+  function pDone() {
+    var info = S.info;
+    var state = (info.auth_state || (info.auth && info.auth.has_password ? 'set' : 'none'));
+    var authText = state === 'set' ? '已开启'
+      : (state === 'skipped' ? '未开启（当时跳过）' : (info.auth.enabled ? '已开启' : '已关闭'));
+    return '<h2>这台部署已经设置过了</h2>'
+      + '<ul class="su-summary">'
+      + '<li><span>数据目录</span><code>' + esc(info.home) + '</code></li>'
+      + '<li><span>访问鉴权</span><b>' + authText + '</b></li>'
+      + '</ul>'
+      + '<p class="su-note" style="margin-top:14px">想改数据目录或密码，去「设置 → 常规」。'
+      + '要从头再走一遍这套向导，删掉数据目录里的 setup.json 即可。</p>'
+      + '<div class="su-actions"><span class="grow"></span>'
+      + '<a class="btn primary" href="/">进入</a></div>';
+  }
+
+  function paint() {
+    var info = S.info;
+    if (!info) return;
+    paintSteps();
+    var body = el('suBody');
+    if (info.done) { body.innerHTML = pDone(); return; }
+    body.innerHTML = S.step === 1 ? p1() : (S.step === 2 ? p2() : p3());
+    var input = el('suTarget');
+    if (input) {
+      input.addEventListener('input', function () { S.target = input.value.trim(); });
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); act('check'); }
+      });
+    }
+    var user = el('suUser');
+    if (user) user.addEventListener('keydown', function (e) { if (e.key === 'Enter') act('account'); });
+    var pass2 = el('suPass2');
+    if (pass2) pass2.addEventListener('keydown', function (e) { if (e.key === 'Enter') act('account'); });
+  }
+
+  function head(text, badge) {
+    el('suSub').textContent = text;
+    var b = el('suBadge');
+    if (badge) { b.hidden = false; b.textContent = badge; } else { b.hidden = true; }
+  }
+
+  /* ------------------------------------------------------------ 请求 */
+
+  function call(path, body) {
+    return api.json(API + path, body === null ? 'GET' : 'POST', body || undefined);
+  }
+
+  function go(step) { S.step = step; S.error = ''; paint(); }
+
+  function act(name) {
+    if (S.busy) return;
+    if (name === 'next' || name === 'keep') { go(2); return; }
+    if (name === 'prev') { go(1); return; }
+    if (name === 'check') return doCheck();
+    if (name === 'apply') return doApply();
+    if (name === 'account') return doAccount();
+    if (name === 'skip') return doSkip();
+    if (name === 'finish') return doFinish();
+  }
+
+  function busy(on, text) {
+    S.busy = on;
+    if (text) head(text, S.info && S.info.required ? '远程部署' : '');
+    paint();
+  }
+
+  function fail(e) {
+    S.busy = false;
+    S.error = (e && e.message) || '请求失败';
+    paint();
+  }
+
+  function doCheck() {
+    var input = el('suTarget');
+    S.target = (input && input.value || '').trim();
+    if (!S.target) { S.error = '先填一个目录路径，或点「沿用当前目录」'; paint(); return; }
+    S.error = '';
+    busy(true, '正在算要复制多少…');
+    call('/home', { target: S.target, migrate: false }).then(function (r) {
+      S.busy = false; S.plan = r; S.error = '';
+      head('这个位置可以用，确认后开始复制');
+      paint();
+    }).catch(fail);
+  }
+
+  function doApply() {
+    if (!S.plan) return;
+    S.error = '';
+    busy(true, '正在复制，文件多时要几分钟…');
+    call('/home', { target: S.plan.target, migrate: true }).then(function (r) {
+      S.busy = false; S.applied = r; S.plan = null;
+      head('已复制，重启后生效');
+      go(2);
+    }).catch(fail);
+  }
+
+  function doAccount() {
+    var user = (el('suUser') && el('suUser').value || '').trim() || 'admin';
+    var pass = el('suPass') ? el('suPass').value : '';
+    var pass2 = el('suPass2') ? el('suPass2').value : '';
+    if (pass !== pass2) { S.error = '两次输入的密码不一致'; paint(); return; }
+    S.error = '';
+    busy(true, '正在保存密码…');
+    call('/account', { username: user, password: pass, confirm: pass2 }).then(function (r) {
+      S.info.auth.username = r.username || user;
+      S.info.auth.has_password = true;
+      S.info.auth.enabled = !!r.auth_enabled;
+      S.busy = false;
+      head('密码已保存');
+      go(3);
+    }).catch(fail);
+  }
+
+  function doSkip() {
+    S.error = '';
+    busy(true, '正在跳过密码…');
+    call('/account', { skip: true }).then(function (r) {
+      /* 服务端不动现有凭据：这段只在「原本就没密码」时改变页面状态 */
+      S.info.auth.enabled = !!r.auth_enabled;
+      S.busy = false;
+      head('已跳过密码');
+      go(3);
+    }).catch(fail);
+  }
+
+  function doFinish() {
+    S.error = '';
+    busy(true, '正在收尾…');
+    call('/finish', {}).then(function () {
+      S.busy = false;
+      window.location.href = '/';
+    }).catch(fail);
+  }
+
+  /* ------------------------------------------------------------ 入口 */
+
+  document.addEventListener('click', function (e) {
+    var node = e.target.closest ? e.target.closest('[data-act]') : null;
+    if (node) { act(node.getAttribute('data-act')); }
+  });
+
+  function load() {
+    call('', null).then(function (info) {
+      S.info = info;
+      S.step = info.auth && info.auth.has_password ? 3 : 1;
+      if (info.done) head('设置已完成');
+      else if (info.required) head('这台部署还没设置过：先选数据目录，密码可跳过', '远程部署');
+      else if (info.wizard) head('向导已开，本机访问不拦；想设就往下走');
+      else head('这台部署没开首次设置向导；想设数据目录或密码，也可以走完这三步');
+      paint();
+    }).catch(function (e) {
+      var msg = (e && e.message) || '读不到状态';
+      el('suBody').innerHTML = '<h2>读不到状态</h2>'
+        + '<div class="su-err">' + esc(msg) + '</div>'
+        + '<p class="su-note" style="margin-top:12px">如果服务刚重启，稍等几秒刷新；'
+        + '如果提示需要登录，说明这台部署已经设过密码，直接打开首页登录即可。</p>';
+      head('接口没有响应');
+    });
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>

@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 import uvicorn  # noqa: E402
 
-from app import config, net_config, procutil, sysenv  # noqa: E402
+from app import config, instance_lock, net_config, procutil, sysenv  # noqa: E402
 from app.main import app  # noqa: E402
 
 
@@ -116,6 +116,13 @@ def main() -> None:
     if not procutil.port_free(host, port):
         print(f"[听音] 端口 {port} 已被占用。换端口：python run.py --port 3201")
         print("[听音] 或结束旧实例：python run.py --kill")
+        sys.exit(1)
+
+    # 同一个数据根只允许一个实例：画布锁是进程内的，两个实例会互相覆盖（app/instance_lock.py）。
+    try:
+        instance_lock.acquire(port, host)
+    except instance_lock.LockHeld as exc:
+        print(f"[听音] {exc}")
         sys.exit(1)
 
     print("=" * 62)

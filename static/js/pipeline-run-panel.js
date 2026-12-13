@@ -71,10 +71,7 @@
 
   // ---------------------------------------------------------------- 工具
 
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
-      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
+  function esc(s) { return window.TingyinDOM.esc(s); }
 
   function sizeText(n) {
     n = Number(n) || 0;

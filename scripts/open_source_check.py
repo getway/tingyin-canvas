@@ -34,6 +34,8 @@ PUBLISH_GLOBS = [
     "app/*.py",
     "static/*.html",
     "static/js/*.js",
+    # 基线分片（h3-canvas.js 的源码形态，AGENTS 7.1）：扫成品不扫源码等于门禁漏一半
+    "static/js/h3-canvas/*.js",
     "static/css/*.css",
     "tests/*.py",
     "examples/*.json",
@@ -58,12 +60,14 @@ PUBLISH_GLOBS = [
 ]
 
 # 运行数据与本地环境：无论 .gitignore 写没写，都不该出现在发布集里
-RUNTIME_DIRS = ("data", "assets", "logs", "runtime", "tmp", "previews", "outputs")
+RUNTIME_DIRS = ("data", "assets", "logs", "runtime", "tmp", "previews", "outputs",
+                "skill-sources")
 
 GITIGNORE_REQUIRED = [
     r"^/data/$",
     r"^/assets/$",
     r"^/logs/$",
+    r"^/skill-sources/$",
     r"^\.env$",
     r"^/docs/share/$",
     r"^/docs/history/$",
@@ -149,6 +153,8 @@ PERSONAL_PATH_RX = re.compile(
 MODEL_KEYS = {
     "unet_name", "ckpt_name", "lora_name", "clip_name", "vae_name", "model_name",
     "control_net_name", "style_model_name", "clip_name1", "clip_name2",
+    # 采样预览节点的微型 VAE 解码器（models/vae_approx）也是模型文件名，同样不许带私货
+    "tiny_vae",
 }
 PLACEHOLDERS = {
     "h3-base-model.safetensors",
@@ -184,18 +190,20 @@ PLUGIN_UI_EXT = frozenset({".html", ".js", ".css"})
 # 根目录白名单：加东西之前先问「这是产品的一部分，还是我今天的草稿？」
 ROOT_ALLOWED_DIRS = {
     "app", "assets", "data", "examples", "logs", "scripts", "static", "tests", "workflows",
+    # 技能包的源目录（用户 clone 的规则库）：与 data/ 同类的运行数据，.gitignore 盖住、不入库
+    "skill-sources",
     # 桌面板（Tauri 壳 + 打包脚本）与开发者文档：都是要随仓库发布的正式内容
     "desktop", "docs",
     # CI：tag 推送时自动打 Windows 安装包（.github/workflows/build-winexe.yml）
     ".github",
-    # 外部 AI 客户端的接入包（WorkBuddy 连接器：元信息 / mcp.json / 图标 / Skill）
-    "connectors",
     # 版本化的 git hook：master 分支保护（pre-commit / pre-push），
     # 放 .git/hooks 里不进仓库、换台机器就失效，所以单独成目录并入库
     ".githooks",
     ".git", ".venv", ".idea", ".vscode", ".codebuddy",
     # 编辑器/助手的工作区目录（已在 .gitignore 里，属本机元数据，不是仓库内容）
     ".workbuddy",
+    # 助手运行时的会话目录、截图暂存与页面快照：同上，只在本机存在，.gitignore 已盖住
+    ".box-agent", ".box-agent-scratch", ".playwright-cli",
 }
 ROOT_ALLOWED_FILES = {
     ".env", ".env.example", ".gitignore", ".gitignore.local", ".gitattributes",
@@ -208,6 +216,10 @@ ROOT_ALLOWED_FILES = {
     "llms.txt",
     # 开机自启用的启动壳（与 run.bat 同级：给不想开终端的人双击，内容只有 cd + python run.py）
     "start-service.bat",
+    # 随包发布的分发配置（真实网盘链接 + 提取码）：私有打包写它，冻结时进 _internal，
+    # 见 app/distribution.py::release_file。已在 .gitignore（开源仓库不带作者链接），
+    # 所以「本机有这份文件」是发布准备中的正常状态，不是草稿。
+    "distribution.release.json",
 }
 
 # 一次性的调试/校验脚本常见命名，出现在仓库任何位置都算脏
@@ -396,10 +408,29 @@ def check_requirements(paths: list[Path], rep: Report) -> None:
             rep.warn(f"NOTICE 未列依赖归属：{package}")
 
 
+def _open_drops() -> tuple[str, ...]:
+    """开源树按清单被剔除的路径（`app/edition.py` 是唯一来源，这里不另抄一份）。
+
+    文档里提到它们是「有意的缺席」——开源树没有这些东西，但得说清它们是什么、
+    为什么不在（AGENTS §4.5）。这种缺席不该被当成死链，否则开源树每次自检都红，
+    门禁会退化成噪音。
+    """
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from app import edition
+    except (ImportError, SyntaxError):
+        return ()
+    return tuple(p.rstrip("/") for p in edition.open_drop_paths())
+
+
 def check_doc_paths(paths: list[Path], rep: Report) -> None:
     rx = re.compile(r"`([A-Za-z0-9_][\w./-]*\.(?:py|md|json|js|css|html|txt|bat|sh))`")
     # 运行期目录：文档里写了也不该存在（用户机器上才有），不算死链
-    runtime_prefix = ("data/", "assets/", "logs/", "runtime/", "previews/", "outputs/")
+    runtime_prefix = ("data/", "assets/", "logs/", "runtime/", "previews/", "outputs/",
+                       "skill-sources/")
+    private_prefix = tuple(f"{rel}/" for rel in PRIVATE_DIRS)
+    drops = _open_drops()
     for path in paths:
         if path.suffix.lower() not in {".md", ".txt"}:
             continue
@@ -410,6 +441,11 @@ def check_doc_paths(paths: list[Path], rep: Report) -> None:
                 if candidate in DOC_PATH_ALLOW or (ROOT / candidate).exists():
                     continue
                 if "/" not in candidate or candidate.startswith(runtime_prefix):
+                    continue
+                # 私有目录从不随仓库走；剔除清单里的路径是「内部版才有」
+                if candidate.startswith(private_prefix):
+                    continue
+                if any(candidate == d or candidate.startswith(d + "/") for d in drops):
                     continue
                 rep.warn(f"文档引用了不存在的路径：{path.name}:{lineno} {candidate}")
 
@@ -536,7 +572,14 @@ def check_workspace_clean(rep: Report) -> None:
     skip_dirs = {".git", ".venv", *RUNTIME_DIRS,
                  "workflows/ui", "workflows/comfyui", "workflows/custom", "workflows/imported",
                  # 作者实验模板与抓包原件：下划线开头，工作流列表与冻结落盘都不认它
-                 "workflows/_local"}
+                 "workflows/_local",
+                 # 私有目录（docs/share、docs/history）由 check_private_dirs 单独守
+                 # 「.gitignore 盖住 + 索引干净」；这里的 rglob 是工作区扫描，会把
+                 # 未跟踪的本地 mp4 当成进仓库的录屏误报——跳过，交给上面那条管。
+                 *PRIVATE_DIRS,
+                 # 助手运行时目录（会话附件、截图暂存、页面快照）：同 .workbuddy，
+                 # .gitignore 已盖住，里面的 png 是工具产物，不是产品资源。
+                 ".box-agent", ".box-agent-scratch", ".playwright-cli"}
     caches: list[Path] = []
     for path in ROOT.rglob("*"):
         rel = path.relative_to(ROOT)

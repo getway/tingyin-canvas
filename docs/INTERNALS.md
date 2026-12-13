@@ -37,13 +37,23 @@ app/
   export_params.py  导出侧规范化可选参数：清单 + 分辨率下拉 + 写进节点 + .params.json 参数卡
   param_studio.py   参数面板设计器：全量变量清单 / 三态（开放·固定·不暴露）/ 节点图 / 简化面板
   canvas_store.py   画布 JSON 读写、原子写、备份、回收站、命名版本、导入导出
+  canvas_index.py   画布摘要索引（`data/canvases/_index.json`）：列表类接口只读摘要；按 size+mtime 判定是否重解析；损坏文件记 corrupt
+                   另有 media_index()：画布里的素材引用（进程内缓存、不落盘），资产引用统计用
+  instance_lock.py  单实例护栏：`data/.instance.lock`（pid+端口），只有「那个 pid 还在监听那个端口」才算占用
+  workflow_paths.py / plugin_base.py / exec_contract.py / plugin_v2_rules.py / workflow_request.py
+                   导入结构叶子模块：两边都要的公共小块，只读配置与同层叶子（`scripts/import_lint.py --check` 守着）
+  plugin_registry.py / agent_kinds.py / tool_links_slots.py / url_kinds.py
+                   同上：插件注册表只读、附件类型判定、自定义工具槽位校验、本机地址判定
+  comfy_shell.py / health_last_run.py / import_hooks.py
+                   同上：执行端能力的晚绑定视图（comfy 登记节点表 / 缓存 / 采样进度）、体检要用的「最近一次执行」、
+                   导入要用的「自动适配面板 / 体检」（由 routes_import_simple 登记）
   media.py          /assets 与 /api/view 解析、缩略图（webp）、尺寸
   transfer.py       全量 / 项目级 zip 导出导入（素材流式落盘，兼容完整版包）
   imports.py        导入任务：服务端执行 + 进度持久化 + 记录
   clipboard_store.py 节点剪贴板的服务端副本（跨窗口复制粘贴）
   assets.py         资产库门面：capture（手动入库）/ 编辑 / 软删 / 回收站
   asset_db.py       资产索引库（SQLite，schema v1）
-  asset_query.py    列表筛选、分面、详情、画布引用（现扫画布 JSON）
+  asset_query.py    列表筛选、分面、详情、画布引用（走 canvas_index.media_index 的增量索引：按 size+mtime 刷新、不落盘）
   asset_taxonomy.py 分类常量 + 层级标签（`/` 分隔）+ 弱推断
   config.py / sysenv.py / procutil.py / diag.py
 static/
@@ -51,6 +61,12 @@ static/
   canvas-*.css / canvas-*.js + gg-inline-workflow / h3-anchor-source / task-cancel
                                                   画布补丁层（整套，见 AGENTS.md 第 4 节）
   js/edition-simple.js                            顶栏版本徽标 + 侧栏资产入口兜底
+  js/lib/api.js                                   前端 API 出口（15 个，共用一套传输层 send / makeError，
+                                                  差异只在 init 与判错口径）：由 asset_version 注入每个
+                                                  页面 <head> 之后，页面里的 function api(...) 只是一行别名；
+                                                  行为基线 tests/fixtures/api_lib_expect.json
+  js/lib/dom.js                                   前端 DOM 小工具（esc / escNoQuote）：
+                                                  同样由出口注入，页面里的 function esc(...) 是一行别名
   home.html + js/home.js + css/home.css            主页（总览）：融合画壁 + 继续创作 + 画布 × 灵感 + 来源
   canvas-list.html + js/canvas-list.js + css/canvas-list.css   画布管理页
   asset-manager.html + js/asset-manager.js + css/asset-manager.css   资产管理页

@@ -13,9 +13,19 @@
   4. **版本比较不能用字符串**。`"1.10.0" < "1.9.0"` 在字符串序里成立，会让已经
      升级的人被反复提示「有新版本」。
 
-清单支持两种形状（都不含任何私密信息）：
+清单支持三种形状（都不含任何私密信息）：
   - GitHub Releases API：`{"tag_name": "v0.2.0", "body": "...", "html_url": "..."}`
-  - 自建清单：`{"version": "0.2.0", "notes": "...", "url": "..."}`
+  - 自建清单（老）：`{"version": "0.2.0", "notes": "...", "url": "..."}`
+  - 自建清单（新）：顶层给版本，`files[]` 列每一份包，每份包再列 `urls[]`：
+
+        {"version": "0.2.42", "channel": "stable", "notes": "...",
+         "files": [{"name": "…setup.exe", "size": 50234321, "sha256": "…",
+                    "urls": [{"kind": "direct",  "url": "https://…/x.exe"},
+                             {"kind": "netdisk", "url": "https://pan.quark.cn/s/…",
+                              "passcode": "9wnH", "folder": "…"}]}]}
+
+  「服务器只给清单、包放网盘」时：清单里只有 `netdisk` 那一条，`sha256` 照样给 ——
+  用户从网盘取回同一份文件也能核对。有直链就多一条 `direct`，客户端走自动下载。
 """
 from __future__ import annotations
 
@@ -28,6 +38,8 @@ from typing import Any, Optional
 import httpx
 
 from . import __version__, config
+from .update_manifest import (any_url, files_of, order_by_edition,
+                              primary_direct)
 
 # 查询结果的四种定性。ok 之外都不是「已是最新」，只是「这次没得到答案」。
 OK = "ok"
@@ -96,9 +108,44 @@ def compare(left: str, right: str) -> int:
 EXTRA_FIELDS = ("force", "mandatory", "min_supported", "size", "sha256",
                 "published_at", "hosted", "channel", "below_floor")
 
+# 渠道：稳定版清单不该把开发版推给普通用户，反过来开发版可以收到正式版。
+# 判据只有一个 —— 版本串里的预发布后缀（`0.2.42-dev.11` 的 `dev`），不另开配置：
+# 另开一份「我这台是什么渠道」的开关，就会出现「包是 dev、配置写 stable」的对不上。
+STABLE = "stable"
+_ALLOW_UPGRADE_TO = {("", ""), (STABLE, STABLE)}
+
+
+def channel_of(version: str) -> str:
+    """版本串 → 渠道名。`0.2.42` 是 stable，`0.2.42-dev.11` 是 dev，`-beta.2` 是 beta。"""
+    parsed = parse_version(version)
+    if parsed is None:
+        return ""
+    pre = parsed[1].strip().lower()
+    if not pre:
+        return STABLE
+    return pre.split(".")[0] or STABLE
+
+
+def _accept_channel(remote: str, local: str) -> bool:
+    """线上这条更新该不该推给本机。
+
+    认不出任何一边就不拦（老清单没有 channel 字段，拦了等于让老用户永远收不到更新）。
+    稳定的**唯一**例外：本机是 stable、线上不是 —— 这是「把开发包推给普通用户」，
+    必须拦；反过来 dev 用户收到正式版是正常升级路径。
+    """
+    remote = str(remote or "").strip().lower()
+    local = str(local or "").strip().lower()
+    if not remote or not local:
+        return True
+    if (remote, local) in _ALLOW_UPGRADE_TO:
+        return True
+    if local != STABLE and remote == STABLE:
+        return True
+    return remote == local
+
 
 def normalize(payload: Any) -> Optional[dict]:
-    """把两种清单形状归一成 `{version, notes, url, ...}`；缺版本号返回 None。"""
+    """把清单归一成 `{version, notes, url, ...}`；缺版本号返回 None。"""
     if not isinstance(payload, dict):
         return None
     version = str(payload.get("version") or payload.get("tag_name") or "").strip()
@@ -144,11 +191,9 @@ def _fetch(url: str, timeout: float) -> tuple[str, Any]:
         return ERROR, "更新服务的响应不是合法 JSON"
 
 
-def _payload(url: str = "", timeout: float = 0.0, current: str = "") -> dict:
-    """真正做一次查询并组装结果（不含缓存）。"""
-    url = url or config.UPDATE_URL
-    current = current or __version__
-    base = {
+def _blank(current: str) -> dict:
+    """结果骨架。字段先摆全，前端就不必判 `undefined`。"""
+    return {
         "current": current,
         "latest": "",
         "available": False,
@@ -157,9 +202,81 @@ def _payload(url: str = "", timeout: float = 0.0, current: str = "") -> dict:
         "force": False,
         "notes": "",
         "url": "",
+        # 包的候选地址（direct = 程序可自动下载，netdisk = 人工取、靠 sha256 核对）。
+        # 清单只给地址不给包，是发布侧的选择；这里只负责如实透传。
+        "files": [],
+        "direct_url": "",
+        "channel": "",
+        "local_channel": channel_of(current),
+        "blocked_by_channel": False,
         "checked_at": 0.0,
         "message": "",
     }
+
+
+def _verdict(base: dict, info: dict, files: list[dict], current: str) -> dict:
+    """清单 + 本机版本 → 结论：有没有更新、能不能提示、说哪句话。"""
+    files = order_by_edition(files)
+    remote_channel = str(info.get("channel") or "").strip().lower()
+    # 版本串自带 `-dev` / `-beta` 时**以版本串为准**，不信清单声明的 channel。
+    # 清单是外部数据：老服务端（hub 的扁平形状）会把 `0.2.42-dev.11` 标成
+    # `"channel": "stable"`，只认声明就会把开发包推给每一个稳定版用户。
+    guessed = channel_of(info["version"])
+    if guessed != STABLE:
+        remote_channel = guessed
+    base["latest"] = info["version"]
+    base["notes"] = info["notes"]
+    base["url"] = info["url"] or any_url(files)
+    base["files"] = files
+    base["direct_url"] = primary_direct(files)
+    base["channel"] = remote_channel
+    base["state"] = OK
+    # 自建清单的附加语义（强制更新 / 最低支持版本 / 校验值）直接落进结果。
+    # **本地不重算 force**：判定依赖服务端那条 min_supported 规则，本地没有这份
+    # 知识，重算只会把「必须升级」误判成「可选升级」。
+    for key in EXTRA_FIELDS:
+        if key in info:
+            base[key] = info[key]
+    delta = compare(info["version"], current)
+    if delta > 0 and not _accept_channel(remote_channel, base["local_channel"]):
+        # 有更新的版本，但它不属于本机渠道：**不能说「有新版本」**，否则普通用户
+        # 会被推到开发包上；也不能说「已是最新」，那是撒谎。给第三句话。
+        base["blocked_by_channel"] = True
+        base["message"] = (
+            f"线上最新 {info['version']} 属于 {remote_channel or '未知'} 渠道，"
+            f"当前是 {base['local_channel']} 渠道，不提示升级")
+    elif delta > 0:
+        base["available"] = True
+        base["message"] = f"有新版本 {info['version']}（当前 {current}）"
+    elif delta == 0:
+        base["message"] = f"已是最新版本（{current}）"
+    else:
+        # 本地版本比线上还新：多半是开发中（或用户自己改了版本号）。
+        # 不提示更新，也不说「已是最新」—— 那句话在这里是错的。
+        base["message"] = f"当前版本 {current} 高于线上最新 {info['version']}"
+    return base
+
+
+def _with_channel(url: str, channel: str) -> str:
+    """按本机渠道给清单地址带上 `channel=`。
+
+    hub 的 `/v1/latest` 是**按 channel 过滤**的（服务端默认 stable），而配置里只存
+    一个基址。不带这个参数，开发版客户端永远只看到稳定渠道那一条 —— dev 包传上去
+    等于没传。稳定版不加参数，保持与老服务端（不认 channel）的兼容。
+    地址里已经写了 `channel=` 就原样尊重：那是人显式指定的，不该被覆盖。
+    """
+    if not channel or channel == STABLE or "channel=" in url:
+        return url
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}channel={channel}"
+
+
+def _payload(url: str = "", timeout: float = 0.0, current: str = "") -> dict:
+    """真正做一次查询并组装结果（不含缓存）。"""
+    url = url or config.UPDATE_URL
+    current = current or __version__
+    url = _with_channel(url, channel_of(current))
+    base = _blank(current)
     if not url:
         base.update(state=ERROR, message="没有配置更新清单地址")
         return base
@@ -175,27 +292,7 @@ def _payload(url: str = "", timeout: float = 0.0, current: str = "") -> dict:
         base.update(state=ERROR, message="更新清单里没有版本号")
         return base
 
-    base["latest"] = info["version"]
-    base["notes"] = info["notes"]
-    base["url"] = info["url"]
-    base["state"] = OK
-    # 自建清单的附加语义（强制更新 / 最低支持版本 / 校验值）直接落进结果。
-    # **本地不重算 force**：判定依赖服务端那条 min_supported 规则，本地没有这份
-    # 知识，重算只会把「必须升级」误判成「可选升级」。
-    for key in EXTRA_FIELDS:
-        if key in info:
-            base[key] = info[key]
-    delta = compare(info["version"], current)
-    if delta > 0:
-        base["available"] = True
-        base["message"] = f"有新版本 {info['version']}（当前 {current}）"
-    elif delta == 0:
-        base["message"] = f"已是最新版本（{current}）"
-    else:
-        # 本地版本比线上还新：多半是开发中（或用户自己改了版本号）。
-        # 不提示更新，也不说「已是最新」—— 那句话在这里是错的。
-        base["message"] = f"当前版本 {current} 高于线上最新 {info['version']}"
-    return base
+    return _verdict(base, info, files_of(payload), current)
 
 
 def status(force: bool = False) -> dict:

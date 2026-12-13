@@ -91,8 +91,25 @@
     return 'image';
   }
 
+  /* 口径与基线 thumbUrlFor 一致：只有本机 /assets/ 与 /api/view 走预览缩略图，
+     外部 http / data: 原样返回（套上 media-preview 只会拿到一张裂图）。 */
   function thumbUrlFor(url, w) {
-    return '/api/media-preview?url=' + encodeURIComponent(url) + '&w=' + (w || 360);
+    if (!url) return '';
+    return /^\/assets\//.test(url) || /^\/api\/view(\b|$)/.test(url)
+      ? '/api/media-preview?url=' + encodeURIComponent(url) + '&w=' + (w || 360)
+      : url;
+  }
+
+  /* 卡片缩略图档位：基线 h3-canvas.js 整份包在 IIFE 里，`thumbTierForCard`
+     不是全局函数（只导出 `__h3ThumbFit` 一个出口）—— 这里写裸标识符会抛
+     ReferenceError，蒙版工作室「重绘选区」落新节点时整条链就断在渲染上
+     （2026-12-12 用户：「失败：thumbTierForCard is not defined」）。
+     跟 canvas-img-quality.js 同一口径：出口在就有档位，没有就退回基线近景档。 */
+  const FALLBACK_THUMB_W = 800;
+  function thumbTierForCard(cssW, s) {
+    const fit = window.__h3ThumbFit;
+    if (!fit || typeof fit.forCard !== 'function') return FALLBACK_THUMB_W;
+    try { return fit.forCard(cssW, s) || FALLBACK_THUMB_W; } catch (e) { return FALLBACK_THUMB_W; }
   }
 
   /* 屏幕坐标 → 世界坐标（同 canvas-node-ux.js 的反推实现） */
@@ -122,7 +139,12 @@
     if (!n) return '节点';
     const custom = String(n.title || '').trim();
     if (custom) return custom.slice(0, 24);
+    /* 占位卡（先落卡再跑）的标题就是它在干的事；与 h3-canvas.js 的 nodeTitle 同一口径，
+       这边漏了就会出现「卡头写着图片节点、底部进度条写着高清修复 · 2048」的分叉。 */
+    const pend = n.pending && n.pending.label ? String(n.pending.label).trim() : '';
+    if (pend) return pend.slice(0, 24);
     if (n.type === 'minimax') return String(n.id || '视频');
+    if (n.type === 'longform') return '长视频 · 整曲';   // 与基线 KIND_LABEL 视频口径一致
     if (n.type === 'voice') return '音频生成';
     if (n.type === 'prompt') return String(n.id || '提示词');
     return KIND_LABEL[guessKind((n.images && n.images[0] && n.images[0].url) || '')] || String(n.id || '');
@@ -153,7 +175,17 @@
           ? `<div class="h3-card"><div class="h3-media" style="width:${Number(n.w || 430)}px;height:${Number(n.h ? n.h - 24 : 242)}px"><video src="${esc(url)}" playsinline preload="metadata"></video></div></div>`
           : k === 'audio'
             ? `<div class="h3-card"><div class="h3-media h3-audio" style="width:${Number(n.w || 332)}px;height:${Number(n.h ? n.h - 24 : 168)}px"><div class="h3-audio-ico">♪</div><audio src="${esc(url)}" controls preload="metadata"></audio></div></div>`
-            : `<div class="h3-card"><div class="h3-media" style="width:${Number(n.w || 332)}px;height:${Number(n.h ? n.h - 24 : 220)}px"><img src="${esc(thumbUrlFor(url, 640))}" alt=""></div></div>`;
+            : (() => {
+              /* 图卡片必须带基线的三件套（h3-canvas.js:1944-1949）：src = 当前档，
+                 data-full / data-src = 原图地址，data-thumb-lg = 满宽档。
+                 少写一件，远景层就把「96」当成恢复值记下来，放大后升不回去，
+                 清晰度层也接不上（它只认 data-full / data-src）——
+                 2026-12-12「图片重绘刚出来的节点怎么这么糊」就是少这三件。 */
+              const boxW = Number(n.w || 332);
+              const lg = thumbUrlFor(url, thumbTierForCard(boxW, 1));
+              const th = thumbUrlFor(url, thumbTierForCard(boxW));
+              return `<div class="h3-card"><div class="h3-media" style="width:${boxW}px;height:${Number(n.h ? n.h - 24 : 220)}px"><img src="${esc(th)}" data-full="${esc(url)}" data-src="${esc(url)}"${lg !== th ? ` data-thumb-lg="${esc(lg)}"` : ''} alt="" loading="lazy" decoding="async"></div></div>`;
+            })();
       } else {
         const ph = n._pending ? '导入中…' : (kind === 'video' ? '待生成视频' : kind === 'audio' ? '空音频节点' : '空图片节点');
         media = `<div class="h3-card"><div class="h3-media" style="width:${Number(n.w || 332)}px;height:${Number(n.h ? n.h - 24 : 220)}px"><div class="h3-ph"><span>${esc(ph)}</span></div></div></div>`;
@@ -188,6 +220,15 @@
     const n = (s.nodes || []).find(x => x.id === id);
     const layer = document.getElementById('nodeLayer');
     if (!n || !layer) return;
+    /* 被吞的成片壳（output 无出边）不许上画布：排版层 paintAll 会把「碰过的节点」
+       全量重绘一遍，output 壳在 nodeImagesOf 里也有 mp4 产物、被 catGroups 收进排版，
+       没有这道闸就会凭空挂出一张「视频节点」空卡（2026-12-13 用户：截尾帧后自己多了
+       一个视频节点——就是尾帧派生触发的排版把 H3-C01 的成片壳画出来了）。 */
+    if (absorbedIds(s).has(n.id)) {
+      const stale = pickEl(id);
+      if (stale) { stale.remove(); }
+      return;
+    }
     let el = pickEl(id);
     if (!el) {
       el = document.createElement('div');
@@ -261,7 +302,24 @@
     const img = el.querySelector && el.querySelector('.h3-media img');
     const video = el.querySelector && el.querySelector('.h3-media video');
     let patched = false;
-    if (url && img) { img.setAttribute('src', thumbUrlFor(url, 640)); patched = true; }
+    /* 换素材后重挂 src：档位跟基线同一个公式（按卡片屏幕像素吸附），
+       别再写死 640 —— 4K 源上 640 会先被请求一次再被 fit 档替换，白跑一趟。
+       data-* 三件套跟着一起换：只改 src 会让清晰度层拿着旧版本的 data-src
+       把卡片又拉回上一版（换版本看不出变化）。 */
+    if (url && img) {
+      const box = el.querySelector('.h3-media');
+      const cssW = (box && box.offsetWidth) || Number(n.w || 332);
+      const lg = thumbUrlFor(url, thumbTierForCard(cssW, 1));
+      const th = thumbUrlFor(url, thumbTierForCard(cssW));
+      img.setAttribute('src', th);
+      img.setAttribute('data-full', url);
+      img.setAttribute('data-src', url);
+      if (lg !== th) img.setAttribute('data-thumb-lg', lg);
+      else img.removeAttribute('data-thumb-lg');
+      img.removeAttribute('data-iq-done');      /* 让清晰度层按新地址重算一次 */
+      img.removeAttribute('data-fm-src');       /* 远景层留的旧值一起做废 */
+      patched = true;
+    }
     if (url && video) { video.setAttribute('src', url); patched = true; }
     if (!patched) {
       el.style.transform = `translate3d(${Number(n.x || 0)}px,${Number(n.y || 0)}px,0)`;
@@ -270,6 +328,7 @@
       el.classList.toggle('sel', s.selId === n.id);
     } else {
       el._html = 'ab:patched:' + id;
+      paintCardTools([el]);
     }
   }
 
@@ -282,17 +341,60 @@
    * 跟随底图**（比例 '原图'、长边 0）——编辑是按底图改，锁死画幅会裁切、
    * 压清晰度会降质（2026-11-28 用户口径）。'原图' 是前端专用档，不进
    * 服务端画幅白名单，出图时由 runImage 量底图现算（见 h3-canvas sourceDims）。 */
-  function bridgeDefaults() {
+  /* 每个工具能吃几张素材（`max_refs`，0 = 不限）。画布侧只在这里缓存一份：
+     建节点要按「这次挂几张」挑工具，参数栏也要能提前说清超限，别各自发一遍请求
+     再读出不同的时间点。目录是唯一真源（app/resource_spec.py 的 tools_for）。 */
+  let toolCaps = null;
+  let toolCapsTask = null;
+  function ensureToolCaps() {
+    if (toolCaps) return Promise.resolve(toolCaps);
+    if (toolCapsTask) return toolCapsTask;
+    toolCapsTask = fetch('/api/canvas/resources/tools', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ class: 'image' })
+    }).then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        const map = {};
+        ((data && data.tools) || []).forEach(t => { if (t && t.key) map[t.key] = t.max_refs || {}; });
+        toolCaps = map;
+        toolCapsTask = null;
+        return map;
+      })
+      .catch(() => { toolCapsTask = null; return null; });
+    return toolCapsTask;
+  }
+  /* 这个工具最多吃几张（0 / 拿不到 = 不限）。kind 缺省按图。 */
+  function maxRefsOf(key, kind) {
+    const row = (toolCaps && toolCaps[String(key || '')]) || null;
+    if (!row) return 0;
+    const n = Number(row[kind || 'images']) || 0;
+    return n > 0 ? n : 0;
+  }
+
+  function bridgeDefaults(want) {
     const h = window.__h3 || {};
     const models = (h.imageModels && h.imageModels) || [];
     const a = (h.aspects && h.aspects()) || {};
     const first = (a.list && a.list[0]) || '';
     const longEdge = ((a.longEdges && a.longEdges[0]) || {}).v || '';
     const pick = list => (list.find(m => m.default) || list[0] || {});
+    /* 要挂 N 张就挑一个吃得下 N 张的编辑工具（0=不限也算吃得下）；一个都没有
+       才退回旧口径（默认项 → 第一个）。2026-12-09 用户：多选两张点「图片编辑」，
+       建出来的节点绑着目录里第一个编辑工具（只声明一个槽），面板写着单图 + 指令，
+       第二张图根本进不了请求。 */
+    const edits = models.filter(m => m.mode === 'edit');
+    const wide = Number(want) > 1
+      ? edits.filter(m => { const cap = maxRefsOf(m.key); return !cap || cap >= Number(want); })
+      : [];
+    const edit = wide.find(m => m.default) || wide[0] || pick(edits);
     return {
+      /* 编辑类默认项：能接住 want 张的优先，其次目录默认项 */
+      edit: edit.key || '',
       t2i: pick(models.filter(m => m.mode !== 'edit')).key || '',
-      edit: pick(models.filter(m => m.mode === 'edit')).key || '',
       video: ((h.defaults && h.defaults()) || {}).video || '',
+      /* 音频节点和视频节点一样，默认模板只从画布规格取（目录里的 audio 槽位默认），
+         这里不抄文件名；新建时写实 node.workflow，菜单才知道当前是哪条模板。 */
+      audio: ((h.defaults && h.defaults()) || {}).audio || '',
       aspect: first || '',
       long: Number(longEdge) || 0,
       editAspect: '原图',
@@ -302,12 +404,18 @@
 
   function nextVideoIdLocal(s) {
     const h3max = (s.nodes || []).reduce((m, n) => {
-      const hit = String(n.id || '').match(/H3[-_]?(\d{1,3})/i);
+      const hit = String(n.id || '').match(/^H3-(\d{1,3})$/i);
       return hit ? Math.max(m, Number(hit[1])) : m;
     }, 0);
     if (h3max) return 'H3-' + String(h3max + 1).padStart(3, '0');
+    /* C 编号只认「本族 id」：H3-C 开头的才是视频节点编号。裸 /C(\d+)/i 会把
+       uuid hex 里的 c 开头串（img_005632**c8098645**1b… → 八位数）当成编号；
+       而 \d{1,2} 又只吃两位 —— 'H3-C100' 被当成 10，画布曾有 C99 时下一台算出
+       'H3-C100' 正好撞已有节点：push 的是同 id 新节点，卡片复用旧 DOM、连线
+       视觉连到旧卡，保存时 dedupe 再把新节点丢掉（2026-12-13 用户：「连的是
+       别人的视频节点，不是新增的节点」）。所以限定前缀 + 放宽位数，两头都要。 */
     const cmax = (s.nodes || []).reduce((m, n) => {
-      const hit = String(n.id || '').match(/C(\d{1,2})/i);
+      const hit = String(n.id || '').match(/^H3-C(\d+)$/i);
       return hit ? Math.max(m, Number(hit[1])) : m;
     }, 0);
     return 'H3-C' + String(cmax + 1).padStart(2, '0');
@@ -329,9 +437,12 @@
     return node;
   }
 
-  /* 图片编辑节点（mode edit，需要一张底图：把资产连线挂上） */
-  function addImageEditNode(s, at) {
-    const d = bridgeDefaults();
+  /* 图片编辑节点（mode edit，需要一张底图：把资产连线挂上）。
+     want = 这次要挂几张参考图（多选建节点时传进来）：能接住这么多张的编辑工具优先，
+     否则仍是目录默认项 —— 单图编辑工具只吃一张，多出来的提交会被 too_many_refs 拦。
+     调用方要先 `await ensureToolCaps()`，否则拿不到上限、退回旧口径。 */
+  function addImageEditNode(s, at, want) {
+    const d = bridgeDefaults(want);
     const node = {
       id: uid('edit'), type: 'image',
       x: Math.round((at ? at.x : 0) - 166), y: Math.round((at ? at.y : 0) - 122),
@@ -388,12 +499,16 @@
     return n;
   }
 
-  /* 音频生成节点（音色克隆） */
+  /* 音频生成节点（音色克隆）。workflow 与基线 addVoiceNodeAt 同口径：
+     新建就落默认音频模板，不能只靠 runVoice 运行时回退——模型菜单按 workflow
+     判「当前是哪条」，空值会让默认行一直高亮、换模板筛选也跟着错。 */
   function addVoiceNode(s, at) {
+    const d = bridgeDefaults();
     const n = {
       id: uid('tts'), type: 'voice',
       x: Math.round((at ? at.x : 0) - 166), y: Math.round((at ? at.y : 0) - 122),
-      w: 332, h: 168, nodeKind: 'gen', prompt: '', images: [], history: [], name: ''
+      w: 332, h: 168, nodeKind: 'gen', prompt: '', images: [], history: [], name: '',
+      workflow: d.audio
     };
     s.nodes.push(n);
     return n;
@@ -531,21 +646,21 @@
       markSel([src.id, vid.id], vid.id);
       toast('已建视频片段节点，资产已连线为参考');
     } else {
-      /* 普通上画布：素材节点（有选中生成节点时自动连线为参考）
-         左 + 的「插入素材」会把宿主记在 panelState.linkToNode，选完卡必须连回宿主，
-         方向是 新素材 → 宿主（和 commit 的 linkFrom→node 相反），落点也贴宿主左侧。 */
+      /* 普通上画布：只建素材节点，**不连到「当前选中」的节点**。
+         只有左 + 的「插入素材」把宿主记进 panelState.linkToNode 时才算显式意图，
+         方向是 新素材 → 宿主（和 commit 的 linkFrom→node 相反），落点贴宿主左侧。
+         2026-12-12 用户两次报「复制来的节点自己连上了本地节点」：原来这里回落到
+         `s.selId`，于是「选着一个视频节点 → 连插 6 张素材」就长成 6 条长线扇进
+         同一个输入口。选中是「我正在看谁」，不是「我要连给谁」。 */
       const forcedHost = forced && (s.nodes || []).find(x => x.id === forced);
-      const linkTo = forced || (s.selId && (s.nodes || []).some(x => x.id === s.selId &&
-        (x.type === 'minimax' || x.type === 'voice' || x.type === 'image')) ? s.selId : '');
       const node = addAssetNode(s, asset, at);
       if (forcedHost && linkSide === 'l') {
         alignDerived(node, forcedHost, 'l');
         commitLink(s, node, node.id, forcedHost.id);
         toast('已插入素材并连到「' + nodeTitle(forcedHost) + '」');
       } else {
-        commit(s, node, linkTo);
-        if (linkTo) toast('已上画布并连线为参考');
-        else toast('已插入画布');
+        commit(s, node, '');
+        toast('已插入画布');
       }
     }
   }
@@ -607,17 +722,15 @@
     }
   }
 
-  /* 这张资产插入时会连给谁：和 insertAsset 的判定同一口径，提前写在放大层里 */
+  /* 这张资产插入时会连给谁：只有「左 + 插入素材」指定过宿主才写出来。
+     选中节点不再算宿主（2026-12-12 起），所以这里不能再说「连到选中的 X」——
+     界面承诺的连线必须和 insertAsset 的真实行为一致。 */
   function insertTargetLabel() {
     const s = st();
     if (!s) return '';
     const forced = panelState.linkToNode || '';
     const forcedHost = forced && (s.nodes || []).find(x => x.id === forced);
     if (forcedHost) return '插入后连到「' + nodeTitle(forcedHost) + '」';
-    const sel = s.selId && (s.nodes || []).find(x => x.id === s.selId);
-    if (sel && (sel.type === 'minimax' || sel.type === 'voice' || sel.type === 'image')) {
-      return '插入后连到选中的「' + nodeTitle(sel) + '」';
-    }
     return '插入落在面板左侧空白处，不连线';
   }
 
@@ -768,6 +881,13 @@
         if (favAsset) toggleFavorite(favAsset, star);
         return;
       }
+      const del = e.target.closest('[data-ab-del]');
+      if (del) {
+        e.stopPropagation();
+        const trashAsset = panelState.items.find(a => a.id === del.dataset.abDel);
+        if (trashAsset) moveAssetToTrash(trashAsset, del);
+        return;
+      }
       const card = e.target.closest('[data-ab-id]');
       if (!card) return;
       const asset = panelState.items.find(a => a.id === card.dataset.abId);
@@ -908,6 +1028,40 @@
       }
     } catch (err) {
       toast('收藏失败：' + (err.message || err), true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  /* 面板里的删除只做软删：文件与画布引用都保留，素材页回收站还能恢复。
+     这里不提供「彻底删除」——那是要看清引用关系后才能做的决定。 */
+  async function moveAssetToTrash(asset, btn) {
+    if (panelState.mode !== 'assets') return;
+    const name = asset.name || '这个素材';
+    const ok = window.siteConfirm
+      ? await window.siteConfirm({
+        title: '移入回收站',
+        message: '把「' + name + '」移入回收站？',
+        note: '文件与画布引用都保留，随时可以在资产页恢复。',
+        okText: '移入回收站'
+      })
+      : confirm('把「' + name + '」移入回收站？文件与画布引用都保留，可在资产页恢复。');
+    if (!ok) return;
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/assets/' + encodeURIComponent(asset.id), {
+        method: 'DELETE'
+      });
+      if (!res.ok) {
+        let detail = '';
+        try { detail = (await res.json()).detail || ''; } catch (e) { }
+        throw new Error(detail || ('HTTP ' + res.status));
+      }
+      hidePreview();
+      await loadAssets();
+      toast('已移入回收站');
+    } catch (err) {
+      toast('删除失败：' + (err.message || err), true);
     } finally {
       btn.disabled = false;
     }
@@ -1387,10 +1541,13 @@
       const dims = a.width && a.height ? `<span class="ab-dims">${a.width}×${a.height}</span>` : '';
       const star = `<button class="ab-star${a.favorite ? ' on' : ''}" data-ab-star="${esc(a.id)}"
         title="${a.favorite ? '取消收藏' : '收藏'}">${a.favorite ? '★' : '☆'}</button>`;
+      const del = `<button class="ab-del" data-ab-del="${esc(a.id)}" title="移入回收站">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>
+      </button>`;
       const tags = (a.tags || []).slice(0, 2).map(t => '#' + t).join(' ');
       return `<div class="ab-card" data-ab-id="${esc(a.id)}"
         title="${esc((a.name || a.url || '') + ' · 点开看大图，再选是否插入画布')}">
-        <div class="ab-thumb">${thumb}${badge}${dims}${star}
+        <div class="ab-thumb">${thumb}${badge}${dims}${del}${star}
           <span class="ab-zoom" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"
             stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/>
             <path d="M16 16l4.5 4.5M11 8.5v5M8.5 11h5"/></svg></span>
@@ -1515,6 +1672,20 @@
      是**左右两个菜单同时开**：左「添加输入」贴节点左侧、右「添加输出」贴节点右侧，
      两列图标网格，候选按 originKind 与节点类型过滤；拖线落空白才只开一侧
      （`openLinkCreateMenu` :3253）。这里照同一口径实现，候选映射到本项目节点类型。 */
+  /* 终止节点判定：只有「没有产物的空汇总壳」才不许往下游接。
+     libtv 导入的音频/图片素材沿用 type:'output' 这个老壳承载（见画布 JSON 的
+     libtv.sourceType），但它们有产物，下游的视频/配音节点要吃这条线；
+     过去只看 type 就把整类素材的输出菜单砍掉（2026-12-12 用户截图）。 */
+  function isTerminalNode(n) {
+    if (!n || n.type !== 'output') return false;
+    var libKind = String((n.libtv && n.libtv.sourceType) || '');
+    if (['image', 'video', 'audio'].indexOf(libKind) >= 0) return false;
+    if (Array.isArray(n.images) && n.images.length) return false;
+    if (Array.isArray(n.videos) && n.videos.length) return false;
+    if (Array.isArray(n.audios) && n.audios.length) return false;
+    return !(typeof n.url === 'string' && n.url.trim());
+  }
+
   function portMenuOptions(n, side) {
     if (side === 'l') {
       return [
@@ -1525,7 +1696,7 @@
         { k: 'asset-pick', label: '资产库…', icon: KIND_ICON.file }
       ];
     }
-    if (n && n.type === 'output') return [];   // 成片节点不再往下游接
+    if (isTerminalNode(n)) return [];   // 空汇总壳不再往下游接；带产出的素材节点可以
     return [
       { k: 'new-video', label: '视频片段', icon: KIND_ICON.video },
       { k: 'new-edit', label: '图片编辑', icon: KIND_ICON.image },
@@ -1662,10 +1833,13 @@
     }, 200);
   }
 
+  /* 定位写 CSS 变量，由 .ab-plus / .ab-plus-zone 的 transform: translate3d() 落地：
+     节点自己走 transform（合成层），+ 号若还写 left/top 就走布局重绘，拖动时
+     两者不在同一帧上屏 —— 用户看到的「+ 不跟手、有残影」就是这个差（2026-12-03）。 */
   function putAt(el, x, y) {
-    const sx = x + 'px', sy = y + 'px';
-    if (el.style.left !== sx) el.style.left = sx;
-    if (el.style.top !== sy) el.style.top = sy;
+    const sx = x.toFixed(1) + 'px', sy = y.toFixed(1) + 'px';
+    if (el.style.getPropertyValue('--ab-x') !== sx) el.style.setProperty('--ab-x', sx);
+    if (el.style.getPropertyValue('--ab-y') !== sy) el.style.setProperty('--ab-y', sy);
   }
 
   /* 2026-11-29 参考 liblib.tv 的端口交互：圆钮贴在节点边缘（像被吸住），
@@ -1778,9 +1952,31 @@
     return lastPointer.x >= r.left - 70 && lastPointer.x <= r.right + 70
       && lastPointer.y >= r.top - 40 && lastPointer.y <= r.bottom + 40;
   }
+  /* 拖动节点时鼠标会「跑出」节点：节点比指针晚半帧到一帧，快速甩动时更远，
+     hover 判定当场失效 → 宿主变空 → + 号停在原地、200ms 后才收。
+     用户 2026-12-03 报的「拖节点框 + 不跟着走、有残影」就是这个。
+     按住节点的那一下把宿主锁死到松手，跟不跟手不再取决于 hover 有没有命中。 */
+  let pressHostId = '';
+  let pressHoldUntil = 0;
+  const PRESS_HOLD_MS = 8000;   /* 兜底：pointerup 丢了也不至于永远每帧重算 */
+  document.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    const nodeEl = e.target && e.target.closest && e.target.closest('.h3-node');
+    if (!nodeEl || !nodeEl.dataset || !nodeEl.dataset.id) return;
+    pressHostId = nodeEl.dataset.id;
+    pressHoldUntil = Date.now() + PRESS_HOLD_MS;
+  }, { capture: true, passive: true });
+  ['pointerup', 'pointercancel', 'blur'].forEach(t =>
+    window.addEventListener(t, () => { pressHostId = ''; pressHoldUntil = 0; }, true));
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && pressHostId) { pressHostId = ''; pressHoldUntil = 0; }
+  }, true);
+
   function desiredHost() {
     if (plusMenus.length) return plusMenuHost || plusHost;
     if (connect.pending) return connect.hostId;
+    /* 按住节点（拖动）期间宿主只有一个答案，别让 hover 半路改主意 */
+    if (pressHostId) return pickEl(pressHostId) ? pressHostId : '';
     /* 快速掠过一排节点不该逐个弹出 + 号：停留满 120ms 才认 hover 宿主。
        选中 / 连线 / 菜单这些明确意图不受延迟，照旧立刻显示。 */
     if (plusHoverId && Date.now() - plusHoverAt >= PLUS_SHOW_DELAY) return plusHoverId;
@@ -2000,7 +2196,10 @@
     const want = desiredHost();
     if (want !== plusHost) { plusHost = want; lastLinkedSig = ''; }
     if (plusHost && !plusMenus.length) placePlus();
-    else if (!plusHost) setPlusVisible(false);
+    /* 宿主没了就立刻收：200ms 宽限是给「鼠标穿过节点与热区之间的空隙」续命的，
+       那条路由 desiredHost 的 hoverLostAt 负责。这里返回空只有一个意思 —— 节点
+       被删 / 元素没了，再宽限 200ms 就是挂在原地的残影（2026-12-03 删除场景）。 */
+    else if (!plusHost) setPlusVisible(false, true);
   }
   let plusWakeFrames = 2;
   function wakePlus(n) { if (plusWakeFrames < (n || 2)) plusWakeFrames = n || 2; }
@@ -2014,8 +2213,11 @@
     }, { capture: true, passive: true }));
   window.addEventListener('resize', () => { wakePlus(3); });
   (function plusLoop() {
-    if (plusWakeFrames > 0) {
-      plusWakeFrames -= 1;
+    /* 按住节点期间不按「还有几帧」走，直接每帧跟：拖动里 pointermove 的节奏
+       跟不上节点位移（上游按自己的 rAF 推 transform），靠事件唤醒会掉帧。 */
+    const holding = pressHostId && Date.now() < pressHoldUntil;
+    if (holding || plusWakeFrames > 0) {
+      if (!holding) plusWakeFrames -= 1;
       try { syncPlus(); } catch (e) { }
     }
     requestAnimationFrame(plusLoop);
@@ -2236,12 +2438,14 @@
     return { replace: true, vers: abVersionCount(n) > 1 };
   }
 
-  function paintCardTools() {
+  function paintCardTools(cards) {
     const layer = document.getElementById('nodeLayer');
     const s = st();
     if (!layer || !s) return;
-    [...layer.children].forEach(el => {
-      const n = (s.nodes || []).find(x => x.id === el.dataset.id);
+    const byId = new Map();
+    (s.nodes || []).forEach(n => { if (n) byId.set(String(n.id), n); });
+    (cards || Array.from(layer.children)).forEach(el => {
+      const n = byId.get(el.dataset.id);
       if (!n) return;
       const want = cardToolsState(n);
       const media = el.querySelector('.h3-media');
@@ -2373,7 +2577,23 @@
     const layer = document.getElementById('nodeLayer');
     if (!layer) return false;
     paintCardTools();
-    new MutationObserver(() => paintCardTools()).observe(layer, { childList: true, subtree: true });
+    // 只补新增 / 重建的卡；分辨率、播放时间的文字更新和圆钮自身不参与。
+    new MutationObserver(records => {
+      const changed = new Set();
+      records.forEach(m => {
+        if (m.target === layer) {
+          m.addedNodes.forEach(el => {
+            if (el.nodeType === 1 && el.parentNode === layer) changed.add(el);
+          });
+        } else if (m.target.matches('.h3-node, .h3-card, .h3-media')) {
+          if (m.addedNodes.length && [...m.addedNodes].every(el =>
+            el.nodeType === 1 && el.matches('.ab-card-tools'))) return;
+          const card = m.target.closest('.h3-node');
+          if (card && card.parentNode === layer) changed.add(card);
+        }
+      });
+      if (changed.size) paintCardTools(changed);
+    }).observe(layer, { childList: true, subtree: true });
     return true;
   }
 
@@ -2396,6 +2616,10 @@
     connectState: () => connect,
     plusHost: () => plusHost,
     plusEls: () => ({ l: plusL, r: plusR, zl: plusZoneL, zr: plusZoneR, ghost: ghostSvg, path: ghostPath, hint: connectHint }),
-    handleIncoming, minimalNodeHTML, state: () => st()
+    handleIncoming, minimalNodeHTML, state: () => st(),
+    /* 工具上限：建节点按张数挑工具、参数栏提前报超限，都读这一份缓存 */
+    ensureToolCaps, maxRefsOf,
+    /* 成片壳吸收判定：排版层（layout-tidy）与补丁层的重绘闸门共用这一份实现，不许各自再写 */
+    absorbedIds
   };
 })();

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import time
+from typing import Optional
 
 from . import config, external_api, model_protocol, provider_store
 
@@ -27,12 +28,53 @@ def _model_id(request: dict) -> str:
     return str(_params(request).get("model") or (request or {}).get("workflow_json") or "")
 
 
+def _resolve_model(model_id: str, provider_id: str = "") -> Optional[dict]:
+    """按本地登记 id 取模型行；取不到再按上游名在同一个连接里回找。
+
+    本地 id 是 `<provider>/<上游名>`，那是本项目的键；上游名是 `<上游名>`。
+    两套名字在同一条链路上都出现过（老任务存目录 id，新请求体的 `{{params.model}}`
+    用上游名），只按 id 精确匹配会把「明明登记过」的模型判成已删除——
+    2026-12-09 用户就是这样拿到一句「已不在模型接入里」。
+    """
+    row = provider_store.model_of(model_id)
+    if row:
+        return row
+    wanted = str(model_id or "").strip()
+    if not wanted:
+        return None
+    for item in provider_store.models(provider_id):
+        if str(item.get("name") or "").strip() == wanted:
+            return item
+    return None
+
+
+def _upstream_name(request: dict, model: dict, model_id: str) -> str:
+    """写进 `{{params.model}}` 的型号名。
+
+    优先级：用户手填（模型名以工作流原值为准）> 目录给的上游名 > 登记行的 name >
+    本地 id。本地 id 兜底只是别让字段空着，真发出去多半 400。
+    """
+    params = _params(request)
+    values = params.get("values") if isinstance(params.get("values"), dict) else {}
+    given = str(values.get("model") or "").strip()
+    if given:
+        return given
+    return (str(params.get("upstream_model") or "").strip()
+            or str(model.get("name") or "").strip()
+            or str(model.get("model") or "").strip()
+            or model_id)
+
+
 def run(task_id: str, request: dict, *, update, cancel_requested) -> None:
     """跑一条协议 v2 任务。异常原样抛给 tasks.py 兜底写 failed。"""
     model_id = _model_id(request)
-    model = provider_store.model_of(model_id)
+    model = _resolve_model(model_id, str((request or {}).get("provider_id") or ""))
     if not model:
-        raise RuntimeError(f"模型 {model_id} 已不在「模型接入」里（可能被删除或改名）")
+        raise RuntimeError(
+            f"模型 {model_id} 没有在「模型接入」登记：插件只提供候选清单，"
+            "到那一页勾选它保存后再试（也可能刚被删除或改名）")
+    # 回找命中时，后续一律按**登记行**的 id 认路：审计、任务记录、下次重跑都用得住
+    model_id = str(model.get("id") or model_id)
     provider = provider_store.provider_of(str(model.get("provider") or ""))
     if not provider:
         raise RuntimeError(f"模型 {model_id} 的连接已不存在，去「模型接入」重新登记")
@@ -43,10 +85,23 @@ def run(task_id: str, request: dict, *, update, cancel_requested) -> None:
             "先到「模型接入」里设置，或配置它声明的环境变量")
 
     params = _params(request)
+    raw_refs = (request or {}).get("refs")
+    raw_refs = raw_refs if isinstance(raw_refs, dict) else {}
     ctx = {
         "prompt": str((request or {}).get("prompt") or ""),
-        "params": dict(params.get("values") or {}),
-        "refs": {"images": list(params.get("images") or [])},
+        # 模板里的 `{{params.model}}` 要的是**上游型号名**，不是本地 id：发
+        # `ark/doubao-…` 上游回「模型不存在」。执行侧查表用的本地 id 在上面
+        # `_model_id()` 就取完了，这两个名字不能共用同一个字段。
+        # 用户手填的 model 参数优先（模型名以工作流原值为准）。
+        "params": {"model": _upstream_name(request, model, model_id),
+                   **dict(params.get("values") or {})},
+        # 参考素材两条来源都认：画布把槽位放在顶层的 refs，应用页把图放在
+        # params.images。只读一处会让另一条链路永远发不出参考图。
+        "refs": {
+            "images": list(raw_refs.get("images") or params.get("images") or []),
+            "videos": list(raw_refs.get("videos") or params.get("videos") or []),
+            "audios": list(raw_refs.get("audios") or params.get("audios") or []),
+        },
     }
     started = time.time()
     update(task_id, status="submitting", workflow_name=model_id, started_at=started,
@@ -96,10 +151,18 @@ def run(task_id: str, request: dict, *, update, cancel_requested) -> None:
         return
 
     urls = list(out.get("urls") or [])
-    if not urls:
+    # `files` 是执行器已经落好盘的产物（成片只能从 content 端点取的厂商走这条），
+    # 与 urls 二选一或并存：并存时两种都要，不能只认一种丢掉另一半
+    saved = [tuple(x) for x in (out.get("files") or []) if isinstance(x, (list, tuple))]
+    if not urls and not saved:
         raise RuntimeError("模型返回成功，但响应里没有产物地址（去「模型接入」用本地预览核对字段路径）")
     # 产物一律落到本地资产库：外链可能过期、可能带鉴权串，不能直接交给前端
     items, buckets = [], {"image": [], "video": [], "audio": [], "file": []}
+    for name, local_url in saved:
+        kind = config.kind_of(str(name))
+        items.append({"url": local_url, "kind": kind, "name": name,
+                      "node_id": "", "class_type": "external"})
+        buckets.setdefault(kind, []).append(local_url)
     for url in urls:
         try:
             name, local_url = external_api.download(url)

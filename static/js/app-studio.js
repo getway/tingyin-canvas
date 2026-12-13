@@ -32,32 +32,22 @@
     audio: [['', '通用']]
   };
 
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
+  function esc(v) { return window.TingyinDOM.escNoQuote(v); }
   function toast(msg, bad) {
     var box = $('#toast');
-    if (!box) { window.alert(msg); return; }
+    if (!box) {
+      /* 站内轻提示（canvas-dialog.js 的 siteToast）；没加载时回退 alert */
+      if (window.siteToast) { window.siteToast(msg, bad); return; }
+      window.alert(msg);
+      return;
+    }
     box.textContent = msg;
     box.classList.toggle('error', !!bad);
     box.hidden = false;
     clearTimeout(toast._t);
     toast._t = setTimeout(function () { box.hidden = true; }, 3600);
   }
-  async function api(path, method, body) {
-    var opt = { method: method || 'GET', cache: 'no-store' };
-    if (body !== undefined) {
-      opt.headers = { 'Content-Type': 'application/json' };
-      opt.body = JSON.stringify(body);
-    }
-    var res = await fetch(path, opt);
-    var text = await res.text();
-    var data;
-    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
-    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-    return data;
-  }
+  async function api(path, method, body) { return window.TingyinAPI.jsonStrict(path, method, body); }
 
   /* ------------------------------ 壳与导航 ------------------------------ */
 

@@ -13,22 +13,21 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
-from . import config
+from . import config, node_meta
+
+# 「取执行端 object_info」的来源，由 comfy 在导入时登记（见 bind_object_info）。
+_OBJECT_INFO: Optional[Callable[[], dict]] = None
 
 SLOT_BASE = {"image": 9000, "video": 9040, "audio": 9060}
-# ComfyUI 校验的是整张 prompt：哪怕某个 loader 没被任何节点连上，只要它的文件名
-# 不在 input 里，提交就会 400（custom_validation_failed）。inline 工作流最容易留这种残骸。
-MEDIA_LOADER_FIELDS = {"LoadImage": "image", "LoadAudio": "audio", "LoadVideo": "file",
-                       # 孤海工具箱的 loader 同时吐 IMAGE 与 MASK（alpha 即重绘区），
-                       # 文件名不在 input 里同样会让整张 prompt 校验失败。
-                       "LoadImageGoohai": "image"}
 # 前缀 → 提示词里的角色名（槽位序号 +1 即 <Picture 1> / <Video 1> / <Audio 1>）
 SLOT_ROLES = (("ref_images.ref_image_", "Picture"),
               ("ref_videos.ref_video_", "Video"),
               ("ref_audios.ref_audio_", "Audio"))
 SLOT_PREFIXES = tuple(prefix for prefix, _role in SLOT_ROLES)
+# 「这个落点吃帧（IMAGE 批次）」的类型声明：视频槽要不要先过一道拆帧节点看它。
+FRAME_TYPES = ("IMAGE", "IMAGES", "MASK")
 
 
 def role_of(key: str) -> str:
@@ -195,18 +194,18 @@ def _reuse_loader(workflow: dict, set_map: dict, node: str, key: str,
     `file` 里是占位文件名，链路的其余部分由模板自己接好）。这种只要改文件名，
     绝不能再串一个 loader 进来——`set_map` 会被写成 `[9050, 0]`，等于把一个吃
     文件名的字段接成图像批次，提交后报的错与真正原因完全对不上。
+
+    「同类」由 `node_meta` 判（机器声明为准），所以 `VHS_LoadAudio`（字段
+    `audio_file`）这类第三方加载器也能被复用，不用往代码里加类名。
     """
-    default_want, field = {"image": ("LoadImage", "image"),
-                           "audio": ("LoadAudio", "audio"),
-                           "video": ("LoadVideo", "file")}.get(kind, ("", ""))
-    want_class = str(loader or default_want)
-    if not want_class or not field:
+    want_class, default_field = node_meta.output_loader(kind)
+    want_class = str(loader or want_class)
+    if not want_class:
         return False
-    if loader and str(loader) != default_want:
-        # 模板自定义 loader 的文件字段名由同一常量表给，别拿默认 image 硬套
-        field = MEDIA_LOADER_FIELDS.get(str(loader), field)
+    fields = node_meta.fields_of(want_class) or (default_field,)
+    field = fields[0]
     own = workflow.get(node) or {}
-    if str(own.get("class_type") or "") == want_class and str(key) == field:
+    if str(own.get("class_type") or "") == want_class and str(key) in fields:
         set_map[(node, key)] = value
         return True
     inputs = own.get("inputs") or {}
@@ -218,18 +217,70 @@ def _reuse_loader(workflow: dict, set_map: dict, node: str, key: str,
     if str(source_node.get("class_type") or "") != want_class:
         # 导入的第三方图：槽位多半挂在预处理链末端，往里找真正的 loader。
         source = _upstream_loader(workflow, str(target[0]), want_class,
-                                  (field, "image", "audio", "file", "mask")) if follow else ""
+                                  tuple(fields) + ("image", "audio", "file", "mask")) if follow else ""
         if not source:
             return False
         source_node = workflow.get(source) or {}
+    info = node_meta.loader_info(want_class) or {}
     # LoadImageGoohai 的 IMAGE 与 MASK 都来自同一张图（alpha=重绘区），改文件名
     # 正好两路一起更新；老规则「被多处引用就不复用」在这里会留下旧占位图当蒙版源。
-    same_image_mask = str(want_class) == "LoadImageGoohai"
-    if _ref_count(workflow, source) > 1 and not same_image_mask:
+    if _ref_count(workflow, source) > 1 and not info.get("same_source"):
         return False
+    # 写哪个字段按源节点上**实际存在**的那个：同类不同版本字段名会变
+    # （`LoadVideo.file` / 老包的 `video`），写错字段 ComfyUI 读不到新文件。
+    source_inputs = source_node.get("inputs") or {}
+    field = next((name for name in fields if name in source_inputs), field)
     set_map[(source, field)] = value
     set_map[(node, key)] = list(target)
     return True
+
+
+def needs_frames(workflow: dict, at: str) -> bool:
+    """这个视频落点要不要先拆帧（`LoadVideo → GetVideoComponents → 槽`），还是直连。
+
+    以前对所有视频槽无条件插拆帧节点，理由是「H3 的 ref_videos 吃帧」。这只对了一种
+    模板：参考视频入参声明成 `VIDEO` 的（Wan / Vidu / LTX 那类），把 IMAGE 批次写进
+    VIDEO 口，ComfyUI 当场报类型不符 —— 而用户看到的是「视频传不上去」。
+
+    判据顺序（都来自原图/机器，不留类名白名单）：
+      1. 消费者**自己声明**的输入类型（object_info）：IMAGE 类 → 拆帧，VIDEO → 直连；
+      2. 问不到声明就看模板自己怎么接的：落点现在直连一个视频加载器 → 直连；
+      3. 其余（含落点是空槽/占位名）→ 按帧。这一档是「问不到节点表」时的兜底，
+         与既有模板（H3 系列全部声明成 IMAGE）一致；有 (1)(2) 的证据时它不生效。
+    """
+    node_id, _, field = str(at or "").partition(".")
+    if not node_id or not field:
+        return True
+    node = (workflow or {}).get(node_id) or {}
+    class_type = str(node.get("class_type") or "")
+    declared = node_meta.input_types(class_type, field)
+    if declared:
+        if any(item in FRAME_TYPES for item in declared):
+            return True
+        if "VIDEO" in declared:
+            return False
+    target = (node.get("inputs") or {}).get(field)
+    if isinstance(target, list) and target:
+        source = (workflow or {}).get(str(target[0])) or {}
+        if node_meta.kind_of(str(source.get("class_type") or "")) == "video":
+            return False
+    return True
+
+
+def video_plan(workflow: dict, rows: list) -> dict:
+    """`refs.videos` 这一桶怎么落地：`{"via": bool, "why": str}`。
+
+    契约里视频桶只有一份声明，所以多个视频槽理论上可以不同处置时取多数；
+    平票按帧（当前所有在用模板的口径），并把理由写进导入提示，别让它静默。
+    """
+    votes = {True: 0, False: 0}
+    for at in rows or []:
+        votes[needs_frames(workflow, str(at))] += 1
+    via = not (votes[False] > votes[True])
+    why = "落点声明为 IMAGE（帧）" if via else "落点声明为 VIDEO（直连加载节点）"
+    if votes[True] and votes[False]:
+        why += "；同类槽处置不一致，按多数决定"
+    return {"via": via, "why": why}
 
 
 def expand(workflow: dict, set_map: dict, spec: dict) -> None:
@@ -237,7 +288,7 @@ def expand(workflow: dict, set_map: dict, spec: dict) -> None:
 
     这样节点号不再由前端写死：契约说 ref_image_3 接哪，后端就在哪插 LoadImage 并接线。
     能复用模板里现成素材节点的就复用（见 `_reuse_loader`），避免留下无效的孤儿节点。
-    video 槽必须两段（LoadVideo → GetVideoComponents），H3 的 ref_videos 吃的是帧。
+    视频槽要不要拆帧看 `needs_frames`：H3 的 ref_videos 吃帧，Wan 那类吃 VIDEO，不能一律插。
     """
     used = {str(key) for key in workflow}
     for (node, key), value in list(set_map.items()):
@@ -258,13 +309,13 @@ def expand(workflow: dict, set_map: dict, spec: dict) -> None:
         title = entry["def"].get("label") or entry["name"]
         if slot_def.get("loader") and kind == "image":
             chosen_loader = str(slot_def["loader"])
-            chosen_field = MEDIA_LOADER_FIELDS.get(chosen_loader, "image")
+            chosen_field = node_meta.field_of(chosen_loader) or "image"
             set_map[(loader_id, None)] = {"class_type": chosen_loader,
                                            "inputs": {chosen_field: value},
                                            "_meta": {"title": title}}
             set_map[(node, key)] = [loader_id, 0]
             continue
-        if kind == "video":
+        if kind == "video" and needs_frames(workflow, f"{node}.{key}"):
             pair_id = _alloc(used, int(loader_id) + 10)
             set_map[(loader_id, None)] = {"class_type": "LoadVideo", "inputs": {"file": value},
                                           "_meta": {"title": f"{title} 源"}}
@@ -273,7 +324,8 @@ def expand(workflow: dict, set_map: dict, spec: dict) -> None:
                                         "_meta": {"title": f"{title} 帧"}}
             set_map[(node, key)] = [pair_id, 0]
             continue
-        loader, field = ("LoadAudio", "audio") if kind == "audio" else ("LoadImage", "image")
+        loader, field = node_meta.output_loader(kind)
+        loader, field = (loader or "LoadImage"), (field or "image")
         set_map[(loader_id, None)] = {"class_type": loader, "inputs": {field: value},
                                       "_meta": {"title": title}}
         set_map[(node, key)] = [loader_id, 0]
@@ -293,13 +345,21 @@ def prune_defaults(workflow: dict, spec: dict) -> list[str]:
         default = str(entry.get("default") or "")
         inputs = (workflow.get(entry["node"]) or {}).get("inputs") or {}
         target = inputs.get(entry["input"])
-        if not default or not isinstance(target, list) or not target:
+        if not default:
+            continue
+        if isinstance(target, str):
+            # 槽位本身就是素材 loader 的文件名：模板预置一个 loader 当载体，由它同时喂
+            # 多个下游（参考条件 + 音频锁定共用同一条音轨）。文件名没法「置空」，
+            # 只能沿「只服务这个槽」的链断开、把空转的 loader 摘掉 —— 留着就等于
+            # 拿模板自带的占位文件去锁音轨。
+            if target == default and _detach_slot_chain(workflow, str(entry["node"])):
+                dropped.append(f"{entry['name']}={default}")
+            continue
+        if not isinstance(target, list) or not target:
             continue
         source_id = str(target[0])
         source = workflow.get(source_id) or {}
-        kind = str((entry["def"].get("slot") or {}).get("kind") or "image")
-        field = {"image": "image", "audio": "audio", "video": "file"}.get(kind, "image")
-        if str((source.get("inputs") or {}).get(field) or "") != default:
+        if node_meta.filename_of(source) != default:
             continue
         inputs.pop(entry["input"], None)
         if not _ref_count(workflow, source_id):
@@ -341,7 +401,7 @@ def prune_unprovided(workflow: dict, spec: dict, provided: set) -> list[str]:
             continue
         source_id = str(target[0])
         source = workflow.get(source_id) or {}
-        if str(source.get("class_type") or "") not in tuple(MEDIA_LOADER_FIELDS):
+        if not node_meta.is_loader(str(source.get("class_type") or "")):
             continue
         inputs.pop(entry["input"], None)
         if not _ref_count(workflow, source_id):
@@ -403,13 +463,13 @@ def drop_empty_loaders(workflow: dict) -> list[str]:
     """
     dropped: list[str] = []
     for node_id, node in list(workflow.items()):
-        field = MEDIA_LOADER_FIELDS.get(str((node or {}).get("class_type") or ""))
-        if not field:
+        fields = node_meta.fields_of(str((node or {}).get("class_type") or ""))
+        if not fields:
             continue
-        value = (node.get("inputs") or {}).get(field)
-        if isinstance(value, list) and value:
+        values = [((node.get("inputs") or {}).get(field)) for field in fields]
+        if any(isinstance(value, list) and value for value in values):
             continue                    # 还连着一个上游（少见），不动
-        if isinstance(value, str) and value.strip():
+        if any(isinstance(value, str) and value.strip() for value in values):
             continue                    # 有文件名，交给 repair_media_loaders
         for other_id, other in workflow.items():
             if other_id == node_id or not isinstance(other, dict):
@@ -438,42 +498,14 @@ def _input_file_exists(name: str, dirs: list[Path]) -> bool:
     return any((folder / rel).is_file() for folder in dirs)
 
 
-def _declared_inputs(entry) -> Optional[tuple[set, dict]]:
-    """object_info 里一个节点类的输入清单：(普通输入名, {autogrow 组名: 叶子前缀})。
+def bind_object_info(fn) -> None:
+    """登记「取执行端 object_info」（comfy 在导入时调用）。
 
-    节点类查不到、或者声明段是空的（迷你节点表 / 离线快照）都返回 None ——
-    「问不到」不等于「不能用」，调用方据此跳过不判。
-    autogrow 的叶子前缀：新一点的执行端在选项里直接给 `prefix`；老快照只给
-    `template`，前缀就是模板里那个输入名加下划线（`ref_image` → `ref_image_`）。
-    两处都推不出来时记空串 = 这个组下面写什么都认（宁可漏判，不误拦）。
+    本模块不 import comfy：comfy 要用这里的槽位声明，再回头 import 就成了环。
+    没人登记 = 这个进程没加载 comfy，按「object_info 拿不到」处理（不判）。
     """
-    inputs = entry.get("input") if isinstance(entry, dict) else None
-    if not isinstance(inputs, dict):
-        return None
-    names: set = set()
-    groups: dict = {}
-    for section in ("required", "optional"):
-        for name, spec in (inputs.get(section) or {}).items():
-            names.add(str(name))
-            if not isinstance(spec, (list, tuple)) or not spec:
-                continue
-            kind = str(spec[0] if not isinstance(spec[0], (list, tuple)) else " ".join(map(str, spec[0])))
-            options = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
-            if "AUTOGROW" not in kind.upper():
-                continue
-            prefix = str(options.get("prefix") or "")
-            if not prefix:
-                prefix = _autogrow_prefix(options.get("template"))
-            groups[str(name)] = prefix
-    return names, groups
-
-
-def _autogrow_prefix(template) -> str:
-    inner = template.get("input") if isinstance(template, dict) else None
-    for section in ("required", "optional"):
-        for name in ((inner or {}).get(section) or {}):
-            return f"{name}_"
-    return ""
+    global _OBJECT_INFO
+    _OBJECT_INFO = fn
 
 
 def unknown_patch_inputs(workflow: dict, params: dict) -> list[str]:
@@ -489,10 +521,10 @@ def unknown_patch_inputs(workflow: dict, params: dict) -> list[str]:
     某个 autogrow 组下（`ref_images.ref_image_3`）。带 class_type 的是整节点定义
     （替换节点），不算补丁；值为 None 是摘输入，也不算。object_info 拿不到就不判。
     """
+    if _OBJECT_INFO is None:
+        return []
     try:
-        from . import comfy
-
-        info = comfy.object_info()
+        info = _OBJECT_INFO()
     except Exception:  # noqa: BLE001 - 离线 / 快照损坏都不该挡住提交
         return []
     if not isinstance(info, dict):
@@ -507,7 +539,7 @@ def unknown_patch_inputs(workflow: dict, params: dict) -> list[str]:
         if not isinstance(node, dict):
             continue                      # 图里没有这台节点：apply_params 本来就没写
         class_type = str(node.get("class_type") or "")
-        declared = _declared_inputs(info.get(class_type))
+        declared = node_meta.declared_inputs(info.get(class_type))
         if declared is None:
             continue
         names, groups = declared
@@ -541,23 +573,24 @@ def repair_media_loaders(workflow: dict) -> list[str]:
         return []
     bad: dict[str, tuple[str, str, str]] = {}
     good: dict[str, set[str]] = {}
+    good_nodes: dict[str, set[str]] = {}
     for node_id, node in workflow.items():
         if not isinstance(node, dict):
             continue
         class_type = str(node.get("class_type") or "")
-        field = MEDIA_LOADER_FIELDS.get(class_type)
-        if not field:
+        if not node_meta.is_loader(class_type):
             continue
-        value = (node.get("inputs") or {}).get(field)
-        if not isinstance(value, str) or not value:
+        value = node_meta.filename_of(node)
+        if not value:
             continue
         if _input_file_exists(value, dirs):
             good.setdefault(class_type, set()).add(value)
+            good_nodes.setdefault(class_type, set()).add(str(node_id))
         else:
-            bad[str(node_id)] = (class_type, field, value)
+            bad[str(node_id)] = (class_type, value)
 
     notes: list[str] = []
-    for node_id, (class_type, field, value) in bad.items():
+    for node_id, (class_type, value) in bad.items():
         if _ref_count(workflow, node_id) == 0:
             workflow.pop(node_id, None)
             notes.append(f"删除孤儿 {class_type}({node_id}) {value}")
@@ -565,7 +598,38 @@ def repair_media_loaders(workflow: dict) -> list[str]:
         candidates = sorted(good.get(class_type) or set())
         if len(candidates) != 1:
             continue
-        node = workflow[node_id]
-        node["inputs"][field] = candidates[0]
-        notes.append(f"{class_type}({node_id}) {value} → {candidates[0]}")
+        # 同类里还有别的 loader 与本槽同组（`ref_audios.ref_audio_0/1/2` 这种并行槽）：
+        # 它们各自指向不同音频，把坏的那个换成「唯一存在的那一个」会让多条槽塌缩成
+        # 同一条 —— 用户挂的第二条参考音频会悄悄变成第一条。多槽场景宁可留给
+        # ComfyUI 报缺文件，也不能替用户改掉他只挂了一次的素材。
+        group = {_slot_group(key) for key in _ref_keys(workflow, node_id)}
+        peers = [nid for nid in (good_nodes.get(class_type) or ()) if nid != node_id]
+        if any(group & {_slot_group(key) for key in _ref_keys(workflow, nid)}
+               for nid in peers):
+            continue
+        if node_meta.set_filename(workflow[node_id], candidates[0]):
+            notes.append(f"{class_type}({node_id}) {value} → {candidates[0]}")
     return notes
+
+
+def _ref_keys(workflow: dict, node_id: str) -> set[str]:
+    """哪些输入键引用了这个节点。键名就是语义：`ref_audios.ref_audio_2` / `audio`。"""
+    keys: set[str] = set()
+    for node in workflow.values():
+        for key, value in ((node or {}).get("inputs") or {}).items():
+            if isinstance(value, list) and len(value) == 2 and str(value[0]) == str(node_id):
+                keys.add(str(key))
+    return keys
+
+
+def _slot_group(key: str) -> str:
+    """并行槽的组名：`ref_audios.ref_audio_2` 与 `ref_audio_0` 同组。
+
+    autogrow 的键是「组名.前缀_序号」（`ref_audios` + `ref_audio_0`），序号在下划线后，
+    不是点号后 —— 按点号切会把每个槽当成独立组，等于没判。
+    """
+    head, _, leaf = str(key).rpartition(".")
+    base, sep, tail = leaf.rpartition("_")
+    if sep and tail.isdigit():
+        leaf = base
+    return f"{head}.{leaf}" if head else leaf

@@ -17,11 +17,14 @@ import secrets
 import time
 from typing import Any
 
-from . import agent_store
+from . import agent_conduct, agent_store
 
 MAX_THREADS = 30             # 单个「画布 + 助手」保留的线程数，超了淘汰最久没动的
 MAX_MESSAGES = agent_store.MAX_MESSAGES
 MAX_TITLE = 40
+# 思考过程只给人回看、不给模型读，所以单独存一份、上限也比正文小得多：
+# 一轮推理动辄上千字，全量留着只会把会话文件撑大。
+MAX_THINKING_CHARS = 4000
 
 
 def key_of(canvas_id: str, agent_id: str) -> str:
@@ -79,6 +82,38 @@ def _public(row: dict[str, Any], current: str) -> dict[str, Any]:
             "count": len(messages), "current": str(row.get("id") or "") == current}
 
 
+def _view(data: dict[str, Any], key: str) -> dict[str, Any]:
+    """只读地算出这个桶的线程列表与当前 id：**不建线程、不落盘**。
+
+    跟 `_touch` 的分工：`_touch` 是写路径用的「保证至少有一条并设为当前」，
+    会顺手造一条空线程；列表接口不该有这种副作用（见 `list_threads`）。
+    """
+    rows = [r for r in ((data.get("threads") or {}).get(key) or []) if isinstance(r, dict)]
+    rows.sort(key=lambda r: int(r.get("updated_at") or 0), reverse=True)
+    ids = {str(r.get("id") or "") for r in rows}
+    current = str((data.get("current_threads") or {}).get(key) or "")
+    if current not in ids:
+        # 指向一条已删的线程：退回最新一条，但只改这份返回值，不回写文件
+        current = str(rows[0].get("id") or "") if rows else ""
+    return {"threads": [_public(r, current) for r in rows], "current": current}
+
+
+def _prune(rows: list[dict[str, Any]], keep: str) -> list[dict[str, Any]]:
+    """清掉同桶里「没有消息、也不是当前」的空线程。
+
+    前提是这个桶里**已经有一条真正说过话的线程** —— 那空壳就只可能是「打开
+    面板时顺手建的」或「新建后没说话就切走」留下的，不含任何用户数据，删掉
+    不违反 R2（只增不毁），却能挡住垃圾累积：实测 385 条线程里 349 条是空的。
+
+    一条有消息的都没有时原样返回：用户刚打开还没开口，这时把当前那条删了，
+    前端会以为助手坏了。
+    """
+    if not any(r.get("messages") for r in rows):
+        return rows
+    return [r for r in rows
+            if str(r.get("id") or "") == keep or r.get("messages")]
+
+
 def _touch(data: dict[str, Any], key: str) -> str:
     """保证至少有一条线程并设为当前，返回它的 id。"""
     rows = _bucket(data, key)
@@ -93,17 +128,37 @@ def _touch(data: dict[str, Any], key: str) -> str:
 
 
 def list_threads(canvas_id: str, agent_id: str) -> dict[str, Any]:
+    """这个「画布 + 助手」下的线程列表。**纯读**，只有旧版会话迁移时才写。
+
+    以前这里走 `_touch` + `mutate`，代价是：每打开一次面板就重写一遍整个
+    `agents.json`（实测 648KB），而且顺手造一条空线程 —— 385 条线程里 349 条
+    就是这么来的。列个表而已，不该产生副作用；空线程改为第一次发消息时由
+    `save_messages` 建（它内部本来就有 `_touch`）。
+    """
     if not canvas_id or not agent_id:
         return {"threads": [], "current": ""}
+    key = key_of(canvas_id, agent_id)
+    data = agent_store.read()
+    # 旧版单会话（`sessions`）必须先搬进线程表，这一步只能写；搬完就没有第二次了。
+    if (data.get("sessions") or {}).get(key):
+        def migrate(box: dict[str, Any]) -> dict[str, Any]:
+            _bucket(box, key)
+            return _view(box, key)
 
-    def run(data: dict[str, Any]) -> dict[str, Any]:
-        key = key_of(canvas_id, agent_id)
-        current = _touch(data, key)
-        rows = _bucket(data, key)
-        rows.sort(key=lambda r: int(r.get("updated_at") or 0), reverse=True)
-        return {"threads": [_public(r, current) for r in rows], "current": current}
+        return agent_store.mutate(migrate)
+    return _view(data, key)
 
-    return agent_store.mutate(run)
+
+def current_id(canvas_id: str, agent_id: str) -> str:
+    """这个桶当前的线程 id（没有就是空串）。
+
+    给保存接口用：首次会话前端手里没有线程 id，`save_messages` 会顺手建一条，
+    但前端不知道 id 是多少 —— 不回填的话，下一次保存又带着空 id 走一遍，
+    线程列表里也永远看不到这条。
+    """
+    if not canvas_id or not agent_id:
+        return ""
+    return _view(agent_store.read(), key_of(canvas_id, agent_id))["current"]
 
 
 def create(canvas_id: str, agent_id: str, title: str = "") -> dict[str, Any]:
@@ -234,6 +289,12 @@ def save_messages(canvas_id: str, agent_id: str, messages: list[dict[str, Any]],
         conclusion = str(item.get("conclusion") or "").strip()
         if conclusion:
             row["conclusion"] = conclusion[:2000]
+        # 推理模型的思考过程：**单独一个字段，绝不并进 content** —— content 是
+        # 给模型读的那一份，把推理过程混进去，模型会把自己上次的思考当成对话内容
+        # 接着编。存它只是为了刷新 / 换会话后还能回看那一段「它当时怎么想的」。
+        thinking = str(item.get("thinking") or "").strip()
+        if thinking:
+            row["thinking"] = thinking[:MAX_THINKING_CHARS]
         # `@` 引用（节点/素材）：正文里只留 `@名字`，id 必须另存 —— 刷新后接着聊，
         # 模型要能把「那个视频节点」还原成 node_id，否则上一轮的指代就丢了。
         refs = item.get("refs")
@@ -250,13 +311,9 @@ def save_messages(canvas_id: str, agent_id: str, messages: list[dict[str, Any]],
                 clean_refs.append(keep)
             if clean_refs:
                 row["refs"] = clean_refs
-        steps = item.get("steps")
-        if isinstance(steps, list) and steps:
-            row["steps"] = [
-                {"tool": str(s.get("tool") or ""), "brief": str(s.get("brief") or "")[:300],
-                 "status": str(s.get("status") or "")}
-                for s in steps[:40] if isinstance(s, dict)
-            ]
+        steps = agent_conduct.clean_steps(item.get("steps"))
+        if steps:
+            row["steps"] = steps
         clean.append(row)
     clean = clean[-MAX_MESSAGES:]
 
@@ -267,6 +324,7 @@ def save_messages(canvas_id: str, agent_id: str, messages: list[dict[str, Any]],
         rows = _bucket(data, key)
         if target not in {str(r.get("id")) for r in rows}:
             target = current          # 线程被删了就落回当前这条，别把这一轮消息丢了
+        saved = 0
         for row in rows:
             if str(row.get("id")) != target:
                 continue
@@ -275,8 +333,51 @@ def save_messages(canvas_id: str, agent_id: str, messages: list[dict[str, Any]],
             # 用户自己改过名字就别覆盖；否则跟着第一条消息走
             if clean and str(row.get("title") or "") in ("", "新会话"):
                 row["title"] = title_from(clean)
-            return len(clean)
+            saved = len(clean)
+            break
+        # 用户已经在这条里开口，同桶里的空壳就没用了：顺手回收，别等它们堆成 91%。
+        rows[:] = _prune(rows, target)
+        return saved
+
+    return agent_store.mutate(run)
+
+
+def prune_all() -> int:
+    """清掉存量空线程，返回清掉的条数。
+
+    比 `_prune` 更彻底：**整桶都是空壳时连桶一起删** —— 那说明这块画布从来没
+    说过一句话，桶里没有任何用户数据。不这么做的话，379 个桶里 349 个空桶
+    会一直留着，每次写盘都要带上它们（实测整份 648KB）。
+
+    先 `read()` 探一遍，干净就直接返回 —— 任务台每打开一次都白写 648KB 不可接受。
+    """
+    data = agent_store.read()
+    pending = 0
+    for rows in (data.get("threads") or {}).values():
+        if isinstance(rows, list):
+            pending += len([r for r in rows if not (isinstance(r, dict) and r.get("messages"))])
+    if pending <= 0:
         return 0
+
+    def run(box: dict[str, Any]) -> int:
+        removed = 0
+        threads = box.get("threads") or {}
+        currents = box.setdefault("current_threads", {})
+        for key in list(threads):
+            rows = threads.get(key)
+            if not isinstance(rows, list):
+                continue
+            kept = [r for r in rows if isinstance(r, dict) and r.get("messages")]
+            removed += len(rows) - len(kept)
+            if not kept:
+                threads.pop(key, None)
+                currents.pop(key, None)
+                continue
+            threads[key] = kept
+            if str(currents.get(key) or "") not in {str(r.get("id") or "") for r in kept}:
+                kept.sort(key=lambda r: int(r.get("updated_at") or 0), reverse=True)
+                currents[key] = str(kept[0].get("id") or "")
+        return removed
 
     return agent_store.mutate(run)
 
@@ -298,8 +399,8 @@ def overview(max_groups: int = 20, per_group: int = 6) -> dict[str, Any]:
     """任务台左栏：跨画布的会话总览，按画布分组（一块画布 ≈ 一个项目）。
 
     为什么要跨画布：读者打开「任务台」时想的是「我最近在忙哪几摊事」，不是
-    「这块画布上有几条对话」。按画布分组正好对应他们脑子里的项目，和
-    WorkBuddy 左栏按项目分组是同一个信息结构（见 AGENTS.md 本轮记录）。
+    「这块画布上有几条对话」。    按画布分组正好对应他们脑子里的项目，和常见桌面助手的左栏分组是同一个
+    信息结构（见 AGENTS.md 本轮记录）。
 
     两个克制的地方：
     - **空会话一律不进列表**：新建画布会顺手建一条空线程，全列出来就是一屏

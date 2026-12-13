@@ -105,7 +105,7 @@ def from_preset(preset_id: str, node: str, input_name: str, default: Any) -> dic
         "note": item.get("note") or "",
         "source": "catalog",
     }
-    for key in ("min", "max", "step", "options"):
+    for key in ("min", "max", "step", "options", "option_labels", "requires_refs", "fallback"):
         if item.get(key) is not None:
             entry[key] = item[key]
     return entry
@@ -208,8 +208,10 @@ def validate(name: str, decl: dict) -> list[str]:
         raise SpecError("bad_custom", f"{name} 缺 label（给用户看的中文名）")
     if not str(decl.get("reason") or "").strip():
         raise SpecError("bad_custom", f"{name} 缺 reason（为什么标准变量表达不了）")
-    if not str(decl.get("input") or "").strip():
-        raise SpecError("bad_custom", f"{name} 缺 input（写到节点的哪个字段）")
+    if not str(decl.get("input") or "").strip() \
+            and not isinstance(decl.get("targets"), list):
+        # 多落点参数用 targets 声明落点清单，没有单 input；两者缺一才算漏
+        raise SpecError("bad_custom", f"{name} 缺 input 或 targets（写到节点的哪些字段）")
     if kind in NUMERIC:
         _check_numbers(name, decl, label)
     if kind == "enum":

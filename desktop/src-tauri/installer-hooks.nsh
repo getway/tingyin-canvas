@@ -362,15 +362,26 @@ FunctionEnd
   ; ${PRODUCTNAME}.lnk，本文件的兜底建的是中文名 —— 两份指向同一个 exe，桌面上就是
   ; 两个同图标的快捷方式（0.2.7 实测：听音画布 + TingyinCa...）。
   ; 保留模板那份（它带 AppUserModelId，任务栏分组才对），覆盖成中文名。
+  ; 两个包 productName 不同（内部版 TingyinCanvas、开源版 TingyinCanvasWeb），
+  ; 英文名要分别试一遍，否则开源版桌面上会留一个 TingyinCanvasWeb.lnk。
   IfFileExists "$R5\${PRODUCTNAME}.lnk" 0 tyc_sc_desk_merge_done
     Delete "$R5\听音画布.lnk"
     Rename "$R5\${PRODUCTNAME}.lnk" "$R5\听音画布.lnk"
   tyc_sc_desk_merge_done:
+  ; 开源版：模板名是 TingyinCanvasWeb.lnk
+  IfFileExists "$R5\TingyinCanvasWeb.lnk" 0 tyc_sc_desk_web_done
+    Delete "$R5\听音画布.lnk"
+    Rename "$R5\TingyinCanvasWeb.lnk" "$R5\听音画布.lnk"
+  tyc_sc_desk_web_done:
 
   IfFileExists "$R7\${PRODUCTNAME}.lnk" 0 tyc_sc_sm_merge_done
     Delete "$R7\听音画布.lnk"
     Rename "$R7\${PRODUCTNAME}.lnk" "$R7\听音画布.lnk"
   tyc_sc_sm_merge_done:
+  IfFileExists "$R7\TingyinCanvasWeb.lnk" 0 tyc_sc_sm_web_done
+    Delete "$R7\听音画布.lnk"
+    Rename "$R7\TingyinCanvasWeb.lnk" "$R7\听音画布.lnk"
+  tyc_sc_sm_web_done:
 
   IfFileExists "$R5\听音画布.lnk" tyc_sc_sm 0
     DetailPrint "Creating desktop shortcut..."
@@ -411,5 +422,7 @@ FunctionEnd
   SetShellVarContext current
   Delete "$DESKTOP\听音画布.lnk"
   Delete "$SMPROGRAMS\听音画布.lnk"
+  Delete "$DESKTOP\TingyinCanvasWeb.lnk"
+  Delete "$SMPROGRAMS\TingyinCanvasWeb.lnk"
   tyc_un_lnk_done:
 !macroend

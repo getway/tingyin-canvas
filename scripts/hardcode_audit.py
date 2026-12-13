@@ -14,10 +14,27 @@
 ----------------------------------
   workflow   工作流文件名字面量（换模板要改代码）
   node_id    `'136': {...}` 这种节点号落表（模板改了节点号就静默失效）
+  node_id_py Python 里按节点号取节点：`.get("136")` / `["900"]`（同上，而且更难查）
+  py_table   模块级清单常量（`X = {...}` 里带 label/workflow 这类字段）
   model_list 模型/工具/档位清单（加一条要改代码）
+  loader_table 代码里又抄一份「哪些节点是素材加载器、文件名在哪个字段」
+  autogrow_table 代码里又写一份「哪个节点的 autogrow 组有几个槽」
   fallback   「按 id 查目录，查不到就换成清单首项 / 默认模型」（下架一个模型就静默跑成别的）
   endpoint   写死的本地地址、端口、绝对路径（换机器/换端口就坏）
   port       服务端口字面量
+
+为什么加后两条
+--------------
+2026-12-08 审计发现：**字面量清零并不等于没有内置逻辑**。素材加载器的类表曾经在六个
+模块里各存一份（互不一致），autogrow 槽位上限只有一张「只认 MiniMaxH3ReferenceToVideo」
+的表 —— 这些都不是「某个值写死了」，而是「同一份知识抄了多份、其中一份落后」，普通门禁
+全绿、真机却少一半槽位。这两条规则盯的就是「又抄一份」：
+
+    loader_table   一行里出现两个以上 `"LoadXxx": "字段"` 这种映射
+    autogrow_table 一行里出现 `"ref_images": 3` 这种槽位上限定量
+
+唯一合法位置是 `app/node_meta.py`（整份文件标了 data-layer：它就是那份数据的读取器）
+和 `workflows/_spec/node_meta.json`（数据本身，不在扫描范围内）。
 
 用法
 ----
@@ -39,6 +56,8 @@ BASELINE = ROOT / "scripts" / "hardcode_baseline.json"
 SCAN_DIRS = ["app", "static/js", "scripts"]
 SCAN_FILES = ["run.py"]
 SKIP_PARTS = ("node_modules", ".venv", "assets", "__pycache__")
+# 审计脚本自己就是规则定义：docstring 与正则里必然出现「样本」，扫自己没有意义。
+SKIP_FILES = {"scripts/hardcode_audit.py"}
 
 OK_MARK = "hardcode-ok"
 # 整份文件就是数据层（目录 / 档位表 / 内核绑定表）：这里的「硬编码」是设计，
@@ -61,6 +80,37 @@ ENDPOINT_RE = re.compile(r"""(?:127\.0\.0\.1|localhost)(?::\d{2,5})?|[A-Za-z]:\\
 # 解析失败要如实上报，不许回退；
 # 真正的「压根没指定，走默认」不在此列（那行没有 .find 也没有用户指定的 id）。
 FALLBACK_RE = re.compile(r"""\|\|\s*(?:[A-Z][A-Z0-9_]*_MODELS\s*\[\s*0\s*\]|default[A-Z]\w*Model\s*\()""")
+# 回退到**字面量 id**：`n.imageModel || 'krea2'`。比上面那条更隐蔽 ——
+# 它不是「换个清单项」，而是把某个具体模型名当成"没有值时的默认"。
+# 2026-12-01 实测：dock 参数条靠这一行把 74/95 个没存 imageModel 的老节点
+# 全显示成 krea2，而 krea2 早在 11-15 就从目录里退役了。默认值只能来自目录。
+FALLBACK_LITERAL_RE = re.compile(
+    r"""(?:imageModel|modelId|model_id|modelKey|model_key|customModel(?:\.id)?)"""
+    r"""\s*(?:\|\||\?\?)\s*['"][\w.\-/]{2,}['"]""")
+# 把字面量模型 id 写进节点 / 请求：`imageModel: 'krea2'`、`{"model": "krea2"}`。
+# 新建节点、组装请求时的默认值都属于这一类：清单改了这里不会跟着改，
+# 于是新节点一出生就绑着一个目录里没有的 id（2026-12-01 Krea2 事故）。
+# 只认得纯 ASCII 值：`"model": "窗口来自模型接入里填的值"` 是说明文字不是 id；
+# 也放过 `"custom/" + 名字` 这种前缀拼接（命名空间是平台常量，不是某个模型）。
+# Python 里按节点号取节点：`.get("136")` / `workflow["132"]` / `params.get("900")`。
+# 这类写法比「节点号落表」更难查：表里还能一眼看出是模板结构，散在逻辑里读起来像业务
+# 代码。2026-12-08 审计就抓到 anchor_overlap 的 "132"（时长落点）与 snapshots 的 "136"
+# （主节点兜底）—— 模板换一颗旋钮，表现是「时长补偿静默跳过」，日志零线索。
+# 只认 2~4 位数字：ComfyUI 的节点号在实际模板里都是这个量级，`["0"]` / `["1"]`
+# 这类取首项的写法不能被当成节点号（实测误报在 doubao/browser.py 与 cdp 探针里）。
+PY_NODE_ID_RE = re.compile(r"""(?:\.get|\[)\s*['"](\d{2,4})['"]\s*[\])]""")
+# 代码里又抄一份素材加载器表：`"LoadImage": "image"` / `"VHS_LoadAudio": "audio"`；
+# 或元组写法 `("LoadImage", "image")`。
+# 只管**加载器**：`Save*` 那类「产物类型」映射是另一件事（名单本身就是判据，见
+# workflow_probe.SAVE_NODE_TYPES 的注释），不在这里罚。
+LOADER_TABLE_RE = re.compile(
+    r"""['"](?:(?:Load|Upload)\w*|VHS_Load\w*)['"]\s*:\s*['"]\w+['"]"""
+    r"""|\(\s*['"](?:Load|Upload|VHS_)\w+['"]\s*,\s*['"]\w+['"]\s*\)""")
+# 代码里又写一份 autogrow 槽位上限：`"ref_images": 9`。
+AUTOGROW_TABLE_RE = re.compile(r"""['"]ref_(?:images|videos|audios)['"]\s*:\s*\d""")
+MODEL_ID_LITERAL_RE = re.compile(
+    r"""(?:imageModel|image_model|model_id|modelId)\s*[:=]\s*['"][A-Za-z0-9._/-]{2,}['"](?!\s*\+)"""
+    r"""|["'](?:model|imageModel)["']\s*:\s*["'][A-Za-z0-9._/-]{2,}["'](?!\s*\+)""")
 
 
 def _walk() -> list[Path]:
@@ -73,6 +123,8 @@ def _walk() -> list[Path]:
             if not path.is_file() or path.suffix not in (".py", ".js"):
                 continue
             if any(part in SKIP_PARTS for part in path.parts):
+                continue
+            if path.relative_to(ROOT).as_posix() in SKIP_FILES:
                 continue
             files.append(path)
     for name in SCAN_FILES:
@@ -131,6 +183,15 @@ def scan() -> list[dict]:
                 hits.append({"rule": "node_id", "file": rel, "line": no,
                              "text": stripped[:160]})
                 continue
+            if not is_js and PY_NODE_ID_RE.search(line):
+                hits.append({"rule": "node_id_py", "file": rel, "line": no,
+                             "text": stripped[:160]})
+                continue
+            if not is_js and (LOADER_TABLE_RE.search(line) or AUTOGROW_TABLE_RE.search(line)):
+                rule = "loader_table" if LOADER_TABLE_RE.search(line) else "autogrow_table"
+                hits.append({"rule": rule, "file": rel, "line": no,
+                             "text": stripped[:160]})
+                continue
             if is_js:
                 hit = MODEL_LIST_RE.search(line)
                 if hit and _block_has_objects(lines, no - 1) >= 2:
@@ -145,6 +206,14 @@ def scan() -> list[dict]:
                     continue
             if is_js and FALLBACK_RE.search(line):
                 hits.append({"rule": "fallback", "file": rel, "line": no,
+                             "text": stripped[:160]})
+                continue
+            if FALLBACK_LITERAL_RE.search(line):
+                hits.append({"rule": "fallback", "file": rel, "line": no,
+                             "text": stripped[:160]})
+                continue
+            if MODEL_ID_LITERAL_RE.search(line):
+                hits.append({"rule": "model_id", "file": rel, "line": no,
                              "text": stripped[:160]})
                 continue
             if is_js and ENDPOINT_RE.search(line) and "location.origin" not in line \

@@ -164,8 +164,9 @@ class Pipe:
         if not nid:
             raise RuntimeError(f"建节点失败：{name} → {got}")
         self.tool("node.set_params", {"node_ids": [nid],
-                                      "params": {"model": "qwen21-turbo-t2i",
-                                                 "aspectRatio": aspect, "imgLong": long,
+                                      # 不指定模型：新建节点走画布默认（目录里带 default 的那条）。
+                                      # 以前这里写死 qwen21-turbo-t2i，目录换默认后脚本就悄悄跑旧模型。
+                                      "params": {"aspectRatio": aspect, "imgLong": long,
                                                  "imgCount": 1}})
         return nid
 

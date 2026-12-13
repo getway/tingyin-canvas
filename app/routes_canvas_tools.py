@@ -322,7 +322,7 @@ def _cleanup_prev_outputs(prev_urls: Any, keep_urls: set[str]) -> int:
                 rp.unlink()
                 removed += 1
         except (OSError, SystemExit):
-            # SystemExit：安全钩子（WorkBuddy 的 safe-delete 注入）拦删除时抛的。
+            # SystemExit：宿主注入的安全钩子拦删除时抛的。
             # 只捕 OSError 会让它一路穿过 threadpool 把整个服务掀掉 —— 实测
             # 合成接口连删两次旧产物，进程 exit 1，端口直接没了。
             continue

@@ -98,6 +98,7 @@
 .tc-src.local { color: #9fd8ff; border-color: rgba(159, 216, 255, .3); background: rgba(159, 216, 255, .08); }
 .tc-src.comfy-cloud { color: #8fe6c8; border-color: rgba(143, 230, 200, .35); background: rgba(143, 230, 200, .09); }
 .tc-src.external { color: #ffd49b; border-color: rgba(255, 212, 155, .3); background: rgba(255, 212, 155, .08); }
+.tc-src.browser { color: #f0b8ff; border-color: rgba(240, 184, 255, .32); background: rgba(240, 184, 255, .08); }
 .tc-src.cloud { color: #d8c4ff; border-color: rgba(216, 196, 255, .3); background: rgba(216, 196, 255, .08); }
 
 /* 状态：点 + 文案，颜色只表达成败；运行中的任务再补一句「现在卡在哪」 */

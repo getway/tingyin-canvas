@@ -114,11 +114,7 @@
   /* ------------------------------ 菜单 ------------------------------ */
   /* 菜单项文本一律走这里：2026-11-22 起「滑动对比」的二级是**节点标题**
      （用户自己输入的名字，可能带 < > & "），原来直接拼进 innerHTML 会被当成标签。 */
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.escNoQuote(s); }
   /* 二级面板要做「悬停意图」延迟（2026-11-21 用户：「二级菜单没办法选到」）。
      不是面板挡不住点击，而是鼠标从父项斜着移向二级时**必然扫过主菜单的其它行**：
        ① 扫到普通项 → 原实现立刻 hideSub()，手还没到面板，二级就没了；
@@ -357,7 +353,7 @@
          产物仍是新节点 + 连线，原图不动（R2）。这一类都作用在已有像素上，不重新生成画面。 */
       {
         label: '图片基础操作',
-        title: '裁剪 · 旋转 · 翻转 · 重置尺寸 · 放大（本地处理，不重新生成画面）',
+        title: '裁剪 · 旋转 · 翻转 · 重置尺寸（本地处理，不重新生成画面）',
         children: [
           {
             label: '裁剪图片…', onClick: function () { mediaTool('crop', target.card); }
@@ -397,29 +393,21 @@
               var after = box();
               toast(before && before === after ? '这张卡已经是标准尺寸' : '已按素材比例重置尺寸');
             }
-          },
-          {
-            /* 2026-11-22 用户：「图片放大放到这个工具中，替换之前的」——
-               放大从「AI 图像工具」挪到本地处理组：它同样是作用在已有像素上的后处理，
-               不生成新画面。一条入口问「放大到多大」，里面再分快速超分与高清修复。
-               2026-11-29 用户撤掉出图后的自动放大（「一律不自己放大」）后，
-               这里成了唯一的放大入口：用户当场看着图点，绝不背着他跑。 */
-            label: '放大图片…',
-            title: upscaleTitle(),
-            onClick: function () { upscalePick(target.card); }
           }
         ]
       },
       { sep: true },
       /* AI 图像工具（2026-11-21 用户：「把遮罩和蒙版技术都搞到画布来」；
-         2026-11-22：「扩图 / 局部重绘 / 超分属于节点工具，不放到选模型里」）：
+         2026-11-22：「扩图 / 局部重绘 / 超分属于节点工具，不放到选模型里」；
+         2026-12-12：「把放大放到 AI 图像工具里面，新增超分高清工具」）：
          这几条都作用于「已经有的这张图」，所以入口只在这张图的右键里，
          不进选模型下拉 —— 下拉是「换一个生成模型」，它们是「对这张图做一道处理」。
          产物一律是新节点（R2），原图不动。
-         11-22 晚：放大两项已挪进「图片基础操作」，这一组只剩真正会重画画面的三条。 */
+         12-12 起放大从「图片基础操作」挪回这一组，名字用一眼能看懂的「超分高清」；
+         背后哪条工具、有哪几档倍数都按配置读，见 upscaleTitle / upscalePick。 */
       {
         label: 'AI 图像工具',
-        title: '局部重绘 · 元素移除 · 扩图：作用在这张图上，产物落成新节点',
+        title: '局部重绘 · 元素移除 · 扩图 · 超分高清：作用在这张图上，产物落成新节点',
         children: [
           {
             label: '局部重绘…', title: '涂出要重画的区域，按提示词重画',
@@ -432,6 +420,15 @@
           {
             label: '扩图画板…', title: '四边外补 / 向内裁，按比例或自由扩图',
             onClick: function () { maskStudio('outpaint', target.card); }
+          },
+          {
+            /* 2026-12-12 用户：「放大也看不出啥东西，放大应该改为超分高清」。
+               名字写「超分高清」（不写「放大」），几档倍数与背后工具由 upscaleTitle
+               现算：读「设置 → 画布工具」里 image.upscale 这一组的绑定，
+               用户换成自己的超分应用后，这里跟着变，不写死档位与应用名。 */
+            label: '超分高清…',
+            title: upscaleTitle(),
+            onClick: function () { upscalePick(target.card); }
           }
         ]
       },
@@ -439,6 +436,7 @@
       /* 滑动对比：只在这张图属于「恰好两个同类选中集」时才出现（compareItem 返回
          null 时整条连同多余的分隔线一起被 normItems 去掉）。
          纯查看，不改任何东西，所以放在工具组最后、删除之前。 */
+      customToolsItem(target.card),
       compareItem(target.card, 'image'),
       { sep: true },
       {
@@ -509,106 +507,101 @@
   }
 
   /* 「出图后再自动放一遍」这个开关 2026-11-29 撤掉了（用户：「去掉默认放大开关，一律不自己放大」）。
-     放大只剩「放大图片…」这一条手动入口：用户看着图点，才跑。
+     放大只剩「AI 图像工具 → 超分高清…」这一条手动入口：用户看着图点，才跑。
      旧画布上残留的 n.upscale / n.upscaleScale 不再有任何代码读它，出图时也不会被清理
      —— 不迁移、不动用户数据（R2）。 */
 
-  /* 放大图片（2026-11-22 用户：「图片放大放到这个工具中，替换之前的」）：
-     入口从「AI 图像工具」挪到「图片基础操作」，两种放大合成一条 —— 用户心里的问题
-     只有一个「放大到多大」，不必先知道哪条模板叫什么。
-     2026-11-29 晚（用户：「这种界面是联动的配置……需要有地方配置，要不然用户也懵，
-     同时用户可以换为自己的」）：档位不再写死在这段代码里，改成读「设置 → 画布工具」
-     的绑定 —— 每一档背后是哪个应用、叫什么，都来自 `workflows/_spec/tool_links.json`
-     与用户的覆盖；用户把自己的工作流导进应用库，就能在这条入口上直接选它。
-     长边直接决定耗时（4K 一单几十秒到分钟级），所以先问一句再跑。 */
+  /* 超分高清（2026-12-12 用户：「把放大放到 AI 图像工具里面，新增超分高清工具，
+     这个给出当前工具以及放大倍数设置，不要写死」）：
+     入口从「图片基础操作」挪回「AI 图像工具」，名字用一眼能看懂的「超分高清」。
+     档位与背后应用都不写死：读「设置 → 画布工具」里 image.upscale 这一组的绑定
+     （`workflows/_spec/tool_links.json` + 用户覆盖），当前用哪个应用、有哪几档倍数
+     全从配置现算，见 upscaleTitle / upscalePick。用户换成自己的超分工作流后这里跟着变。
+     长边/倍数直接决定耗时（4K 一单几十秒到分钟级），所以先问一句再跑。 */
+  /* 显示名与档位名的唯一来源在 tool-links.js（自定义工具与放大共用）；这里只转发，
+     它没加载时退回本地算法，别让右键菜单因为脚本顺序报空。 */
   function appName(binding) {
+    var links = window.__toolLinks;
+    if (links && typeof links.appName === 'function') return links.appName(binding);
     var label = (binding && binding.app && binding.app.label) || '';
     return label ? label.replace(/^.*[｜|]\s*/, '') : '未命名应用';
   }
 
-  function tierLabel(side) {
-    var n = Number(side) || 0;
-    if (!n) return '按应用默认';
-    return (Math.round(n / 1024) || 1) + 'K · ' + n;
-  }
+  /* 档位名的唯一实现在 tool-links.js（它读应用声明里的中文名）；这里不再留第二份
+     「'×' + 数字」的拼法 —— 两套写法迟早对不上。 */
 
-  /* 右键里那句说明按当前绑定生成：用户能直接看到「这一档现在调的是哪个应用」，
-     不至于点下去才知道跑的是哪条工作流。绑定还没取到就给一句通用的，
-     点开选档时会现取（upscalePick 里 load()）。 */
+  /* 右键里那句说明按当前绑定生成，但**只到工作流这一级**：用户先要知道「待会儿
+     会跑哪条链」，倍数在点开之后挑（2026-12-13 用户：「给出简短的说明，方便用户了解」）。
+     以前把每条入口的每一档都拼进来，一句话里出现四次「×2 / ×4」，读不出区别。 */
   function upscaleTitle() {
     var links = window.__toolLinks;
-    var fast = links && links.sync ? links.sync('image.upscale.fast') : null;
-    var hd = links && links.sync ? links.sync('image.upscale') : null;
-    var parts = [];
-    if (fast && fast.bound && !fast.missing) parts.push('×4 快速放大（' + appName(fast) + '）');
-    if (hd && hd.bound && !hd.missing) {
-      var sides = hd.tiers || [];
-      parts.push(sides.length
-        ? '高清修复到 ' + sides.map(tierLabel).join(' / ') + '（' + appName(hd) + '）'
-        : '高清修复（' + appName(hd) + '，按它自己的尺寸）');
-    }
-    if (!parts.length) return '放大这张图（还没有可用的放大应用：设置 → 画布工具）';
-    return parts.join('，') + '。背后用哪个应用可在「设置 → 画布工具」里换';
+    var rows = links && links.byGroup ? links.byGroup('image.upscale') : [];
+    if (!rows.length) return '超分高清（还没有可用的超分应用：设置 → 画布工具）';
+    /* 名字取候选（目录里真能跑的工作流），不是槽位名：一条槽位换绑过之后，
+       槽位名跟真正会跑的那条工作流已经不是一回事了。 */
+    var names = [];
+    rows.forEach(function (b) {
+      var list = (b.candidates && b.candidates.length) ? b.candidates : [b];
+      list.forEach(function (c) {
+        var name = appName(c);
+        if (name && names.indexOf(name) < 0) names.push(name);
+      });
+    });
+    var shown = names.slice(0, 3).join(' / ') + (names.length > 3 ? ' 等 ' + names.length + ' 条' : '');
+    return '超分高清：先选工作流（' + shown + '），再挑放大效果。'
+      + '加/换工作流去「设置 → 画布工具」';
   }
 
+  /* 超分高清（2026-12-13 重做）：两级 —— 先按**工作流名称**选一条，再选**放大效果**。
+     倍数不是一个工作流一条（×2 一条、×4 一条），而是同一工作流上的一个参数：
+     值来自应用目录里声明的 options（1 倍 / 2 倍 / 4 倍），由前端带进请求。
+     这样换应用不用加槽位，也不会出现「清单写 x2、契约只认 2」那种 bad_enum。 */
   function upscalePick(card) {
     var id = card && card.getAttribute('data-id');
     var links = window.__toolLinks;
-    if (!id || !links || typeof links.run !== 'function') {
+    if (!id || !links || typeof links.pickGroup !== 'function') {
       toast('工具配置还没加载，刷新后再试', true);
       return;
     }
-    links.load().then(function () {
-      var items = [];
-      var plan = [];
-      /* 快档：出厂是本地超分，也可被换成用户自己的轻量放大工作流 */
-      var fast = links.get('image.upscale.fast');
-      if (fast && fast.bound && !fast.missing) {
-        items.push({ label: '×4 快速放大 · ' + appName(fast), meta: '本地超分，秒级，只补细节不改构图' });
-        plan.push({ slot: 'image.upscale.fast', resultLabel: '×4 快速放大' });
-      }
-      /* 高清档：问「到多大」；应用没声明长边参数就不问，按它自己的默认出图 */
-      var hd = links.get('image.upscale');
-      if (hd && hd.bound && !hd.missing) {
-        var sides = hd.tiers || [];
-        if (sides.length) {
-          sides.forEach(function (side, i) {
-            var tip = i === 0 ? '最快' : (i === sides.length - 1 ? '大图 / 印刷，明显更慢' : '细节与耗时平衡');
-            items.push({
-              label: tierLabel(side) + ' · ' + appName(hd) + (i === 1 ? '（推荐）' : ''),
-              meta: '高清修复，' + tip
-            });
-            plan.push({ slot: 'image.upscale', long_side: Number(side), resultLabel: '高清修复 · ' + side });
-          });
-        } else {
-          items.push({
-            label: '高清修复 · ' + appName(hd),
-            meta: '这个应用没有「目标长边」参数，按它自己的出图尺寸跑'
-          });
-          plan.push({ slot: 'image.upscale', resultLabel: '高清修复' });
-        }
-      }
-      if (!items.length) {
-        toast('还没有可用的放大工具：去「设置 → 画布工具」给「图片高清修复」选一个应用', true);
-        return;
-      }
-      var ask = window.siteChoose ? window.siteChoose({
-        title: '放大图片',
-        message: '每一档背后是哪个应用都能在「设置 → 画布工具」里换；越往后越慢。',
-        items: items
-      }) : Promise.resolve(plan.length > 1 ? 1 : 0);
-      ask.then(function (idx) {
-        if (idx === null || idx === undefined) return;
-        var pick = plan[idx] || plan[0];
-        links.run(pick.slot, id, {
-          long_side: pick.long_side,
-          resultLabel: pick.resultLabel
-        }).catch(function (err) {
-          toast((err && err.message) || '放大提交失败', true);
-        });
-      });
+    links.pickGroup('image.upscale', id, {
+      title: '超分高清 · 选工作流',
+      message: '每一条是目录里能干这活的一条工作流（绑定那条排最前）；选完再挑效果。',
+      /* 二级标题与副标题交给 tool-links 按档位形态决定：倍数应用问「几倍」，
+         长边应用问「多长边」—— 这里写死一句会跟绑着的应用对不上。 */
+      empty: '还没有可用的超分工具：去「设置 → 画布工具」给放大这一组选一个应用'
     }).catch(function (err) {
-      toast('读不到工具配置：' + ((err && err.message) || err), true);
+      toast((err && err.message) || '超分高清提交失败', true);
+    });
+  }
+
+  /* 「我的工具」：用户在「设置 → 画布工具」里自己加的图片工具（image.tools 分组）。
+     一条都没有就整条不出现 —— normItems 会连同多余的分隔线一起去掉。 */
+  function customToolsItem(card) {
+    var links = window.__toolLinks;
+    var rows = links && links.byGroup ? links.byGroup('image.tools') : [];
+    if (!rows.length) return null;
+    return {
+      label: '我的工具',
+      title: '你在「设置 → 画布工具」里自己加的图片工具',
+      children: rows.map(function (b) {
+        return {
+          label: b.label + '…',
+          title: b.tip || ('用「' + appName(b) + '」处理这张图，产物落成新节点'),
+          onClick: function () { runCustomTool(b.id, card); }
+        };
+      })
+    };
+  }
+
+  function runCustomTool(slotId, card) {
+    var id = card && card.getAttribute('data-id');
+    var links = window.__toolLinks;
+    if (!id || !links || typeof links.pickAndRun !== 'function') {
+      toast('工具配置还没加载，刷新后再试', true);
+      return;
+    }
+    links.pickAndRun(slotId, id).catch(function (err) {
+      toast((err && err.message) || '提交失败', true);
     });
   }
 
@@ -928,7 +921,7 @@
     document.addEventListener('wheel', onDocDown, true);
     document.addEventListener('keydown', onKey, true);
     /* 工具联动先取一次：右键菜单打开时是同步渲染的，等菜单打开再去拉会让
-       「放大图片…」的说明空一拍。取不到不拦（画布照样能用，只是说明显示通用文案）。 */
+       「超分高清…」的说明空一拍。取不到不拦（画布照样能用，只是说明显示通用文案）。 */
     if (window.__toolLinks && window.__toolLinks.load) {
       try { window.__toolLinks.load().catch(function () { }); } catch (e) { }
     }

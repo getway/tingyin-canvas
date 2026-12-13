@@ -1,0 +1,551 @@
+{
+  "spec_version": 2,
+  "title": "整曲唱段 · Continuum 模型内接续",
+  "workflow": "canvas/WF-17-h3-continuum.json",
+  "profile": "libtv",
+  "custom_quota": 0,
+  "expose_extra": [],
+  "outputs": {
+    "primary": {
+      "node": "33",
+      "kind": "video"
+    }
+  },
+  "standard": [
+    {
+      "var": "prompt",
+      "node": "20",
+      "input": "sequence_prompt",
+      "scale": {
+        "kind": "identity"
+      }
+    },
+    {
+      "var": "drive_audio",
+      "node": "11",
+      "input": "audio",
+      "kind": "slot",
+      "required": true,
+      "slot": {
+        "kind": "audio",
+        "index": 0
+      }
+    },
+    {
+      "var": "ref_image_1",
+      "node": "10",
+      "input": "image",
+      "kind": "slot",
+      "required": true,
+      "slot": {
+        "kind": "image",
+        "index": 0
+      }
+    },
+    {
+      "var": "ref_image_2",
+      "node": "15",
+      "input": "reference_image_2",
+      "kind": "slot",
+      "slot": {
+        "kind": "image",
+        "index": 1
+      }
+    },
+    {
+      "var": "ref_image_3",
+      "node": "15",
+      "input": "reference_image_3",
+      "kind": "slot",
+      "slot": {
+        "kind": "image",
+        "index": 2
+      }
+    },
+    {
+      "var": "aspect_ratio",
+      "node": "20",
+      "input": "aspect",
+      "scale": {
+        "kind": "identity"
+      }
+    },
+    {
+      "var": "megapixels",
+      "node": "20",
+      "input": "custom_mp",
+      "scale": {
+        "kind": "identity"
+      }
+    },
+    {
+      "var": "duration_seconds",
+      "node": "20",
+      "input": "chunks",
+      "scale": {
+        "kind": "identity"
+      }
+    },
+    {
+      "var": "seed",
+      "node": "20",
+      "input": "base_seed",
+      "scale": {
+        "kind": "identity"
+      }
+    }
+  ],
+  "locked": [
+    {
+      "node": "20",
+      "input": "prompt_mode",
+      "value": "Timeline",
+      "reason": "Timeline 让 sequence_prompt 逐块随音频时间轴推进，是长曲口型时序的根基"
+    },
+    {
+      "node": "20",
+      "input": "chunk_seconds",
+      "value": 5.0,
+      "reason": "5s 块长是官方验证区间（4-15s）内接缝质量与耗时的平衡点，15s 全曲 3 块实测通过"
+    },
+    {
+      "node": "20",
+      "input": "continuity",
+      "value": "Balanced — 22 frames",
+      "reason": "22 帧上下文窗与画布锚点方案同参数，15s 实测接缝 ratio 0.90/1.38 无静止段"
+    },
+    {
+      "node": "20",
+      "input": "audio_continuity",
+      "value": true,
+      "reason": "音频跨块连续是唱歌音轨不断裂的前提"
+    },
+    {
+      "node": "20",
+      "input": "generation_mode",
+      "value": "Full Run",
+      "reason": "画布自动化链路不支持逐块 Review 交互"
+    },
+    {
+      "node": "20",
+      "input": "size_source",
+      "value": "First Image",
+      "reason": "尺寸跟首帧走，与画布素材语义一致；Manual 需要额外两参数且用户不可见"
+    },
+    {
+      "node": "20",
+      "input": "preset",
+      "value": "Custom",
+      "reason": "preset=Custom 时分辨率由 custom_mp 驱动（megapixels 参数落点），固定档会绕开画布清晰度参数"
+    },
+    {
+      "node": "20",
+      "input": "run_storage",
+      "value": "Off",
+      "reason": "Run Storage 是交互式断点续跑特性，画布一次性任务用不上且占盘"
+    },
+    {
+      "node": "20",
+      "input": "strict_compatibility",
+      "value": true,
+      "reason": "兼容性自检挡住错误参数组合，比静默跑歪好"
+    },
+    {
+      "node": "20",
+      "input": "run_name",
+      "value": "tingyin-continuum",
+      "reason": "Run Storage 关闭时仅作诊断标签"
+    },
+    {
+      "node": "20",
+      "input": "reroll_from_chunk",
+      "value": "Auto",
+      "reason": "重掷策略属于交互特性，自动化链路保持 Auto"
+    },
+    {
+      "node": "20",
+      "input": "reroll_nonce",
+      "value": 0,
+      "reason": "重掷随机量，自动化链路不动"
+    },
+    {
+      "node": "20",
+      "input": "reference_size",
+      "value": "Match Output",
+      "reason": "参考图尺寸跟随输出，15s 实测配置"
+    },
+    {
+      "node": "20",
+      "input": "video_reference_size",
+      "value": "Efficient - 0.4 MP",
+      "reason": "V2V 参考降采样档，本模板未接参考视频，保留官方默认"
+    },
+    {
+      "node": "20",
+      "input": "continuation_backend",
+      "value": "Standard",
+      "reason": "Compatibility 后端只给老显卡兜底，官方默认 Standard"
+    },
+    {
+      "node": "20",
+      "input": "review_action",
+      "value": "Continue / Next",
+      "reason": "Review 交互参数，Full Run 下不生效，保持默认"
+    },
+    {
+      "node": "20",
+      "input": "take_group",
+      "value": 0,
+      "reason": "Take 多版本特性参数，自动化链路不动"
+    },
+    {
+      "node": "20",
+      "input": "take_revision_id",
+      "value": "",
+      "reason": "Take 版本 id，自动化链路不动"
+    },
+    {
+      "node": "20",
+      "input": "take_action",
+      "value": "Automatic",
+      "reason": "Take 处置策略，自动化链路不动"
+    },
+    {
+      "node": "20",
+      "input": "project_id",
+      "value": "",
+      "reason": "Run Storage 工程隔离 id，Run Storage 关闭时无意义"
+    },
+    {
+      "node": "20",
+      "input": "debug",
+      "value": false,
+      "reason": "调试输出开关，生产链路关闭"
+    },
+    {
+      "node": "20",
+      "input": "show_preview",
+      "value": false,
+      "reason": "逐块预览开关，自动化链路关闭（预览帧会污染产物收集）"
+    },
+    {
+      "node": "20",
+      "input": "width",
+      "value": 544,
+      "reason": "size_source=First Image 时 width/height 不生效，仅兜底值（首帧读不到时退 Manual）"
+    },
+    {
+      "node": "20",
+      "input": "height",
+      "value": 306,
+      "reason": "size_source=First Image 时 width/height 不生效，仅兜底值（首帧读不到时退 Manual）"
+    },
+    {
+      "node": "15",
+      "input": "reference_use",
+      "value": "Per chunk",
+      "reason": "Per chunk 是 V39 参考图分块策略的验证值（第 1 图只挂 chunk 1，后续块靠上下文接续）"
+    },
+    {
+      "node": "15",
+      "input": "reference_r1_chunks",
+      "value": "1",
+      "reason": "第 1 参考图只作用于 chunk 1，避免每块都硬贴参考造成块间跳变"
+    },
+    {
+      "node": "15",
+      "input": "reference_r2_chunks",
+      "value": "off",
+      "reason": "参考图 2 默认不挂分块（画布只声明 3 图槽，未传时保持 off）"
+    },
+    {
+      "node": "15",
+      "input": "reference_r3_chunks",
+      "value": "off",
+      "reason": "参考图 3 默认不挂分块"
+    },
+    {
+      "node": "15",
+      "input": "reference_r4_chunks",
+      "value": "off",
+      "reason": "模板未声明第 4 图槽，保持 off"
+    },
+    {
+      "node": "15",
+      "input": "reference_r5_chunks",
+      "value": "off",
+      "reason": "模板未声明第 5 图槽，保持 off"
+    },
+    {
+      "node": "15",
+      "input": "reference_r6_chunks",
+      "value": "off",
+      "reason": "模板未声明第 6 图槽，保持 off"
+    },
+    {
+      "node": "15",
+      "input": "reference_r7_chunks",
+      "value": "off",
+      "reason": "模板未声明第 7 图槽，保持 off"
+    },
+    {
+      "node": "15",
+      "input": "reference_r8_chunks",
+      "value": "off",
+      "reason": "模板未声明第 8 图槽，保持 off"
+    },
+    {
+      "node": "15",
+      "input": "reference_r9_chunks",
+      "value": "off",
+      "reason": "模板未声明第 9 图槽，保持 off"
+    },
+    {
+      "node": "30",
+      "input": "cache_mode",
+      "value": "Auto",
+      "reason": "视频解码缓存落盘、音频驻内存，官方默认且 15s 实测通过"
+    },
+    {
+      "node": "30",
+      "input": "ram_budget_mb",
+      "value": 256,
+      "reason": "音频解码内存预算，官方默认"
+    },
+    {
+      "node": "30",
+      "input": "disk_budget_gb",
+      "value": 8,
+      "reason": "视频解码缓存盘配额，官方默认"
+    },
+    {
+      "node": "30",
+      "input": "reset_token",
+      "value": 0,
+      "reason": "缓存重置令牌，正常链路不动"
+    },
+    {
+      "node": "31",
+      "input": "exact_total_duration",
+      "value": true,
+      "reason": "成片时长精确等于 chunks×chunk_seconds，合并账目以此为准"
+    },
+    {
+      "node": "31",
+      "input": "audio_seam",
+      "value": "Auto",
+      "reason": "音频接缝自动校正，15s 实测 corr 0.995"
+    },
+    {
+      "node": "31",
+      "input": "video_seam",
+      "value": "Auto",
+      "reason": "视频接缝自动校正（瞬态 + 微闪修正），15s 实测无拼接痕"
+    },
+    {
+      "node": "31",
+      "input": "buffer_backend",
+      "value": "Auto",
+      "reason": "内存/磁盘缓冲自动选择，官方默认"
+    },
+    {
+      "node": "32",
+      "input": "fps",
+      "value": 24,
+      "reason": "H3 引擎固定 24fps 输出"
+    },
+    {
+      "node": "33",
+      "input": "filename_prefix",
+      "value": "video/tingyin_continuum",
+      "reason": "产物文件名前缀，画布按任务号归档不依赖它"
+    },
+    {
+      "node": "33",
+      "input": "format",
+      "value": "auto",
+      "reason": "容器格式自动"
+    },
+    {
+      "node": "33",
+      "input": "codec",
+      "value": "auto",
+      "reason": "编码器自动"
+    },
+    {
+      "node": "1",
+      "input": "weight_dtype",
+      "value": "default",
+      "reason": "权重精度属采样链实现细节，调整会破坏画质基线"
+    },
+    {
+      "node": "6",
+      "input": "sampler_name",
+      "value": "res_multistep",
+      "reason": "采样器属采样链实现细节，官方 Continuum 示例同款"
+    },
+    {
+      "node": "7",
+      "input": "scheduler",
+      "value": "simple",
+      "reason": "调度器属采样链实现细节，官方示例同款"
+    },
+    {
+      "node": "7",
+      "input": "steps",
+      "value": 20,
+      "reason": "步数属采样链实现细节，官方示例同款"
+    },
+    {
+      "node": "7",
+      "input": "denoise",
+      "value": 1.0,
+      "reason": "去噪强度属采样链实现细节"
+    },
+    {
+      "node": "3",
+      "input": "type",
+      "value": "minimax",
+      "reason": "CLIPLoader 类型锁定 minimax，换类型即换引擎语义"
+    },
+    {
+      "node": "3",
+      "input": "device",
+      "value": "default",
+      "reason": "编码器设备选择属实现细节"
+    }
+  ],
+  "fields": [
+    {
+      "id": "f_prompt",
+      "node": "20",
+      "input": "sequence_prompt",
+      "name": "演唱提示词",
+      "type": "text",
+      "default": "（在画布视频卡片里填写演唱提示词）",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": true
+    },
+    {
+      "id": "f_drive_audio",
+      "node": "11",
+      "input": "audio",
+      "name": "驱动音频（整曲）",
+      "type": "audio",
+      "default": null,
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_ref_image_1",
+      "node": "10",
+      "input": "image",
+      "name": "首帧参考图",
+      "type": "image",
+      "default": "example_continuum_first_frame.png",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_ref_image_2",
+      "node": "15",
+      "input": "reference_image_2",
+      "name": "参考图 2",
+      "type": "image",
+      "default": null,
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_ref_image_3",
+      "node": "15",
+      "input": "reference_image_3",
+      "name": "参考图 3",
+      "type": "image",
+      "default": null,
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_aspect_ratio",
+      "node": "20",
+      "input": "aspect",
+      "name": "画面比例",
+      "type": "enum",
+      "default": "Auto from First Image",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [
+        "Auto from First Image",
+        "Landscape 16:9",
+        "Portrait 9:16",
+        "Square 1:1"
+      ],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_megapixels",
+      "node": "20",
+      "input": "custom_mp",
+      "name": "清晰度（MP）",
+      "type": "float",
+      "default": 0.3,
+      "min": 0.1,
+      "max": 1.0,
+      "step": 0.05,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_duration_seconds",
+      "node": "20",
+      "input": "chunks",
+      "name": "分块数（每块 5 秒）",
+      "type": "int",
+      "default": 3,
+      "min": 1,
+      "max": 16,
+      "step": 1,
+      "options": [],
+      "random_enabled": null,
+      "bind_prompt": null
+    },
+    {
+      "id": "f_seed",
+      "node": "20",
+      "input": "base_seed",
+      "name": "随机种子",
+      "type": "int",
+      "default": null,
+      "min": 0,
+      "max": 9007199254740991,
+      "step": 1,
+      "options": [],
+      "random_enabled": true,
+      "bind_prompt": null
+    }
+  ]
+}

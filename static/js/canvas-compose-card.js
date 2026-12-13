@@ -45,11 +45,7 @@
   function H() { return window.__h3 || null; }
   function cn() { return window.__customNode || null; }
   function state() { var h = H(); return h && h.state ? h.state : null; }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.esc(s); }
   function nodeById(id) {
     var st = state(); if (!st || !Array.isArray(st.nodes)) return null;
     for (var i = 0; i < st.nodes.length; i++) {

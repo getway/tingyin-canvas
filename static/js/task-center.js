@@ -24,11 +24,7 @@
   };
 
   function $(id) { return document.getElementById(id); }
-  function esc(v) {
-    return String(v == null ? '' : v)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
 
   function toast(msg, bad) {
@@ -408,13 +404,13 @@
     sections.push('<div class="tc-sec">' + kv([
       ['状态', statusCell(row), true, true],
       ['来源', row.source_label, false, false],
-      ['执行端', row.endpoint || '本机默认', false, false],
+      ['执行端', row.endpoint || (row.source === 'browser' ? '豆包网页（本机浏览器）' : '本机默认'), false, false],
       ['模型', (row.name || '') + (row.model_id && row.model_id !== row.name ? '（' + row.model_id + '）' : '')],
       ['发起', fmtTime(row.created_at)],
       ['开始', row.started_at ? fmtTime(row.started_at) : ''],
       ['结束', row.finished_at ? fmtTime(row.finished_at) : ''],
       ['排队', row.queued_s != null ? fmtDur(row.queued_s) : ''],
-      ['执行', row.run_s != null ? fmtDur(row.run_s) : (row.elapsed_s != null ? fmtDur(row.elapsed_s) + '（进行中）' : '')],
+      ['执行', row.run_s != null ? fmtDur(row.run_s) : (row.elapsed_s != null ? fmtDur(row.elapsed_s) + (isActive(row) ? '（进行中）' : '') : '')],
       ['积分', row.cost ? fmtCost(row.cost) : ''],
       ['远端任务', row.remote_task_id],
       ['快照', row.snapshot_id],
@@ -462,7 +458,7 @@
     if (io.in.workflow && Object.keys(io.in.workflow).length) {
       inArgs.push(jsonBlock(io.in.workflow, '最终 workflow（吃进 ComfyUI 的那一份）'));
     } else {
-      inArgs.push('<p class="tc-hint">没有 workflow 快照：外部/云端任务发的是请求报文，见下面的「审计报文」。</p>');
+      inArgs.push('<p class="tc-hint">没有 workflow 快照：外部 / 云端 / 豆包任务发的是请求报文，见下面的「审计报文」。</p>');
     }
     inArgs.push('</div>');
     sections.push(inArgs.join(''));
@@ -481,6 +477,11 @@
     } else if (row.source === 'external' || row.source === 'cloud') {
       sections.push('<div class="tc-sec"><h3>审计报文</h3><p class="tc-hint">'
         + '这条外部任务没留下报文（提交阶段就失败了）。先看上面的报错，再去「渠道」页点一次「测试」。</p></div>');
+    } else if (row.source === 'browser') {
+      /* 豆包走的是用户自己浏览器里的网页，没有第三方报文，也没有吃进 ComfyUI 的 workflow。 */
+      sections.push('<div class="tc-sec"><h3>审计报文</h3><p class="tc-hint">'
+        + '豆包任务没有第三方报文：入参（提示词/参数/参考图）就是发到网页的全部内容，'
+        + '生成结果落在网页对话里，产物下载后存进素材目录。</p></div>');
     } else {
       /* local 与 comfy-cloud 都没有第三方报文：吃进引擎的那份在快照里。
          别写死「本机」——云端 ComfyUI 任务看这句话会以为跑错了机器。 */
@@ -708,6 +709,16 @@
         state.openId = '';
       }
     });
+  }
+
+  /* 消息通知里的「查看」带 ?task=<id>，直接把搜索框与详情抽屉带到那条任务。
+     放在首帧之前，文件尾仍是 bind(); load(); ——测试钩子靠这个结尾切脚本。 */
+  var query = (window.location && window.location.search || '').match(/[?&]task=([^&]+)/);
+  var deepTask = query ? decodeURIComponent(query[1]) : '';
+  if (deepTask) {
+    state.q = deepTask;
+    $('tcQ').value = deepTask;
+    loadDetail(deepTask);
   }
 
   /* 页面首帧：先画空表（不是「读取中」转圈），再拉数据 */

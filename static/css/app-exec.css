@@ -88,6 +88,16 @@
   border: 1px solid var(--line2); border-radius: 8px; outline: none;
 }
 .ap-exec-new-row input:focus { border-color: var(--accent); }
+/* 浏览器渠道的账号明细：一账号一行。点的颜色与「豆包账号」页同名（绿＝就绪），
+   两处说的是同一件事，颜色不该各写一套。本页不引 channels.css，所以点自己画。 */
+.ap-exec-accounts { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.ap-exec-account { display: flex; align-items: center; gap: 7px; font-size: 11.5px; }
+.ap-exec-account .dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--text3); flex: none;
+}
+.ap-exec-account .dot.live { background: var(--ok); }
+.ap-exec-account b { font-weight: 500; color: var(--text); }
+.ap-exec-account span { color: var(--text3); }
 @media (max-width: 620px) {
   .ap-exec-acts .ap-btn { flex: 1 1 auto; }
 }

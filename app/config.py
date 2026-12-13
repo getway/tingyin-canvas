@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import sysenv, workflow_seed
+from . import home_pointer, sysenv, workflow_seed
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "static"
@@ -52,6 +52,11 @@ def _load_dotenv(env_file: Path) -> None:
             os.environ[key] = value
 
 
+# 真实环境变量必须在 `_load_dotenv` **之前**记下来：`.env` 一旦把 SIMPLE_HOME
+# 写进 os.environ，「用户真的设了变量」和「.env 里写着」就分不出来，而这两者对
+# 「界面上还能不能改数据目录」的结论不同（钉死的不能改，见 app/setup_guard.py）。
+_HOME_REAL = (os.environ.get("SIMPLE_HOME") or "").strip()
+
 # 必须在下面所有路径常量**之前**加载：.env 里写的就是 SIMPLE_* 路径，
 # 晚于读取就等于没配。
 _load_dotenv(ROOT / ".env")
@@ -69,7 +74,24 @@ def env(name: str, default: str = "") -> str:
 #   Windows:     setx SIMPLE_HOME "%LOCALAPPDATA%\tingyin-canvas"
 #   macOS/Linux: export SIMPLE_HOME="$HOME/.local/share/tingyin-canvas"
 # 未设置时保持老行为（仓库内 data/、assets/、logs/），保证 clone 即用。
+#
+# 四层来源，命中即停（`HOME_SOURCE` 记下命中的那一层，界面据此决定能不能改）：
+#   env      真实环境变量（含桌面壳注入的 SIMPLE_HOME）—— 部署者的命令，最硬；
+#   dotenv   仓库 `.env` 里写的 —— 也是明确配置，界面不推翻；
+#   指针      `<配置目录>/data-dir.txt`（app/home_pointer.py）—— 用户在设置 / 首次
+#            设置里点的那个目录，网页版与远程镜像只有这条路能改；
+#   default  仓库内 —— clone 即用。
 _HOME_ENV = env("HOME")
+HOME_SOURCE = "default"
+if _HOME_REAL:
+    HOME_SOURCE = "env"
+elif _HOME_ENV:
+    HOME_SOURCE = "dotenv"
+else:
+    _HOME_POINTER = home_pointer.read()
+    if _HOME_POINTER is not None:
+        _HOME_ENV = str(_HOME_POINTER)
+        HOME_SOURCE = "pointer"
 HOME_ROOT = Path(_HOME_ENV).expanduser().resolve() if _HOME_ENV else ROOT
 
 # 数据根的第二份 .env：安装版里 ROOT 是 `_internal`（可能装在 Program Files，
@@ -91,6 +113,12 @@ BACKUP_DIR = CANVAS_DIR / "_backups"
 VERSION_DIR = CANVAS_DIR / "_versions"
 IMPORT_DIR = DATA_DIR / "imports"
 IMPORT_UPLOAD_DIR = IMPORT_DIR / "_uploads"
+# 导出的 .zip 产物：打完不能直接塞给浏览器（浏览器拿不到打包进度），
+# 先落这里再由 /api/exports/{id}/download 发出去；一天前的由 exports.init() 清掉。
+EXPORT_DIR = DATA_DIR / "exports"
+# 画布包上传上限：实测有 639 条目 / 6.94GB 的包，但「不设上限」等于谁都能把盘写满。
+# 默认 8GB，SIMPLE_IMPORT_MAX_MB 可调；设 0 = 不限制（自己承担磁盘风险）。
+IMPORT_MAX_BYTES = int(env("IMPORT_MAX_MB", "8192") or 8192) * 1024 * 1024
 # 生成任务与跑片快照：任务文件要能重启后收尾，快照是「吃进 ComfyUI 的那一份」
 TASK_DIR = DATA_DIR / "tasks"
 SNAPSHOT_DIR = Path(env("SNAPSHOT_DIR") or (DATA_DIR / "snapshots"))
@@ -122,6 +150,12 @@ HOST = env("HOST", "127.0.0.1")
 ALLOW_REMOTE = env("ALLOW_REMOTE", "0").strip().lower() in {"1", "true", "yes", "on"}
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 
+# 首次设置向导：**默认关**。关着时这台部署不主动拦任何人（clone 即用、零配置能进）；
+# 打开后，未完成过设置的非回环访问先被送去 `/setup` 选数据目录（密码那步可跳过）。
+# 主要给「远程镜像 / 容器」用：镜像里内置 SIMPLE_SETUP_WIZARD=1，别人开容器第一次
+# 进来就知道该把数据放哪，不会把画布写在会被回收的可写层里。本机回环永不拦。
+SETUP_WIZARD = env("SETUP_WIZARD", "0").strip().lower() in {"1", "true", "yes", "on"}
+
 # 浏览器只在「页面与接口不同源」时才需要 CORS；本地默认只放行本机两个回环地址，
 # 不要用 *（任意网页都能跨域读写画布与素材）。
 ALLOW_ORIGINS = [item.strip() for item in env(
@@ -150,9 +184,10 @@ COMFY_TIMEOUT = int(env("COMFY_TIMEOUT", "20") or 20)
 COMFY_HISTORY_TIMEOUT = int(env("COMFY_HISTORY_TIMEOUT", "3600") or 3600)
 COMFY_HISTORY_LIMIT = int(env("COMFY_HISTORY_LIMIT", "200") or 200)
 
-# 并发闸门与失败重试。16G 卡上 H3 模型基线就要 14G，两条同跑必 OOM，
-# 所以本地执行端一次只放一条进 ComfyUI，后来的在自家队列里等（不占显存）。
+# 执行端并发提示与失败重试。**本地不排队**（2026-12-08）：ComfyUI 自己有队列，
+# 提交即入队；COMFY_CONCURRENCY 只作执行端能力的初始值（展示 / 调度权重），不再挡提交。
 COMFY_CONCURRENCY = max(1, int(env("COMFY_CONCURRENCY", "1") or 1))
+# 历史项：本地不再有自己的排队，这个超时不参与调度（老配置照样读得进来）。
 COMFY_QUEUE_TIMEOUT = int(env("COMFY_QUEUE_TIMEOUT", "1800") or 1800)
 # 只对「显存不足 / 连接被拒」这类瞬时错误重试，超时不重试（重跑一小时比失败更糟）
 COMFY_RETRY = max(0, int(env("COMFY_RETRY", "1") or 1))
@@ -169,6 +204,29 @@ MODEL_GUARD = env("MODEL_GUARD", "0") not in ("0", "false", "False", "off")
 # 云端官方镜像可能缺节点包，提交前不说，ComfyUI 只会静默跳过或报一句含糊的 400。
 # 与 MODEL_GUARD 分开：假 ComfyUI 只广告假文件名时，节点表也是假的，两个一起关。
 NODE_GUARD = env("NODE_GUARD", "1") not in ("0", "false", "False", "off")
+
+# 采样途中的画面预览（提交时往 MODEL 边上插一个预览覆盖节点，见 preview_inject）。
+# 默认开：执行端没装这个节点时探测不到，会自动退回「只在解码后出一帧」的老行为；
+# 装了的机器则每步都有真彩色小图（视频要跑几分钟，只有百分比太煎熬）。
+# 代价是每步多一次解码 —— 显存紧卡的机器可以 SIMPLE_PREVIEW_OVERRIDE=0 关掉。
+PREVIEW_OVERRIDE = env("PREVIEW_OVERRIDE", "1") not in ("0", "false", "False", "off")
+# 预览图长边：画布卡片只有几百像素，按原生界面的 1024 出图纯属白烧显存与带宽。
+PREVIEW_OVERRIDE_RES = max(64, int(env("PREVIEW_OVERRIDE_RES", "512") or 512))
+PREVIEW_OVERRIDE_QUALITY = min(100, max(30, int(env("PREVIEW_OVERRIDE_QUALITY", "70") or 70)))
+# 每步抽几帧做动态预览（只对视频模型有意义，图片模型忽略这一项）。
+# 1 = 单张静态图（最省）；>1 = 该步 latent 里抽这么多帧编成一段短片，卡片直接播，
+# 所以能看出「这段视频在怎么长」而不只是「画到哪一步」。代价按帧数线性上升：
+# 解码 N 帧 + 每步传一段动图（24 帧 512 长边的 mp4 约一两百 KB，48 帧 1024 能到几 MB）。
+PREVIEW_OVERRIDE_FRAMES = max(1, min(64, int(env("PREVIEW_OVERRIDE_FRAMES", "24") or 24)))
+# 动图播放帧率；preview_frames=1 时无效（执行端会忽略它）。
+PREVIEW_OVERRIDE_FPS = max(1, min(60, int(env("PREVIEW_OVERRIDE_FPS", "8") or 8)))
+# 用哪个微型 VAE 解码预览（models/vae_approx 里的文件名）；留空则挑执行端声明的
+# 第一个可用解码器 —— 不给具体文件名，换机器/换模型族都不用改代码。
+PREVIEW_OVERRIDE_VAE = env("PREVIEW_OVERRIDE_VAE", "")
+# 是否让覆盖节点掐掉执行端自带的核心预览。默认**不掐**：核心预览走广播通道，
+# 永远收得到；覆盖节点的事件在个别版本上是定向的，掐掉它等于在那些版本上彻底
+# 没画面。显存/算力紧（每步两次解码）时置 1，用「偶尔没画面」换「每步少解一次」。
+PREVIEW_OVERRIDE_SUPPRESS = env("PREVIEW_OVERRIDE_SUPPRESS", "0") not in ("0", "false", "False", "off")
 
 # 版本更新检查：只查「有没有新版本」，不下载、不安装、不替换任何文件。
 # 默认开；离线部署或不想让本机发外部请求时 SIMPLE_UPDATE_CHECK=off 整块关掉。
@@ -312,9 +370,79 @@ def comfy_media_dirs(file_type: str = "input") -> list[Path]:
     return unique
 
 
+def _desktop_shared_models(yaml_path: Path) -> list[Path]:
+    """ComfyUI Desktop 的共享模型根（`shared_model_paths.yaml` 的 base_path）。
+
+    只读这一行，不引入 YAML 依赖：文件由 Desktop 自己生成，格式固定为
+    `  base_path: 'C:\\…\\models'`。读不到就返回空，探测逻辑不受影响。
+    """
+    out: list[Path] = []
+    try:
+        text = yaml_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        if key.strip() != "base_path":
+            continue
+        cleaned = value.strip().strip("'\"")
+        if cleaned and "models" in cleaned.lower():
+            out.append(Path(cleaned))
+    return out
+
+
+def comfy_model_dirs() -> list[Path]:
+    """本机 ComfyUI 的 models 目录（只读，不创建）。
+
+    与 comfy_media_dirs 同一套探测思路：显式配置优先，其次 ComfyUI Desktop 的
+    共享目录与安装目录。依赖检查 / 下载落盘 / H3 准备都靠它回答「权重在不在本机」——
+    以前只认 COMFY_ROOT，装 ComfyUI Desktop 的机器会把已装好的权重全判缺失。
+    """
+    roots: list[Path] = [Path(item) for item in COMFY_MODEL_DIRS]
+    root_env = env("COMFY_ROOT")
+    if root_env:
+        roots.append(Path(root_env) / "models")
+
+    home = Path.home()
+    local = os.getenv("LOCALAPPDATA", "")
+    roaming = os.getenv("APPDATA", "")
+    candidates: list[Path] = []
+    if local:
+        base = Path(local)
+        candidates.append(base / "Comfy-Desktop" / "ComfyUI-Shared" / "models")
+        candidates.append(base / "Comfy-Desktop" / "ComfyUI-Installs" / "ComfyUI" / "models")
+        candidates.append(base / "Comfy-Desktop" / "ComfyUI-Installs" / "ComfyUI" / "ComfyUI" / "models")
+    if roaming:
+        candidates.append(Path(roaming) / "ComfyUI" / "models")
+        candidates.extend(_desktop_shared_models(
+            Path(roaming) / "Comfy Desktop" / "shared_model_paths.yaml"))
+    for root in (
+        home / "Documents" / "ComfyUI",
+        home / "ComfyUI",
+        home / "comfyui",
+        home / "Library" / "Application Support" / "ComfyUI",   # macOS
+        home / ".config" / "ComfyUI",                          # Linux XDG
+        home / ".local" / "share" / "ComfyUI",                 # Linux XDG
+        Path("/opt/ComfyUI"),
+        Path("/usr/local/ComfyUI"),
+    ):
+        candidates.append(root / "models")
+
+    roots.extend(candidates)
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for path in roots:
+        key = sysenv.norm_key(path)
+        if key in seen or not path.is_dir():
+            continue
+        seen.add(key)
+        unique.append(path)
+    return unique
+
+
 def ensure_dirs() -> None:
     for path in (DATA_DIR, CANVAS_DIR, BACKUP_DIR, VERSION_DIR,
-                 IMPORT_DIR, IMPORT_UPLOAD_DIR, PREVIEW_DIR, TASK_DIR, SNAPSHOT_DIR,
+                 IMPORT_DIR, IMPORT_UPLOAD_DIR, EXPORT_DIR, PREVIEW_DIR, TASK_DIR, SNAPSHOT_DIR,
                  INPUT_DIR, OUTPUT_DIR, LOG_DIR):
         path.mkdir(parents=True, exist_ok=True)
 

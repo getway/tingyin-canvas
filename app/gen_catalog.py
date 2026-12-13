@@ -25,120 +25,13 @@ from typing import Any, Optional
 
 from . import capability as capability_mod
 from . import capability_profile
-from . import config, diag, domains, ops as ops_def, workflow_builtin
+from . import config, diag, domains, edition, ops as ops_def, param_panel, workflow_builtin
 
 KINDS = ("video-h3", "image", "video-generic", "upscale", "audio")
-
-H3_ASPECTS = [
-    "16:9 (Widescreen)", "9:16 (Portrait Widescreen)", "1:1 (Square)",
-    "4:3 (Standard)", "3:4 (Portrait Standard)", "21:9 (Ultrawide)",
-]
-
-H3_PARAMS: dict[str, dict] = {
-    "duration_seconds": {"label": "时长（秒）", "type": "number", "min": 1, "max": 12,
-                         "step": 1, "default": 5,
-                         "hint": "引擎内部按 17k+5 帧网格换算，单段 ≤12 秒"},
-    "aspect_ratio": {"label": "画幅", "type": "select", "options": H3_ASPECTS,
-                     "default": H3_ASPECTS[0]},
-    "megapixels": {"label": "清晰度（MP）", "type": "select",
-                   "options": ["0.7", "1.0", "1.5"], "default": "0.7"},
-    "seed": {"label": "种子", "type": "number", "min": 0, "max": 4294967295,
-             "step": 1, "default": 0, "hint": "0 = 每次随机"},
-}
-
-H3_INPUTS = {
-    "images": {"label": "参考图", "max": 9, "accept": "image"},
-    "videos": {"label": "参考视频", "max": 3, "accept": "video"},
-    "audios": {"label": "参考音频", "max": 3, "accept": "audio"},
-    "context_video": {"label": "接续源视频", "max": 1, "accept": "video"},
-}
-
-
-def _h3_request(images: int, videos: int, audios: int, *, size: bool = True,
-                drive_audio: bool = False, context_slot: str = "") -> dict:
-    """H3 系模板的调用落点（以前写死在 h3-canvas.js 的 runVideo 里）。
-
-    `params` 是普通参数（值 → 节点.输入），`refs` 是参考素材：每挂一份素材就要新
-    建一个加载节点，节点号从 `loader.id_base` 起顺延，然后把 `[节点, 0]` 写进
-    `slot` 里的 `{i}` 位。`clear_refs` 表示每次先把所有槽位写成 null —— 模板里
-    预置的素材文件名不能被上一次的参考图顶掉。
-
-    `drive_audio` 是口型模板特有的：第 0 条音频不吃 `ref_audios`，而是进
-    `drive_audio`，并把 audio_mode / task_type 改成「锁源音」。这不是代码分支，
-    是这份模板的事实，所以写在声明里。
-    """
-    params: dict[str, Any] = {
-        "prompt": "138.value",
-        "duration": {"at": "132.value", "from": "duration", "default": 5},
-        "seed": "129.noise_seed",
-    }
-    if size:
-        # 女团 MV 模板把尺寸钉在 1344×768，没有 ResolutionSelector 节点，不声明
-        params["aspect_ratio"] = "115.aspect_ratio"
-        params["megapixels"] = {"at": "115.megapixels", "from": "megapixels", "default": 0.7}
-    refs: dict[str, Any] = {}
-    if images:
-        refs["images"] = {"slot": "136.ref_images.ref_image_{i}", "max": images,
-                          "loader": {"class_type": "LoadImage", "input": "image",
-                                     "id_base": 9000, "title": "参考图 {n}"}}
-    if videos:
-        refs["videos"] = {"slot": "136.ref_videos.ref_video_{i}", "max": videos,
-                          "loader": {"class_type": "LoadVideo", "input": "file",
-                                     "id_base": 9040, "title": "参考视频 {n}"},
-                          # 视频要先拆成帧再进参考槽，拆帧节点紧跟加载节点编号
-                          "via": {"class_type": "GetVideoComponents", "input": "video",
-                                  "id_base": 9050, "title": "参考视频帧 {n}"}}
-    if audios:
-        audio: dict[str, Any] = {"slot": "136.ref_audios.ref_audio_{i}", "max": audios,
-                                 "loader": {"class_type": "LoadAudio", "input": "audio",
-                                            "id_base": 9060, "title": "参考音频 {n}"}}
-        if drive_audio:
-            audio["drive"] = {"index": 0, "slot": "136.drive_audio",
-                              "set": {"136.audio_mode": "lock_source",
-                                      "136.task_type": "Ref2VA"},
-                              "title": "源音频 drive_audio"}
-        refs["audios"] = audio
-    if context_slot:
-        # 接续模板的源视频写进模板里**已经存在**的 LoadVideo（`direct`），
-        # 不新建加载节点：那个节点的输出还连着引擎的 context 输入。
-        refs["context"] = {"slot": context_slot, "max": 1, "direct": True,
-                           "title": "接续源视频"}
-    clear = [name for name in refs if name != "context"]
-    return {"type": "minimax-h3", "params": params, "refs": refs,
-            "clear_refs": clear}
-
-
-def _h3(model_id: str, label: str, workflow: str, *, note: str = "", default: bool = False,
-        lipsync: bool = False, anchor: bool = False, two_pass: bool = False,
-        images: int = 9, videos: int = 3, audios: int = 3, short: str = "",
-        size: bool = True) -> dict:
-    return {
-        "id": model_id,
-        "provider": "h3",
-        "kind": "video-h3",
-        "label": label,
-        # 卡片 / 胶囊上的短名：以前是 h3-canvas.js 里 H3_VIDEO_WORKFLOWS 的一份副本
-        "short": short or label,
-        "note": note,
-        "workflow": workflow,
-        "contract": workflow.rsplit(".", 1)[0] + ".config.json",
-        "mode": "video",
-        "default": default,
-        "params": dict(H3_PARAMS),
-        "inputs": {**H3_INPUTS,
-                   "images": {**H3_INPUTS["images"], "max": images},
-                   "videos": {**H3_INPUTS["videos"], "max": videos},
-                   "audios": {**H3_INPUTS["audios"], "max": audios}},
-        "capabilities": {"ref_slots": {"image": images, "video": videos, "audio": audios},
-                         "lipsync": lipsync, "anchor": anchor, "two_pass": two_pass},
-        # 工具能力：资源层拿它判断「这个工作流能不能干当前这个模式」。
-        # 从 lipsync / anchor 标志推，不另抄一份 —— 标志本来就是「这模板干什么用的」。
-        "modes": ["i2v", "lipsync"] if lipsync else ["t2v", "i2v", "ref2v"],
-        "request": _h3_request(images, videos, audios, size=size, drive_audio=lipsync,
-                               context_slot="900.file" if anchor else ""),
-        "pinned": {"rev": "2026-11-08", "lint": "pass", "typecheck": "pass"},
-    }
-
+# 后处理类 kind：按 capability 做粗粒度别名回退时不算「生成模型」。
+# 视频超分（kind=upscale / capability=video）若被 `kind=video` 吞进来，会让
+# 外部 agent 与 MCP 拿到放大工作流当生成模型（2026-12-09 新增 VSR2 后踩到）。
+POSTPROCESS_KINDS = ("upscale",)
 
 # 代码内置条目一律不写在这里：
 #   · 随仓库分发的模板 → `workflows/_spec/builtin_apps.json`（`app/workflow_builtin.py`），
@@ -271,9 +164,15 @@ def _capability_of(row: dict) -> str:
 
 
 def _source_of(row: dict) -> str:
-    """来源：内置引擎 / 本地 ComfyUI（含用户导入）/ 云端 / 外部 API。"""
+    """来源：内置引擎 / 本地 ComfyUI（含用户导入）/ 云端 / 外部 API / 浏览器渠道。
+
+    `browser` 是第五种来源（豆包这类）：执行发生在用户自己浏览器的网页里，
+    既没有接口地址也没有工作流文件。它单独成一档而不是并进 external，
+    是因为下游对 external 有一串默认承诺——应用库默认视图认领、可删登记、
+    密钥预检——那几条对浏览器渠道一条都不成立。
+    """
     declared = str(row.get("source_kind") or "").lower()
-    if declared in ("builtin", "local", "cloud", "external", "imported"):
+    if declared in ("builtin", "local", "cloud", "external", "imported", "browser"):
         return declared
     mid = str(row.get("id") or "")
     provider = str(row.get("provider") or "")
@@ -281,6 +180,8 @@ def _source_of(row: dict) -> str:
         return "builtin"
     if mid.startswith("custom/") or (row.get("capabilities") or {}).get("imported"):
         return "imported"
+    if (row.get("capabilities") or {}).get("browser"):
+        return "browser"
     if (row.get("capabilities") or {}).get("external") or provider not in ("h3", "comfy-local", ""):
         return "external"
     return "local"
@@ -356,6 +257,10 @@ def _check_request(row: dict) -> None:
         bad = "声明了 request 却没有 workflow"
     else:
         for name, item in req["params"].items():
+            if isinstance(item, dict) and not item.get("at"):
+                # 多落点参数（契约 targets）：值按参数名走 vars 通道，由契约的
+                # scale 换算器分别落到各节点 —— request 里只带默认值，没有单落点。
+                continue
             at = item if isinstance(item, str) else (item or {}).get("at")
             if not isinstance(at, str) or "." not in at:
                 bad = f"request.params.{name} 的落点必须是「节点号.输入名」"
@@ -484,15 +389,80 @@ def _param_count(row: dict) -> int:
     return count
 
 
+def _fill_inputs_from_ops(row: dict) -> None:
+    """按声明过的动作补素材上限（只补云端接入，且只在模型没声明 inputs 时）。
+
+    为什么放在目录出口而不是插件包里：同一件事（能吃几张参考图）有三种来源——
+    插件声明 `maxImageReferences`、契约声明槽位、画布模板自带 inputs。出口这一层
+    能同时看到三份，补一次就够；放进任何一家厂商的包里都只是重复。
+
+    两条准入，缺一条都不补：
+
+    1. **只补云端**（`source_kind` 是 external / cloud）。本地工作流能吃几张图由契约的
+       槽位决定（`inputs.images.slots`），按动作凭空补会让一条纯文生图模板长出上传位，
+       挂上图反而报「这个动作用不到素材」；而且这种凭空补出来的 `inputs` 还会被
+       `resource_spec` 当成「它吃参考图」，把文生图工具推成只会编辑（2026-12-10 实测）。
+    2. **只认写下来的动作**（`capabilities.ops`）。按分类推导出来的动作是猜的，
+       拿猜的结果去规定张数，等于把「我不知道」写成「10 张」。
+    """
+    caps = row.get("capabilities") or {}
+    ops = [str(op) for op in (caps.get("ops") or [])]
+    if not ops:
+        return
+    if str(row.get("source_kind") or "") not in ("external", "cloud"):
+        return
+    want = {"images": 0, "videos": 0, "audios": 0}
+    roles: dict[str, set[str]] = {"images": set(), "videos": set(), "audios": set()}
+    for name in ops:
+        spec = ops_def.OPS.get(name) or {}
+        if str(spec.get("output") or "") == "text":
+            continue                     # 对话模型的「随消息附图」不是生成素材槽
+        # 只数**必填**素材。可选角色（文生图也能塞参考图）说的是「厂商允许的话」，
+        # 不是「这条模型真有这么多槽」——按它数会把纯文生图的型号补成能挂 3 张参考图，
+        # 画布上多出三个永远送不进去的上传位。可选素材真要几张，由厂商声明
+        # `maxImageReferences` 说，没声明就按画布兜底。
+        for role in list(spec.get("requires") or []):
+            bucket = {"image": "images", "video": "videos",
+                      "audio": "audios"}.get(str(ops_def.ROLE_ACCEPT.get(role) or ""))
+            if bucket:
+                # 去重：同一个角色在多个动作里都出现（subject 在两个 op 里都有），
+                # 按次数累加会把「最多挂几张」算成一个不存在的大数。
+                roles[bucket].add(str(role))
+    want = {bucket: len(items) for bucket, items in roles.items()}
+    limits = {"images": caps.get("maxImageReferences"),
+              "videos": caps.get("maxVideoReferences"),
+              "audios": caps.get("maxAudioReferences")}
+    if not any(want.values()) and not any(isinstance(n, int) and n > 0
+                                          for n in limits.values()):
+        return
+    inputs = row.get("inputs")
+    inputs = dict(inputs) if isinstance(inputs, dict) else {}
+    for bucket, count in want.items():
+        row_decl = inputs.get(bucket)
+        if isinstance(row_decl, dict) and (row_decl.get("slots") or row_decl.get("max")):
+            continue                     # 已声明（画布模板 / 契约槽位）就不动
+        # 厂商声明的张数优先，且**不依赖必填角色**：视频 / 音频参考在动作里全是可选的，
+        # 只按必填数的话声明了 3 条参考视频也补不出来（seedance 实测）。
+        declared = limits.get(bucket)
+        if isinstance(declared, int) and declared > 0:
+            limit = declared
+        elif count:
+            limit = count
+        else:
+            continue
+        inputs[bucket] = {"max": int(limit), "slots": [], "label": ""}
+    row["inputs"] = inputs
+
+
 def enrich(row: dict) -> dict:
     """给每条模型补统一元数据（分类 / 来源 / 计费 / 用途 / 标签），不覆盖用户已声明的值。"""
     out = dict(row)
     _check_request(out)
-    out["param_count"] = _param_count(out)
     source = _source_of(out)
     out["capability"] = _capability_of(out)
     out["source_kind"] = source
     out["billing"] = _billing_of(out, source)
+    out.setdefault("cost_estimate", None)
     out.setdefault("credit_hint", "")
     # 动作契约：内置 ComfyUI 先套能力画像（`workflows/_spec/capability_profiles.json`），
     # 画像里没有的按工作流契约推断；之后 `capabilities.ops` 优先，没有才按分类推导，
@@ -504,6 +474,11 @@ def enrich(row: dict) -> dict:
         diag.note("gen_catalog.capability_profile", err, str(out.get("id") or ""))
         profile_info = None
     capability_mod.attach(out)
+    # 素材上限也要跟着模式走：型号声明了「图生图 / 参考生图 / 参考生视频」，但厂商
+    # 插件没写 inputs 时，画布只认 1 张上游图（`imageSlotCount` 的兜底），第二张
+    # 参考直接丢。这里按动作需要的角色 + 厂商给的张数补一个 `max`，有显式 inputs
+    # 的（画布模板 / 契约槽位）一律不动。
+    _fill_inputs_from_ops(out)
     # 领域口径（图片 / 文本 / 视频 / 音频 / 多模态）也挂上去：画布模型菜单、应用库、
     # 接入页都对同一个字段说话，前端不必各推一遍「这个模型算什么类型」。
     domains.attach(out)
@@ -518,9 +493,30 @@ def enrich(row: dict) -> dict:
             out["capability_note"] = profile_info["note"]
     # 中文名一并给出：前端不许再抄一份 op 名 → 中文名的表，否则加一个动作就得改两处。
     out["ops_label"] = [ops_def.label_of(op) for op in out.get("ops") or []]
-    role_names = list(((out.get("capabilities") or {}).get("roles") or {}).keys())
+    # 素材角色：动作声明了哪些（待编辑原图 / 参考主体 …）以及在哪条动作里必填。
+    # 界面靠它把「参考图 1（可选）」改成「待编辑原图（必填）」——判断依据是声明，
+    # 不是模型名里有没有 `-i2i`。
+    out["role_specs"] = {role: spec for role, spec in
+                         capability_mod.role_specs(out).items()
+                         if spec.get("required_by")}
+    role_names = list(capability_mod.role_specs(out).keys())
+    for role in list(((out.get("capabilities") or {}).get("roles") or {}).keys()):
+        if role not in role_names:
+            role_names.append(str(role))   # 老条目只写了槽名、没声明动作的，标签也要给
     if role_names:
         out["role_labels"] = {role: ops_def.ROLE_LABELS.get(role, role) for role in role_names}
+    # 统一参数面板：应用页 / 画布节点卡 / 接入页共用的一份字段清单（`param_panel`）。
+    # 顺序、中文名、通用/自定义分段、参数条胶囊「该不该有」都在这里定一次；前端只渲染，
+    # 不再各维护一份 STANDARD_PARAMS 白名单（那正是「每个界面不一样」的来源）。
+    # 放在动作/素材上限之后：场景表是按 `capabilities.ops` 查的。
+    try:
+        from . import workflow_spec
+        panel = param_panel.build(out, extra_skip=workflow_spec.single_vars())
+    except Exception as err:  # noqa: BLE001 - 面板算不出来只该退回旧口径，不该让目录 500
+        diag.note("gen_catalog.param_panel", err, str(out.get("id") or ""))
+        panel = None
+    out["param_panel"] = panel or {}
+    out["param_count"] = param_panel.count_of(panel) if panel else _param_count(out)
     if out.get("ops_declared"):
         declared_cap = ops_def.capability_of(out.get("ops") or [])
         if declared_cap and declared_cap != out["capability"]:
@@ -541,7 +537,11 @@ def enrich(row: dict) -> dict:
     out["provider_label"] = out["vendor_label"] or pid
     # 云端 / 外部模型卡预检：provider 的 key 没配就标 needs_config，
     # 前端不用一个个点进去试错才知道「这个点开必失败」。
-    if source in ("cloud", "external") and out.get("protocol_v2"):
+    # 浏览器渠道（豆包等）没有 API Key 这回事：可用性看本机浏览器的连接状态，
+    # 这里不标 needs_config —— 标了会在画布菜单里显示「密钥未配」，用户无处去配。
+    if source == "browser" or (out.get("capabilities") or {}).get("browser"):
+        out["needs_config"] = False
+    elif source in ("cloud", "external") and out.get("protocol_v2"):
         # 「模型接入」的行自带 needs_config（provider_store 按 Key 能否解析算出来的）。
         # 这里下面那份 provider 清单是 gen_providers.json，与 providers.json 不是一份数据，
         # 拿它判断只会把「配了 Key 的连接」又标回 needs_config。
@@ -582,7 +582,9 @@ def _filter_kind(rows: list[dict], kind: str) -> list[dict]:
     exact = [row for row in rows if str(row.get("kind") or "") == want]
     if exact or want not in KIND_ALIASES:
         return exact
-    return [row for row in rows if str(row.get("capability") or "") == want]
+    return [row for row in rows
+            if str(row.get("capability") or "") == want
+            and str(row.get("kind") or "") not in POSTPROCESS_KINDS]
 
 
 def models(kind: str = "", provider: str = "", capability: str = "",
@@ -662,6 +664,21 @@ def _source_paths() -> list:
     return paths
 
 
+def _disabled_model_ids() -> set[str]:
+    """连接里明确停用的型号 id。
+
+    只读 `provider_store`，不碰插件文件：插件是「厂商有什么」，停用是「这台机器
+    要露出哪些」。两者按 id 合并时，停用那条不参与合并就够了。
+    """
+    try:
+        from . import provider_store
+        return {str(m.get("id")) for m in provider_store.models(include_disabled=True)
+                if m.get("enabled") is False}
+    except Exception as exc:  # noqa: BLE001 - 坏记录不该让整个目录 500
+        diag.note("gen_catalog.disabled_models", exc)
+        return set()
+
+
 def _sources_sig() -> tuple:
     """数据源签名：只 stat，不读内容。约 30μs，比重建一次目录便宜三个数量级。"""
     sig = []
@@ -679,6 +696,53 @@ def invalidate() -> None:
     with _MODELS_LOCK:
         _MODELS_CACHE["sig"] = None
         _MODELS_CACHE["rows"] = []
+
+
+def _apply_plugin_facade(rows: list[dict]) -> None:
+    """用插件包里的声明给「已登记型号」补门面：显示名与离线估价。
+
+    为什么要有这一步：模型接入页登记时按上游型号名落库，`label` 就是裸 id、
+    `cost_estimate` 为空 —— 用户在画布下拉里看到 `zzai/zhenzhen-image-g-v2.6-lowprice`，
+    运行页也只会说「厂商未提供预估」。插件包里同一型号写着「GPT Image 2.6 · 低价」
+    与分档牌价，那才是给人看的一层。
+
+    只补空缺，已经声明过的值一律不动：用户在接入页改过的 label / 估价算命。
+    """
+    try:
+        from . import vendor_catalog
+        decl_by_vendor: dict[str, dict[str, dict]] = {}
+        for row in rows:
+            mid = str(row.get("id") or "")
+            if "/" not in mid:
+                continue
+            vendor = mid.split("/", 1)[0]
+            if vendor not in decl_by_vendor:
+                decl_by_vendor[vendor] = {
+                    str(k).lower(): v
+                    for k, v in (vendor_catalog.declared_models(vendor) or {}).items()}
+            decl = decl_by_vendor[vendor].get(mid.split("/", 1)[-1].lower())
+            if not decl:
+                continue
+            bare = mid.split("/", 1)[-1]
+            label = str(row.get("label") or "").strip()
+            if decl.get("label") and (not label or label == bare or label.endswith(" · " + bare)):
+                row["label"] = str(decl["label"])[:60]
+            if not row.get("cost_estimate") and decl.get("cost_estimate"):
+                row["cost_estimate"] = decl["cost_estimate"]
+            # 说明也补：插件包里写的是「能干什么 + 参数要点」，比界面兜底的
+            # 「模型接入登记的模型」有用得多。同样只补空缺。
+            if not str(row.get("description") or "").strip():
+                decl_desc = decl.get("description") or ""
+                if not decl_desc:
+                    try:
+                        from . import catalog_rank
+                        decl_desc = catalog_rank.brief(bare, decl)
+                    except Exception:  # noqa: BLE001 - 说明拼不出来不该阻塞目录
+                        decl_desc = ""
+                if decl_desc:
+                    row["description"] = str(decl_desc)[:240]
+    except Exception as exc:  # noqa: BLE001 - 门面补不上不该让整个目录 500
+        diag.note("gen_catalog.plugin_facade", exc)
 
 
 def _build_models() -> list[dict]:
@@ -700,12 +764,50 @@ def _build_models() -> list[dict]:
     except Exception as exc:  # noqa: BLE001 - 同上，坏 providers.json 不让目录 500
         diag.note("gen_catalog.provider_store", exc)
         registered = []
+    # 豆包渠道（本机浏览器 CDP）的模型也是目录的一等条目：数据在 doubao/catalog，
+    # 这里只并表。浏览器渠道不需要 API Key，enrich 里按 capabilities.browser 跳过
+    # needs_config，可用性由渠道连接状态决定。
+    #
+    # 开源包里这一整块不存在，先按能力判据跳过：不跳的话每次拉目录都会进 except，
+    # `diag.note` 记一条「浏览器渠道没装好」——日志里天天一条假故障，真故障就淹了。
+    browsers = []
+    if edition.available("doubao"):
+        try:
+            from .doubao import catalog as doubao_catalog
+            browsers = doubao_catalog.rows()
+        except Exception as exc:  # noqa: BLE001 - 浏览器渠道没装好不该让整个目录 500
+            diag.note("gen_catalog.doubao", exc)
+    # 厂商插件声明的型号**只补充、不新增**：装一个包就等于往应用库里塞二三十张卡，
+    # 用户没勾过的型号凭什么出现在他的应用页（2026-12-10 截图：装完 ToAPIs 白得 20 个应用）。
+    # 插件声明的作用是「给采纳的条目补门面与参数」，是否算「我添加的」由他在模型接入里
+    # 勾选决定——那里勾了才会登记进 providers.json，才进 registered。
+    # Key 预检与执行仍走外部 API 通道，插件不给画布/应用新开生成链。
+    try:
+        from . import vendor_catalog
+        adopted = {str(row.get("id") or "") for row in registered}
+        vendor_models = [row for row in vendor_catalog.plugin_models()
+                         if str(row.get("id") or "") in adopted]
+    except Exception as exc:  # noqa: BLE001 - 单个插件坏掉不该让整个目录 500
+        diag.note("gen_catalog.vendor_plugin", exc)
+        vendor_models = []
     # 内置模板先入表（`data/gen_catalog.json` 能按 id 覆盖它的门面），再整表重排：
     # 非内置在前、内置在后。目录里「没写 default 就取第一条」这条兜底应该让用户自己
     # 接入的模型优先 —— 内置是补位，不是抢位（要当默认就在清单里写 default:true）。
     # 排序是稳定的，各自内部顺序不变（内置之间按清单顺序排）。
-    rows = _merge(workflow_builtin.apps() + CATALOG + external + registered,
-                  extra if isinstance(extra, list) else [])
+    # 先整体按 id 并一次：插件静态声明与用户已登记的连接会有同名型号，
+    # 这类重复会让画布出现两条同 id 的卡。用户连接（registered）放在最后，
+    # 让它的协议 / 计费 / Key 状态覆盖插件出厂声明；`extra` 仍是最高优先级。
+    combined = (workflow_builtin.apps() + CATALOG + external + vendor_models
+                + browsers + registered)
+    rows = _merge(_merge([], combined), extra if isinstance(extra, list) else [])
+    # 合并完再补门面：登记行压在插件声明上面（协议 / 计费 / Key 状态要以连接为准），
+    # 但显示名与离线估价这类「给谁看」的字段，插件包里的更准。
+    _apply_plugin_facade(rows)
+    # 「连接里停用」必须压过插件的出厂声明：停用行不进 registered，插件那条同名
+    # 声明就会把它补回目录 —— 用户在「模型接入」点了停用，画布菜单却还在列它。
+    disabled = _disabled_model_ids()
+    if disabled:
+        rows = [row for row in rows if str(row.get("id") or "") not in disabled]
     rows.sort(key=lambda row: 1 if str(row.get("source_kind") or "") == "builtin" else 0)
     # 插件停用 / 卸载时只把条目标记 enabled=False（不删文件，R2）；带归属的条目
     # 在这里统一挡掉，/api/gen/models、/api/apps 与画布选模型就都看不到它。
@@ -806,7 +908,7 @@ def video_presets() -> dict:
     - 前端（画布 modelPill / 设置页 / 应用库）都读这一份，不再各维护一套下拉。
     """
     from . import workflow_registry  # 延迟导入：注册表反向读 models()
-    rows = [r for r in models(capability="video") if r.get("kind") != "upscale"]
+    rows = [r for r in models(capability="video") if r.get("kind") not in POSTPROCESS_KINDS]
     # 能力矩阵里用户选的默认视频工作流（video-h3）；没有就退目录 default 标记
     preferred = ""
     try:
@@ -819,8 +921,10 @@ def video_presets() -> dict:
 
     # 排序口径（v2.2）：自制应用永远排在内置/云端之后，插件应用再排最后。
     # 这样「组内首个=推荐」不会让刚导入的应用抢掉内置模型的推荐位。
+    # browser（豆包这类跑在用户自己浏览器里的渠道）排在外部 API 前：它不花钱、
+    # 不用配 Key，比「要填 base + Key 的外部连接」更接近开箱可用。
     SOURCE_ORDER = {"builtin": 0, "local": 1, "cloud": 2, "imported": 3,
-                    "external": 4, "plugin": 5}
+                    "browser": 4, "external": 5, "plugin": 6}
 
     def _brief(r: dict) -> dict:
         return {
@@ -828,7 +932,9 @@ def video_presets() -> dict:
             "label": str(r.get("label") or r.get("id") or ""),
             # 卡片 / 胶囊用的短名：画布不自己维护一份「单采 1.0MP」这样的文案
             "short": str(r.get("short") or ""),
-            "description": str(r.get("note") or r.get("description") or ""),
+            # 说明优先用 `description`（能干什么 + 参数 / 起价）：`note` 是记录来源，
+            # 外部型号那格恒为「模型接入登记的模型」，拿来当说明等于没有说明。
+            "description": str(r.get("description") or r.get("note") or ""),
             "purpose": str(r.get("purpose") or "general"),
             "source_kind": str(r.get("source_kind") or ""),
             "plugin": bool(r.get("owner_appid")),
@@ -839,10 +945,17 @@ def video_presets() -> dict:
             "kind": str(r.get("kind") or ""),
             "mode": str(r.get("mode") or ""),
             "workflow": str(r.get("workflow") or ""),
+            # 执行渠道："" = 走工作流/接口，`browser` = 用户本机浏览器里点网页。
+            # 选择器据此决定选中后写 n.workflow 还是 n.customModel —— 浏览器渠道
+            # 没有工作流文件，写空的 workflow 会让画布提交成空跑。
+            "channel": "browser" if (r.get("capabilities") or {}).get("browser") else "",
             # 本地 H3 模型选中后写节点 n.workflow；云端/外部走 n.customModel
             "local": str(r.get("source_kind") or "") in ("builtin", "local", "imported"),
             "params_count": len(r.get("params") or {}),
             "default": str(r.get("id") or "") == preferred,
+            # 同来源内的显式位次：由数据层给（豆包把免费的 2.0 Fast 排第一）。
+            # 没声明的一律 0 —— 其它来源仍按 label 排，老顺序不变。
+            "order": int(r.get("order") or 0),
         }
 
     groups = []
@@ -850,7 +963,8 @@ def video_presets() -> dict:
         items = [_brief(r) for r in rows if str(r.get("purpose") or "general") == spec["id"]]
         # 插件应用在 _brief 里标了 plugin（source_kind 仍是 imported），按 plugin 位次排
         items.sort(key=lambda x: (SOURCE_ORDER.get("plugin" if x.get("plugin")
-                                                    else x["source_kind"], 9), x["label"]))
+                                                    else x["source_kind"], 9),
+                                  x["order"], x["label"]))
         # 组内首个标推荐；当前默认所在组额外置顶该模型，且默认项也算推荐
         for i, item in enumerate(items):
             item["recommended"] = (i == 0) or bool(item["default"])

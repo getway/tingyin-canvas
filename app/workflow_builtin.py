@@ -28,6 +28,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import diag
+# 契约 → request 的纯函数在叶子模块里（app/workflow_request.py）：workflow_import 间接
+# 依赖本模块，直接 import 它会成环；这块只读 workflow_slots / workflow_spec。
+from .workflow_request import request_of
 
 _SPEC_NAME = "builtin_apps.json"
 _SCHEMA = "builtin-apps/v1"
@@ -105,7 +108,7 @@ def _request_from_contract(workflow: str) -> dict:
     只反推 params 是不够的：参考槽（`ref_image_*` / `ref_audio_*`）不带 loader 声明时，
     画布递上来的参考图会被**静默丢掉**——用户挂了三张图，出来的还是纯文生视频。
     """
-    from . import workflow_import, workflow_spec, workflows  # 延迟导入：三者都间接依赖本模块
+    from . import workflow_spec, workflows  # 延迟导入：两者都间接依赖本模块
 
     try:
         cfg = (_workdir() / (_contract_of(workflow) or "")).stat()
@@ -121,7 +124,7 @@ def _request_from_contract(workflow: str) -> dict:
         data = workflows.load(workflow)
     except Exception:  # noqa: BLE001 - 契约坏了不该让整个目录 500，_load_spec 会在提交时再报
         return {}
-    req = workflow_import.request_of(spec.get("raw") or {}, data)
+    req = request_of(spec.get("raw") or {}, data)
     params: dict[str, Any] = dict(req.get("params") or {})
     # 单槽模板（语音克隆只有一个 LoadAudio、编辑类模板只有一个 LoadImage）：
     # `request_of` 照样给它配了「加载节点 + 链接」，但槽位名里没有 {i} 下标，
@@ -299,6 +302,11 @@ def _clean(item: Any) -> Optional[dict]:
                 "prompt_ref_style", "tool"):
         if item.get(key) not in (None, "", [], {}):
             row[key] = item[key]
+    # 旧 id 兼容：条目合并/改名后，老画布绑定与历史任务里存的还是旧 id，
+    # 解析（gen_catalog.model 的 aliases 通道）靠这份清单认回同一条目。
+    aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
+    if aliases:
+        row["aliases"] = aliases
     # 画布的执行落点：按契约自动反推；清单里显式写 request 的只补契约表达不了的那部分
     # （接续源视频这种「写进模板里已有的 LoadVideo」，见 static/js/h3-anchor-source.js）。
     # refs 要按桶合并、不能整块覆盖：接续模板只额外声明 context，把参考图/参考视频

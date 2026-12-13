@@ -5,7 +5,7 @@
 这段状态机是纯 HTTP 契约，用假服务能验到位。只实现真实流程会用到的六个端点，
 行为固定、可预测：
 
-  GET  /system_stats          → {}（在线探针）
+  GET  /system_stats          → {"system": {"os": <本机平台>}}（在线探针 + 平台）
   POST /upload/image          → {"name": <上传名>, "subfolder": ""}
   POST /prompt                → {"prompt_id": "fake-<n>"}
   GET  /history/<id>          → 一条成功记录 + 一个 out.png 产物
@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -91,7 +93,11 @@ class _Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         state = self.server.state
         if parsed.path == "/system_stats":
-            self._json({"system": {"os": "nt"}, "devices": []})
+            # 平台照实报：体检要按「执行端是什么系统」给命令，夹具写死 nt 会让
+            # Linux / macOS 上跑的用例也按 Windows 出文案，掩盖跨平台问题。
+            self._json({"system": {"os": "nt" if os.name == "nt" else "posix",
+                                   "python_version": sys.version.split()[0]},
+                        "devices": []})
         elif parsed.path.startswith("/history/"):
             prompt_id = parsed.path.rsplit("/", 1)[-1]
             state["history_calls"] += 1

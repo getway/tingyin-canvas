@@ -27,8 +27,11 @@ from starlette.datastructures import UploadFile
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-if not os.environ.get("SIMPLE_HOME"):
-    os.environ["SIMPLE_HOME"] = tempfile.mkdtemp(prefix="libtvs-upload-")
+# 测试绝不碰用户数据：用户机器上 SIMPLE_HOME 通常指向真实数据根，「没设才设」等于没隔离
+# （2026-12-12 事故：夹具端点 ep-a/ep-b/ep-off 写进了用户的执行端池子，蒙版下拉只剩本机）。
+_HOME = tempfile.mkdtemp(prefix="libtvs-upload-")
+os.environ["SIMPLE_HOME"] = _HOME
+os.environ["SIMPLE_DATA_DIR"] = str(Path(_HOME) / "data")
 
 from app import (app_exec, channels, comfy, config, diag, exec_pool, gen_api,  # noqa: E402
                  gen_catalog, routes_gen, routes_media)
@@ -199,6 +202,76 @@ class MultiUploadTests(unittest.TestCase):
                 comfy.upload_multi_scope([{"base": "http://a"}, {"base": "http://b"}]):
             with self.assertRaises(comfy.ComfyError):
                 comfy.upload("ref.png", b"x", "image/png")
+
+
+class LiveTargetProbeTests(unittest.TestCase):
+    """上传前先探「这台现在能不能接请求」，把 5xx / 连不上的剔出去。
+
+    现场（2026-12-12 用户报「请求超时 20s：/api/upload/ensure」）：执行池里留着
+    4 台过期的云端临时实例，ComfyUI 回 503「实例可能正在启动中」，但上传会把
+    整包 body 发完才收到 503 —— 6MB 参考图 × 4 台白传 24MB，每张参考图都重来
+    （它们永远不会有这个文件，复用判定永远 False）。探一次 HEAD /system_stats
+    只要 0.2s，跳过死机器后 6MB 上传 2.96s → 1.32s、ensure 1.6s → 0.42s。
+
+    口径必须保守：只有 5xx / 抛异常才算死（405/404 之类实现差异当活的），
+    全死时返回原清单 —— 让真上传的连接错误自然暴露，不许静默吞掉。
+    """
+
+    def _client_stub(self, codes: dict[str, int]):
+        class _Resp:
+            def __init__(self, code: int) -> None:
+                self.status_code = code
+
+        class _Client:
+            def __init__(self, base: str) -> None:
+                self.base = base
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def head(self, path: str, **kw):
+                code = codes.get(self.base)
+                if code is None:
+                    raise OSError("connection refused")
+                return _Resp(code)
+        return lambda timeout=None, target=None: _Client(str((target or {}).get("base")))
+
+    def test_dead_targets_are_skipped(self) -> None:
+        targets = [{"base": "http://live"}, {"base": "http://starting"}, {"base": "http://gone"}]
+        stub = self._client_stub({"http://live": 200, "http://starting": 503})
+        with mock.patch.object(comfy, "_client", side_effect=stub):
+            live = comfy._live_targets(targets)
+        self.assertEqual([t["base"] for t in live], ["http://live"])
+
+    def test_non_5xx_counts_as_alive(self) -> None:
+        """405 之类（HEAD 没实现的分支）不许判死 —— 宁可多传一台。"""
+        targets = [{"base": "http://odd"}]
+        with mock.patch.object(comfy, "_client", side_effect=self._client_stub({"http://odd": 405})):
+            self.assertEqual(len(comfy._live_targets(targets)), 1)
+
+    def test_all_dead_keeps_original_list(self) -> None:
+        """全死时原清单返回：让 upload 的真错误（带地址的人话）照旧浮出来。"""
+        targets = [{"base": "http://a"}, {"base": "http://b"}]
+        with mock.patch.object(comfy, "_client", side_effect=self._client_stub({})):
+            self.assertEqual(comfy._live_targets(targets), targets)
+
+    def test_upload_only_reaches_live_targets(self) -> None:
+        targets = [{"base": "http://live"}, {"base": "http://starting"}]
+        hit: list[str] = []
+
+        def fake_once(name, source, content_type, target, timeout):
+            hit.append((target or {}).get("base"))
+            return name
+
+        stub = self._client_stub({"http://live": 200, "http://starting": 503})
+        with mock.patch.object(comfy, "_client", side_effect=stub), \
+                mock.patch.object(comfy, "_upload_once", side_effect=fake_once), \
+                comfy.upload_multi_scope(targets):
+            comfy.upload("ref.png", b"x", "image/png")
+        self.assertEqual(hit, ["http://live"])
 
 
 class ChannelUploadTargetTests(unittest.TestCase):

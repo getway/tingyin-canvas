@@ -30,7 +30,8 @@
 - [资产与灵感](docs/ASSETS.md): 资产库、灵感市集、提示词模板
 - [模型接入](docs/MODELS.md): 导入 ComfyUI 工作流、接外部 API、渠道与执行端、工作流注册表
 - [依赖与模型配置](docs/DEPENDENCIES.md): 权重清单、占位符映射、节点包、依赖检查与一键下载
-- [MCP 概念与接入](docs/MCP.md): HTTP / stdio 两种接法、令牌、只读模式、实况桥
+- [MCP 概念与接入](docs/MCP.md): HTTP / stdio 两种接法、令牌、只读模式、实况桥、内置本地代理
+- [本机 CLI 助手](docs/CLI-AGENT.md): 命令行 agent 当对话引擎、围栏协议、常驻会话与预热、坑清单
 - [MCP 工具字典](docs/MCP-TOOLS.md): 32 个工具的完整参数、返回、场景配方、错误语义
 - [HTTP 接口](docs/API.md): 全部 REST 端点一览
 - [配置](docs/CONFIG.md): 环境变量清单

@@ -33,11 +33,7 @@
     var s = st();
     return s ? (s.nodes || []).find(function (x) { return x.id === id; }) || null : null;
   }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.esc(s); }
 
   /* UUIDv4：补回参考连线时一帧里可能连造十条，旧的 10 位随机撞了会让两条线共用一条 path */
   function uuid4() {
@@ -154,6 +150,14 @@
           runMs: cost
         };
       });
+      /* 老版本可能没带提示词（导入的那一版就没有）：按「那时的现场」→「节点最早的原稿」
+         兜底，让每一版都能看到自己当时的提示词，而不是一片 —。 */
+      items.forEach(function (it) {
+        if (it.prompt) return;
+        var pf = promptFor(n, it);
+        it.prompt = pf.text;
+        it.derived = pf.derived;
+      });
       return items;
     }
     if (kind === 'audio') {
@@ -181,6 +185,18 @@
         final: v.url === finalUrl, runMs: costOf(v.url, v.runMs)
       };
     });
+  }
+
+  /* 这一版当时的提示词：版本自带 → 那一次开跑的现场 → 节点最早的原稿（导入版）。
+     第三种只能是近似（导入时按版本存提示词这一环当时没有），所以标 derived 让界面说明白。 */
+  function promptFor(n, it) {
+    if (it && it.prompt) return { text: it.prompt, derived: false };
+    var run = runFor(n, it && it.ts);
+    if (run && run.prompt) return { text: run.prompt, derived: false };
+    var api = window.__cpaHist;
+    if (api && api.seed) api.seed(n);
+    var hist = (api && api.list ? api.list(n.id) : []).filter(function (h) { return h && h.text; });
+    return hist.length ? { text: hist[0].text, derived: true } : { text: '', derived: false };
   }
 
   /* ------------------- 生成中 / 失败：关联到真实任务 ------------------- */
@@ -773,12 +789,14 @@
 
     var prompt = it.prompt || '';
     var diffOn = cur.cmp && cur.diff;
+    var sub = '提示词' + (it.derived
+      ? '<em class="vh-note">这一版导入时没随版本存提示词，下面是节点最早的原稿</em>' : '');
     return rows
       /* 对比时提示词对比放最上面：它才是这一屏要看的东西，别让人滚到底 */
       + (diffOn ? diffHtml() : '')
       + '<div class="vh-sub">参考素材 (' + refs.length + ')</div><div class="vh-refs">' + refsHtml + '</div>'
       + (diffOn ? ''
-        : '<div class="vh-sub">提示词</div><div class="vh-prompt">'
+        : '<div class="vh-sub">' + sub + '</div><div class="vh-prompt">'
         + '<pre data-vh-prompt>' + esc(prompt || '—') + '</pre>'
         + (prompt ? '<button class="vh-mini" data-vh-copy-prompt="1">复制</button>' : '')
         + '</div>');
@@ -1023,14 +1041,14 @@
     var need = pendingRestore(it);
     if (it.final) {
       btn.disabled = !need;
-      btn.textContent = need ? '还原参数与素材' : '已是最终版';
+      btn.textContent = need ? '还原参数与素材' : '画布上就是这版';
     } else {
       btn.disabled = !it.url;
       btn.textContent = '采纳到节点';
     }
     note.textContent = cur.cmp
       ? '对比中：点格子切到它的参数详情；「采纳」= 画面 + 提示词 + 参数 + 素材一起还原；🔊 = 只听这一版。'
-      : '采纳 = 画面、提示词、参数、素材连线都还原成这一版（旧版本仍然保留）。';
+      : '采纳 = 画面、提示词、参数、素材连线都还原成这一版（旧版本仍然保留）；之后再次生成出新版，画面会自动跟到最新一版。';
   }
 
   /* 分辨率 / 比例以真实像素为准：加载完再补，不猜 */

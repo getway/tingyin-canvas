@@ -18,9 +18,9 @@ from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from . import (channel_plugins, comfy, config, export_params, external_api, gen_api,
-               gen_standard, param_studio, plugin_roots, preview_frames, snapshots, tasks,
-               workflow_build, workflow_exchange, workflow_import, workflow_spec,
-               workflow_to_ui, workflows)
+               gen_standard, param_studio, plugin_roots, preview_frames, snapshot_audit,
+               snapshots, tasks, workflow_build, workflow_exchange, workflow_import,
+               workflow_spec, workflow_to_ui, workflows)
 
 router = APIRouter()
 
@@ -101,6 +101,16 @@ def gen_models(kind: str = "", provider: str = "", tag: str = "", detail: bool =
 def gen_video_presets():
     """统一视频模型选择器：按用途分组、按来源分节、带默认/计费/推荐。"""
     return gen_api.video_presets()
+
+
+@router.get("/api/gen/models/stats")
+def gen_model_stats(days: int = 7):
+    """模型使用统计：近 N 天每个模型的调用次数与最近一次使用时间。
+
+    选择弹窗用它排「热门 / 最新」；没有这条数据时页面按目录顺序走，不编造数字。
+    """
+    window = max(1, min(30, int(days or 7)))
+    return {"ok": True, "days": window, "models": tasks.usage_stats(days=window)}
 
 
 # ------------------------------- 导入 ComfyUI 工作流 -------------------------------
@@ -580,6 +590,20 @@ def exchange_bind(payload: dict = Body(default={})):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+# ------------------------------- 成本预估（只读） -------------------------------
+
+@router.post("/api/gen/estimate")
+def gen_estimate(payload: dict = Body(default={})):
+    """试算一次：型号协议声明了 `price` 就问厂商一次（免费接口），否则按离线规则算。
+
+    同步 `def` 走线程池（R7）；问价本身不建任务、不预扣，结果在型号级缓存 20 秒。
+    """
+    try:
+        return gen_api.estimate(payload)
+    except gen_api.GenError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 # ------------------------------- 任务 -------------------------------
 
 @router.post("/api/gen/tasks")
@@ -602,9 +626,20 @@ def gen_submit(payload: dict = Body(default={})):
 
 
 @router.get("/api/gen/tasks")
-def gen_tasks_list(model_id: str = "", limit: int = 20):
-    """最近任务（任务审计入口）：按 model_id 过滤，行内带耗时与脱敏报文。"""
-    return {"tasks": tasks.list_recent(model_id, limit)}
+def gen_tasks_list(model_id: str = "", node_id: str = "", canvas_id: str = "",
+                   limit: int = 20, full: int = 0):
+    """最近任务（任务审计入口）：按 model_id / node_id / canvas_id 过滤。
+
+    `node_id` / `canvas_id` 取自提交时的 snapshot：画布打开时要能对一次
+    「这个节点跑成功过哪些产物」，把前端没接回来的版本补进历史
+    （`static/js/canvas-task-recover.js`）。只按模型 id 查会漏掉内置模板任务。
+
+    `full=1` 额外带出提示词原文（`prompt_full`）：默认行里的 `prompt` 是 120 字摘要，
+    只够任务中心认人；自愈要把这一版的提示词写进版本池，用摘要就是永久截断。
+    """
+    return {"tasks": tasks.list_recent(model_id, limit, node_id=node_id,
+                                       canvas_id=canvas_id,
+                                       full_prompt=bool(full))}
 
 
 @router.get("/api/gen/tasks/{task_id}")
@@ -671,7 +706,10 @@ def _task_payload(task_id: str) -> dict:
         task["progress"] = _remote_progress(task, remote)
     elif task.get("status") == "running" and task.get("prompt_id"):
         try:
-            task["progress"] = comfy.progress(task["prompt_id"])
+            # 单任务轮询也在 HTTP 线程里：重启后 comfy 的内存 prompt→target 映射
+            # 没了，按任务落盘的 endpoint 指回原执行端，别去问默认本机。
+            with comfy.target_scope(tasks.endpoint_target(task)):
+                task["progress"] = comfy.progress(task["prompt_id"])
         except Exception:  # noqa: BLE001 - 进度拿不到不该把轮询打成 500
             task["progress"] = {"state": "offline"}
     elif task.get("status") == "succeeded":
@@ -680,7 +718,23 @@ def _task_payload(task_id: str) -> dict:
     else:
         task["progress"] = task.get("progress") or {"state": "queued", "queue_position": 0,
                                                     "queue_total": 0}
+    _attach_preview_url(task)
     return task
+
+
+def _attach_preview_url(task: dict) -> None:
+    """给这一行的进度补上预览图地址。
+
+    hub / comfy 只回帧号（`{seq, ext}`），URL 属于「任务行」——画布轮询的正是这条
+    单任务报文，少一个 `url`，卡片那层 `<img>` 就没东西可挂（明明采到帧了，画面
+    一直黑着）。收尾分支也要补：最后一帧常常是收尾那次轮询才拿到的。
+    """
+    progress = task.get("progress")
+    if not isinstance(progress, dict):
+        return
+    frame = tasks.preview_of(task, progress)
+    if frame:
+        progress["preview"] = frame
 
 
 def _carry_preview(task: dict) -> None:
@@ -773,6 +827,15 @@ def snapshots_manifest(canvas_id: str = "", node_id: str = ""):
     return {"markdown": snapshots.manifest(canvas_id, node_id)}
 
 
+@router.get("/api/snapshots/audit")
+def snapshots_audit(canvas_id: str = "", include_failed: bool = True,
+                    format: str = "json"):
+    """核验清单。`format=md` 给人读，默认 JSON 给脚本消费。"""
+    if str(format).lower() in ("md", "markdown"):
+        return {"markdown": snapshot_audit.audit_markdown(canvas_id, include_failed)}
+    return snapshot_audit.audit(canvas_id, include_failed)
+
+
 @router.get("/api/snapshots/{snapshot_id}")
 def get_snapshot(snapshot_id: str):
     row = snapshots.get(snapshot_id)
@@ -793,4 +856,4 @@ def verify_snapshot(snapshot_id: str):
 
 @router.post("/api/snapshots/{snapshot_id}/rerun")
 def rerun_snapshot(snapshot_id: str, payload: Optional[dict] = Body(default={})):
-    return snapshots.rerun(snapshot_id, overrides=payload or {})
+    return snapshots.rerun(snapshot_id, overrides=payload or {}, submit=tasks.submit)

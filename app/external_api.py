@@ -122,6 +122,9 @@ def models() -> list[dict]:
             "kind": _kind_of(capability),
             "label": str(item.get("label") or mid),
             "note": str(item.get("description") or "外部 API 模型"),
+            # `note` 是「这条记录哪来的」，说明要单独一格：两者混用之后，
+            # 界面上所有外部型号的说明都长得一样（2026-12-11）。
+            "description": str(item.get("description") or ""),
             "mode": capability if capability in ("image", "video", "audio", "text") else "image",
             "params": item.get("params") or {},
             "inputs": item.get("inputs") or {},
@@ -131,6 +134,11 @@ def models() -> list[dict]:
             "capability": capability,
             "source_kind": "external",
             "billing": str(item.get("billing") or "unknown"),
+            # 离线估价：存在 `providers.json` 里的分档牌价 / 固定金额。以前这里不带上，
+            # 于是录入的估价到不了目录（`enrich` 只能 setdefault 成 None），最后靠
+            # `gen_catalog._apply_plugin_facade` 按 id 精确匹配插件声明兜底 —— id 被
+            # 截断或用户手填的估价就彻底不显示（2026-12-11 实测）。
+            "cost_estimate": item.get("cost_estimate"),
             "credit_hint": str(item.get("credit_hint") or ""),
             "provider_label": str((provider_of(provider) or {}).get("label") or provider),
             "endpoint": str(item.get("endpoint") or ""),
@@ -472,17 +480,8 @@ def ref_style_of(model: dict) -> str:
 
 
 def _ref_path(name: str) -> Optional[Path]:
-    """素材文件名 → 磁盘路径。画布上传落在 input，历史素材可能只在 output。"""
-    text = str(name or "").strip()
-    if not text:
-        return None
-    if text.startswith("/assets/"):
-        return media.resolve_asset_url(text)
-    bare = os.path.basename(text.replace("\\", "/"))
-    if not bare:
-        return None
-    return (media.resolve_comfy_local(bare, "input")
-            or media.resolve_comfy_local(bare, "output"))
+    """素材引用 → 磁盘路径。画布上传落在 input，历史素材可能只在 output。"""
+    return media.resolve_ref(name)
 
 
 def _ref_url(name: str) -> str:

@@ -9,9 +9,12 @@
 """
 from __future__ import annotations
 
+from typing import Optional
+
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from . import channels, comfy, distribution, exec_pool, notices, update_check
+from . import (channels, channel_plugins, comfy, distribution, exec_pool,
+               notices, update_check, update_download)
 
 router = APIRouter()
 
@@ -23,6 +26,74 @@ router = APIRouter()
 def read_update(force: int = 0) -> dict:
     """只查有没有新版本，不下载、不安装。"""
     return {"ok": True, **update_check.status(force=bool(force))}
+
+
+# ---------------------------------------------------------------- 取包与核对
+# 「清单只给地址、包放网盘」是发布侧的选择，所以这里分两条路：
+#   - 清单里有 direct 地址 → 后端流式下载 + 边下边算 sha256，校验过才落成正式文件名；
+#   - 只有网盘地址 → 不做假下载（分享页给程序下不了），把地址与校验值交给界面，
+#     用户自己在浏览器里取，回来可以拿文件路径让 `/api/update/verify` 核对。
+# 两条路都不改任何版本号、不动安装目录，安装这一步始终由用户点安装器完成。
+def _entry(name: str = "") -> dict:
+    """从当前清单里挑出要处理的那份包；挑不到就说清楚为什么。"""
+    info = update_check.status()
+    files = [f for f in (info.get("files") or []) if isinstance(f, dict)]
+    if not files:
+        raise HTTPException(status_code=409, detail=info.get("message") or "清单里没有安装包信息")
+    wanted = str(name or "").strip()
+    entry = next((f for f in files if f.get("name") == wanted), None) if wanted else files[0]
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"清单里没有这一份包：{wanted}")
+    return entry
+
+
+@router.post("/api/update/download")
+def start_download(payload: dict = Body(default={})) -> dict:
+    """开始下载清单里的包（只对 direct 地址有效）。重复点不会重复下。"""
+    entry = _entry(str(payload.get("name") or ""))
+    direct = update_check.primary_direct([entry])
+    cached = update_download.local_package(entry)
+    if cached:
+        # 上次已经下好并且校验过：直接复用，不花第二次带宽。
+        return {"ok": True, "state": "done", "cached": True, **cached,
+                "message": "本地已有这份包，且校验一致"}
+    if not direct:
+        raise HTTPException(
+            status_code=400,
+            detail="这份包只给了网盘地址，服务端不能代下。请在浏览器里从网盘取，"
+                   "再用「核对安装包」验证 sha256。")
+    try:
+        state = update_download.start({**entry, "url": direct})
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True, "cached": False, **state}
+
+
+@router.get("/api/update/download")
+def read_download() -> dict:
+    """下载进度。前端在下载期间轮询；没任务时 state=idle。"""
+    return {"ok": True, **update_download.status()}
+
+
+@router.post("/api/update/download/cancel")
+def cancel_download() -> dict:
+    return {"ok": True, **update_download.cancel()}
+
+
+@router.post("/api/update/verify")
+def verify_package(payload: dict = Body(default={})) -> dict:
+    """核对一个本地文件与清单里的 sha256。网盘下回来的包也走这里。"""
+    path = str(payload.get("path") or "").strip()
+    if not path:
+        raise HTTPException(status_code=400, detail="path 不能为空")
+    sha = str(payload.get("sha256") or "").strip()
+    if not sha:
+        try:
+            entry = _entry(str(payload.get("name") or ""))
+        except HTTPException:
+            entry = {}
+        sha = str((entry or {}).get("sha256") or "")
+    return {"ok": True, **update_download.verify_file(path, sha)}
 
 
 # ---------------------------------------------------------------- 安装包下载
@@ -105,3 +176,74 @@ def read_comfy_memory(node: str = Query("", description="节点 key；留空读�
     target = _node_target(node.strip()) if node.strip() else None
     stats = comfy.vram(target=target)
     return {"ok": bool(stats.get("ok")), "node": node, **stats}
+
+
+def _default_base() -> str:
+    """渠道默认执行端的地址（当前渠道插件解析出来的那份，不写死配置）。"""
+    try:
+        return str(channel_plugins.resolve("").get("base") or "").rstrip("/")
+    except Exception:  # noqa: BLE001 - 读不到地址时照常遍历池内端点
+        return ""
+
+
+def _status_targets(default_base: str) -> list[tuple[str, str, Optional[dict]]]:
+    """按「默认渠道 → 池内其他端点」排好可探的执行端，同一地址只读一次。
+
+    键是渠道页的节点 key，前端拿它把「清理显存」也打到同一台；没有 key 的那条
+    是渠道默认（comfy._client 自己解析），只在它不在池内时才补进来。
+    """
+    reg = channels.load()
+    default_id = str(reg.get("default") or "")
+    preferred = {str(k) for c in (reg.get("channels") or [])
+                 if str(c.get("id")) == default_id for k in (c.get("nodes") or [])}
+    rows = channels.available_nodes()
+    ordered = [n for n in rows if n.get("key") in preferred]
+    ordered += [n for n in rows if n.get("key") not in preferred]
+    out: list[tuple[str, str, Optional[dict]]] = []
+    seen: set[str] = set()
+    has_default = False
+    for n in ordered:
+        key = str(n.get("key") or "")
+        try:
+            target = _node_target(key)
+        except HTTPException:
+            continue
+        base = str(target.get("base") or "").rstrip("/")
+        if not base:
+            continue
+        is_default = bool(default_base) and base == default_base
+        if is_default:
+            if has_default:
+                continue
+            has_default = True
+        elif base in seen:
+            continue
+        seen.add(base)
+        out.append((key, str(n.get("label") or key), target))
+    if default_base and not has_default:
+        out.insert(0, ("", "默认执行端", None))
+    return out
+
+
+@router.get("/api/system/stats")
+def read_system_stats(node: str = Query("", description="节点 key；留空自动选在线执行端")) -> dict:
+    """系统状态胶囊的数据源：显存 / 内存 / 版本配置，一次读全。
+
+    只读、无副作用，前端 5 秒轮询一次。显式给 `node` 就只认那台（点名不回退，
+    与显存 / 清理接口同一口径）；不给时按默认渠道优先探一遍池内端点，
+    默认机连不上就退到在线的那台，回包带 `node` / `node_label` 说明读的是谁。
+    全都不在线时返回 ok=False + reason，由前端整块降级。
+    """
+    wanted = str(node or "").strip()
+    if wanted:
+        out = comfy.system_snapshot(target=_node_target(wanted))
+        out["node"] = wanted
+        return out
+    for key, label, target in _status_targets(_default_base()):
+        if not comfy.alive(target):
+            continue
+        out = comfy.system_snapshot(target=target)
+        if out.get("ok"):
+            out["node"], out["node_label"] = key, label
+            return out
+    return comfy.system_snapshot()

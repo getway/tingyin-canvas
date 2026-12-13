@@ -53,7 +53,7 @@
 /* 数量胶囊：数字 + 「张」 */
 .gp-pill .gp-num { font-variant-numeric: tabular-nums; }
 
-/* 底部汇总 pill：一行写清当前选择，与 LibTV 汇总口径一致 */
+/* 底部汇总 pill：一行写清当前选择 */
 .gp-summary {
   display: inline-flex; align-items: center; gap: 7px;
   min-height: 32px; padding: 0 13px;

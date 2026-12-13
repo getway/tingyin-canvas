@@ -11,11 +11,13 @@
  *   2. 页面顶部加一条 2px 的跑动进度条（没有真实百分比，按阶段推进）；
  *   3. 上游 render() 把 canvasMeta 覆写成「N 个节点 · N 段」时视为载入完成，
  *      进度条充满后淡出，文案交给上游管理。
+ *   4. 载入完成（或超时兜底）时把「同步画布…」归位成「已同步 / 未保存」——
+ *      上游只在真要存盘时重写这个元素，只打开看看的画布没人归位（见 settleSave）。
  * 不拦截任何请求、不改任何上游状态字段；MutationObserver 只听 canvasMeta。
  */
   (function () {
     'use strict';
-    var VERSION = '2026.11.08.1';
+    var VERSION = '2026.12.12.1';
     if (window.__bootBoost) return;
     window.__bootBoost = { VERSION: VERSION };
 
@@ -44,6 +46,24 @@
       paint();
       bar.classList.add('bb-done');        // CSS 淡出后自动 display:none
       setTimeout(function () { if (bar.parentNode) bar.parentNode.removeChild(bar); }, 700);
+      settleSave();
+    }
+
+    /* ---- 保存态文案归位 ----
+       「同步画布…」是我们盖上去的遮罩，为的是别让人把「还没拉回来」看成「画布是空的」。
+       但上游 #saveState 只在**真要存盘**时才重写（scheduleSave / saveNow）——
+       打开了不编辑的画布一次都不写，于是这句遮罩永远挂着：干净的 0 节点画布也显示
+       「同步画布…」，看起来像在后台一直同步（2026-12-12 用户截图「一个空的画布为什么
+       还要同步」）。实测空画布与 36 节点画布打开 7 秒内 PUT 都是 0 次、updated_at 不变。
+       所以载入完成 / 超时两条路都归位一次；**只动我们自己写的那句**，上游已经写成
+       「未保存 / 保存失败」时不许覆盖（那是真状态）。 */
+    function settleSave() {
+      var el = $('#saveState');
+      if (!el || el.textContent !== '同步画布…') return;
+      var h = window.__h3;
+      var dirty = !!(h && h.state && h.state.dirty);
+      el.textContent = dirty ? '未保存' : '已同步';
+      el.className = dirty ? 'dirty' : 'saved';
     }
 
     /* ---- 顶栏文案：载入中 ---- */

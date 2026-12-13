@@ -28,8 +28,8 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import (agent_store, domains, model_protocol, provider_policies,
-               provider_store, secrets_store, vendor_catalog)
+from . import (agent_store, capability, domains, model_protocol, ops as ops_def,
+               provider_policies, provider_store, secrets_store, vendor_catalog)
 
 router = APIRouter()
 ERRORS = (provider_store.StoreError, model_protocol.ProtocolError,
@@ -42,15 +42,15 @@ def _bad(exc: Exception) -> None:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def guess_capability(name: str, policy_id: str = "") -> str:
-    """按型号名猜能力。**分类器只有一份**（`vendor_catalog` → `capability`）。
+def guess_capability(name: str, policy_id: str = "", endpoints=()) -> str:
+    """推导型号能力。**分类器只有一份**（`capability.guess_capability`）。
 
     以前这里自带走一份 `CAP_HINTS`，与目录采纳那份的判定不一致：同一个
-    `vidu2.5-pro-fast` 在弹窗里是视频、落盘后变图片，两边都不报错。现在统一借
-    `capability.declare`：名字优先，猜不出来才用策略分组（对话 / 生成）兜底。
+    `vidu2.5-pro-fast` 在弹窗里是视频、落盘后变图片，两边都不报错。现在统一：
+    上游端点类型 → 连接领域 → 策略分组（对话 / 生成）兜底，型号名只做显示。
     """
     group = vendor_catalog.group_of(policy_id)
-    return vendor_catalog.classify_one(str(name or ""), group=group)["capability"]
+    return capability.guess_capability(endpoints=endpoints, group=group)
 
 
 def _clean_base(value: Any) -> str:
@@ -69,10 +69,14 @@ def _draft(payload: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
     vendor = vendor_catalog.get(str(payload.get("vendor_id") or "")) or {}
     site = vendor_catalog.site_of(vendor, str(payload.get("site_id") or ""))
     base = _clean_base(payload.get("base") or site.get("base") or "")
+    # 从助手补齐的草稿自带 agent_id：那条通道就是 OpenAI 兼容的 base_url + api_key，
+    # 落到兜底策略会让「拉目录」去打站点首页（200 HTML，看着成功却一个型号都没有）。
+    # 按来源给默认值，而不是把某个地址写死成特例。
+    by_agent = "openai-compatible" if str(payload.get("agent_id") or "").strip() else ""
     policy_id = str(payload.get("policy_id") or vendor.get("policy_id")
-                    or provider_policies.DEFAULT_POLICY).strip()
+                    or by_agent or provider_policies.DEFAULT_POLICY).strip()
     if policy_id not in provider_policies.POLICIES:
-        raise provider_store.StoreError(f"未知的对话协议：{policy_id}")
+        raise provider_store.StoreError(f"未知的接口协议：{policy_id}")
     key = str(payload.get("key") or "").strip()
     auth = payload.get("auth") if isinstance(payload.get("auth"), dict) else {}
     if not auth and vendor:
@@ -85,6 +89,12 @@ def _draft(payload: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
         "label": str(payload.get("label") or "自定义接口").strip()[:60],
         "base": base,
         "policy_id": policy_id,
+        # 接线偏好随厂商预设带出来（协议草稿 / 只读探测端点）。自定义接口可以直接
+        # 在表单里给，等价于「这家不在预设表里，我自己声明」。
+        "protocols": (payload.get("protocols")
+                      if isinstance(payload.get("protocols"), dict)
+                      else dict(vendor.get("protocols") or {})),
+        "probe_path": str(payload.get("probe_path") or vendor.get("probe_path") or ""),
         "auth": {
             "mode": mode,
             "header": str(auth.get("header") or "Authorization")[:64],
@@ -133,16 +143,24 @@ def _short_id(label: str) -> str:
     return hit
 
 
-def _protocol_for(policy_id: str, model_name: str, base: str = "") -> dict[str, Any]:
-    """按策略 + 连接地址取可跑的最小契约（含 prompt 参数）。实现放在 model_protocol，
-    与「目录采纳」共用同一份，避免两条登记路径又各长出一套空壳模型。"""
-    return model_protocol.starter_contract(policy_id, model_name, base)["protocol"]
+def _probe_path(payload: dict[str, Any], draft: dict[str, Any], policy_id: str) -> str:
+    """表单填的 → 厂商预设带的 → 策略里的 GET 探测 → `/models`。判定只有一份
+    （`provider_policies.probe_path`），连接页的「测试连接」用的是同一个。"""
+    given = str(payload.get("path") or "").strip()
+    if given:
+        return given
+    return provider_policies.probe_path(policy_id, str(draft.get("probe_path") or ""))
 
 
 def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, Any]]:
     raw = payload.get("models")
     if not isinstance(raw, list) or not raw:
         raise provider_store.StoreError("至少启用一个模型再添加厂商")
+    # 厂商预设里同名型号的动作声明（按文档核对过的图生图 / 参考生图 / 参考生视频）
+    # 必须随行落盘：只写 capability 的话，出站时会按分类推导成「文生图 / 文生视频」，
+    # 用户在接入页看到的全是同一个模式（2026-12-10）。
+    vendor_id = str(payload.get("vendor_id") or "").strip().lower()
+    declared = vendor_catalog.declared_models(vendor_id) if vendor_id else {}
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in raw[:60]:
@@ -156,7 +174,8 @@ def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, 
         safe = re.sub(r"[^a-z0-9._-]+", "-", real.lower()).strip("-")[:100]
         if not safe:
             raise provider_store.StoreError(f"模型 ID 不合法：{real}")
-        cap = str(row.get("capability") or guess_capability(real, policy_id)).strip()
+        cap = str(row.get("capability") or guess_capability(
+            real, policy_id, row.get("endpoints") or ())).strip()
         if cap not in provider_store.VALID_CAPABILITIES:
             raise provider_store.StoreError(f"模型能力不合法：{cap}")
         # 两轴标准（2026-11-26）：用途 + 能力。没给就按分类推，绝不留空让它在
@@ -166,12 +185,23 @@ def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, 
         uses = domains.normalize_uses(row.get("uses")) or domains.uses_of(
             {"capability": cap, "kinds": kinds})
         seen.add(real.lower())
-        out.append({"name": safe, "real": real,
-                    "label": str(row.get("label") or real).strip()[:80],
-                    "capability": cap, "kinds": kinds, "uses": uses,
-                    # 能处理的模态：对话模型勾「图片」＝能看图，助手读图判定读它；
-                    # 生成用途下它同时是产物，连接按领域筛选也读这份汇总。
-                    "domains": kinds})
+        item = {"name": safe, "real": real,
+                "label": str(row.get("label") or real).strip()[:80],
+                "capability": cap, "kinds": kinds, "uses": uses,
+                # 能处理的模态：对话模型勾「图片」＝能看图，助手读图判定读它；
+                # 生成用途下它同时是产物，连接按领域筛选也读这份汇总。
+                "domains": kinds}
+        hit = declared.get(real.lower()) or {}
+        hit_caps = hit.get("capabilities") or {}
+        hit_ops = ops_def.normalize(hit_caps.get("ops"))
+        if hit_ops:
+            item["capabilities"] = {"ops": hit_ops, "declared": True,
+                                    "source": "plugin", "ops_source": "plugin",
+                                    **{key: hit_caps[key]
+                                       for key in ("maxImageReferences", "maxVideoReferences",
+                                                   "durations", "roles")
+                                       if key in hit_caps}}
+        out.append(item)
     if not out:
         raise provider_store.StoreError("没有可启用的模型")
     return out
@@ -179,12 +209,12 @@ def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, 
 
 @router.post("/api/provider-wizard/test")
 def wizard_test(payload: dict = Body(default={})):
-    """验证连接：GET /models，只读、不扣费、不落盘。"""
+    """验证连接：打策略声明的只读端点（默认 `/models`），不扣费、不落盘。"""
     try:
-        draft, key, _ = _draft(_with_saved_agent(payload))
+        draft, key, policy_id = _draft(_with_saved_agent(payload))
     except ERRORS as exc:
         _bad(exc)
-    result = model_protocol.probe(draft, "/models", "GET", key)
+    result = model_protocol.probe(draft, _probe_path(payload, draft, policy_id), "GET", key)
     result.pop("raw", None)
     result.pop("models", None)       # 拉目录是另一个按钮的事，别混在一起
     return result
@@ -202,13 +232,14 @@ def wizard_catalog(payload: dict = Body(default={})):
         draft, key, policy_id = _draft(payload)
     except ERRORS as exc:
         _bad(exc)
-    path = str(payload.get("path") or "/models").strip()
+    path = _probe_path(payload, draft, policy_id)
     result = model_protocol.probe(draft, path, "GET", key)
     result.pop("raw", None)
     if not result.get("ok"):
         return {"ok": False, "reason": result.get("reason") or "拉取失败", "models": []}
     names = [str(m).strip() for m in (result.get("models") or []) if str(m).strip()][:200]
-    models = vendor_catalog.classify(names, group=vendor_catalog.group_of(policy_id))
+    models = vendor_catalog.classify(names, group=vendor_catalog.group_of(policy_id),
+                                     metas=result.get("meta") or {})
     return {"ok": True, "status": result.get("status"),
             "latency_ms": result.get("latency_ms"), "policy_id": policy_id,
             "models": models, "count": len(models)}
@@ -251,12 +282,19 @@ def wizard_commit(payload: dict = Body(default={})):
             "auth": draft["auth"], "headers": draft["headers"],
             "notes": str(payload.get("notes") or "")[:400],
             "domains": domains,
+            "protocols": draft["protocols"], "probe_path": draft["probe_path"],
         })
         if key:
             provider_store.set_key(pid, key)
+        # 型号级的协议声明（厂商预设里逐个型号写的）优先于「按能力」那一层：
+        # 同一家既有 /v1/videos 又有 /v1/video/generations 时，只有型号名能分清。
+        by_model = {str(m.get("name") or ""): str(m.get("protocol") or "")
+                    for m in (preset.get("models") or [])}
         for row in rows:
-            starter = model_protocol.starter_contract(policy_id, row["real"], draft["base"])
-            provider_store.upsert_model({
+            starter = model_protocol.starter_contract(
+                policy_id, row["real"], draft,
+                capability=row["capability"], preset=by_model.get(row["real"], ""))
+            record = {
                 # id 走规范化 slug；name 留厂商真实型号名（`Qwen/Qwen3-8B` 这种带 / 的
                 # 名字进不了 id，但上游只认它，所以两者必须分开存）。
                 "id": f"{pid}/{row['name']}", "provider": pid,
@@ -267,7 +305,10 @@ def wizard_commit(payload: dict = Body(default={})):
                 "kinds": row["kinds"], "uses": row["uses"],
                 "domains": row["domains"],
                 "protocol": starter["protocol"], "params": starter["params"],
-            })
+            }
+            if row.get("capabilities"):   # 厂商按文档声明的动作，原样落盘
+                record["capabilities"] = row["capabilities"]
+            provider_store.upsert_model(record)
         # 目录来源如实标注：内置候选 / 手工登记的型号不能冒充「厂商目录已验证」
         all_ids = [str(m.get("name") or m.get("id") or "")
                    for m in (payload.get("catalog") or []) if isinstance(m, dict)]

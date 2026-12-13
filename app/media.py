@@ -69,6 +69,30 @@ def resolve_local_media(url: str) -> Optional[Path]:
     return None
 
 
+def resolve_ref(url: str) -> Optional[Path]:
+    """一条素材引用 → 磁盘路径（画布/契约里的引用都走这一份口径）。
+
+    认三种写法：
+      ``/assets/input|output/<file>``、``/api/view?filename=...``、裸文件名。
+    裸文件名**先 input 后 output**：画布上传落在 ComfyUI input，历史产物只在
+    assets/output。外部渠道（豆包上传、通用 REST 内联）不该各自再写一遍——
+    2026-12-04 豆包带参考图就失败，就是只认了 /assets/，而画布发的是
+    ComfyUI 文件名 ``comfy_1796225630_9a2f03e398.png``。
+    """
+    text = str(url or "").strip()
+    if not text:
+        return None
+    path = resolve_asset_url(text) or resolve_local_media(text)
+    if path:
+        return path
+    if text.startswith(("http://", "https://", "data:")):
+        return None
+    bare = _safe_name(text.replace("\\", "/"))
+    if not bare:
+        return None
+    return resolve_comfy_local(bare, "input") or resolve_comfy_local(bare, "output")
+
+
 def adopt_file(ref: str) -> str:
     """把「项目之外」的磁盘素材收编进 assets/input，返回库内引用。
 
@@ -220,19 +244,103 @@ def _video_poster(path: Path, width: int) -> Optional[Path]:
                 pass
 
 
-def preview_target(source: Path, width: int) -> Path:
+# 视频首帧只抽一次：抽帧产物与档位无关，实测每抽一次 150-180ms。
+# 原实现每个档位各跑一次 ffmpeg（声明了 5 档 = 5 次），235 个视频首访要跑上千次，
+# 打开画布时 CPU 全被 ffmpeg 占住 —— 这里落一份盘，各档位从同一帧缩放。
+_VIDEO_FRAME_WIDTH = 640      # 前端实际用到的最宽档（卡片主图）；更宽的请求单独抽
+_VIDEO_FRAME_MIN = 96         # 小于这个宽度没必要单独抽，直接从已有帧缩
+
+
+def video_frame_path(source: Path) -> Path:
+    """抽帧产物的缓存位置。key 与 preview_target 同构：源文件 + mtime。"""
+    key = hashlib.sha1(
+        f"frame|{source}|{source.stat().st_mtime_ns}".encode("utf-8", "ignore")
+    ).hexdigest()
+    return config.PREVIEW_DIR / f"vf_{key}.jpg"
+
+
+def _video_frame(source: Path, width: int) -> Optional[Path]:
+    """返回首帧图片路径；width 超过默认抽帧宽度时按该宽度单独抽。"""
+    want = _VIDEO_FRAME_WIDTH if width <= _VIDEO_FRAME_WIDTH else width
+    if want < _VIDEO_FRAME_MIN:
+        want = _VIDEO_FRAME_WIDTH
+    target = video_frame_path(source)
+    if want != _VIDEO_FRAME_WIDTH:
+        target = target.with_name(target.stem + f"_{want}.jpg")
+    if target.is_file():
+        return target
+    config.PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    frame = _video_poster(source, want)
+    if not frame:
+        return None
+    try:
+        # 并发请求同一源时可能各抽一次，但落盘走 os.replace 原子替换，内容一致
+        os.replace(frame, target)
+        return target
+    except OSError:
+        try:
+            os.remove(frame)
+        except OSError:
+            pass
+        return target if target.is_file() else None
+
+
+# 缩略图档位的长边上限。1K 源（1024）就是原样出图；2K / 4K 源按原分辨率等比缩到
+# 这个上限以内，不再一律压到 2048（4K 会被压掉一半，放大后仍发糊）。
+# webp 编码耗时与内存随长边平方增长，慢机器用 SIMPLE_PREVIEW_MAX 收窄。
+_PREVIEW_MAX_DEFAULT = 4096
+_PREVIEW_MAX_FLOOR = 512
+
+
+def preview_max_width() -> int:
+    raw = str(os.environ.get("SIMPLE_PREVIEW_MAX") or "").strip()
+    try:
+        value = int(raw) if raw else _PREVIEW_MAX_DEFAULT
+    except ValueError:
+        value = _PREVIEW_MAX_DEFAULT
+    return max(_PREVIEW_MAX_FLOOR, min(8192, value))
+
+
+def preview_width(source: Path, spec: object = None) -> int:
+    """把「档位」解析成实际长边像素。
+
+    spec 的三种写法：
+      数字（``640`` / ``1280``）  固定档位，前端 ``thumbUrlFor(url, w)`` 用它；
+      ``auto`` / 空 / ``0``      自适应：取源图长边（**1K 基准**——源多宽就出多宽，
+                                 不放大），视频与读不到尺寸的文件退回默认抽帧宽；
+      其它                       当默认抽帧宽处理（``thumbUrlFor`` 只发数字或 auto）。
+
+    上限统一为 :func:`preview_max_width`（默认 4096）。**单一实现**：
+    ``preview_target`` 的缓存 key、``preview_path`` 的实际缩放、路由参数解析都走这里，
+    任何一处另算都会出现「以为命中另一档、其实另存了一份」。
+    """
+    raw = str(spec if spec is not None else "auto").strip().lower()
+    if raw in {"", "auto", "0", "full", "origin"}:
+        width, height = image_size(source)
+        limit = max(int(width), int(height))
+        if not limit:                       # 视频 / 损坏文件：没有 PIL 尺寸可读
+            limit = _VIDEO_FRAME_WIDTH
+    else:
+        try:
+            limit = int(float(raw))
+        except (TypeError, ValueError):
+            limit = _VIDEO_FRAME_WIDTH
+    return max(64, min(preview_max_width(), limit))
+
+
+def preview_target(source: Path, width: object = None) -> Path:
     """缩略图缓存文件的位置。key 只由「源文件 + 宽度 + mtime」决定：
     源文件一改 mtime 就变，旧缓存自然失效，所以这条路径可以放心长期缓存。
 
     **单一实现**：preview_path 与 preview_cached 都走这里，两处各写一遍 key
     迟早会出现「以为命中、其实另存了一份」。
     """
-    width = max(64, min(2048, int(width or 512)))
+    width = preview_width(source, width)
     key = hashlib.sha1(f"{source}|{width}|{source.stat().st_mtime_ns}".encode("utf-8", "ignore")).hexdigest()
     return config.PREVIEW_DIR / f"{key}.webp"
 
 
-def preview_cached(source: Path, width: int) -> bool:
+def preview_cached(source: Path, width: object = None) -> bool:
     """这个档位是否已生成过。预热脚本用它区分「要生成」和「已就绪」，不触发计算。"""
     try:
         return preview_target(source, width).is_file()
@@ -241,9 +349,12 @@ def preview_cached(source: Path, width: int) -> bool:
 
 
 # 前端 `thumbUrlFor(url, w)` 实际用到的档位（卡片主图 / 列表缩略 / chip）。
-# 这是产品参数，可用环境变量覆盖：同一张图被请求其中一档时，其余档位在后台补齐，
-# 这样「新画布第一次打开慢 3 秒」不会在每张新图上重演。置 SIMPLE_PREVIEW_WARM=0 可关。
-_DEFAULT_WARM_WIDTHS = (88, 96, 260, 420, 640)
+# 96/200/400/800 与 h3-canvas.js 的 THUMB_TIERS 对齐：卡片按「屏幕像素 × DPR」
+# 吸附档位，近景吃 800、远景吃 96；1600 只在画布放大到 200% 以上或手动选 4K 时
+# 才会要，不预热（省 CPU）。这是产品参数，可用环境变量覆盖：
+# 同一张图被请求其中一档时，其余档位在后台补齐，这样「新画布第一次打开慢 3 秒」
+# 不会在每张新图上重演。置 SIMPLE_PREVIEW_WARM=0 可关。
+_DEFAULT_WARM_WIDTHS = (96, 200, 400, 800)
 _warm_started: set[str] = set()
 _warm_lock = threading.Lock()
 
@@ -264,7 +375,11 @@ def _warm_siblings_async(source: Path, skip_width: int) -> None:
     """
     if os.environ.get("SIMPLE_PREVIEW_WARM", "1") == "0":
         return
-    todo = [w for w in _declared_widths() if w != skip_width]
+    declared = _declared_widths()
+    if skip_width not in declared:
+        # auto 档（源图长边）与声明档位无关：它自己不缺其它档位，预热只是白算 5 次。
+        return
+    todo = [w for w in declared if w != skip_width]
     if not todo:
         return
     key = str(source)
@@ -284,17 +399,21 @@ def _warm_siblings_async(source: Path, skip_width: int) -> None:
     threading.Thread(target=run, name="preview-warm", daemon=True).start()
 
 
-def preview_path(source: Path, width: int) -> Optional[Path]:
-    """返回 webp 缩略图路径（带磁盘缓存）。视频用 ffmpeg 抽首帧。"""
+def preview_path(source: Path, width: object = None) -> Optional[Path]:
+    """返回 webp 缩略图路径（带磁盘缓存）。视频用 ffmpeg 抽首帧。
+
+    width 认数字档位与 ``auto``（见 preview_width）；这里只解析一次，
+    缓存 key 与实际缩放用同一个值。
+    """
+    width = preview_width(source, width)
     target = preview_target(source, width)
-    width = max(64, min(2048, int(width or 512)))
     if target.is_file():
         return target
 
     config.PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
     kind = config.kind_of(source.name)
     if kind == "video":
-        frame = _video_poster(source, width)
+        frame = _video_frame(source, width)     # 抽一次帧，各档位共用
         if not frame:
             return None
         try:
@@ -307,11 +426,6 @@ def preview_path(source: Path, width: int) -> Optional[Path]:
             return target
         except Exception:
             return None
-        finally:
-            try:
-                os.remove(frame)
-            except OSError:
-                pass
 
     if kind != "image":
         return None

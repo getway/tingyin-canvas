@@ -45,6 +45,11 @@ html[data-embed="1"] .mp-body { flex: none; overflow: visible; }
 .mp-tag.warn { color: var(--tone-warn); border-color: var(--line2); }
 .mp-tag.bad { color: var(--danger); border-color: var(--danger); }
 .mp-tag.info { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+/* 厂商角标：tone 由插件声明（vendor_preset.badges），deal = 低价渠道 */
+.mp-tag[data-tone="deal"] {
+  color: var(--ok); border-color: var(--ok); background: rgba(64, 190, 160, .12);
+}
+.mp-tag[data-tone="hot"] { color: var(--tone-warn); border-color: var(--tone-warn); }
 .mp-acts { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 .mp-acts .btn { padding: 4px 10px; font-size: 11.5px; height: 28px; }
 .mp-card-body { border-top: 1px solid var(--line); padding: 14px 18px 16px; background: var(--card2); }
@@ -69,20 +74,41 @@ html[data-embed="1"] .mp-body { flex: none; overflow: visible; }
 /* 目录型号自选：可滚动的勾选列表。单选一项点一下就行，不要为了少导两个
    还得开弹窗。已添加的置灰划线——用户要知道「目录里有、但我不需要再导」。 */
 .mp-adopt-list {
-  display: grid; gap: 1px; margin-top: 8px; max-height: 210px; overflow-y: auto;
+  display: grid; gap: 1px; margin-top: 8px; max-height: 260px; overflow-y: auto;
   border: 1px solid var(--line); border-radius: 7px; padding: 5px 7px; background: var(--card2);
 }
+/* 一行 = 名称 + 说明（可省略） + 右侧标签。说明是选型的依据（能干什么 · 参数 ·
+   起价），必须与名称同屏可见；太长就单行省略，全文仍在 title 里。 */
 .mp-adopt-row {
-  display: flex; align-items: center; gap: 8px; padding: 3px 5px;
+  display: flex; align-items: flex-start; gap: 8px; padding: 4px 5px;
   border-radius: 5px; cursor: pointer; font-size: 12px; color: var(--text);
 }
 .mp-adopt-row:hover { background: var(--card); }
-.mp-adopt-row input { accent-color: var(--accent); cursor: pointer; flex: none; }
+.mp-adopt-row input { accent-color: var(--accent); cursor: pointer; flex: none; margin-top: 2px; }
 .mp-adopt-row code { color: var(--text2); font-size: 11.5px; }
-.mp-adopt-row .mp-tag { margin-left: auto; }
-.mp-adopt-row.is-has { opacity: .52; cursor: default; }
+.mp-adopt-main { display: grid; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.mp-adopt-main code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mp-adopt-desc {
+  color: var(--text2); font-size: 11px; line-height: 1.45; opacity: .9;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mp-adopt-tags { display: flex; align-items: center; gap: 4px; flex: none; }
+.mp-adopt-row .mp-tag { margin-left: 0; }
+/* 已添加只淡化「勾选框 + 名字」：说明是选型信息，整行压到半透明就看不清了
+   （2026-12-11 截图实测：灰色说明叠在深底上几乎不可读）。 */
+.mp-adopt-row.is-has { cursor: default; }
 .mp-adopt-row.is-has:hover { background: transparent; }
+.mp-adopt-row.is-has input, .mp-adopt-row.is-has .mp-adopt-main code { opacity: .5; }
+.mp-adopt-row.is-has .mp-adopt-desc { opacity: .72; }
 .mp-adopt-row.is-has code { text-decoration: line-through; }
+/* 筛选只切 hidden，不重渲染（重渲染会把刚点的复选框状态丢掉）。
+   `.mp-adopt-row` 是 flex，[hidden] 默认的 display:none 压不住，得显式写一条。 */
+.mp-adopt-row[hidden] { display: none; }
+.mp-adopt-q {
+  width: 100%; margin-top: 8px; padding: 4px 9px; font-size: 11.5px;
+  background: var(--card); color: var(--text); border: 1px solid var(--line2);
+  border-radius: 7px;
+}
 
 /* ------------------------------------------------------------------ 模型行 */
 .mp-models-head { display: flex; align-items: center; gap: 10px; margin: 14px 0 8px; }
@@ -178,3 +204,18 @@ html[data-embed="1"] .mp-body { flex: none; overflow: visible; }
 
 /* 表单里的 hidden 要真隐藏：.mp-field 自带 display，光靠 hidden 属性压不住 */
 .mp-field[hidden] { display: none !important; }
+
+/* 本地 LoRA（2026-12-09）搬去 ComfyUI 栏：样式与挂载点一起迁走
+   （现在 comfy-simple.css 的 .mp-lora 块），这里不再渲染。 */
+
+/* 协议与预设收进详情：自动填好之后它就是「一般不用动」的那一块。
+   默认收起不等于藏起来——新加一个陌生型号时，展开就在原地。 */
+.mp-adv { margin: 0 0 12px; }
+.mp-adv > summary {
+  cursor: pointer; font-size: 11.5px; color: var(--text2); padding: 4px 0;
+  list-style: none;
+}
+.mp-adv > summary::-webkit-details-marker { display: none; }
+.mp-adv > summary::before { content: '▸ '; color: var(--text3); }
+.mp-adv[open] > summary::before { content: '▾ '; }
+.mp-adv[open] > summary { color: var(--text); }

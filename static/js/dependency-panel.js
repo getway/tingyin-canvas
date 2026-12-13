@@ -15,11 +15,7 @@
   var doc = document;
   var root = window;
 
-  function esc(text) {
-    return String(text == null ? '' : text).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
+  function esc(text) { return window.TingyinDOM.esc(text); }
 
   function mb(bytes) {
     var value = Number(bytes) || 0;
@@ -69,13 +65,15 @@
           '">下载</button>'
         : '<span class="dp-note">无下载来源</span>';
     }
+    // 有清单标题就用人话名（「H3 文本编码器」），文件名留在下一行的放置路径里
+    var name = item.title || item.file;
     var detail = esc(item.dir || item.file) + sizeText(item.size);
     if (item.found) detail += ' · 本机：' + esc(item.found);
     else if (item.status === 'missing' && !item.url && item.source) {
       detail += ' · 来源：' + esc(item.source);
     }
     return '<div class="dp-row" data-row="' + esc(item.file) + '">' + badge(item.status) +
-      '<div class="dp-row-main"><div class="dp-row-name">' + esc(item.file) + '</div>' +
+      '<div class="dp-row-main"><div class="dp-row-name">' + esc(name) + '</div>' +
       '<div class="dp-row-sub">' + detail + '</div>' +
       '<div class="dp-prog" data-prog hidden>' +
       '<div class="dp-bar"><i></i></div><span></span></div>' +
@@ -118,7 +116,8 @@
     else if (s.nodes_missing) tips.push(s.nodes_missing + ' 个节点缺失');
     var head = tips.length
       ? '<div class="dp-tip">已扫描 ' + ((report.roots || []).length) +
-        ' 个模型目录：' + esc(tips.join(' · ')) + '。缺失项不影响导入，可稍后补齐。</div>'
+        ' 个模型目录：' + esc(tips.join(' · ')) +
+        (s.models_missing ? '。缺失项不影响导入，可稍后补齐。' : '。') + '</div>'
       : '<div class="dp-tip dp-tip-ok">依赖已全部就绪，可以直接生成。</div>';
     var todo = downloadables(report);
     var bulk = todo.length
@@ -146,23 +145,7 @@
     return wrap;
   }
 
-  function api(path, method, body) {
-    return fetch(path, {
-      method: method,
-      headers: { 'Content-Type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined
-    }).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (data) {
-        if (res.ok) return data;
-        var detail = data && data.detail;
-        var message = typeof detail === 'string' ? detail
-          : (detail && detail.message) || ('HTTP ' + res.status);
-        var err = new Error(message);
-        err.detail = detail;
-        throw err;
-      });
-    });
-  }
+  function api(path, method, body) { return window.TingyinAPI.jsonDetail(path, method, body); }
 
   function open(report, meta) {
     meta = meta || {};
@@ -174,6 +157,9 @@
     wrap.querySelector('[data-dp="subtitle"]').textContent =
       (meta.title || '已导入的应用') + ' · 依赖关系';
     body.innerHTML = buildBody(report, appId);
+    note.textContent = ((report.summary || {}).models_missing)
+      ? '缺失项可在应用里随时补齐'
+      : '以上按本机模型目录与执行端节点表核对';
     doc.body.appendChild(wrap);
 
     var polling = {};      // file → timer
@@ -334,7 +320,12 @@
             }
           });
           body.innerHTML = buildBody(report, appId);
-        }).catch(function (e) { link.disabled = false; alert('关联失败：' + e.message); });
+        }).catch(function (e) {
+          link.disabled = false;
+          /* 站内轻提示（canvas-dialog.js 的 siteToast）；没加载时回退 alert */
+          if (window.siteToast) window.siteToast('关联失败：' + e.message, true);
+          else alert('关联失败：' + e.message);
+        });
         return;
       }
 

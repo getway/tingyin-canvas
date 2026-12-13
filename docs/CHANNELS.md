@@ -36,6 +36,11 @@
 卸载先进 `data/plugins/.trash`。`/api/status` 的 `features` 带 `channel-plugins` 时
 页面可写，带 `plugin-v2` 时插件界面可用；旧进程按能力位只读兜底。
 
+> **接第三方 API 厂商**（不是换 ComfyUI 执行端）走的是另一条剖面：`profile: "vendor"`，
+> 包里带厂商预设、接口契约与型号目录，装完在「模型接入 → 新建连接」里只填 Key。
+> 字段规范见 [PROVIDER-PLUGIN-SPEC.md](PROVIDER-PLUGIN-SPEC.md)，
+> 最小可跑的样板见 [examples/plugins/vendor-demo](../examples/plugins/vendor-demo/README.md)。
+
 ### 插件 v2：自带配置与前端界面（P0 / P1 / P2 已落地）
 
 `version: 2` 的包把执行端需要配置的（工作流、参数契约、执行端设置）放进包里，

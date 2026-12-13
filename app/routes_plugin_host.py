@@ -13,6 +13,8 @@ from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
 from . import asset_version, config, plugin_bridge, plugin_spec, transfer
+# 仅为「登记 gen.tasks.* 处理者」而导入（见 plugin_bridge.bind_task_handlers）。
+from . import plugin_tasks  # noqa: F401
 
 router = APIRouter()
 

@@ -29,7 +29,7 @@ from typing import Any, Iterable
 
 from fastapi import HTTPException
 
-from . import config
+from . import canvas_index, config
 
 log = logging.getLogger("storyboard.canvas")
 
@@ -69,9 +69,14 @@ def _atomic_write(path, data: dict) -> None:
     tmp = path.with_suffix(path.suffix + f".{uuid.uuid4().hex[:8]}.tmp")
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
+        # 必须先落盘再换名：只 os.replace 不 fsync，掉电/崩溃后 NTFS 上会留下
+        # 一个「名字对、内容全是 0」的文件 —— 画布看起来还在，打开却读不出来。
+        handle.flush()
+        os.fsync(handle.fileno())
     for attempt in range(3):
         try:
             os.replace(tmp, path)
+            _fsync_dir(path.parent)
             return
         except PermissionError:
             # 目标被其他进程占着（杀毒/编辑器/并发保存）：等一下再来
@@ -83,6 +88,20 @@ def _atomic_write(path, data: dict) -> None:
                     log.warning("临时文件清理失败：%s（%s）", tmp.name, exc)
                 raise
             time.sleep(0.12 * (attempt + 1))
+
+
+def _fsync_dir(directory) -> None:
+    """让「换名」本身也落盘（POSIX 需要，Windows 打不开目录就跳过）。"""
+    try:
+        fd = os.open(str(directory), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def _audit(action: str, path) -> None:
@@ -140,8 +159,8 @@ def _backup(path) -> None:
 def _safe_unlink(path) -> bool:
     """删文件，失败返回 False。
 
-    必须接 BaseException：安全钩子（如 WorkBuddy 的 safe-delete 注入）拦删除时
-    抛 SystemExit，只捕 OSError 会让整个请求 500——`DELETE …/purge` 和
+    必须接 BaseException：宿主注入的安全钩子拦删除时抛 SystemExit，
+    只捕 OSError 会让整个请求 500——`DELETE …/purge` 和
     画布保存反复 500 都是这么来的。
     """
     try:
@@ -325,9 +344,11 @@ def iter_canvases(include_deleted: bool = False) -> list[dict]:
 
 
 def list_canvases(kind: str = "", project: str = ""):
+    """列表：读索引摘要，不再每次请求都把全部画布文件解析一遍（见 canvas_index）。"""
+    cleanup_trash()
     wanted_kind = normalize_kind(kind) if kind else ""
     wanted_project = str(project or "").strip()
-    records = [record(item) for item in iter_canvases(False)]
+    records = canvas_index.records(record, include_deleted=False)
     if wanted_kind:
         records = [item for item in records if item["kind"] == wanted_kind]
     if wanted_project:
@@ -354,28 +375,75 @@ def list_projects() -> list[dict]:
 
 
 def list_deleted(kind: str = ""):
-    records = [record(item) for item in iter_canvases(True)]
+    cleanup_trash()
+    records = canvas_index.records(record, include_deleted=True)
     if kind:
         wanted = normalize_kind(kind)
         records = [item for item in records if item["kind"] == wanted]
     return sorted(records, key=lambda item: item["deleted_at"], reverse=True)
 
 
+def corrupt_canvases() -> list[dict]:
+    """读不出 JSON 的画布文件（列表里看不到它们，但文件还在盘上）。"""
+    return canvas_index.corrupt(record)
+
+
+def _is_canvas_doc(data) -> bool:
+    return isinstance(data, dict) and isinstance(data.get("nodes"), list)
+
+
+def _newest_valid_backup(path):
+    """`_backups` 里最新的一份**读得出来**的备份；一份都没有就返回 None。"""
+    try:
+        backups = sorted(config.BACKUP_DIR.glob(f"{path.stem}_*.json"),
+                         key=lambda item: item.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    for backup in backups:
+        data = _safe_load(backup)
+        if _is_canvas_doc(data):
+            return data
+    return None
+
+
+def repair_canvas(canvas_id: str) -> dict:
+    """从最近一份自动备份恢复一台**已损坏**的画布。
+
+    只在当前文件读不出画布 JSON 时动手：好的画布不许被备份覆盖（409）。
+    坏文件不删，改名留成 `_<id>.corrupt-<时间>.json`（下划线开头，列表与索引都不收），
+    事后还能人工比对。
+    """
+    path = canvas_path(canvas_id)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="没有这台画布的文件")
+    if _is_canvas_doc(_safe_load(path)):
+        raise HTTPException(status_code=409, detail="这台画布文件是好的，不需要修复")
+    data = _newest_valid_backup(path)
+    if data is None:
+        raise HTTPException(status_code=409, detail="没有可用的备份：_backups 里找不到这台画布")
+    data["id"] = path.stem
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    with LOCK:
+        try:
+            os.replace(path, path.with_name(f"_{path.stem}.corrupt-{stamp}.json"))
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"坏文件挪不走，无法修复：{exc}") from exc
+    save_canvas(data)
+    return data
+
+
 def cleanup_trash() -> None:
+    """回收站过期清理（30 天）。候选从索引摘要里挑，不再为了看一眼把全部画布解析一遍。"""
     cutoff = now_ms() - TRASH_RETENTION_MS
     if not config.CANVAS_DIR.is_dir():
         return
-    for path in config.CANVAS_DIR.glob("*.json"):
-        if path.name.startswith(("_", ".")):
+    for name, entry in canvas_index.entries(record).items():
+        item = entry.get("record")
+        if not isinstance(item, dict):
             continue
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-            deleted_at = int(data.get("deleted_at") or 0)
-            if deleted_at and deleted_at < cutoff:
-                _safe_unlink(path)
-        except (OSError, json.JSONDecodeError, ValueError):
-            continue
+        deleted_at = int(item.get("deleted_at") or 0)
+        if deleted_at and deleted_at < cutoff:
+            _safe_unlink(config.CANVAS_DIR / name)
 
 
 def duplicate_canvas(canvas_id: str, title: str = "") -> dict:
@@ -421,6 +489,67 @@ def purge(canvas_id: str) -> None:
     path = canvas_path(canvas_id)
     if path.is_file():
         _safe_unlink(path)
+
+
+def _file_size(path) -> int:
+    try:
+        return int(path.stat().st_size)
+    except OSError:
+        return 0
+
+
+def _purge_artifacts(canvas_id: str) -> int:
+    """删掉一台画布留下的**副本**：自动备份 + 命名版本。返回释放的字节数。
+
+    为什么连备份一起清：`_backups` 只是「撤销手滑」的滚动副本（每次保存留一份、
+    最多 30 份），本机 431MB 的备份占了整个画布目录的 96%；画布本身都彻底删了，
+    这些副本没人会再去翻，留着只是让「一键清理」放不出空间。
+    单台 `purge()` 不动它们 —— 那条是「删一块画布、盘上仍留着可手工捞回的副本」的
+    老口径，不改（R2：谁都没要求扩大单台删除的破坏面）。
+    """
+    freed = 0
+    stem = canvas_path(canvas_id).stem
+    for path in config.BACKUP_DIR.glob(f"{stem}_*.json"):
+        size = _file_size(path)
+        if _safe_unlink(path):
+            freed += size
+    root = versions_root(canvas_id)
+    if root.is_dir():
+        for path in root.glob("*.json"):
+            size = _file_size(path)
+            if _safe_unlink(path):
+                freed += size
+        try:
+            root.rmdir()                    # 空了就顺手收掉；还有别人的东西就留着
+        except OSError:
+            pass
+    return freed
+
+
+def purge_deleted(kind: str = "") -> dict:
+    """一键清理回收站：把该 kind 下所有**已软删**的画布从磁盘移除。
+
+    - 只清 `deleted_at` 有值的记录（`list_deleted` 的口径），列表里的画布一台不碰。
+    - 逐台删而不是整目录清空：一台文件被占用/被钩子拦下，不影响其余的清掉，
+      并且能如实回报「哪几台没删掉」，界面据此提示，而不是假装成功。
+    - 画布文件删掉了才动它的备份与命名版本；删失败就整台留着，不删半截。
+    - 文件已经不在了的记录算清理完成（索引下次同步会自动落掉它），不算失败。
+    """
+    purged, freed, failed = 0, 0, []
+    for item in list_deleted(kind):
+        canvas_id = str(item.get("id") or "")
+        if not canvas_id:
+            continue
+        path = canvas_path(canvas_id)
+        if path.is_file():
+            size = _file_size(path)
+            if not _safe_unlink(path):
+                failed.append(canvas_id)
+                continue
+            freed += size
+        freed += _purge_artifacts(canvas_id)
+        purged += 1
+    return {"purged": purged, "failed": failed, "freed": freed}
 
 
 def update_meta(canvas_id: str, patch: dict) -> dict:

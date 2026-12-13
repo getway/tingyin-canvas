@@ -1,0 +1,24 @@
+{
+  "note": "节点表派生元数据。这是数据，不是代码：增加一个素材加载节点类、改一个文件的字段名，只改这里。运行时会用 ComfyUI 的 object_info 覆盖这份兜底（app/node_meta.py::discover），所以这里只需要放「离线也要认得」的那几条。",
+  "kinds": {
+    "image": {"loader": "LoadImage", "field": "image", "bucket": "images"},
+    "video": {"loader": "LoadVideo", "field": "file", "bucket": "videos"},
+    "audio": {"loader": "LoadAudio", "field": "audio", "bucket": "audios"}
+  },
+  "loaders": {
+    "LoadImage": {"kind": "image", "fields": ["image"]},
+    "LoadImageGoohai": {"kind": "image", "fields": ["image"], "same_source": true,
+                        "note": "孤海工具箱：IMAGE 与 MASK 同源（alpha=重绘区），改文件名两路一起更新"},
+    "LoadImageOutput": {"kind": "image", "fields": ["image"]},
+    "LoadAudio": {"kind": "audio", "fields": ["audio"]},
+    "UploadAudio": {"kind": "audio", "fields": ["audio"]},
+    "VHS_LoadAudio": {"kind": "audio", "fields": ["audio_file", "audio"]},
+    "LoadVideo": {"kind": "video", "fields": ["file", "video"]},
+    "VHS_LoadVideo": {"kind": "video", "fields": ["video", "file"]}
+  },
+  "autogrow": {
+    "MiniMaxH3ReferenceToVideo": {"ref_images": 9, "ref_videos": 3, "ref_audios": 3},
+    "MiniMaxH3UnifiedToVideo": {"ref_images": 9, "ref_videos": 3, "ref_audios": 3},
+    "MiniMaxH3ContextIR": {"ref_images": 9, "ref_videos": 3, "ref_audios": 3}
+  }
+}

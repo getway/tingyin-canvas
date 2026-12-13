@@ -16,3 +16,4 @@ node_modules/
 /src-tauri/*.key
 /src-tauri/*.p12
 /src-tauri/*.pfx
+/doubao-host/target/

@@ -168,10 +168,14 @@
   }
  },
  "136": {
-  "class_type": "MiniMaxH3AudioConditioningT8",
+  "class_type": "MiniMaxH3ReferenceToVideo",
   "inputs": {
    "clip": [
     "232",
+    0
+   ],
+   "vae": [
+    "234",
     0
    ],
    "audio_vae": [
@@ -207,24 +211,13 @@
     "189",
     0
    ],
-   "video_vae": [
-    "234",
-    0
-   ],
-   "task_type": "Ref2VA",
-   "audio_mode": "lock_source",
-   "audio_denoise_strength": 0.35,
-   "add_source_as_reference": true,
-   "prompt_primary_audio_ordinal": 1,
-   "strict_prompt_tags": true,
-   "reference_video_policy": "official_2_to_15s",
-   "drive_audio": [
+   "ref_audios.ref_audio_0": [
     "9060",
     0
    ]
   },
   "_meta": {
-   "title": "音频条件（drive_audio · lock_source）"
+   "title": "H3 参考条件（<Picture i> / <Audio j>）"
   }
  },
  "123": {
@@ -353,7 +346,7 @@
    "audio": ""
   },
   "_meta": {
-   "title": "源音频（drive_audio）"
+   "title": "源音频（同时进条件与音频锁定）"
   }
  },
  "900": {
@@ -394,8 +387,8 @@
     0
    ],
    "latent": [
-    "136",
-    1
+    "9001",
+    0
    ],
    "context_length": "22",
    "context_frames": [
@@ -420,13 +413,54 @@
     1
    ],
    "audio": [
-    "136",
-    2
+    "9001",
+    1
    ],
    "fps": 24.0
   },
   "_meta": {
    "title": "裁掉 22 帧前缀（画面 + 源音轨同裁）"
+  }
+ },
+ "9001": {
+  "class_type": "MiniMaxH3AudioLock",
+  "inputs": {
+   "av_latent": [
+    "136",
+    1
+   ],
+   "audio": [
+    "9060",
+    0
+   ],
+   "audio_vae": [
+    "235",
+    0
+   ],
+   "mode": "lock",
+   "strength": 0.35
+  },
+  "_meta": {
+   "title": "音频锁定（口型模板默认锁原声）"
+  },
+  "_bypass": {
+   "when_missing": "audio",
+   "outputs": {
+    "0": "av_latent"
+   },
+   "defaults": {
+    "1": [
+     "121",
+     0
+    ]
+   },
+   "requires_node": "MiniMaxH3AudioLock",
+   "when_value": {
+    "input": "mode",
+    "in": [
+     "off"
+    ]
+   }
   }
  }
 }

@@ -78,6 +78,15 @@ class OpsDefTest(unittest.TestCase):
         self.assertEqual(ops_def.capability_of(["image.t2i", "text.chat"]), "multimodal")
         self.assertEqual(ops_def.capability_of([]), "")
 
+    def test_image_modes_are_three_not_two(self):
+        """文生图 / 图生图 / 参考生图必须各是一个动作：合成两个的话，
+        「多图参考」只能写成图生图，画布上摆对素材也会被当成「没给原图」。"""
+        self.assertEqual(ops_def.label_of("image.t2i"), "文生图")
+        self.assertEqual(ops_def.label_of("image.edit"), "图生图")
+        self.assertEqual(ops_def.label_of("image.r2i"), "参考生图")
+        self.assertEqual(ops_def.OPS["image.r2i"]["requires"], ["subject"])
+        self.assertEqual(ops_def.OPS["image.r2i"]["capability"], "image")
+
 
 class OpsOfTest(unittest.TestCase):
     def test_declared_wins_over_capability(self):
@@ -115,43 +124,76 @@ class SlugTest(unittest.TestCase):
         for one in got:
             self.assertRegex(one, provider_store.ID_RE)
 
+    def test_long_name_is_truncated_legally_and_never_ends_with_dash(self):
+        """超长型号名截断后不能以 `-` 结尾：id 要进 URL、进存盘，看着得像个人写的。
+
+        截断点正好落在横线上时，旧实现会留下 `…-layer-decomposition-` 这种尾巴
+        （2026-12-11 实测）。上限本身跟 `provider_store.ID_RE` 的 40 对齐——
+        改了这里不改那边，采纳长名型号会直接被存储层拒掉。
+        """
+        cut = capability.slug("zhenzhen-image-nb-3-layer-decomposition-lowprice")
+        self.assertEqual(cut, "zhenzhen-image-nb-3-layer-decomposition")
+        self.assertFalse(cut.endswith("-"), f"截断后不许以横线结尾：{cut}")
+        self.assertRegex(cut, provider_store.ID_RE)
+
     def test_unique_suffix_on_collision(self):
         self.assertEqual(capability.unique_slug("Flux Dev", ["flux-dev"]), "flux-dev-2")
         self.assertEqual(capability.unique_slug("Flux Dev", ["flux-dev", "flux-dev-2"]), "flux-dev-3")
 
-    def test_name_beats_policy_group(self):
-        # a2afans 是 openai-compatible（分组=对话），但目录里卖图片模型：
-        # 用分组覆盖名字会把 Image 2.5 判成对话，这是适配时踩到的第一个坑。
-        self.assertEqual(capability.guess_capability("Image 2.5 Sunburst", group="对话"), "image")
+    def test_declared_endpoints_decide_capability(self):
+        # a2afans 是 openai-compatible（分组=对话），但上游自报端点是图片生成：
+        # 分类跟声明走，不看型号叫什么（2026-12-11 口径：核心通用，插件里才写死）。
+        self.assertEqual(
+            capability.guess_capability(endpoints=["image-generation"], group="对话"), "image")
+        self.assertEqual(
+            capability.guess_capability(endpoints=["openai-video"], group="对话"), "video")
+        self.assertEqual(capability.guess_capability(endpoints=["speech"]), "audio")
+        # 只说明协议的端点不算产物依据：一堆视频型号也挂 openai，只能当弱信号
+        self.assertEqual(
+            capability.guess_capability(endpoints=["openai"], group="对话"), "text")
 
-    def test_group_is_fallback_only(self):
-        self.assertEqual(capability.guess_capability("mystery-model", group="对话"), "text")
-        self.assertEqual(capability.guess_capability("mystery-model"), "image")
+    def test_names_are_never_interpreted(self):
+        """核心不认型号名：结论只由声明决定，同一个名字换声明就换结果。
+
+        以前这里有一张 flux / seedance / kling 的词表，加一家厂商就得改主代码，
+        认不出来的还会判错。现在函数连 name 参数都没有了——要改分类就去插件里写
+        `kinds` / `capabilities.ops`，或者让上游端点说话。
+        """
+        import inspect
+        self.assertNotIn("name", inspect.signature(capability.guess_capability).parameters)
+        self.assertEqual(capability.guess_capability(), "image")
+        self.assertEqual(capability.guess_capability(group="对话"), "text")
+
+    def test_endpoint_vocabulary_has_one_source(self):
+        """端点词表只在 `ops` 里有一份（catalog_rank 的说明与分类器共用）。"""
+        self.assertEqual(ops_def.endpoint_kind(["image-generation"]), "image")
+        self.assertEqual(ops_def.endpoint_kind(["openai"]), "")
+        self.assertEqual(ops_def.endpoint_text(["openai"]), ["对话 / 文本"])
+        self.assertEqual(ops_def.endpoint_text(["image-generation"]), ["图片生成"])
 
     def test_declared_domains_beat_policy_group(self):
         """连接声明的领域比策略分组更具体（2026-11-26）。
 
-        建的是「只出图」的连接，目录里出现 `Demo Gamma` / `m1` 这种没有语义的名字，
-        按策略分组（openai-compatible 是「对话」）兜成 text，模型就全跑进 AI 助手组了。
+        建的是「只出图」的连接，目录里出现没有语义的名字时，按策略分组
+        （openai-compatible 是「对话」）兜成 text，模型就全跑进 AI 助手组了。
         """
         self.assertEqual(
-            capability.guess_capability("Demo Gamma", group="对话", domains=["image"]), "image")
+            capability.guess_capability(group="对话", domains=["image"]), "image")
         self.assertEqual(
-            capability.guess_capability("m1", group="对话", domains=["video"]), "video")
+            capability.guess_capability(group="对话", domains=["video"]), "video")
         # 声明里带 text（或跨多个领域）就仍按分组走——不猜
         self.assertEqual(
-            capability.guess_capability("m1", group="对话", domains=["text", "image"]), "text")
-        # 名字永远优先于声明
-        self.assertEqual(
-            capability.guess_capability("Image 2.5", group="对话", domains=["text"]), "image")
+            capability.guess_capability(group="对话", domains=["text", "image"]), "text")
         # 不传 domains 时行为不变（老调用方）
-        self.assertEqual(capability.guess_capability("m1", group="对话"), "text")
+        self.assertEqual(capability.guess_capability(group="对话"), "text")
 
-    def test_guesses_by_word(self):
-        self.assertEqual(capability.guess_capability("seedance-2.5"), "video")
-        self.assertEqual(capability.guess_capability("speech-2.6"), "audio")
-        self.assertEqual(capability.guess_capability("deepseek-v3.2"), "text")
-        self.assertEqual(capability.guess_capability("gpt-4o-image"), "image")
+    def test_adopt_plan_reads_upstream_endpoints(self):
+        """采纳型号时按目录里存下的端点类型分类：型号叫什么不影响结论。"""
+        plan = capability.adopt_plan(
+            ["mystery-model"], [], provider="p", group="对话",
+            metas={"mystery-model": {"endpoints": ["openai-video"]}})
+        self.assertEqual(plan[0]["capability"], "video")
+        self.assertEqual(plan[0]["capabilities"]["ops"], ["video.t2v"])
 
 
 class AdoptPlanTest(unittest.TestCase):
@@ -168,6 +210,43 @@ class AdoptPlanTest(unittest.TestCase):
     def test_duplicate_names_in_one_plan_do_not_collide(self):
         plan = capability.adopt_plan(["Flux Dev", "flux-dev"], [], provider="p")
         self.assertEqual([row["id"] for row in plan], ["flux-dev", "flux-dev-2"])
+
+    def test_plan_carries_preset_modes(self):
+        """厂商预设里声明过的模式必须带进导入清单，否则又被压成「文生图」。"""
+        presets = {"gpt-image-2.6-flare": {
+            "name": "gpt-image-2.6-flare", "capability": "image", "kinds": ["image"],
+            "capabilities": {"ops": ["image.t2i", "image.edit", "image.r2i"],
+                             "maxImageReferences": 10}}}
+        plan = capability.adopt_plan(["GPT-Image-2.6-Flare"], [], provider="p",
+                                    presets=presets)
+        caps = plan[0]["capabilities"]
+        self.assertEqual(caps["ops"], ["image.t2i", "image.edit", "image.r2i"])
+        self.assertTrue(caps["declared"])
+        self.assertEqual(caps["source"], "plugin")
+        self.assertEqual(caps["maxImageReferences"], 10)
+        self.assertEqual(plan[0]["ops_label"], ["文生图", "图生图", "参考生图"])
+        self.assertEqual(plan[0]["kinds"], ["image"])
+
+    def test_plan_without_preset_stays_derived(self):
+        plan = capability.adopt_plan(["some-image-model"], [], provider="p")
+        self.assertEqual(plan[0]["capabilities"]["ops"], ["image.t2i"])
+        self.assertFalse(plan[0]["capabilities"]["declared"])
+
+    def test_plan_carries_preset_cost_estimate(self):
+        """厂商写的牌价要跟着采纳走：只在插件包里声明，采纳后界面上是「未提供预估」。"""
+        est = {"currency": "CNY", "unit": "次",
+               "rules": [{"amount": 0.2875, "per": "duration",
+                          "when": {"tier": "480p"}, "label": "480p · 按秒"}]}
+        presets = {"seedance-x": {
+            "name": "seedance-x", "capability": "video", "kinds": ["video"],
+            "capabilities": {"ops": ["video.t2v"]}, "cost_estimate": est}}
+        plan = capability.adopt_plan(["seedance-x"], [], provider="p", presets=presets)
+        self.assertEqual(plan[0]["cost_estimate"]["rules"][0]["amount"], 0.2875)
+
+    def test_plan_without_cost_estimate_keeps_it_absent(self):
+        """没声明就别造一个空壳：`{}` 会被界面当成「有估价但算不出来」。"""
+        plan = capability.adopt_plan(["bare-model"], [], provider="p")
+        self.assertNotIn("cost_estimate", plan[0])
 
 
 class CheckTest(unittest.TestCase):

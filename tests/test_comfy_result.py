@@ -516,5 +516,160 @@ class VramRouteTests(unittest.TestCase):
         self.assertEqual(target["base"], nodes[0]["url"])
 
 
+class UpdateChannelTests(unittest.TestCase):
+    """渠道闸：稳定版用户不该被推到开发包上，开发版用户可以走正式升级路径。"""
+
+    DEV = {"version": "0.2.43-dev.1", "channel": "dev", "url": "https://x/y.exe"}
+
+    def _payload(self, manifest: dict, current: str) -> dict:
+        update_check.reset()
+        with mock.patch.object(update_check, "_fetch",
+                               return_value=(update_check.OK, dict(manifest))):
+            return update_check._payload(current=current)
+
+    def test_channel_from_version_string(self):
+        self.assertEqual(update_check.channel_of("0.2.42"), "stable")
+        self.assertEqual(update_check.channel_of("0.2.42-dev.11"), "dev")
+        self.assertEqual(update_check.channel_of("v1.0-beta.2"), "beta")
+
+    def test_stable_user_is_not_offered_dev_build(self):
+        """这条最重要：不能把开发包推给普通用户，也不能因此说「已是最新」。"""
+        data = self._payload(self.DEV, "0.2.41")
+        self.assertFalse(data["available"])
+        self.assertTrue(data["blocked_by_channel"])
+        self.assertNotIn("已是最新", data["message"])
+
+    def test_dev_user_sees_dev_build(self):
+        data = self._payload(self.DEV, "0.2.42-dev.11")
+        self.assertTrue(data["available"])
+        self.assertFalse(data["blocked_by_channel"])
+
+    def test_dev_user_may_move_to_stable(self):
+        data = self._payload({"version": "0.2.43", "channel": "stable",
+                              "url": "https://x/y.exe"}, "0.2.42-dev.11")
+        self.assertTrue(data["available"])
+
+    def test_dev_version_labelled_stable_is_still_blocked(self):
+        """版本串比声明可信：老服务端会把 dev 包标成 stable，只认声明就推错人。"""
+        data = self._payload({"version": "0.2.43-dev.1", "channel": "stable",
+                              "url": "https://x/y.exe"}, "0.2.41")
+        self.assertFalse(data["available"])
+        self.assertTrue(data["blocked_by_channel"])
+
+    def test_dev_client_asks_dev_channel(self):
+        """服务端按 channel 过滤：开发版客户端必须把渠道带上，否则看不到 dev 包。"""
+        base = "https://hub.test/v1/latest"
+        self.assertEqual(update_check._with_channel(base, "dev"), base + "?channel=dev")
+        self.assertEqual(update_check._with_channel(base + "?current=1", "beta"),
+                         base + "?current=1&channel=beta")
+        # 稳定版不带（老服务端不认这个参数）；人手写的 channel 不被覆盖
+        self.assertEqual(update_check._with_channel(base, "stable"), base)
+        self.assertEqual(update_check._with_channel(base + "?channel=dev", "beta"),
+                         base + "?channel=dev")
+
+    def test_manifest_without_channel_is_never_blocked(self):
+        """老清单没有 channel 字段：拦了等于让老用户永远收不到更新。"""
+        data = self._payload({"version": "9.9.9", "url": "https://x/y.exe"}, "0.2.41")
+        self.assertTrue(data["available"])
+
+
+class UpdatePackageTests(unittest.TestCase):
+    """「包在哪」的归一：新老形状都读得出，网盘不能被当成能自动下载。"""
+
+    def test_legacy_flat_shape(self):
+        files = update_check.files_of({"url": "https://a/b.exe", "sha256": "A" * 64,
+                                       "file": "b.exe", "size": 12})
+        self.assertEqual(files[0]["name"], "b.exe")
+        self.assertEqual(files[0]["sha256"], "a" * 64)
+        self.assertEqual(files[0]["size"], 12)
+        self.assertEqual(update_check.primary_direct(files), "https://a/b.exe")
+
+    def test_netdisk_only_has_no_direct_url(self):
+        files = update_check.files_of({"files": [{
+            "name": "b.exe", "urls": [{"kind": "netdisk", "url": "https://pan/x",
+                                       "passcode": "abcd"}]}]})
+        self.assertEqual(update_check.primary_direct(files), "")
+        self.assertEqual(update_check.any_url(files), "https://pan/x")
+        self.assertEqual(files[0]["urls"][0]["passcode"], "abcd")
+
+    def test_non_http_url_is_dropped(self):
+        files = update_check.files_of({"files": [{
+            "name": "b.exe", "urls": [{"url": "javascript:alert(1)"}]}]})
+        self.assertEqual(files[0]["urls"], [])
+
+    def test_netdisk_url_declared_as_direct_is_downgraded(self):
+        """分享页给的是 HTML：标成直链也不能让后端去代下，否则报错报错在别处。"""
+        files = update_check.files_of({"files": [
+            {"name": "a.exe", "urls": [{"url": "https://pan.quark.cn/s/abc", "kind": "direct"}]},
+            {"name": "b.exe", "urls": [{"url": "https://oneops.top/hub/files/b.exe"}]},
+        ]})
+        self.assertEqual(files[0]["urls"][0]["kind"], "netdisk")
+        self.assertEqual(files[1]["urls"][0]["kind"], "direct")
+        # 只有网盘时不能给出直链，代下入口必须为空
+        self.assertEqual(update_check.primary_direct([files[0]]), "")
+
+    def test_malformed_sha256_is_dropped(self):
+        files = update_check.files_of({"files": [{"name": "b.exe", "sha256": "不是哈希"}]})
+        self.assertEqual(files[0]["sha256"], "")
+
+    def test_edition_puts_matching_package_first(self):
+        """内部版 / 开源版同版本号、不同安装包：必须挑自己那一版。"""
+        files = update_check.files_of({"files": [
+            {"name": "open.exe", "edition": "open", "urls": [{"url": "https://x/open.exe"}]},
+            {"name": "internal.exe", "edition": "internal", "urls": [{"url": "https://x/i.exe"}]},
+            {"name": "any.exe", "urls": [{"url": "https://x/any.exe"}]},
+        ]})
+        with mock.patch("app.edition.mark", return_value={"kind": "open"}):
+            ordered = update_check.order_by_edition(files)
+        self.assertEqual(ordered[0]["name"], "open.exe")
+        self.assertEqual(ordered[-1]["name"], "any.exe")
+        with mock.patch("app.edition.mark", return_value={"kind": "internal"}):
+            ordered = update_check.order_by_edition(files)
+        self.assertEqual(ordered[0]["name"], "internal.exe")
+
+
+class UpdateDownloadTests(unittest.TestCase):
+    """取包这一段：文件名挡路径穿越，校验不上就不能留下一个「看起来能装」的包。"""
+
+    def test_path_in_filename_is_rejected(self):
+        from app import update_download
+        for bad in ("../../evil.exe", "C:\\Windows\\evil.exe", "sub/evil.exe", "", ".hidden"):
+            with self.assertRaises(ValueError, msg=bad):
+                update_download._safe_name(bad)
+
+    def test_normal_name_passes(self):
+        from app import update_download
+        self.assertEqual(update_download._safe_name("TingyinCanvas_0.2.42_x64-setup.exe"),
+                         "TingyinCanvas_0.2.42_x64-setup.exe")
+
+    def test_verify_file_matches_and_mismatches(self):
+        import hashlib
+        from app import update_download
+        path = Path(tempfile.mkdtemp(prefix="upd_pkg_")) / "pkg.exe"
+        path.write_bytes(b"installer-bytes")
+        good = hashlib.sha256(b"installer-bytes").hexdigest()
+        hit = update_download.verify_file(str(path), good)
+        self.assertTrue(hit["ok"])
+        self.assertTrue(hit["verified"])
+        miss = update_download.verify_file(str(path), "0" * 64)
+        self.assertFalse(miss["ok"])
+        self.assertIn("不是同一份", miss["message"])
+
+    def test_missing_file_is_reported_not_raised(self):
+        from app import update_download
+        missing = Path(tempfile.mkdtemp(prefix="upd_pkg_")) / "nope.exe"
+        res = update_download.verify_file(str(missing), "0" * 64)
+        self.assertFalse(res["ok"])
+        self.assertIn("找不到", res["message"])
+
+    def test_start_rejects_non_http_and_keeps_state_clean(self):
+        """参数不合法时状态不能停在 running —— 否则之后每次下载都被自己挡住。"""
+        from app import update_download
+        before = update_download.status().get("state")
+        with self.assertRaises(ValueError):
+            update_download.start({"name": "a.exe", "url": "file:///C:/x.exe"})
+        self.assertEqual(update_download.status().get("state"), before)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -15,8 +15,9 @@
  *     「接入全部放进设置」）：模型接入、执行端、插件、工作流互通收进 `/settings`
  *     的入口卡片，侧栏只留「设置」一项；这四个页面自己打开时高亮「设置」。
  *   - ?embed=1 时隐藏侧栏，供需要嵌入的页面复用整页。
- *   - 带界面的 v2 插件按 /api/status 能力位 + /api/channel-plugins 动态发现，
- *     追加成「插件界面」分组；接口挂了就退回静态四组，不写死任何 appid。
+ *   - 带界面的 v2 插件**不再**在侧栏各占一条（2026-12-09 用户口径：「插件界面这两个
+ *     显示有点丑，默认都集成在插件管理里面」）。侧栏只在「设置」组留一条「插件管理」，
+ *     上传 ZIP、看插件、打开插件界面都在那一页里完成，不再按 appid 动态发现。
  */
 (function () {
   'use strict';
@@ -31,11 +32,15 @@
   var ICON_HOME = '<path d="M4 11.2 12 4l8 7.2"/><path d="M6.4 10v9.2h11.2V10"/>';
   var ICON_H3 = '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14M15 5v14M3 10h18"/>';
   var ICON_ASSETS = '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>';
-  var ICON_TASKS = '<path d="M4 6h10M4 12h16M4 18h7"/><circle cx="18" cy="6" r="2"/><circle cx="14" cy="18" r="2"/>';
+  var ICON_TASKS = '<path d="M3 6l1.6 1.6L8 4M3 13l1.6 1.6L8 11M12 6h9M12 13h9M4 20h17"/>';
+  var ICON_APPS = '<path d="M10 3c.8 6 2 7.2 8 8-6 .8-7.2 2-8 8-.8-6-2-7.2-8-8 6-.8 7.2-2 8-8ZM19 2v5m-2.5-2.5h5M18 16v6m-3-3h6"/>';
+  var ICON_BELL = '<path d="M18 9a6 6 0 10-12 0c0 5-2.5 6-3 8h18c-.5-2-3-3-3-8"/><path d="M10 19h4"/>';
   /* 设置用滑块图标：两条横线带圆点 = 拧参数，比齿轮更像「偏好设置」且线条更少。
      接入组的四个图标（模型 / 服务器 / 插件 / 互换）已随分组删除：那四项现在只在
      设置页里以卡片出现，图标写在 settings.html 里，导航不再需要。 */
   var ICON_GEAR = '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="17" r="2.2"/>';
+  /* 插件管理用拼图，与应用、画布的图标区分。 */
+  var ICON_PLUGIN = '<path d="M9 6V4a2.5 2.5 0 0 1 5 0v2h5v5h1a2.5 2.5 0 0 1 0 5h-1v5h-6v-1a2.5 2.5 0 0 0-5 0v1H3v-6h1a2.5 2.5 0 0 0 0-5H3V6z"/>';
 
   /* 两组：创作（我做什么）/ 设置（能力从哪来）。
      2026-11-15 第二次调整：用户口径「接入部分全部放到设置里面」，所以接入组
@@ -43,21 +48,32 @@
      执行端 / 插件 / 工作流互通），下半是本机 MCP 工具登记表。
      设置单独成组而不是并进创作组：它管的是「配置」，不是「干活」。
      分组沿用 11-14 的口径：**每组至少三条才配一个标题**，但设置这一组是
-     用户点名的区域标题，一条也保留——否则「设置」会看起来像创作组的第六项。 */
+     用户点名的区域标题，一条也保留——否则「设置」会看起来像创作组的第六项。
+
+     2026-12-11 第三次调整：创作组按**工序**排，不再是功能罗列。
+     开场是主页（总览），随后「分镜台」（审片），再是画布与素材，
+     最后才是任务/消息这类与创作无关的记录。id 一个都没改：currentId() 与 e2e
+     断言都按 id 走，改 id 会静默断高亮。 */
   var FULL = [
     { group: '创作', items: [
-      /* 主页是落地页（/ 不再直跳画布管理）：一张屏里同时给「继续创作」与
-         「画布 × 灵感」，所以它排在「全部画布」之前，指路从「总览」开始。 */
+      /* 主页是落地页（/）：一张屏里给「继续创作」与「画布 × 灵感」。 */
       { id: 'home', label: '主页', href: '/', icon: ICON_HOME },
+      /* 分镜台紧跟主页，是整条工序里最长的一段活。 */
+      { id: 'h3', label: '分镜台', href: '/h3', icon: ICON_H3 },
       { id: 'canvas', label: '全部画布', href: '/canvas-list.html', icon: ICON_CANVAS },
-      { id: 'h3', label: '进入分镜台', href: '/h3', icon: ICON_H3 },
-      { id: 'apps', label: 'AI 应用', href: '/apps', badge: 'sideAppCount', icon: ICON_CANVAS },
+      { id: 'assets', label: '素材库', href: '/asset-manager.html', icon: ICON_ASSETS },
+      { id: 'apps', label: 'AI 应用', href: '/apps', badge: 'sideAppCount', icon: ICON_APPS },
       { id: 'tasks', label: '任务记录', href: '/tasks', icon: ICON_TASKS },
-      { id: 'assets', label: '资产管理', href: '/asset-manager.html', icon: ICON_ASSETS },
+      /* 系统通知与右上角铃铛同一份未读徽标：铃铛负责填数，这里只留挂载点。
+         与「任务记录」分工固定：任务跑完的结果归那边 + 画布活动栏，这里只收公告。 */
+      { id: 'messages', label: '系统通知', href: '/messages', badge: 'sideMsgCount', icon: ICON_BELL },
     ]},
     { group: '设置', items: [
       /* 设置是浮层不是页面（AGENTS 9.3）：点击由 settings-modal.js 接管直接开弹窗，
-         href 仍指 /settings —— 中键新开标签、JS 没起来时都还能落到落地页。 */
+         href 仍指 /settings —— 中键新开标签、JS 没起来时都还能落到落地页。
+         插件管理单独留一条直达入口（2026-12-09 用户口径：上传与管理要有一个入口）：
+         它只包含一页，却要先进设置弹窗再点卡片，等于把最常做的事藏两层。 */
+      { id: 'plugins', label: '插件管理', href: '/plugins', icon: ICON_PLUGIN },
       { id: 'settings', label: '设置', href: '/settings', icon: ICON_GEAR, open: true },
     ]},
   ];
@@ -66,10 +82,9 @@
      但这两个页面在本版本根本没有路由（实测 404），而精简集也从来没有任何
      页面启用过 —— 等于两条永远不会显示、显示了也是死链的配置。整份删掉。 */
 
-  // 带界面的 v2 插件由能力位 + 注册表动态发现；静态配置里不写死任何 appid。
-  var PLUGIN_ICON = '<path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h5"/>';
-  var PLUGIN_ITEMS = [];
-  var pluginsLoaded = false;
+  /* 插件界面以前按 /api/channel-plugins 动态发现、每装一个插件就在侧栏多一条，
+     装两个就多出「插件界面」这一组两条链接——分组标题比内容还显眼，且入口有两个
+     （侧栏一条、插件管理详情里一条）。现在只保留插件管理里的入口，侧栏不再发现。 */
 
   var ICON = function (body) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">' + body + '</svg>';
@@ -88,16 +103,24 @@
     // 接入类页面都归到「设置」：它们只是设置里的几个入口，
     // 各自打开时高亮设置，用户才知道自己还在同一片区域里。
     // 高级调参是执行端的抽屉、参数面板是互通的抽屉，一并归进去，不再各占一项。
+    // 插件管理是设置组里唯一有自己链接的一项，打开时就高亮它自己；
+    // 其余接入页（含插件执行端）仍归「设置」，表示还在同一片配置区域里。
+    if (path.indexOf('/plugins') === 0) return 'plugins';
     if (path.indexOf('/settings') === 0 || path.indexOf('/model-providers') === 0 ||
         path.indexOf('/pipelines') === 0 ||
-        path.indexOf('/channels') === 0 || path.indexOf('/plugins') === 0 ||
+        path.indexOf('/channels') === 0 || path.indexOf('/doubao') === 0 ||
         path.indexOf('/plugin-roots') === 0 || path.indexOf('/workflow-exchange') === 0 ||
-        path.indexOf('/workflow-hub') === 0 || path.indexOf('/param-panel') === 0) {
+        path.indexOf('/workflow-hub') === 0 || path.indexOf('/param-panel') === 0 ||
+        /* 执行端（/comfy-simple）也是设置里的入口页，自己打开时归「设置」，
+           别落到兜底的「全部画布」上（那会让侧栏指着不相干的一项）。 */
+        path.indexOf('/comfy-simple') === 0) {
       return 'settings';
     }
     if (path.indexOf('/asset-manager') === 0 || path.indexOf('/assets') === 0) return 'assets';
     if (path.indexOf('/tasks') === 0) return 'tasks';
-    if (path.indexOf('/plugin/') === 0) return 'plugin:' + (path.split('/')[2] || '');
+    if (path.indexOf('/messages') === 0) return 'messages';
+    // 插件界面（/plugin/<appid>/）不再单列，它一定是从插件管理打开的，高亮那一项。
+    if (path.indexOf('/plugin/') === 0) return 'plugins';
     if (path === '/h3' || path.indexOf('/h3/') === 0) return 'h3';    // 画布管理页（含根路径 /canvases）
     return 'canvas';
   }
@@ -109,6 +132,7 @@
     // open:true 的项由 settings-modal.js 拦下改成开弹窗（href 留作降级）
     var open = item.open ? ' data-settings-open="1"' : '';
     return '<a class="side-item' + on + '" href="' + esc(item.href) + '"' + open +
+      (on ? ' aria-current="page"' : '') + ' aria-label="' + esc(item.label) + '"' +
       ' data-nav="' + esc(item.id) + '" title="' + esc(item.label) + '">' +
       ICON(item.icon) + '<span>' + esc(item.label) + '</span>' + badge + '</a>';
   }
@@ -128,10 +152,6 @@
       if (section.group) html += '<div class="side-group">' + esc(section.group) + '</div>';
       items.forEach(function (item) { html += itemHtml(item, active); });
     });
-    if (PLUGIN_ITEMS.length) {
-      html += '<div class="side-group">插件界面</div>';
-      PLUGIN_ITEMS.forEach(function (item) { html += itemHtml(item, active); });
-    }
     host.innerHTML = html;
     host.setAttribute('data-nav-rendered', '1');
     document.dispatchEvent(new CustomEvent('appnav:render', {
@@ -164,10 +184,10 @@
     return true;
   }
 
-  // 徽标不再是硬编码 0：跨页一致地从 /api/apps 取真实数量，0 就隐藏。
+  // 与应用页的统计口径一致，包含已接入的外部模型。
   function loadCounts() {
     if (!window.fetch || !document.getElementById('sideAppCount')) return;
-    fetch('/api/apps').then(function (res) { return res.ok ? res.json() : null; })
+    fetch('/api/apps?scope=all').then(function (res) { return res.ok ? res.json() : null; })
       .then(function (data) {
         var badge = document.getElementById('sideAppCount');
         if (!badge || !data) return;
@@ -177,39 +197,15 @@
       }).catch(function () { /* 接口不可用：徽标保持隐藏，不显示假 0 */ });
   }
 
-  function loadPlugins(host) {
-    if (pluginsLoaded || !window.fetch) { return; }
-    pluginsLoaded = true;
-    fetch('/api/status').then(function (res) { return res.ok ? res.json() : {}; })
-      .then(function (status) {
-        if ((status.features || []).indexOf('plugin-v2') < 0) { return null; }
-        return fetch('/api/channel-plugins').then(function (res) {
-          return res.ok ? res.json() : {};
-        });
-      }).then(function (data) {
-        if (!data || !data.plugins) { return; }
-        PLUGIN_ITEMS = data.plugins.filter(function (row) {
-          // 不要求 enabled：插件界面是独立工具页，不该先去渠道页启用才看得见。
-          return Number(row.version) >= 2 && row.entry && row.appid &&
-            !row.builtin && row.state !== 'removed' && row.key_issued;
-        }).slice(0, 8).map(function (row) {
-          return {
-            id: 'plugin:' + row.appid,
-            label: String(row.name || row.appid).slice(0, 18),
-            href: '/plugin/' + encodeURIComponent(row.appid) + '/',
-            icon: PLUGIN_ICON
-          };
-        });
-        if (PLUGIN_ITEMS.length) { render(host); }
-      }).catch(function () { /* 能力位关掉或断网：侧栏保持静态配置 */ });
-  }
-
   function boot() {
     var isFrame = applyEmbed();
     var host = document.getElementById('appNav');
     if (host && !host.getAttribute('data-nav-rendered')) render(host);
-    // iframe 里仍渲染侧栏 DOM（业务脚本靠 null 守卫跳过），但不发动态发现 / 计数请求
-    if (host && !isFrame) { loadPlugins(host); loadCounts(); }
+    // iframe 里仍渲染侧栏 DOM（业务脚本靠 null 守卫跳过），但不发计数请求
+    if (host && !isFrame && !host.hasAttribute('data-counts-started')) {
+      host.setAttribute('data-counts-started', '1');
+      loadCounts();
+    }
   }
 
   // 脚本同步放在 body 末尾、业务脚本之前：此刻 #appNav 容器已解析完，立即渲染，
@@ -220,7 +216,5 @@
     document.addEventListener('DOMContentLoaded', boot);
   }
   window.__appNav = { render: render, currentId: currentId, boot: boot,
-                      loadPlugins: loadPlugins, loadCounts: loadCounts,
-                      embedded: embedded,
-                      pluginItems: function () { return PLUGIN_ITEMS; } };
+                      loadCounts: loadCounts, embedded: embedded };
 })();

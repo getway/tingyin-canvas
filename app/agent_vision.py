@@ -22,12 +22,14 @@ from typing import Any
 
 from . import diag, media
 from . import provider_store
+from .agent_kinds import kind_of          # 类型判定在叶子模块，不经过 agent_files（它要调本模块抽帧）
 from .agent_providers import openai_http
 
 MAX_SIDE = 1280              # 长边上限；再大厂商也会缩，纯属白花带宽
 JPEG_QUALITY = 85
 MAX_IMAGES = 4               # 一轮最多几张：再多既贵也没人真会一次看五张
 MAX_BYTES = 8 * 1024 * 1024  # 单张原始字节上限，超过就跳过（不拿 50MB 的 TIFF 赌内存）
+MAX_INLINE = 3 * 1024 * 1024  # 内联 data URL 的字符串上限（≈2.2MB 原图）
 
 # 模型名里出现这些片段的，按「能看图」处理。命中不了的也不要紧：
 # 发出去被上游 400 顶回来时 openai_http 会退化成纯文本再试一次。
@@ -172,6 +174,30 @@ def file_data_url(path: Path | str, max_bytes: int = MAX_BYTES) -> str | None:
     return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
 
 
+def inline_image(ref: Any, max_chars: int = MAX_INLINE) -> str:
+    """前端现拼的内联图（画布概览）→ 可用的 data URL，不合格返回空串。
+
+    为什么单独一条腿：`_data_url()` 认的是「本地地址 → 磁盘文件」，而画布概览
+    没有文件 —— 它是浏览器按当前视口把卡片拼出来的一张 JPEG，只存在于内存里。
+    为了走同一条路先落盘再读回来，等于白做两次 IO，还要操心清理。
+
+    只收 `data:image/<mime>;base64,` 这一种形状：`data:text/` 或非 base64 的
+    上游一律不认，早挡掉比让它变成一次 400 好查。体积闸门比附件那道松（8MB）——
+    概览是压过的 JPEG，正常 150~300KB；撞到 3MB 说明前端出了问题，这时不发比
+    发出去更好（一张糊成马赛克的图只会换来一段胡说八道的观后感）。
+    """
+    text = str(ref or "").strip()
+    head, sep, body = text.partition(",")
+    if not sep or not head.startswith("data:image/") or not head.endswith(";base64"):
+        return ""
+    if not body:
+        return ""
+    if len(body) > max(1, int(max_chars)):
+        diag.note("agent.vision.inline_too_large", detail=str(len(body)))
+        return ""
+    return text
+
+
 def _data_url(ref: str) -> str | None:
     """一个本地地址 → data URL；认不出/太大/不是图/解码失败都返回 None。
 
@@ -215,7 +241,6 @@ def build_labeled(attachments: Any, limit: int = MAX_IMAGES) -> list[tuple[str, 
     """
     if not isinstance(attachments, list):
         return []
-    from . import agent_files          # 本地导入：类型判定只有一处定义
     rows: list[tuple[str, str]] = []
     cap = max(1, int(limit or MAX_IMAGES))
     for item in attachments:
@@ -223,7 +248,7 @@ def build_labeled(attachments: Any, limit: int = MAX_IMAGES) -> list[tuple[str, 
             break
         if not isinstance(item, dict):
             continue
-        if agent_files.kind_of(item) != "image":
+        if kind_of(item) != "image":
             continue
         data = _data_url(str(item.get("url") or ""))
         if not data:

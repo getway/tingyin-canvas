@@ -27,16 +27,8 @@ from __future__ import annotations
 import copy
 from typing import Any, Optional
 
-from . import prompt_refs
+from . import lora_inject, node_meta, prompt_refs
 
-# 素材加载节点：class_type → (素材桶, 文件名所在的输入名)
-MEDIA_LOADERS = {
-    "LoadImage": ("images", "image"),
-    "LoadImageOutput": ("images", "image"),
-    "LoadAudio": ("audios", "audio"),
-    "UploadAudio": ("audios", "audio"),
-    "LoadVideo": ("videos", "video"),
-}
 BUCKETS = ("images", "videos", "audios")
 TRACE_DEPTH = 6
 
@@ -74,15 +66,24 @@ def _slot_of(graph: dict, loader_id: str) -> Optional[tuple[str, int]]:
 
 
 def _loaders(graph: dict) -> list[dict]:
-    """素材加载节点，按 (桶, 槽号, 节点号) 排好序 —— 素材按这个顺序往里放。"""
+    """素材加载节点，按 (桶, 槽号, 节点号) 排好序 —— 素材按这个顺序往里放。
+
+    哪些类算加载器、文件名在哪个字段，都问 `node_meta`（机器声明为准）：
+    这里以前自己抄了一份五条的类表，和导入链、快照链、内联补丁链各差一两个类，
+    于是「画布认得、提交锁死」这类问题只在某一条入口上出现。
+    """
     rows: list[dict] = []
     for node_id, node in graph.items():
         if not isinstance(node, dict):
             continue
-        hit = MEDIA_LOADERS.get(str(node.get("class_type") or ""))
-        if not hit:
+        info = node_meta.loader_info(str(node.get("class_type") or ""))
+        if not info:
             continue
-        bucket, field = hit
+        bucket = node_meta.bucket_of_kind(info["kind"])
+        if bucket not in BUCKETS:
+            continue
+        field = next((name for name in info["fields"]
+                      if name in (node.get("inputs") or {})), info["fields"][0])
         slot = _slot_of(graph, node_id)
         rank = slot[1] if slot and slot[0] == bucket else 10 ** 6
         order = int(node_id) if str(node_id).isdigit() else 10 ** 9
@@ -212,6 +213,10 @@ def build(graph: dict, values: Optional[dict] = None, node: Optional[dict] = Non
     body = {"workflow_json": graph,
             "type": str(type_id or node.get("workflow") or "inline"),
             "params": {key: val for key, val in params.items() if val}}
+    # 内嵌工作流同样能挂 LoRA：节点上的选择跟图一起走，注入在 build_workflow。
+    loras = lora_inject.collect(node)
+    if loras:
+        body["loras"] = loras
     used = {bucket: sum(1 for name in filled if name.startswith(f"{bucket}["))
             for bucket in BUCKETS}
     return {

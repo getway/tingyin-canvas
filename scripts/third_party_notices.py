@@ -140,7 +140,6 @@ def extra_components() -> list[tuple[str, str, str]]:
     return [
         ("CPython", "3.13", "PSF-2.0"),
         ("PyInstaller bootloader", "6.x", "GPL-2.0-or-later WITH PyInstaller-exception"),
-        ("WebView2 Bootstrapper", "随 Tauri 内置", "Microsoft 可分发条款（非开源）"),
         ("Microsoft Visual C++ 运行库", "14.44", "Microsoft 可分发条款（非开源）"),
         ("NSIS", "3.x", "Zlib"),
     ]
@@ -253,7 +252,7 @@ def render() -> str:
         add(f"  {name}")
         add(f"    版本 {ver} · {license_id}")
     add("")
-    add("  WebView2 与 VC++ 运行库不是开源软件，按微软的可分发条款随安装包提供；")
+    add("  VC++ 运行库不是开源软件，按微软的可分发条款随安装包提供；")
     add("  安装器只在目标机缺少对应运行时的情况下才调用它们，未做任何修改。")
     add("  NSIS 只用于生成安装程序，其 Zlib 许可要求保留来源声明，本条即为该声明。")
     add("  PyInstaller 的引导器为 GPL-2.0 附例外条款，明确允许分发其打包出的程序；")

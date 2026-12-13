@@ -20,20 +20,17 @@
     toast._timer = setTimeout(function () { toastEl.hidden = true; }, 4200);
   }
 
-  async function api(path) {
-    var res = await fetch(path, { cache: 'no-store' });
-    var data = await res.json().catch(function () { return {}; });
-    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-    return data;
-  }
+  async function api(path) { return window.TingyinAPI.getNoStore(path); }
 
   function paintCount(d) {
     var el = document.getElementById('chCount');
     if (!el) return;
-    var rows = (d && d.channels) || [];
-    var ext = rows.filter(function (c) { return c.protocol === 'external'; }).length;
-    el.textContent = '共 ' + rows.length + ' 个执行端（' + (rows.length - ext) + ' 个 ComfyUI' +
-      (ext ? ' · ' + ext + ' 个外部 API 已迁出，去模型接入管理' : '') + '）';
+    /* 一栏一事（2026-12-09）：这一页只数 ComfyUI 执行端；外部 API 在「外部 API」栏、
+       豆包在「本机浏览器」栏，混在这条文案里反而让人以为这里能管它们。 */
+    var rows = ((d && d.channels) || []).filter(function (c) {
+      return c.protocol === 'comfyui' || !c.protocol;
+    });
+    el.textContent = '共 ' + rows.length + ' 个 ComfyUI 执行端';
   }
 
   var pool = window.__execPool.mount(document.getElementById('chMount'), {

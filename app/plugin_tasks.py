@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any
 
-from . import gen_api, gen_catalog, tasks
+from . import gen_api, gen_catalog, plugin_bridge, tasks
 from .plugin_bridge import (IMPORT_SLUG_RE, BridgeError, _import_namespace)
 
 TASK_ID_RE = re.compile(r"^task_[0-9a-f]{32}$")
@@ -170,3 +170,10 @@ def read(rec: dict, data: dict) -> dict:
             "created_at": task.get("created_at"), "updated_at": task.get("updated_at"),
             "finished_at": task.get("finished_at"), "has_result": bool(result),
             "result": slim}
+
+
+# 把自己登记给桥（见 plugin_bridge.bind_task_handlers）：桥不 import 本模块，
+# 所以不成环；谁需要 gen.tasks.* 这两个权限（routes_plugin_host）就由谁 import 本模块。
+# 晚绑定：调用时才取本模块的函数，单测 patch 照样生效。
+plugin_bridge.bind_task_handlers(lambda rec, data: submit(rec, data),
+                                 lambda rec, data: read(rec, data))

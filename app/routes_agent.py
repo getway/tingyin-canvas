@@ -26,6 +26,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from . import agent_approval as approval
+from . import agent_conduct
 from . import agent_context
 from . import agent_events
 from . import agent_files
@@ -33,14 +34,19 @@ from . import agent_mentions
 from . import agent_pipelines
 from . import agent_protocol as proto
 from . import agent_providers as providers
-from .agent_providers import openai_http as openai_provider
+from .agent_providers import cli_warm
 from . import agent_store
 from . import agent_threads
+from . import agent_vendors
 from . import agent_vision
 from . import canvas_store
+from . import skill_packs
 from . import comfy, diag, error_hints, tasks as task_store
 
 router = APIRouter(tags=["agents"])
+
+# 预热任务要留引用（asyncio 只持弱引用，任务可能被回收——表现为「偶尔才快」）。
+_PREWARM_TASKS: set[asyncio.Task] = set()
 
 
 def _public_or_404(agent_id: str) -> dict[str, Any]:
@@ -63,6 +69,31 @@ def list_agents():
             "tools": agent_store.TOOL_GROUPS}
 
 
+@router.get("/api/agents/vendors")
+def list_agent_vendors():
+    """「新建助手」的厂商卡：一家一条，带它支持的全部接法与计费口径。
+
+    只读、纯数据（`app/agent_vendors.py` 合并厂商表与网页站点表）。放在服务端而
+    不是页面 JS 里，是为了「加一家 = 加一条数据」——界面里不出现任何厂商 id、
+    地址或域名，换厂商不用改前端。
+
+    进程型接法（本机 CLI 这类）额外补两件：``status``（装没装、装在哪）与
+    ``guide``（首次怎么弄：登录命令、安装命令、三步说明）。补在这一层而不是数据层，
+    是因为它们取决于**这台机器**装的那一版，不该污染厂商表（那份表要能单独断言）。
+    """
+    data = agent_vendors.catalog()
+    for card in data.get("vendors") or []:
+        for mode in card.get("modes") or []:
+            agent_type = str(mode.get("agent_type") or "")
+            info = providers.describe(agent_type)
+            if info:
+                mode["status"] = info
+            steps = providers.guide(agent_type)
+            if steps:
+                mode["guide"] = steps
+    return data
+
+
 def _with_model_options(agent: dict[str, Any]) -> dict[str, Any]:
     """给前端补一份模型下拉（名字 + 模态标签）。
 
@@ -73,13 +104,18 @@ def _with_model_options(agent: dict[str, Any]) -> dict[str, Any]:
     """
     row = dict(agent)
     try:
-        options = openai_provider.model_options(row)
+        options = providers.model_options(row)
     except Exception as exc:            # noqa: BLE001 - 下拉缺失不该打挂助手列表
         diag.note("agents.model_options", exc)
         options = []
     row["model_options"] = options
-    if options:
+    label = providers.default_model_label(row)
+    # 「自己挑默认档」的接法（本机 CLI 这类）不拿候选清单覆盖 `models`：那个字段是
+    # **用户在设置里钉的那个模型**，覆盖了就等于替用户选了一个他还不知道的模型。
+    if options and not label:
         row["models"] = [str(item.get("name") or "") for item in options]
+    # 否则下拉里写着「未关联模型」，用户会以为这条配置没配完。
+    row.setdefault("model_default_label", label)
     # 上下文窗口与预算由模型元数据决定（见 agent_context）：界面要能显示
     # 「这个模型窗口多大、正文能读多少字、这个数字从哪来」，否则用户只会看到
     # 稿子被截断，却不知道该去改哪一项。
@@ -89,6 +125,10 @@ def _with_model_options(agent: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:            # noqa: BLE001 - 摘要缺失不该打挂助手列表
         diag.note("agents.context_summary", exc)
         row["context"] = {}
+    # 这条配置**还能不能跑**：站点被撤（豆包网页版 2026-12-13）或开源包剔了驱动之后，
+    # 老配置仍在 agents.json 里。界面据此标「已停用 · 接法已移除」并且不再把它当候选，
+    # 否则用户选到它才在对话里报「未知的助手类型」。
+    row["supported"] = providers.supports(row)
     return row
 
 
@@ -132,8 +172,35 @@ async def test_agent(agent_id: str, payload: dict = Body(default={})):
     agent = _raw_or_404(agent_id)
     model = str(payload.get("model") or "")
     result = await providers.test(agent, model)
-    return {"ok": bool(result.get("ok")), "latency_ms": int(result.get("latency_") or 0),
+    ok = bool(result.get("ok"))
+    try:
+        agent_store.mark_tested(agent_id, ok, result.get("model") or model)
+    except KeyError:
+        pass  # 测试期间被删掉的助手不影响本次结果回显
+    return {"ok": ok, "latency_ms": int(result.get("latency_") or 0),
             "model": result.get("model") or "", "preview": result.get("preview") or "",
+            "reason": result.get("reason") or ""}
+
+
+@router.post("/api/agents/test-draft")
+async def test_agent_draft(payload: dict = Body(default={})):
+    """未保存草稿的「测试连接」：按表单当前值发一句极短的话，不落盘、不建任务。
+
+    新建助手时还没有 id，`/api/agents/{id}/test` 够不着；用户填完 Key 第一个
+    动作往往就是点测试，静默没反应会被当成坏了。探测本身只读（一条 16 token
+    的对话），也不写 tested_at——保存后的真实测试才算数。
+    """
+    model = str(payload.get("model") or "")
+    agent = {
+        "id": "draft", "type": str(payload.get("type") or "openai-http"),
+        "base_url": str(payload.get("base_url") or ""),
+        "models": [model] if model else [],
+        "_key": str(payload.get("api_key") or ""),
+    }
+    result = await providers.test(agent, model)
+    ok = bool(result.get("ok"))
+    return {"ok": ok, "latency_ms": int(result.get("latency_") or 0),
+            "model": result.get("model") or model, "preview": result.get("preview") or "",
             "reason": result.get("reason") or ""}
 
 
@@ -175,7 +242,10 @@ def save_session(payload: dict = Body(default={})):
     if not isinstance(messages, list):
         raise HTTPException(status_code=400, detail="messages 必须是数组")
     saved = agent_threads.save_messages(canvas_id, agent_id, messages, thread_id)
-    return {"ok": True, "saved": saved}
+    # 首次会话（前端还没有线程 id）由 save_messages 内部建线程，这里把 id 交回去，
+    # 前端才知道该往哪条线程里继续写。已有线程时它原样返回，多一次读不值得省。
+    return {"ok": True, "saved": saved,
+            "thread_id": agent_threads.current_id(canvas_id, agent_id)}
 
 
 @router.post("/api/agents/session/clear")
@@ -248,6 +318,10 @@ def threads_overview(limit: int = Query(20)):
     标题得在这里拼：会话只存了 `canvas::agent` 键，光靠 id 认不出是哪一摊事。
     画布被删了也照样列（title 回退成「已删除画布」）——会话历史不该跟着消失。
     """
+    # 顺手清一次存量空壳（只删「一条消息都没有、也不是当前」的线程，不含用户数据）。
+    # 干净时 `prune_all` 只读一遍就返回，不会白写文件；放在 overview 之前，
+    # 这一屏列出来的就已经是清过的结果。
+    _thread_call(agent_threads.prune_all)
     box = _thread_call(agent_threads.overview, max(1, min(int(limit or 20), 60)))
     try:
         canvases = {str(row.get("id")): row for row in canvas_store.list_canvases()}
@@ -311,20 +385,39 @@ def _pick_agent(agent_id: str, canvas_id: str) -> dict[str, Any]:
     if agent is None and canvas_id:
         agent = agent_store.get_agent(agent_store.binding_of(canvas_id), raw=True)
     if agent is None:
-        rows = agent_store.list_agents()          # 只取 enabled 且未删除的
-        if rows:
-            agent = agent_store.get_agent(str(rows[0].get("id") or ""), raw=True)
+        agent = _first_usable(agent_store.list_agents())   # 只取 enabled 且未删除的
+    elif not providers.supports(agent):
+        # 绑定/点名的是一个已经撤掉的接法（豆包网页版）：别把「未知的助手类型」
+        # 丢给对话窗，换成一句能照着做的话。
+        raise HTTPException(
+            status_code=400,
+            detail="这个助手的接法已移除（网页版已不在 AI 助手里提供），"
+                   "到「设置 → AI 助手」换一个接口型助手或新建一个。",
+        )
     if agent is None:
         raise HTTPException(
             status_code=400,
-            detail="还没有配置可用的助手：先在画布上的 AI 助手面板点齿轮新建助手，"
-                   "并在助手设置里关联「设置 → 模型接入」登记的文本模型；"
-                   "模型还没登记就先到「设置 → 模型接入」添加连接和模型。",
+            detail="还没有配置可用的助手：到「设置 → AI 助手」选一家 LLM 厂商，"
+                   "填 Key、拉取模型并点「测试」；测通后才会出现在对话下拉里。",
         )
     return agent
 
 
-def _with_tool_protocol(context: str, canvas_id: str) -> str:
+def _first_usable(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """第一条**真能跑**的助手：站点撤了的老配置（豆包网页版）不能当兜底。
+
+    兜底选到一个不支持的接法，用户问一句才拿到「未知的助手类型」——那比他没配
+    助手还难查，因为界面上明明有一个启用的助手。
+    """
+    for item in rows or []:
+        if providers.supports(item):
+            agent = agent_store.get_agent(str(item.get("id") or ""), raw=True)
+            if agent is not None:
+                return agent
+    return None
+
+
+def _with_tool_protocol(context: str, canvas_id: str, agent: dict | None = None) -> str:
     """把工具协议追加到画布上下文尾部。
 
     以前上下文只有「画布概览 + 节点清单」，模型从没收到过工具名与参数格式，只能
@@ -336,12 +429,18 @@ def _with_tool_protocol(context: str, canvas_id: str) -> str:
     context 时 provider 还没跟上游握手，不知道这一轮 tools 会不会被拒。写死
     围栏会和 provider 的 NATIVE_HINT 打架，模型折中成 ```json 代码块，前端
     既执行不了、又把它原样贴出来（2026-11-23 现场）。
+
+    **本机 CLI 接法例外**（2026-12-12）：cli_agent 从不给函数清单，条件式的
+    「若已作为函数下发就直接发起函数调用」反而把模型引向原生工具分支——CLI
+    进程里工具执行被禁，调用会停在授权等一个永远不来的回包（整轮挂到超时）。
+    所以这条接法只发 fence-only 版（`dual=False`），与 cli_prompt.TOOL_RULE 同一口径。
     """
     if not canvas_id:
         return context            # 非画布会话不该被工具协议污染
     if "【画布工具协议】" in context or "【工具调用规则】" in context:
         return context            # 前端自己塞过就不再叠加，省 token
-    doc = proto.protocol_doc(agent_store.TOOL_GROUPS, dual=True)
+    cli_only = bool(agent) and providers.kind_of(agent) == "cli_agent"
+    doc = proto.protocol_doc(agent_store.TOOL_GROUPS, dual=not cli_only)
     return (context + "\n\n" + doc).strip() if context else doc
 
 
@@ -354,6 +453,18 @@ def _with_pipelines(context: str) -> str:
     """
     doc = agent_pipelines.context_doc()
     if not doc or agent_pipelines.CONTEXT_HEAD in context:
+        return context
+    return (context + "\n\n" + doc).strip() if context else doc
+
+
+def _with_skill_packs(context: str) -> str:
+    """把已装技能包的**索引**拼进上下文（正文不进上下文）。
+
+    只给索引是刻意的：一份规则库动辄上百 KB，整段拼进去会把上下文撑爆，
+    而截断的残稿比没有更糟。模型看到索引后用 skill.read 分页读原文。
+    """
+    doc = skill_packs.index_doc()
+    if not doc or skill_packs.INDEX_HEAD in context:
         return context
     return (context + "\n\n" + doc).strip() if context else doc
 
@@ -432,7 +543,7 @@ def _text_blocks(plan: dict | None) -> str:
 def _compose_message(message: str, results: list, attachments: Any = None,
                      vision_note: str = "", switch_note: str = "",
                      refs: str = "", image_note: str = "",
-                     plan: dict | None = None) -> str:
+                     plan: dict | None = None, marks: str = "") -> str:
     """把上一轮的工具结果整理成摘要，接在这次输入前面。
 
     只进这一轮输入、不进会话正文：用户翻记录时不该被一串花括号糊住，
@@ -442,10 +553,14 @@ def _compose_message(message: str, results: list, attachments: Any = None,
     附件前面：先给「说的是哪个对象」，再给「这次还传了什么」，模型读起来才是
     从指代到素材的顺序。`image_note` 必须紧跟 `refs` 之后 —— 它说的是「清单里
     哪几条有图、第几张对应第几条」，离得太远模型就对不上号了。
+
+    `marks` 是聊天框 `/` 点名的技能（见 `skill_packs.skill_digest`）：只给
+    pack + path，正文由模型自己 `skill.read` 分页读。排在附件之后、工具结果
+    之前 —— 先知道「说的是什么、拿到了什么」，再知道「按哪套规则做」。
     """
     heads = [x for x in (switch_note, vision_note, refs, image_note,
                          _attachment_digest(attachments, plan),
-                         _text_blocks(plan)) if x]
+                         _text_blocks(plan), marks) if x]
     digest = proto.result_digest(results)
     if digest:
         heads.append(digest)
@@ -465,15 +580,19 @@ def _tally(event: dict, counts: dict) -> None:
 
 
 def _media_round(agent: dict[str, Any], model: str, attachments: Any,
-                 mentions: Any) -> dict[str, Any]:
+                 mentions: Any, shot: str = "") -> dict[str, Any]:
     """本轮给模型带什么附件：图片、视频抽帧、音频、文字正文，以及没带成的解释。
 
-    三种来路：
+    四种来路：
       * 本轮上传的附件（图 / 视频 / 音频 / 文本）；
       * `@` 点名的图片节点 / 素材 —— 过去只发文字清单，于是用户 @ 了一个图片
         节点，助手仍回「我看不到图片内容，工具只返回元数据」。它没撒谎：
         `node.get` 的返回值里确实没有像素，而工具通道（OpenAI tool message）
         只能带文本。唯一能把像素送到模型眼前的位置就是**用户消息**。
+      * 画布概览（`shot`）—— 前端按当前视口把卡片拼成的一张图，见
+        `agent_vision.inline_image`。它补的是另一类盲区：模型知道「有 12 个
+        节点」却不知道「这 12 个镜头长什么样、按什么顺序排」，用户说「这几个
+        镜头风格不统一」时它只能猜。概览排在最后，不挤占用户亲手给的那几张。
 
     决定权交回模型声明（接入页勾的领域），不再只按名字猜：
       * 勾了「图片」→ 图片 + 视频抽的帧都发；
@@ -486,9 +605,10 @@ def _media_round(agent: dict[str, Any], model: str, attachments: Any,
     has_attach = _has_images(attachments)
     has_ref = agent_vision.has_ref_images(mentions)
     has_video = agent_files.has_videos(attachments)
+    has_shot = bool(shot)
     out = {"model": model, "images": [], "audios": [], "switch_note": "",
            "vision_note": "", "image_note": "", "plan": {}}
-    needs_vision = has_attach or has_ref or has_video
+    needs_vision = has_attach or has_ref or has_video or has_shot
     if not needs_vision:
         # 没有图也没有视频：不用为「看画面」换模型，文字与音频照旧按原模型的能力走
         out["plan"] = agent_files.describe(
@@ -516,11 +636,15 @@ def _media_round(agent: dict[str, Any], model: str, attachments: Any,
     # 顺序跟文字清单一致：`@` 引用的清单排在最前，所以它们的图也先占位；
     # 上传的附件图在正文里靠后，补剩下的名额。超上限时宁可丢附件图，也别丢
     # 用户亲手 @ 的那张 —— 他 @ 就是为了让模型看它。
-    shots = agent_vision.build_ref_images(mentions, agent_vision.MAX_IMAGES)
+    # 画布概览要单独占一个名额：不预留的话 4 张 @ 图刚好占满，概览永远发不出去，
+    # 而界面上那个开关看起来就是坏的（用户只会觉得「开了没反应」）。
+    reserve = 1 if has_shot else 0
+    shots = agent_vision.build_ref_images(
+        mentions, max(1, agent_vision.MAX_IMAGES - reserve))
     images = [data for _, data in shots]
     labels = [label for label, _ in shots]
     if has_attach:
-        room = agent_vision.MAX_IMAGES - len(images)
+        room = agent_vision.MAX_IMAGES - reserve - len(images)
         if room > 0:
             for label, data in agent_vision.build_labeled(attachments, room):
                 images.append(data)
@@ -528,10 +652,15 @@ def _media_round(agent: dict[str, Any], model: str, attachments: Any,
     # 视频帧排在附件图之后：它代表的是「整段画面」，而用户亲手传的图更具体
     frames = out["plan"]["frames"]
     if frames:
-        room = agent_vision.MAX_IMAGES + agent_files.MAX_FRAMES - len(images)
+        room = agent_vision.MAX_IMAGES + agent_files.MAX_FRAMES - reserve - len(images)
         for _name, label, data in frames[:max(0, room)]:
             images.append(data)
             labels.append(label)
+    if has_shot:
+        # 标签里必须写清「只覆盖视口」：否则模型会把这张概览当成整幅画布，
+        # 用户问「第 20 个镜头」时它会很自信地说「画布上没有这个节点」。
+        images.append(shot)
+        labels.append("画布概览（用户当前视口内的卡片；视口外还有节点，需要时调 node.list）")
     if labels:
         # 不能用「清单第 N 条」来指代：清单里同时有视频节点时序号会和图片错位，
         # 模型就会把参考图 A 的脸写到节点 B 上 —— 这种错用户看不出来，只会觉得
@@ -560,7 +689,8 @@ async def _event_stream(agent: dict[str, Any], message: str, history: list,
     parser = proto.ToolStreamParser()
     try:
         async for chunk in providers.stream(agent, message, history, model, context,
-                                            permission, images, audios):
+                                            permission, images, audios,
+                                            session=canvas_id):
             for event in parser.feed(chunk):
                 _tally(event, counts)
                 yield sse(event)
@@ -630,6 +760,26 @@ def syscheck(limit: int = Query(default=3, ge=1, le=10)):
     return {"ok": True, "facts": facts, "problems": problems}
 
 
+@router.post("/api/agents/prewarm")
+async def prewarm_agent(payload: dict = Body(default={})):
+    """打开助手面板时预建常驻会话：首轮首字 9.8s → 1.4s（实测，见 docs/CLI-AGENT.md）。
+
+    只对「进程型接法」有意义：接口型助手的每一轮本来就没有进程启动成本，给它预热
+    是白花一次调用，所以这里直接回 skipped，由前端忽略。
+    """
+    canvas_id = str(payload.get("canvas_id") or "")
+    agent = _pick_agent(str(payload.get("agent_id") or ""), canvas_id)
+    kind = providers.kind_of(agent)
+    if kind != "cli_agent":
+        return {"ok": True, "skipped": kind}
+    task = asyncio.create_task(
+        cli_warm.prewarm(agent, str(payload.get("model") or ""), canvas_id))
+    # 任务要留引用：不留的话可能被 GC 掉，预热会半路消失（表现为「偶尔才快」）。
+    _PREWARM_TASKS.add(task)
+    task.add_done_callback(_PREWARM_TASKS.discard)
+    return {"ok": True, "started": True}
+
+
 @router.post("/api/agents/chat")
 async def chat(payload: dict = Body(default={})):
     """一轮对话：结构化 SSE（正文增量 + 工具步骤 + 结束标记）。
@@ -655,14 +805,22 @@ async def chat(payload: dict = Body(default={})):
     mentions = payload.get("mentions")
     # 附件按模型声明决定怎么送：图/视频帧走 image_url，音频走 input_audio，
     # 文本永远读正文。送不出去的写进清单，免得助手对着清单硬编，用户还以为它看过。
-    sight = _media_round(agent, str(payload.get("model") or ""), attachments, mentions)
+    # `canvas_image` 是前端按当前视口现拼的画布概览（内联 data URL），和附件同一套
+    # 视觉闸门：模型看不了图就一张都不发，并明说原因。
+    shot = agent_vision.inline_image(payload.get("canvas_image"))
+    sight = _media_round(agent, str(payload.get("model") or ""), attachments, mentions,
+                         shot)
     text = _compose_message(str(payload.get("message") or ""), results, attachments,
                             sight["vision_note"], sight["switch_note"],
                             agent_mentions.digest(mentions), sight["image_note"],
-                            sight["plan"])
-    ctx = _with_tool_protocol(str(payload.get("context") or ""), canvas_id)
+                            sight["plan"],
+                            skill_packs.skill_digest(payload.get("skills")))
+    ctx = _with_tool_protocol(str(payload.get("context") or ""), canvas_id, agent)
     # 流程配置要读盘：放线程池，别在 async 里做同步 IO（R7）。
     ctx = await asyncio.to_thread(_with_pipelines, ctx)
+    # 技能包索引也要读盘（列已装的包），同样放线程池。
+    ctx = await asyncio.to_thread(_with_skill_packs, ctx)
+    ctx = agent_conduct.apply_conduct(ctx)
     stream = _event_stream(agent, text, history, sight["model"],
                            ctx, canvas_id, permission, sight["images"], sight["audios"])
     return StreamingResponse(stream, media_type="text/event-stream",
@@ -671,11 +829,12 @@ async def chat(payload: dict = Body(default={})):
 
 
 @router.post("/api/agents/approval")
-def resolve_approval(payload: dict = Body(default={})):
+async def resolve_approval(payload: dict = Body(default={})):
     """前端三按钮审批的回传口：accept / acceptForSession / decline。
 
     与 chat 的 SSE 是两条独立连接：chat 那条流在写工具处挂着等 Event，
     这个端点从另一个线程把决策写进审批表并唤醒它（见 agent_approval.decide）。
+    内置本地代理的工具执行在本进程 / 浏览器，决策只在画布这一侧生效。
     """
     request_id = str(payload.get("request_id") or payload.get("requestId") or "")
     decision = str(payload.get("decision") or "").strip().lower()

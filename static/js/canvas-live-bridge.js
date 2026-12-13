@@ -6,7 +6,7 @@
  *
  * 为什么要它：
  * REST 那套 MCP 工具改的是磁盘 JSON，看不见没保存的改动、看不见选区，改完页面也不刷新。
- * 这里让外部 AI（WorkBuddy / MCP 客户端）操作的是用户眼前这一屏。
+ * 这里让外部 AI（MCP 客户端 / 本地脚本）操作的是用户眼前这一屏。
  *
  * 约束（AGENTS.md）：
  *   - R3：不碰 h3-canvas.js / h3-canvas.css 一行。只读 `window.__h3` / `window.__ab`，

@@ -2,7 +2,7 @@
 
 Tauri 2 壳，只做「浏览器干不了」的事；画布业务仍全部在 `../app/` 与 `../static/`，本目录**不改它们一行**。
 
-规划文档：`libtvs_Windows桌面板规划.md`（在 WorkBuddy 工作区）。
+规划文档：`libtvs_Windows桌面板规划.md`（在本机工作区文档目录）。
 
 ## 状态
 
@@ -454,12 +454,12 @@ npx tauri build --config src-tauri\tauri.updater.conf.json
 | 项 | 值 |
 |---|---|
 | 后端体积 | 51 MB（onedir，含 static 3.1 MB + `workflows/{_spec,canvas}` + Python 运行时） |
-| 安装包 | 46.5 MiB（后端 51 MB + `vc_redist` 24.4 MB + WebView2 bootstrapper） |
+| 安装包 | 约 48 MiB（后端 55 MB + `vc_redist` 24.4 MB，均高压缩；不打包 WebView2） |
 | 打包方式 | onedir：冷启 1 秒级；onefile 每次启动解压几十 MB，还会提高杀软误报率 |
 | 安装位置 | `%LOCALAPPDATA%\TingyinCanvas`（NSIS `currentUser`，不需要管理员） |
 | 数据位置 | `<安装目录>\TingyinCanvasData`（全新安装的默认值，安装时可改；升级沿用 `data-dir.txt` 里的原路径） |
 | 资源落地 | `<安装目录>\resources\backend\tingyin-canvas-backend.exe` + `_internal\`、`<安装目录>\resources\redist\`、`<安装目录>\resources\legal\` |
-| 目标机前置 | 有 WebView2（Win11 自带；缺了由安装器联网装）、有 VC++ 2015-2022（缺了由安装器静默装） |
+| 目标机前置 | 需已装 WebView2（Win11 自带；安装器不再代装）、有 VC++ 2015-2022（缺了由安装器静默装） |
 
 ### `workflows/` 里哪些随包、哪些不随包
 
@@ -489,7 +489,7 @@ npx tauri build --config src-tauri\tauri.updater.conf.json
 
 `<安装目录>\resources\legal\THIRD-PARTY-LICENSES.txt`（约 394 KB）由
 `scripts/third_party_notices.py` 从构建环境生成：246 个 Rust crate、38 个 Python 包、
-5 个随包可执行文件（WebView2 引导器 / VC++ 运行库 / NSIS / PyInstaller bootloader / CPython），
+4 个随包可执行文件（VC++ 运行库 / NSIS / PyInstaller bootloader / CPython），
 许可全文按条款去重后 55 组，版权行随组列出。依赖变了要重跑，`release_check.py` 会比对内容，
 过期或缺失都算 fail。Rust 侧只列本机 registry 已解包的 crate —— `Cargo.lock` 里其余条目
 属于 android / wasm / macOS 目标，没进 Windows 产物。
@@ -498,7 +498,7 @@ npx tauri build --config src-tauri\tauri.updater.conf.json
 
 | 缺什么 | 谁装 | 机制 |
 |---|---|---|
-| WebView2 Runtime | 安装器 | `tauri.conf.json` 的 `webviewInstallMode: embedBootstrapper` —— 打包时把 ~1.8 MB 引导器嵌进安装包，目标机缺了才静默下载安装。默认的 `downloadBootstrapper` 是**安装时**才去下引导器，断网机器直接失败，所以换掉 |
+| WebView2 Runtime | 目标机自带 | 两版都用 `webviewInstallMode: skip` —— 安装包不再嵌入离线包/引导器，也不代装。Win10/11 更新后基本都带；缺了需用户自行装 Evergreen Runtime |
 | VC++ 2015-2022 | 安装器 | `src-tauri/installer-hooks.nsh`：`$SYSDIR\vcruntime140.dll` 不存在才跑 `resources\redist\vc_redist.x64.exe /install /quiet /norestart`，已装的一律跳过 |
 
 `installer-hooks.nsh` 存成 **UTF-8 with BOM**，`DetailPrint` 的内容仍保持 ASCII：

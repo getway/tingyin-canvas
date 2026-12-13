@@ -259,6 +259,18 @@ class McpMergeTests(unittest.TestCase):
         for name in ("canvas_state", "node_create", "flow_create", "link_nodes", "node_generate"):
             self.assertIn(name, names)
 
+    def test_tools_list_carries_live_tools(self):
+        """tools/list 合并表必须有实况工具，且数量不低于「REST 桥 + 实况」之和的下限。
+
+        真实事故：打包版漏带 scripts/live_tools.py → bridge() 的 import 失败被
+        静默兜住 → tools/list 只剩 REST 桥 13 个，实况 21 个悄悄消失。
+        这里锁下限（不做死总数）：REST 桥 13 + 实况至少 20，低于即打包清单又漏了。
+        """
+        names = [row["name"] for row in self.bridge.TOOLS]
+        self.assertGreaterEqual(len(names), 33,
+                                "tools/list 少于 33 个：实况工具八成没并进来（打包清单漏 live_tools.py？）")
+        self.assertIn("canvas_state", names)
+
     def test_read_only_hides_live_write_tools(self):
         rows = {row["name"] for row in self.mcp.tool_rows(read_only=True)}
         self.assertIn("canvas_state", rows)

@@ -30,7 +30,7 @@ import json
 import re
 import threading
 
-from . import prompt_refs, workflow_spec, workflow_vars
+from . import lora_inject, node_meta, prompt_refs, workflow_spec, workflow_vars
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -482,16 +482,82 @@ def lookup_tool(value: Any) -> tuple[Optional[dict], str]:
     return None, ""
 
 
-def _derive_modes(row: dict) -> list[str]:
-    """从已有事实推工具能力：endpoint 写着什么、inputs 吃不吃参考图。"""
-    if not isinstance(row, dict):
-        return []
+# 动作 → 资源层模式（`resource_model.json` 里的 mode id）。一个动作可以对应多个模式。
+# 参考生图在这里没有独立 mode：图片节点只按「有没有上游图」分文生 / 编辑两档，
+# 「参考生图」是接入页那层更细的说法，落到 `edit` 这一档；
+# 视频不一样，参考生视频独立成 `ref2v`，与「首帧 = i2v」分得开。
+_OPS_MODES: dict[str, tuple[str, ...]] = {
+    "image.t2i": ("t2i", "text"),
+    "image.edit": ("edit", "i2i"),
+    "image.r2i": ("edit", "i2i"),
+    "video.t2v": ("t2v", "text"),
+    "video.i2v": ("i2v", "text"),
+    "video.r2v": ("ref2v", "i2v"),
+    "video.flf2v": ("i2v",),
+    "audio.tts": ("tts",),
+    "text.chat": ("text",),
+}
+
+# 图片的两个模式族是互斥的（文生 vs 编辑）。别的族可以叠加：
+# 视频 t2v / i2v / ref2v 说的是三件事，缺一个不该让另一种节点报不支持。
+_IMAGE_MODES = frozenset({"t2i", "text", "edit", "i2i"})
+
+
+def _stated_ops(row: dict) -> list[str]:
+    """条目里「写下来的」动作清单（契约 / 画像 / 插件 / 用户都算，纯推导的不算）。
+
+    只看 `capabilities.ops`：`capability.attach` 是往条目顶层写 `ops`（推导值也在那），
+    `capabilities` 里有的才是被写过的那份。
+    """
+    caps = row.get("capabilities") if isinstance(row.get("capabilities"), dict) else {}
+    return [str(op).strip().lower() for op in (caps.get("ops") or []) if str(op or "").strip()]
+
+
+def _modes_from_ops(row: dict) -> list[str]:
+    out: list[str] = []
+    for op in _stated_ops(row):
+        for mode in _OPS_MODES.get(op, ()):
+            if mode not in out:
+                out.append(mode)
+    return out
+
+
+def _endpoint_modes(row: dict) -> list[str]:
     endpoint = str(row.get("endpoint") or "").lower()
     for mark, modes in (("text-to-video", ["t2v", "text"]), ("image-to-video", ["i2v", "text"]),
                         ("text-to-image", ["t2i", "text"]), ("image-to-image", ["edit", "i2i"]),
                         ("text-to-speech", ["tts"])):
         if mark in endpoint:
             return modes
+    return []
+
+
+def _derive_modes(row: dict) -> list[str]:
+    """从已有事实推工具能力：声明过的动作、endpoint 写着什么、inputs 吃不吃参考图。
+
+    三份事实有冲突时按「谁更具体」取舍，这条以前踩过：只看 `inputs` 的话，
+    一个声明了「文生图 + 图生图 + 参考生图」的云端模型（能吃 10 张参考图）
+    会被推成「只会编辑」，画布上的文生图节点当场红角标「该工具不支持文生图」。
+    """
+    if not isinstance(row, dict):
+        return []
+    base = _endpoint_modes(row) or _inputs_modes(row)
+    ops_modes = _modes_from_ops(row)
+    if not ops_modes:
+        return base
+    if _IMAGE_MODES & set(ops_modes):
+        base = [mode for mode in base if mode not in _IMAGE_MODES]
+    out = list(ops_modes)
+    for mode in base:
+        if mode not in out:
+            out.append(mode)
+    return out
+
+
+def _inputs_modes(row: dict) -> list[str]:
+    """按「吃不吃素材」推：这一步不看动作声明，只看 inputs。"""
+    if not isinstance(row, dict):
+        return []
     kind = str(row.get("kind") or "")
     inputs = row.get("inputs") if isinstance(row.get("inputs"), dict) else {}
     images = _max_of(inputs.get("images"))
@@ -524,10 +590,12 @@ def _max_of(raw: Any) -> int:
 
 
 def tool_modes(row: Optional[dict]) -> dict:
-    """工具能干什么。显式 modes 优先，其次推导 —— 并如实标出是哪来的。
+    """工具能干什么。显式 modes 优先，其次按事实推 —— 并如实标出是哪来的。
 
-    不只手写 modes：云端条目 endpoint 就写着 text-to-video，本地条目的 inputs
-    就写着吃不吃参考图，这些是执行器真正依赖的事实，另抄一份声明只会漂。
+    不只手写 modes：条目里声明过的动作（契约 / 画像 / 插件）、云端条目的 endpoint、
+    本地条目的 inputs 都是执行器真正依赖的事实，另抄一份声明只会漂。
+    「推」与「声明」在返回值里分得开：`declared` 是手写的，`derived` 是推的，
+    推的时候用了哪几份事实不影响这个标记（前端不按它分支，只说「不是手写的」）。
     """
     declared = [str(m) for m in (row or {}).get("modes") or [] if str(m)]
     if declared:
@@ -633,6 +701,24 @@ def _image_size_over_cap(row: dict) -> dict:
         return {}
 
 
+def _max_refs_of(row: dict) -> dict:
+    """每个素材桶能吃几张（0 = 不限）。来源只有目录 `inputs.<桶>.max` 一份。
+
+    画布要用它「建节点时挑能接住当前素材的工具」，并在挂超了的时候提前说清，
+    别等提交才被 `_build_refs` 拦成 too_many_refs（2026-12-09 用户：选了两张图
+    却被建成单图编辑节点——默认挑的是目录里第一个编辑工具，它只声明了一个槽）。
+    """
+    inputs = (row or {}).get("inputs") or {}
+    out: dict[str, int] = {}
+    for name in ("images", "videos", "audios"):
+        spec = inputs.get(name) if isinstance(inputs, dict) else None
+        try:
+            out[name] = int((spec or {}).get("max") or 0) if isinstance(spec, dict) else 0
+        except (TypeError, ValueError):
+            out[name] = 0
+    return out
+
+
 def _unique_key(row: dict, taken: set) -> str:
     """一条目录行在下拉里的短名，保证同一次响应内不重复（重复 = 后面那条选不到）。
 
@@ -688,6 +774,8 @@ def tools_for(class_id: str, mode: Optional[dict] = None,
             "compatible": ok, "reason": "" if ok else "不支持当前模式",
             "needs_config": bool(row.get("needs_config")),
             "needs_source": needs_source(row),
+            # 每个素材桶的参考上限（0 = 不限）：画布挑工具 / 提前报超限都读这一份
+            "max_refs": _max_refs_of(row),
             "steps": int((((row.get("params") or {}).get("steps") or {})
                           .get("default")) or 0),
             # 画布张数能不能直接落到工作流：由契约的 request.params 决定，
@@ -889,9 +977,6 @@ def _place_refs(items: list, paths: list[str], order: list[str]) -> list[tuple[i
     return placed
 
 
-MEDIA_WIDGET_FIELDS = {"image", "audio", "file", "video", "video_file", "mask"}
-
-
 def _is_media_source(template: Optional[dict], at: str) -> bool:
     """落点是不是「素材源节点」的文件名输入（`LoadImage.image` 这类 widget）。
 
@@ -903,12 +988,11 @@ def _is_media_source(template: Optional[dict], at: str) -> bool:
 
     必须同时看**类名和字段名**：`LoadImages`（复数）的 `ref_image_0` 是 autogrow
     组，那一组槽本来就该接连线 —— 只按 `Load` 前缀判会把它们一起写坏。
+    判据现在由 `node_meta` 从 object_info 给（哪些类算加载器、文件名在哪个字段），
+    所以第三方加载器（`VHS_LoadAudio.audio_file`）不会再被当成「不支持连线」的源控件
+    —— 也不会被当成需要新建 loader 的普通落点。
     """
-    node_id, _, field = str(at or "").partition(".")
-    if not node_id or not field or field not in MEDIA_WIDGET_FIELDS:
-        return False
-    node = (template or {}).get(node_id) or {}
-    return str(node.get("class_type") or "").startswith("Load")
+    return node_meta.is_source_widget(template, at)
 
 
 def _build_refs(refs_spec: dict, clear: Iterable[str],
@@ -979,6 +1063,15 @@ def _build_refs(refs_spec: dict, clear: Iterable[str],
                 # 直接写文件名，既不另建 loader，也不能写连线（源节点不收连线）。
                 _write(params, at, fname)
                 continue
+            if i == drive_index and _is_media_source(template, at):
+                # drive 落点本身也是源节点控件（WF-17：契约 drive_audio → 11.audio，
+                # 而 11 就是模板里的 LoadAudio）。推导层看到 drive_audio 语义就声明
+                # drive，但模板事实是「这个落点不收连线」——写 ["83",0] 进去 ComfyUI
+                # 会把它解析成 None，校验当场崩（'NoneType' has no attribute
+                # 'endswith'，2026-12-07 整曲首跑实测）。源控件直写文件名，
+                # 「第 0 条 = 驱动音」的语义不变，只是不需要新 loader。
+                _write(params, at, fname)
+                continue
             load_id = str(int(loader.get("id_base") or 9000) + i)
             params[load_id] = {
                 "class_type": str(loader.get("class_type") or "LoadImage"),
@@ -1003,6 +1096,42 @@ def _build_refs(refs_spec: dict, clear: Iterable[str],
     return params, used
 
 
+def _apply_ref_fallbacks(decl: dict, refs_used: dict, params: dict) -> None:
+    """参数声明了 `requires_refs` 时，素材桶实测为空就换成 `fallback`。
+
+    有些旋钮的取值依赖素材才成立：H3 音频条件节点的 `audio_mode` 里，
+    除 `native` 以外每一档都要真的收到源音频，否则 ComfyUI 当场
+    `Audio mode ... requires drive_audio`。模板本身又常常不带音频
+    （纯文生视频、只放参考图），所以「没有音频时这一档不生效」是参数的能力
+    边界，写进预设数据（`requires_refs` + `fallback`），组装层只做一次归一 ——
+    不按模板名、节点号或参数名写分支。任何参数想表达同类约束都能直接用。
+
+    `requires_refs` 两种写法：桶名（`audios`：这一类素材有任意一条就算满足）
+    或精确落点（`136.drive_audio`：那个输入真的接上了才算）。后者是给
+    「第 1 条和最末一条语义不同」的模板用的 —— 音频槽里只有第 2 条时，
+    驱动输入仍然是空的，按桶判会把请求放过去然后在节点里报错。
+    """
+    for item in (decl or {}).values():
+        if not isinstance(item, dict):
+            continue
+        need = str(item.get("requires_refs") or "")
+        fallback = item.get("fallback")
+        if not need or fallback is None:
+            continue
+        if "." in need:
+            node_id, _, field = need.partition(".")
+            body = params.get(node_id)
+            present = isinstance(body, dict) and body.get(field) not in (None, "")
+        else:
+            present = int(refs_used.get(need) or 0) > 0
+        if present:
+            continue
+        node_id, _, field = str(item.get("at") or "").partition(".")
+        body = params.get(node_id)
+        if field and isinstance(body, dict) and field in body:
+            body[field] = fallback
+
+
 def _apply_base_lora(params: dict, spec: dict, node: dict) -> None:
     """把基座 / LoRA 写进 params：新插一个 LoraLoader，并把采样器的 model 改接过去。
 
@@ -1012,7 +1141,9 @@ def _apply_base_lora(params: dict, spec: dict, node: dict) -> None:
     base = node.get("baseModel")
     if base:
         params[unet] = {"unet_name": base}
-    lora = node.get("loraName")
+    # 节点用新字段 `loras` 时这里让位：那几条由 `lora_inject` 统一插，再按旧字段
+    # 写一遍同一个权重会挂两遍（强度翻倍，画面糊成一团，日志里一个错都没有）。
+    lora = "" if node.get("loras") else node.get("loraName")
     if not lora:
         return
     strength = float(node.get("loraStrength") or 0.8)
@@ -1122,6 +1253,8 @@ def build_request(class_id: str, tool: str, values: Optional[dict] = None,
     params: dict[str, dict] = {}
     filled: dict[str, Any] = {}
     missing: list[str] = []
+    # 多落点参数走 vars 通道的名字（契约组参数，无单落点）
+    group_vars: dict[str, Any] = {}
     for name, item in spec.items():
         if isinstance(item, str):
             at, value = item, values.get(name)
@@ -1155,6 +1288,13 @@ def build_request(class_id: str, tool: str, values: Optional[dict] = None,
         if value in (None, ""):
             if not _optional_param(row, name):
                 missing.append(name)
+            continue
+        if not at:
+            # 多落点参数（契约 targets，request 里只有名字 + 默认值，没有单落点）：
+            # 走 vars 通道，由契约的 scale 换算器按声明把一个值分别落到各节点。
+            # 节点补丁通道过不了换算 —— 把 '2' 原样写进 target_scale 就是 bad_enum。
+            group_vars[name] = value
+            filled[name] = value
             continue
         # libtv 的 {{Mixed N}} 在这里统一改成 H3 的 <Picture N>：所有走画布的
         # 生成入口（图/视频/语音/自定义）都经过本函数，只改一处就全覆盖。
@@ -1194,6 +1334,7 @@ def build_request(class_id: str, tool: str, values: Optional[dict] = None,
             current.update(bucket)
         else:
             params[node_id] = bucket
+    _apply_ref_fallbacks(req.get("params") or {}, refs_used, params)
     # 本次真正填了哪些契约素材槽：build_workflow 据此把「没填的槽」连同它的加载链
     # 一起摘掉（模板样图不能跟着进模型）。只报名字不给落点，是因为落点的语义属于
     # 契约，摘链的算法属于 workflow_slots，两件事不该混在组装层。
@@ -1221,6 +1362,16 @@ def build_request(class_id: str, tool: str, values: Optional[dict] = None,
     body = {"workflow_json": workflow,
             "type": str((row.get("request") or {}).get("type") or row.get("id")),
             "params": params}
+    if group_vars:
+        # 组参数走契约通道：build_workflow 里 normalize 按 entry 的 scale 换算
+        # 后写节点。塞进 params（节点补丁）会绕过换算器，枚举必错。
+        body["vars"] = group_vars
+    # 自定义 LoRA：节点上选的那几条随请求体一起走，由 workflows.build_workflow
+    # 在参数落定之后插进图里。这里只做形状归一，不判断能不能用 —— 「名字在不在
+    # ComfyUI 的清单里」是执行端的事，组装层提前拦会让 compose 接口时好时坏。
+    loras = lora_inject.collect(node)
+    if loras:
+        body["loras"] = loras
     uniq_provided = list(dict.fromkeys(name for name in provided if name))
     if uniq_provided:
         body["provided_slots"] = uniq_provided
@@ -1308,9 +1459,14 @@ def build_runtime_request(decl: dict, node: Optional[dict] = None,
         apply_bind(params, str(key), target, value)
         filled[str(key)] = value
     type_id = str((decl or {}).get("id") or "")
+    body = DRIVER_BODIES[driver](rt, type_id, params)
+    if driver == "comfyui":
+        # 自定义节点里的 comfyui 驱动同样能挂 LoRA（节点上的选择随请求体走）
+        loras = lora_inject.collect(node)
+        if loras:
+            body["loras"] = loras
     out = {"driver": driver, "type_id": type_id, "outputs": rt.get("outputs") or [],
-           "filled": filled, "missing": missing,
-           "body": DRIVER_BODIES[driver](rt, type_id, params)}
+           "filled": filled, "missing": missing, "body": body}
     return out
 
 

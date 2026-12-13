@@ -35,3 +35,32 @@
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+
+/* 放大层（双击 openLightbox）是全屏 backdrop-filter：它背后是整张画布
+   （实测 475 节点 / 1526 连线），里面视频逐帧刷新时，每一帧都要把整个
+   背面重采样做 6px 模糊 —— 就是「卡片内播放流畅、双击放大就卡」的根因。
+   底色本来就是 rgba(0,0,0,.86)，6px 模糊在 86% 黑底下几乎不可见，
+   去掉只动性能不动观感（与本文件处理节点毛玻璃的判断一致）。 */
+.h3-lightbox {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 放大层打开时，把画布子树整体摘出渲染与合成。
+   背后是 475 节点 / 235 个 <video> / 1526 条连线的组合，即使静止，
+   合成器仍要维护它们的层；再叠一个全屏视频层，就是「去掉模糊后还剩点点卡」
+   的来源。content-visibility:hidden 跳过这棵子树的布局与绘制，关闭放大层
+   即时恢复；遮罩底色 0.86 黑，摘掉背后画布看不出差别。
+   :has() 不支持的浏览器整条规则不生效，只丢优化、不影响功能。 */
+body:has(.h3-lightbox:not([hidden])) #board {
+  content-visibility: hidden;
+}
+
+/* 远景态：底衬的背景图已被 canvas-far-media 关掉（background-image:none），
+   但 .h3-fit-bg 自己还挂着 filter:blur(20px) —— 没有图可模糊，只剩一个
+   白养的合成层（475 张卡就是 475 层，远景缩放时一起重采样）。
+   去掉不影响观感，因为此时它已经是空的。 */
+html[data-fm-thin] .h3-fit-bg,
+#board.h3-far .h3-fit-bg {
+  filter: none !important;
+}

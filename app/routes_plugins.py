@@ -16,6 +16,9 @@ import httpx
 from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 
 from . import channel_plugins, config, diag, plugin_apps, plugin_spec
+# 仅为「登记」而导入：channel_protocols 把协议同步登记给 channel_plugins；plugin_v2 把
+# 自己登记过去（装插件要用，见 channel_plugins.bind_plugin_v2）。
+from . import channel_protocols, plugin_v2  # noqa: F401 - 导入即把能力登记给 channel_plugins
 
 router = APIRouter()
 PluginError = plugin_spec.PluginError
@@ -194,6 +197,13 @@ def put_settings(pid: str, payload: dict = Body(default={})):
 def verify_plugin(pid: str):
     _find(pid)
     mf = plugin_spec.manifest_of(pid)
+    if mf.get("protocol") == "rest" and not (mf.get("settings") or mf.get("checks")):
+        # 只带声明的包（厂商预设 / 接口契约）：没有执行端可连，检查无从谈起。
+        # 不能拿本机 ComfyUI 的地址去测别人家的中转站——那必然失败，最后逼用户点
+        # 「强制启用」，等于把这个确认步骤变成一次无意义的点击。
+        channel_plugins.patch(pid, verified=True)
+        return {"ok": True, "id": pid, "checks": [],
+                "note": "这个包只带声明（厂商条目 / 接口契约），没有需要连接的执行端，可直接启用"}
     values = channel_plugins.settings_of(pid, mf)
     base = str(values.get("base") or config.COMFY_URL).rstrip("/")
     env = str(values.get("token_env") or (mf.get("defaults") or {}).get("token_env") or "")

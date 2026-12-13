@@ -107,6 +107,18 @@
   </div>
 </div>
 
+<div class="pm-mask" id="uiMask" hidden></div>
+<div class="pm-ui" id="uiPanel" hidden>
+  <div class="pm-ui-head">
+    <strong id="uiTitle">插件界面</strong>
+    <span class="pm-ui-hint">沙箱运行 · 只经宿主桥读写主程序数据</span>
+    <div class="spacer"></div>
+    <a class="btn ghost" id="uiOpen" href="#" target="_blank" rel="noopener">在新窗口打开</a>
+    <button class="pm-x" data-act="close-ui" type="button" aria-label="关闭">×</button>
+  </div>
+  <iframe id="uiFrame" title="插件界面" src="about:blank"></iframe>
+</div>
+
 <div class="pm-toast" id="toast" hidden></div>
 <script src="/static/js/app-nav.js"></script>
 <script src="/static/js/canvas-dialog.js"></script>

@@ -27,7 +27,7 @@ import secrets
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import (app_schema, channel_plugins, plugin_apps, plugin_spec, plugin_v2,
                transfer)
@@ -51,6 +51,17 @@ class BridgeError(RuntimeError):
     def __init__(self, message: str, code: int = 400):
         super().__init__(message)
         self.code = code
+
+
+# gen.tasks.* 两个权限的处理者，由 plugin_tasks 在导入时登记（依赖倒置）：
+# plugin_tasks 依赖本模块的错误类型与导入命名空间，本模块再 import 它就成了环。
+_TASK_HANDLERS: dict[str, Callable[[dict, dict], dict]] = {}
+
+
+def bind_task_handlers(submit: Callable[[dict, dict], dict],
+                       read: Callable[[dict, dict], dict]) -> None:
+    """登记 gen.tasks.submit / gen.tasks.read 的处理者（plugin_tasks 在导入时调用）。"""
+    _TASK_HANDLERS.update({"gen.tasks.submit": submit, "gen.tasks.read": read})
 
 
 # ---------------------------------------------------------------- 身份
@@ -358,9 +369,10 @@ def execute(appid: str, method: str, payload: Any, token: str, cid: str) -> dict
     if method in ("apps.list", "apps.revoke"):
         return _apps_manage(rec, method, data)
     if method in ("gen.tasks.submit", "gen.tasks.read"):
-        from . import plugin_tasks
-        return (plugin_tasks.submit if method == "gen.tasks.submit"
-                else plugin_tasks.read)(rec, data)
+        handler = _TASK_HANDLERS.get(method)
+        if handler is None:
+            raise BridgeError("任务通道未就绪（plugin_tasks 没被导入）", 503)
+        return handler(rec, data)
     if method.startswith("config."):
         return _config(rec, method, data)
     return _data(rec, method, data)

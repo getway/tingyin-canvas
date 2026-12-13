@@ -1,7 +1,7 @@
 /* 主页 · 总览
  * ---------------------------------------------------------------------------
  * 定位：把「画布」和「灵感市集」两件原本分居两页的事，收在一屏之内——
- *   首屏右侧是一堵「画布封面 × 市集样片」的融合画壁（纯装饰，不接点击），
+ *   首屏横幅在外观设置中配置，灵感拼贴可选用画布封面和市集样片，
  *   正文第一段是继续创作（画布），第二段是画布 × 灵感（同一张网格里两种内容）。
  *
  * 约定：
@@ -64,48 +64,6 @@
 .home-scroll::-webkit-scrollbar-thumb{background:var(--st-thumb);border-radius:10px}
 
 /* ══════════════════════════════ 首屏 ══════════════════════════════ */
-.hero{
-  position:relative;display:grid;grid-template-columns:minmax(0,1.02fr) minmax(0,.98fr);
-  gap:clamp(24px,3.4vw,56px);align-items:center;
-  padding:clamp(20px,3.4vh,44px) clamp(24px,3.6vw,52px) clamp(28px,4vh,52px);
-  max-width:1560px;margin:0 auto;
-}
-.hero-bg{
-  position:absolute;inset:0;pointer-events:none;overflow:hidden;
-  background-image:linear-gradient(to right,var(--h-grid) 1px,transparent 1px),
-                   linear-gradient(to bottom,var(--h-grid) 1px,transparent 1px);
-  background-size:86px 86px;
-  mask-image:radial-gradient(70% 62% at 62% 34%,#000 0%,transparent 100%);
-  -webkit-mask-image:radial-gradient(70% 62% at 62% 34%,#000 0%,transparent 100%);
-}
-.hero-copy{position:relative;z-index:2;max-width:560px}
-
-.hero-eyebrow{
-  display:inline-flex;align-items:center;gap:8px;height:26px;padding:0 11px 0 9px;
-  border-radius:999px;border:1px solid var(--h-line-2);background:var(--h-wash);
-  font-size:11.5px;color:var(--h-dim);letter-spacing:.02em;
-}
-.hero-eyebrow i{
-  width:6px;height:6px;border-radius:50%;background:var(--h-accent);
-  box-shadow:0 0 0 3px var(--accent-soft);
-  animation:pulse 2.6s ease-in-out infinite;
-}
-@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(.86)}}
-
-.hero h1{
-  margin:20px 0 0;font-size:clamp(34px,4.1vw,58px);line-height:1.06;
-  font-weight:600;letter-spacing:-.032em;color:var(--text);
-}
-.hero h1 em{
-  font-style:normal;
-  background:var(--h-title-grad);
-  -webkit-background-clip:text;background-clip:text;color:transparent;
-}
-.hero-sub{
-  margin:18px 0 0;max-width:496px;font-size:13.6px;line-height:1.85;color:var(--h-dim);
-}
-
-/* 搜索：首屏唯一的输入控件，回车直达市集（?tab=market&q=）。 */
 .hero-search{
   display:flex;align-items:center;gap:10px;height:52px;margin:26px 0 0;padding:0 7px 0 16px;
   border-radius:14px;background:var(--h-wash);border:1px solid var(--h-line-2);
@@ -132,33 +90,6 @@
 .hero-go:hover{filter:brightness(1.08)}
 .hero-go svg{width:16px;height:16px}
 
-.hero-cta{display:flex;align-items:center;gap:10px;margin:18px 0 0;flex-wrap:wrap}
-.btn.lg{height:44px;padding:0 20px;border-radius:12px;font-size:13.5px;gap:8px}
-.btn.lg svg{width:15px;height:15px}
-.btn.primary.lg{
-  background:linear-gradient(180deg,#8fa8ff,#5f7dfb);border-color:transparent;color:#fff;
-  box-shadow:0 12px 30px -14px rgba(95,125,251,.95);
-}
-.btn.primary.lg:hover{filter:brightness(1.07);background:linear-gradient(180deg,#8fa8ff,#5f7dfb)}
-.btn.ghost.lg{border-color:var(--h-line-2);color:var(--dim,var(--text2))}
-.btn.ghost.lg:hover{background:var(--h-wash);color:var(--text)}
-
-.hero-stats{
-  display:flex;gap:0;margin:30px 0 0;padding:0;flex-wrap:wrap;
-  border-top:1px solid var(--h-line);padding-top:16px;
-}
-.hero-stats > div{
-  display:flex;align-items:baseline;gap:8px;padding-right:26px;margin-right:26px;
-  border-right:1px solid var(--h-line);
-}
-.hero-stats > div:last-child{border-right:0;margin-right:0;padding-right:0}
-.hero-stats dt{font-size:11.5px;color:var(--h-mute);order:2}
-.hero-stats dd{
-  margin:0;font-size:19px;font-weight:600;letter-spacing:-.01em;color:var(--text);
-  font-variant-numeric:tabular-nums;order:1;
-}
-
-/* ─────────────────────── 融合画壁（首屏右侧） ─────────────────────── */
 .hero-wall{
   position:relative;z-index:1;height:clamp(400px,60vh,600px);border-radius:22px;overflow:hidden;
   mask-image:linear-gradient(to bottom,transparent 0%,#000 11%,#000 86%,transparent 100%),
@@ -386,22 +317,7 @@
 .home-foot-r a:hover{color:var(--text)}
 
 /* ══════════════════════════════ 响应式 ══════════════════════════════ */
-@media (max-width:1180px){
-  .hero{grid-template-columns:minmax(0,1fr) minmax(0,.82fr);gap:26px}
-}
-/* 窄屏：画壁从「右半屏」改成「文案下面的一条横带」。
-   试过让它退成整屏背景（opacity .34）——图片的矩形边缘从标题后面透出来，
-   像没加载完的脏块，读字也费劲；直接删掉又只剩字，整页太素。
-   收成 150px 高的横带：还在首屏里，也还看得见「画布 × 灵感」这件事。 */
 @media (max-width:980px){
-  .hero{grid-template-columns:minmax(0,1fr);padding-top:10px}
-  .hero-copy{max-width:none}
-  .hero h1{margin-top:16px}
-  .hero-wall{
-    height:150px;margin-top:24px;border-radius:14px;
-    mask-image:linear-gradient(to right,transparent,#000 7%,#000 93%,transparent);
-    -webkit-mask-image:linear-gradient(to right,transparent,#000 7%,#000 93%,transparent);
-  }
   .wall-grid{gap:8px}
   .wall-track{gap:8px;animation-duration:32s}
   .wall-veil{background:var(--h-veil-sm)}
@@ -409,20 +325,68 @@
 @media (max-width:720px){
   .home-topbar{padding:12px 14px}
   .home-top-link{display:none}
-  .hero{padding-left:16px;padding-right:16px}
   .sec{padding-left:16px;padding-right:16px}
   .home-foot{padding-left:16px;padding-right:16px}
   .fuse-grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
   .rv-card{width:224px}
-  /* 统计改 2×2：四个数字都在，只是折一行。全塞一行会把「提示词来源」挤没，
-     藏掉又像缺了一块（第一版就只留前两项）。 */
-  .hero-stats{display:grid;grid-template-columns:repeat(2,1fr);gap:12px 0}
-  .hero-stats > div{border-right:0;padding-right:0;margin-right:0}
-  .hero-stats dd{font-size:17px}
 }
 @media (prefers-reduced-motion:reduce){
   .wall-track{animation:none}
-  .hero-eyebrow i{animation:none}
   .sk::after{animation:none}
   .rv-card,.fz-tile,.fz-tile img,.rv-cover img{transition:none}
 }
+
+/* ══════════════════ 搜索下拉 · 最近翻页 · 封面拼贴（后加的三样） ══════════════════
+   样式集中放在这里，别散进上面的老段落里：老段落是上一版的观感基准，
+   混进去以后想再整段回退就分不清哪条是哪版的。 */
+.hero-search{position:relative}
+#homeMatches{
+  position:absolute;left:0;right:0;top:calc(100% + 8px);z-index:30;
+  max-height:min(52dvh,340px);overflow:auto;padding:6px;
+  border-radius:14px;background:var(--h-panel-2);border:1px solid var(--h-line-2);
+  box-shadow:0 28px 56px -26px rgba(0,0,0,.95);
+}
+#homeMatches[hidden]{display:none}
+.hm-item,.hm-all{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px;color:var(--text)}
+.hm-item:is(:hover,[aria-selected="true"]),.hm-all:hover{background:var(--h-wash-2)}
+.hm-kind{
+  flex:none;height:20px;padding:0 7px;border-radius:6px;display:inline-flex;align-items:center;
+  font-size:10px;letter-spacing:.03em;color:var(--h-dim);border:1px solid var(--h-line-2);
+}
+.hm-kind.is-canvas{color:#cfe0ff;border-color:rgba(124,156,255,.5)}
+.hm-kind.is-insp{color:#e6d9ff;border-color:rgba(179,157,255,.45)}
+.hm-txt{min-width:0;display:flex;flex-direction:column;gap:2px}
+.hm-txt b{font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-txt small{font-size:10.5px;color:var(--h-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-all{margin-top:4px;padding-top:11px;border-top:1px solid var(--h-line);font-size:12px;color:var(--h-accent)}
+
+.recent-controls{display:flex;gap:6px}
+.recent-controls button{
+  width:28px;height:28px;display:grid;place-items:center;border-radius:8px;
+  border:1px solid var(--h-line-2);background:transparent;color:var(--h-dim);transition:.14s;
+}
+.recent-controls button:hover:not(:disabled){color:var(--text);background:var(--h-wash)}
+.recent-controls button:disabled{opacity:.35;cursor:default}
+.recent-controls svg{width:14px;height:14px}
+
+/* 封面拼贴：封面缺失或加载失败时，用画布自己的节点图片拼一张（1~4 张）。
+   放在 .rv-cover / .fz-tile 里面，尺寸跟着外框走，不另开一套比例。 */
+.rv-mosaic{position:absolute;inset:0;display:grid;gap:2px;background:var(--h-cover)}
+.rv-mosaic img{width:100%;height:100%;object-fit:cover;display:block}
+.rv-mosaic.n1{grid-template-columns:1fr}
+.rv-mosaic.n2{grid-template-columns:1fr 1fr}
+.rv-mosaic.n3{grid-template-columns:1.35fr 1fr;grid-template-rows:1fr 1fr}
+.rv-mosaic.n3 img:first-child{grid-row:1 / span 2}
+.rv-mosaic.n4{grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+.rv-play{z-index:2}
+
+/* 侧栏收起：桌面上一颗按钮。窄屏（≤820px）由 shell.css 自己收成图标条，
+   两套规则各管各的区间，别在这里再写一套窄屏折叠。 */
+#navToggle{margin-left:-7px}
+@media (min-width:821px){
+  .home-shell.nav-compact .side{width:64px;padding-inline:9px}
+  .home-shell.nav-compact .brand{justify-content:center;padding:2px 0 12px}
+  .home-shell.nav-compact :is(.brand>div:not(.brand-logo),.side-group,.side-item span,.side-item em,.side-foot){display:none}
+  .home-shell.nav-compact #appNav .side-item{justify-content:center;gap:0;padding:0}
+}
+@media (max-width:820px){#navToggle{display:none}}

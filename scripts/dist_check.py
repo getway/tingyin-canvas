@@ -29,6 +29,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,10 +39,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app import __version__, config, distribution  # noqa: E402
+from app import __version__, config, distribution, update_check  # noqa: E402
 
 CLI_REL = Path(".workbuddy") / "skills" / "quarkclouddrive" / "scripts" / "quark-drive.cjs"
 MAX_DEPTH = 4
+
+# 预发布包（`-dev.N` / `-beta.N`）在网盘里的固定落脚处：正式版那一层只放用户该下的包。
+# 2026-12-13 现场：dev.11 / dev.12 两版四个包被传进正式目录，打开分享看到「最新的是 dev」，
+# 真正的稳定版被挤到 旧版本/。
+PRERELEASE_DIR = "开发版"
+_NAME_RX = re.compile(r"_(\d[^_]*)_x64-setup", re.I)
+
+
+def _version_of_filename(name: str) -> str:
+    """`TingyinCanvas_0.2.42-dev.12_x64-setup.exe` → `0.2.42-dev.12`（认不出返回空）。"""
+    m = _NAME_RX.search(str(name or ""))
+    return m.group(1) if m else ""
+
+
+def is_prerelease(version: str) -> bool:
+    """预发布 = 版本串自带渠道后缀。认不出渠道的版本串按正式版处理（不给发布流程添堵）。
+
+    判据与客户端 `update_check.channel_of` 同一份，别在这里另写一套后缀表。
+    """
+    channel = update_check.channel_of(str(version or ""))
+    return bool(channel) and channel != update_check.STABLE
 
 
 def _mb(n: int) -> str:
@@ -227,6 +249,13 @@ def check_share(cfg: dict) -> list[str]:
             for item in sorted(direct, key=lambda f: str(f.get("filename") or "")):
                 mark = "  ← 配置指的" if item.get("filename") == name else ""
                 print(f"    {item.get('filename')}  {_mb(int(item.get('size') or 0))}{mark}")
+            # 正式目录顶层只该有正式包：开发包在这里 = 用户按时间挑到的就是它
+            pre = [f for f in direct
+                   if is_prerelease(_version_of_filename(str(f.get("filename") or "")))]
+            if pre:
+                problems.append(
+                    f"正式目录里有 {len(pre)} 个预发布包（{pre[0].get('filename')} 等）—— "
+                    f"用户会当正式版下载；应放进 {PRERELEASE_DIR}/")
             hit = next((f for f in direct if f.get("filename") == name), None)
             if hit:
                 if latest.get("size") and int(hit.get("size") or 0) != int(latest["size"]):
@@ -300,17 +329,29 @@ def resolve_share_dir(explicit: str = "") -> Path | None:
     return path
 
 
-def write_config(cfg: dict, share_dir: Path | None) -> int:
+def write_config(cfg: dict, share_dir: Path | None, allow_prerelease: bool = False) -> int:
     """把当前版本的真实 size / sha256 / 时间写进配置，并把包复制到发布目录。
 
     顺序是「先有包再改配置」：产物不存在就直接失败，不允许配置指向一个没打出来的版本。
+
+    **预发布版本默认拒绝**：`latest` 是用户看到的「正式版下载入口」，一旦被 `-dev.N`
+    顶掉，分享目录里最新那份也变成开发包（2026-12-13 现场）。真要为开发渠道出包，
+    显式加 `--allow-prerelease`。
     """
+    version = __version__
+    if is_prerelease(version) and not allow_prerelease:
+        print(f"  拒绝写配置           v{version} 是预发布版本"
+              f"（{update_check.channel_of(version)} 渠道）")
+        print("\n`latest` 是用户看到的「正式版下载入口」，不能被开发包顶掉。")
+        print("开发包走这几步：加 --allow-prerelease（网盘自动放「开发版/」，清单标 dev 渠道），")
+        print("或者先把版本号改成正式号再发。")
+        return 1
+
     win = cfg.setdefault("windows", {})
     latest = win.setdefault("latest", {})
     old_version = str(latest.get("version") or "")
     old_file, old_size = str(latest.get("file") or ""), latest.get("size") or 0
 
-    version = __version__
     name = f"TingyinCanvas_{version}_x64-setup.exe"
     bundle = distribution.BUNDLE_DIR / name
     if not bundle.is_file():
@@ -341,7 +382,81 @@ def write_config(cfg: dict, share_dir: Path | None) -> int:
         else:
             shutil.copy2(bundle, dst)
             print(f"  已复制到发布目录     {dst}")
+    write_manifest(cfg)
     return 0
+
+
+def _manifest_row(version: str, prefix: str, kind: str, urls: list) -> dict | None:
+    """一个包的清单条目（按产物实际大小与哈希算）。产物不在本机就返回 None。"""
+    name = f"{prefix}_{version}_x64-setup.exe"
+    path = distribution.BUNDLE_DIR / name
+    if not path.is_file():
+        return None
+    return {"name": name, "size": path.stat().st_size, "sha256": _sha256(path),
+            "edition": kind, "urls": urls}
+
+
+def manifest_of(cfg: dict) -> dict:
+    """给更新服务的那份清单（服务器只放它，不放包）。形状见 app/update_check.py。
+
+    包放网盘，所以 `urls` 里只有 `netdisk` 一条 —— 客户端据此不假装能自动下载，
+    而是把地址、提取码和 sha256 摆给用户，让他自己取、回来核对。
+
+    两种包都列（内部版 / 开源版），各自带 `edition`：客户端按自己装的是哪一版挑，
+    否则开源版用户点「下载更新包」会拿到内部版安装包。
+    """
+    from app import update_check
+
+    win = dict(cfg.get("windows") or {})
+    latest = dict(win.get("latest") or {})
+    link = distribution.build_link(win)
+    urls = []
+    if link:
+        urls.append({
+            "kind": "netdisk",
+            "url": link,
+            "passcode": str(win.get("passcode") or ""),
+            "folder": str(win.get("folder") or ""),
+        })
+    version = __version__
+    files = [row for row in (
+        _manifest_row(version, "TingyinCanvas", "internal", urls),
+        _manifest_row(version, "TingyinCanvasWeb", "open", urls),
+    ) if row]
+    if not files:
+        # 本机没有产物（比如在别的机器上发清单）：退回配置里记的那一份，
+        # 至少「版本 + 校验值 + 地址」是真的，不会指向一个不存在的包。
+        files = [{
+            "name": str(latest.get("file") or ""),
+            "size": int(latest.get("size") or 0),
+            "sha256": str(latest.get("sha256") or ""),
+            "edition": "",
+            "urls": urls,
+        }]
+    return {
+        "ok": True,
+        "channel": update_check.channel_of(version),
+        "version": version,
+        "notes": str(latest.get("notes") or win.get("notes") or ""),
+        "published_at": str(latest.get("released_at") or ""),
+        "mandatory": False,
+        "min_supported": "",
+        "files": files,
+    }
+
+
+def write_manifest(cfg: dict) -> None:
+    """把清单落到 `<数据目录>/update-manifest.json`：上传到更新服务就是 `/v1/latest`。
+
+    不直接写进仓库：它带真实网盘链接与本地算出的 sha256，属于发布数据（同 data/）。
+    """
+    payload = manifest_of(cfg)
+    out = Path(config.DATA_DIR) / "update-manifest.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"  更新清单             {out}")
+    names = "、".join(str(f.get("name") or "?") for f in payload["files"])
+    print(f"  清单版本             {payload['version']}（{payload['channel']}）{names}")
 
 
 ARCHIVE_DIR = "旧版本"
@@ -396,12 +511,30 @@ def _same_name_dupes(fid: str, name: str) -> list[dict]:
             if _is_dupe_name(name, str(item.get("filename") or ""))]
 
 
+def _target_folder(fid: str, name: str) -> str:
+    """这份包该落在哪个网盘目录：预发布 → `开发版/`（没有就建），正式版 → 原目录。
+
+    分开的理由只有一条：**正式目录是用户点开来挑包的地方**。开发包混在里面，按修改时间
+    排序它就是「最新」，用户装上的是一版带 `-dev` 的构建。
+    """
+    if not is_prerelease(_version_of_filename(name)):
+        return fid
+    sub = _dir_fid(fid, PRERELEASE_DIR)
+    if sub:
+        print(f"  预发布包落脚处       {PRERELEASE_DIR}/")
+        return sub
+    print(f"  （建不出 {PRERELEASE_DIR}/ 目录，仍在正式目录里上传 —— 手动挪一下）")
+    return fid
+
+
 def upload_to_cloud(bundle: Path) -> int:
     """把包推到夸克网盘的分享源目录。fid 由 `--folder-fid` 首次给，之后记住。
 
     上传前先看目标目录：同名且尺寸一致就跳过（重复跑不产生第二份）；同名但尺寸
     不同就先把旧的挪进 `旧版本/`，再传 —— 否则夸克会存成 `名字(1).exe`，配置指的
     正式名还是旧包，`--share` 立刻报大小对不上。
+
+    预发布包先改道 `开发版/`（`_target_folder`），正式目录里不该出现它。
     """
     conf = _load_publish()
     fid = str(conf.get("folder_fid") or "").strip()
@@ -414,6 +547,7 @@ def upload_to_cloud(bundle: Path) -> int:
         print("  （找不到 node 或夸克 CLI，跳过上传）")
         return 1
 
+    fid = _target_folder(fid, bundle.name)
     size = bundle.stat().st_size
     existing = _browse_files(fid, cli)
     same = next((f for f in existing if str(f.get("filename") or "") == bundle.name), None)
@@ -461,6 +595,8 @@ def main() -> int:
     parser.add_argument("--write", action="store_true", help="把当前版本的大小/sha256 写进配置")
     parser.add_argument("--share-dir", default="", help="本地发布目录（首次给出后会被记住）")
     parser.add_argument("--upload", action="store_true", help="顺带把安装包传到夸克网盘")
+    parser.add_argument("--allow-prerelease", action="store_true",
+                        help="允许把 -dev/-beta 版本写成 latest（网盘自动放「开发版/」）")
     parser.add_argument("--folder-fid", default="", help="网盘分享源目录的 fid（首次给出后会被记住）")
     args = parser.parse_args()
 
@@ -478,7 +614,7 @@ def main() -> int:
     if args.write:
         print("写入发布配置")
         share_dir = resolve_share_dir(args.share_dir)
-        code = write_config(cfg, share_dir)
+        code = write_config(cfg, share_dir, args.allow_prerelease)
         if code:
             return code
         if args.upload:

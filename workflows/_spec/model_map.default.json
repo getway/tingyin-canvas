@@ -43,7 +43,7 @@
    "title": "Qwen-Image 2.1 Turbo 底模"
   },
   "model-qwen21-clip-1.safetensors": {
-   "file": "Qwen\\qwen3vl_8b_int8_convrot.safetensors",
+   "file": "qwen3vl_8b_int8_convrot.safetensors",
    "role": "clip",
    "title": "Qwen-Image 2.1 文本编码器"
   },
@@ -78,12 +78,12 @@
    "title": "MOSS 底模（SFT int8）"
   },
   "model-moss-clip-1.safetensors": {
-   "file": "Qwen\\qwen3.5_9b_int8_convrot.safetensors",
+   "file": "qwen3.5_9b_int8_convrot.safetensors",
    "role": "clip",
    "title": "MOSS 文本编码器（Qwen3.5 9B，CLIPLoader type=moss_image）"
   },
   "model-moss-vae-1.safetensors": {
-   "file": "FLUX2-IDEOGRAM4\\flux2-vae.safetensors",
+   "file": "flux2-vae.safetensors",
    "role": "vae",
    "title": "FLUX2 VAE（MOSS 解码用）"
   },
@@ -92,13 +92,28 @@
    "role": "lora",
    "title": "观澜 LoRA（MOSS 质感 LoRA，强度按题材 0～0.8）"
   },
-  "model-weights-3.safetensors": {
-   "file": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
-   "role": "unet",
-   "title": "H3 参考生视频底模（单采 / 无损画布 / 口型 / 续写模板共用，与 h3-base-model 同一份文件）"
-  },
+ "model-weights-3.safetensors": {
+  "file": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+  "role": "unet",
+  "title": "H3 参考生视频底模（单采 / 无损画布 / 口型 / 续写模板共用，与 h3-base-model 同一份文件）"
+ },
+ "model-continuum-unet.safetensors": {
+  "file": "H3\\minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+  "role": "unet",
+  "title": "H3 fl2va 底模（Continuum 整曲模板用 · H3 子目录）"
+ },
+ "model-continuum-clip.safetensors": {
+  "file": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+  "role": "clip",
+  "title": "H3 文本编码器 nvfp4 awq（Continuum 整曲模板用 · H3 子目录）"
+ },
+ "model-continuum-video-vae.safetensors": {
+  "file": "minimax_h3_video_vae_int8_convrot.safetensors",
+  "role": "vae",
+  "title": "H3 视频 VAE int8（Continuum 整曲模板用 · H3 子目录）"
+ },
   "model-unet-8.safetensors": {
-   "file": "seedvr2\\seedvr2_7b_int8_convrot.safetensors",
+   "file": "seedvr2_7b_int8_convrot.safetensors",
    "role": "unet",
    "title": "SeedVR2 超分底模（7B int8）"
   },
@@ -106,6 +121,26 @@
    "file": "seedvr2_ema_vae_fp16.safetensors",
    "role": "vae",
    "title": "SeedVR2 超分 VAE"
+  },
+  "model-kandinsky-sr2-1.safetensors": {
+   "file": "Kandinsky-ImageSR-2.0-BF16-x1x2x4-single.safetensors",
+   "role": "unet",
+   "title": "图像超分权重（图像超分那条模板用，放 diffusion_models）"
+  },
+  "model-kandinsky-vsr2-dit.safetensors": {
+   "file": "Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers\\transformer\\diffusion_pytorch_model.safetensors",
+   "role": "unet",
+   "title": "视频超分 DiT（视频超分那两条模板用 · 保留官方包的目录结构）"
+  },
+  "model-kandinsky-vsr2-kvae.safetensors": {
+   "file": "Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers\\vae\\diffusion_pytorch_model.safetensors",
+   "role": "vae",
+   "title": "视频超分 KVAE（与 DiT 同目录，config.json 必须放在一起）"
+  },
+  "model-kandinsky-vsr2-lu.safetensors": {
+   "file": "Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers\\latent_upscaler\\diffusion_pytorch_model.safetensors",
+   "role": "unet",
+   "title": "视频超分 latent 放大器（一个文件同时带 2x 与 4x 两个档）"
   }
  }
 }

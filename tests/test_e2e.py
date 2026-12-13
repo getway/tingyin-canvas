@@ -8,7 +8,8 @@
 覆盖：页面 / 画布 CRUD / 409 冲突 / 元信息 / 复制 / 回收站 / 备份 / 追加节点 /
 命名版本与版本对比 / 单画布导出导入 / 全量 zip / 上传与缩略图 / Range /
 导入任务 / 剪贴板 / 状态 / 项目分组 / 421 准入 / 501 占位 / 安全响应头 /
-资产库（手动入库、去重、编辑筛选、回收站、引用保护）。
+资产库（手动入库、去重、编辑筛选、回收站、引用保护）/
+鉴权加强（跨站写 Origin 闸 / API Key 双通道 / 暴力破解节流）。
 
 运行：python tests\\test_e2e.py
 """
@@ -43,6 +44,7 @@ os.environ["SIMPLE_DATA_DIR"] = str(E2E_DATA_DIR)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT))
 from tests import fixtures_catalog  # noqa: E402
+from tests.sibling import SIBLING_HINT, sibling_root, sibling_text  # noqa: E402
 
 FIXTURE_MODELS = fixtures_catalog.bootstrap()
 FX_IMAGE = fixtures_catalog.FX_IMAGE
@@ -285,6 +287,25 @@ def c06b_home_page_static_contract():
         "来源卡文本列缺 min-width:0，长名字会把计数顶出卡片"
     assert "?tab=market&item=" in js, "灵感卡片没链回市集详情"
     assert "/h3/${c.id}" in js, "画布卡片没链到分镜台"
+
+
+@case
+def c06c_home_workspace():
+    """首页最近画布独立加载，顶栏设置交给全站弹窗，缩窄后仍有菜单入口。"""
+    html = (ROOT / "static/home.html").read_text(encoding="utf-8")
+    js = (ROOT / "static/js/home.js").read_text(encoding="utf-8")
+    assert 'href="/static/css/app-nav.css"' in html
+    assert 'aria-controls="homeSide"' in html and 'id="navToggle"' in html
+    assert 'href="/settings"' not in html.split("<header", 1)[1].split("</header>", 1)[0]
+    assert 'src="/static/js/settings-modal.js"' in html
+    for control in ("recentPrev", "recentNext", "homeMatches"):
+        assert f'id="{control}"' in html
+    recent = js.split("async function loadCanvases()", 1)[1].split("function showTotal", 1)[0]
+    assert "renderRecent(" in recent and "/api/inspirations" not in recent
+    assert "aria-activedescendant" in js and "encodeURIComponent(q)" in js
+    status, headers, data = request("GET", "/static/images/home-landscape.webp")
+    assert status == 200 and "image/webp" in headers["content-type"]
+    assert data[:4] == b"RIFF" and data[8:12] == b"WEBP"
 
 
 @case
@@ -1291,6 +1312,7 @@ def c47_model_app_result_groups():
       document: { querySelector() { return stub; } },
       console, setTimeout, clearTimeout };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const api = sandbox.window.__modelApp;
     const result = {
@@ -1468,9 +1490,11 @@ def c50_model_app_select_rendering():
       classList: { add() {}, remove() {}, toggle() {} },
       querySelectorAll() { return []; }, hidden: false, innerHTML: '' };
     const sandbox = { window: {},
-      document: { querySelector(sel) { return sel === '#paramBlocks' ? box : stub; } },
+      document: { querySelector(sel) { return sel === '#paramBlocks' ? box : stub; },
+                  querySelectorAll() { return []; } },
       console, setTimeout, clearTimeout };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const api = sandbox.window.__modelApp;
 
@@ -1596,6 +1620,7 @@ def c53_model_app_prompt_channel():
         querySelectorAll(sel) { return sel === '[data-param]' ? inputs : []; }
       }, console, setTimeout, clearTimeout };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     sandbox.window.__modelApp.setState({
       model: { id: 'img/krea2-t2i' }, slots: {}, running: false });
@@ -2452,9 +2477,11 @@ def c66_seed_prefill_template_value():
       classList: { add() {}, remove() {}, toggle() {} },
       querySelectorAll() { return []; }, hidden: false, innerHTML: '' };
     const sandbox = { window: {},
-      document: { querySelector(sel) { return sel === '#paramBlocks' ? box : stub; } },
+      document: { querySelector(sel) { return sel === '#paramBlocks' ? box : stub; },
+                  querySelectorAll() { return []; } },
       console, setTimeout, clearTimeout };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const api = sandbox.window.__modelApp;
 
@@ -2576,6 +2603,7 @@ sandbox.window = sandbox;
 sandbox.__h3 = { state: { panelId: '' }, nodeById: (id) => nodes[id] || null,
   isAssetNode: () => false, scheduleSave() {} };
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox, { filename: 'canvas-model-menu.js' });
 
 function post(nodeId, body) {
@@ -2811,8 +2839,10 @@ def c73_builtin_gen_and_right_click_delete():
        input 里（被清理 / 从别处导入），要能补传，否则 LoadImage 校验失败。
     """
     canvas_js = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
-    # 工作流认 batch_size 时循环变量是 runs=1（一次真批量）；不认的老模板仍是 count
-    loop = re.search(r"for \(let i = 0; i < (?:count|runs); i\+\+\) \{\n(.{0,900}?)\n      const task = ",
+    # 工作流认 batch_size 时循环变量是 runs=1（一次真批量）；不认的老模板仍是 count。
+    # 窗口 2000：5514a65 在循环体里加了 effInfo/outLabel/logRefs（产物归属提交前定死），
+    # seed→task 的距离从 ~900 涨到 ~1300；窗口太窄会匹配不到，误报「结构变了」。
+    loop = re.search(r"for \(let i = 0; i < (?:count|runs); i\+\+\) \{\n(.{0,2000}?)\n      const task = ",
                      canvas_js, re.S)
     assert loop, "runImage 的循环体没找到（结构变了就同步改这条断言）"
     head = loop.group(1)
@@ -2917,14 +2947,19 @@ def c73_builtin_gen_and_right_click_delete():
         "工具要分成「本地变换」与「AI 处理」两组二级菜单"
     for token in ("function openSub", "data-nd-sub", "data-nd-subctx", "nd-img-sub"):
         assert token in img_ctx_js, "右键二级菜单缺 " + token
-    for label in ("局部重绘…", "元素移除…", "扩图画板…"):
+    for label in ("局部重绘…", "元素移除…", "扩图画板…", "超分高清…"):
         assert label in img_ctx_js, "AI 图像工具丢 " + label
-    # 2026-11-22（用户：「图片放大放到这个工具中，替换之前的」）：两种放大合成
-    # 「放大图片…」挪进「图片基础操作」，AI 组里不能还留着旧的两条。
-    assert "label: '放大图片…'" in img_ctx_js, "基础操作里要有放大入口"
+    # 2026-12-12（用户：「把放大放到 AI 图像工具里面，新增超分高清工具」）：
+    # 放大从「图片基础操作」挪回「AI 图像工具」，名字用一眼看得懂的「超分高清」。
+    assert "label: '超分高清…'" in img_ctx_js, "AI 图像工具里要有超分高清入口"
+    assert "label: '放大图片…'" not in img_ctx_js, "旧名不能留"
     assert "label: '超分放大 4x'" not in img_ctx_js \
         and "label: '极速高清修复" not in img_ctx_js, \
-        "放大已并入「放大图片…」，旧的菜单项不能留（注释里的来龙去脉不算）"
+        "旧的菜单项不能留（注释里的来龙去脉不算）"
+    # 当前工具与放大倍数都从配置现算，不在前端写死
+    assert "title: upscaleTitle()" in img_ctx_js \
+        and "links.byGroup('image.upscale')" in img_ctx_js, \
+        "超分高清的名字与倍数要按画布工具配置现算"
     # 视频素材卡没有浮框了：截帧三项必须补进右键（上游视频菜单里本来没有）
     for label in ("截帧工作室…", "截取首帧", "截取尾帧"):
         assert label in img_ctx_js, "视频素材卡右键丢 " + label
@@ -3063,6 +3098,7 @@ const sandbox = {
 };
 sandbox.window = sandbox;
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox);
 const agent = sandbox.window.__agent;
 assert.ok(agent && agent.diffLines, '没有挂 __agent 测试钩子');
@@ -3106,12 +3142,71 @@ agent.finishStream(msg);
 assert.strictEqual(JSON.stringify(msg.blocks.map(b => b.status)),
   JSON.stringify(['pending', 'pending', 'pending']));
 
-// 4) 正文块与步骤块按发生顺序拼接
+// 4) 审批前预览：改名 / 移动 / 改参数 / 删除 / 新建 / 连线都要给出 before→after。
+//    以前只有 prompt.set 有 diff，其余写操作审批时看不到具体改动。
+sandbox.window.__h3 = { state: {
+  nodes: [
+    { id: 'n1', type: 'video', title: '镜头一', x: 100, y: 200, duration: 4 },
+    { id: 'n2', type: 'image', title: '参考图', x: 10, y: 20 },
+  ],
+  connections: [{ id: 'c1', from: 'n1', to: 'n2' }],
+  selId: '',
+} };
+const preview = (tool, args) => agent.stepDiff({ kind: 'step', tool, args, status: 'confirm' });
+const flat = (rows) => JSON.stringify(rows.map((r) => r.t + ':' + r.v));
+assert.strictEqual(flat(preview('node.rename', { node_id: 'n1', name: '镜头一改' })),
+  JSON.stringify(['del:名称 镜头一', 'add:名称 镜头一改']));
+assert.strictEqual(flat(preview('node.move', { node_id: 'n1', x: 150 })),
+  JSON.stringify(['del:镜头一 (100, 200)', 'add:镜头一 (150, 200)']));
+assert.strictEqual(flat(preview('node.set_params', { node_id: 'n1', params: { duration: 8 } })),
+  JSON.stringify(['del:duration 4', 'add:duration 8']));
+assert.strictEqual(flat(preview('node.delete', { node_id: 'n1' })),
+  JSON.stringify(['del:节点 镜头一 [video]', 'ctx:连带删除 1 条连线']));
+assert.strictEqual(flat(preview('node.connect', { from: 'n1', to: 'n2' })),
+  JSON.stringify(['add:「镜头一」 → 「参考图」']));
+assert.ok(preview('node.create', { node_type: 'video', text: '雨夜' })
+  .some((r) => r.v.indexOf('新建 video') === 0), '新建节点没给预览');
+assert.strictEqual(flat(preview('node.rename', { node_id: 'n1', name: '镜头一' })), '[]',
+  '没变化不该给 diff');
+assert.strictEqual(flat(agent.stepDiff({ tool: 'node.rename', status: 'done',
+  args: { node_id: 'n1', name: 'x' } })), '[]', 'done 的步骤不再算预览');
+assert.strictEqual(flat(agent.stepDiff({ tool: 'flow.batch', status: 'confirm', args: {} })), '[]',
+  '批量类不逐节点展开');
+
+// 5) 正文块与步骤块按发生顺序拼接
 const m2 = { blocks: [{ kind: 'text', text: '甲' }, { kind: 'step', tool: 'node.get' },
   { kind: 'text', text: '乙' }] };
 assert.strictEqual(agent.textOf(m2), '甲乙');
 assert.strictEqual(agent.stepsOf(m2).length, 1);
-console.log('步骤卡片 + 差异 + 审批状态 OK');
+
+// 6) 画布概览的绘制：每张卡都要有「#序号 名字」，有图的按 contain 铺满不裁，
+//    没图的卡不调 drawImage。以前视频卡读的是 src（mp4）而不是 poster，
+//    结果一张视频卡都画不出来，而界面上看不出哪里错了。
+const calls = { img: [], text: [], clip: [] };
+const g = {
+  fillStyle: '', strokeStyle: '', lineWidth: 0, font: '', textBaseline: '',
+  fillRect() {}, strokeRect() {}, save() {}, restore() {},
+  beginPath() {}, clip() {},
+  rect(x, y, w, h) { calls.clip.push([x, y, w, h]); },
+  drawImage(el, x, y, w, h) { calls.img.push([Math.round(w), Math.round(h)]); },
+  fillText(t) { calls.text.push(t); },
+  measureText(t) { return { width: t.length * 8 }; },
+};
+const cards = [
+  { x: 0, y: 0, w: 100, h: 60, mx: 0, my: 0, mw: 100, mh: 60, name: '镜头一',
+    el: { naturalWidth: 400, naturalHeight: 240 } },
+  { x: 120, y: 0, w: 100, h: 60, mx: 120, my: 0, mw: 100, mh: 60, name: '',
+    prompt: '雨夜街头', el: null },
+];
+agent.paintOverview(g, cards, { x: 0, y: 0, w: 240, h: 80 }, 2);
+assert.strictEqual(JSON.stringify(calls.text),
+  JSON.stringify(['#1 镜头一', '#2 雨夜街头']), '标签要带序号，没名字用提示词兜底');
+assert.strictEqual(calls.img.length, 1, '没有画面的卡不该调 drawImage');
+assert.strictEqual(JSON.stringify(calls.img[0]), JSON.stringify([200, 120]),
+  '400×240 放进 200×120 应正好铺满（contain，不裁主体）');
+assert.strictEqual(JSON.stringify(calls.clip[0]), JSON.stringify([0, 0, 200, 120]),
+  'clip 矩形必须等于媒体区，否则会画到邻卡上');
+console.log('步骤卡片 + 差异 + 审批状态 + 写操作预览 + 画布概览 OK');
 """
     if not shutil.which("node"):
         print("       skip（本机没有 node）")
@@ -3124,7 +3219,7 @@ console.log('步骤卡片 + 差异 + 审批状态 OK');
 
 @case
 def c188_agent_desk_layout():
-    """任务台：左栏按画布分组的会话 + 主区对话（借 WorkBuddy / hermes-webui 的 IA）。
+    """任务台：左栏按画布分组的会话 + 主区对话（常见协作式助手的工作区形状）。
 
     这里锁三件事：
     1. **接口形状**：总览按画布分组、组里带画布标题（只给 `canvas::agent` 键认不出是哪摊事）；
@@ -3191,6 +3286,7 @@ const sandbox = {
 };
 sandbox.window = sandbox;
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox);
 const agent = sandbox.window.__agent;
 
@@ -3300,6 +3396,7 @@ const sandbox = {
 };
 sandbox.window = sandbox;
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox);
 const agent = sandbox.window.__agent;
 
@@ -3394,6 +3491,7 @@ const sandbox = {
 };
 sandbox.window = sandbox;
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox);
 const agent = sandbox.window.__agent;
 sandbox.innerWidth = 1280;
@@ -3555,6 +3653,7 @@ sandbox.window = sandbox;
 sandbox.__h3 = h3;
 sandbox.__ab = ab;
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox);
 const agent = sandbox.window.__agent;
 const run = agent.runTool;
@@ -3808,6 +3907,7 @@ sandbox.window = sandbox;
 sandbox.__h3 = h3;
 sandbox.__ab = ab;
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox);
 const agent = sandbox.window.__agent;
 const run = agent.runTool;
@@ -3978,6 +4078,7 @@ h3.finishVosr2 = (taskId) => {
   return Promise.resolve();
 };
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox);
 const agent = sandbox.window.__agent;
 const run = agent.runTool;
@@ -4040,7 +4141,7 @@ const run = agent.runTool;
   vid.failInterp3 = false;
 
   // 5) media.upscale：scale 只认 2/3（越界落 2，与 runVosr2 的 clamp 口径一致），转发节点 id 与产物地址，回 task_id；
-  //    视频节点如实拒绝（目录里的放大模板只吃图片，2026-11-25 起不给假入口）
+  //    视频节点也走同一条提交（2026-12-09 起图片/视频都支持，默认 kandinsky）
   const r5 = await run('media.upscale', { node_id: img.id, scale: 4 });
   assert.strictEqual(r5.scale, 2, '越界 scale 应落 2');
   assert.strictEqual(r5.task_id, 'vosr-task-1');
@@ -4052,11 +4153,10 @@ const run = agent.runTool;
   assert.ok(mtCalls.some((c) => c[0] === 'finish' && c[1] === 'vosr-task-1'),
     '提交后要启动 finishVosr2 后台收尾，不然产物永远不落节点');
   mtCalls.length = 0;
-  err = '';
-  try { await run('media.upscale', { node_id: vid.id, scale: 2 }); }
-  catch (e) { err = e.message; }
-  assert.ok(/视频放大暂无工具/.test(err), '视频节点要如实拒：' + err);
-  assert.strictEqual(mtCalls.length, 0, '拒绝路径不许真的提交放大');
+  const r5v = await run('media.upscale', { node_id: vid.id, scale: 2 });
+  assert.strictEqual(r5v.task_id, 'vosr-task-1', '视频节点也走放大提交');
+  assert.deepStrictEqual(mtCalls.filter((c) => c[0] === 'upscale')[0],
+    ['upscale', vid.id, 2, vid.finalUrl], '视频素材地址要原样转发');
   img.finalUrl = '';
   err = '';
   try { await run('media.upscale', { node_id: img.id }); }
@@ -4098,13 +4198,39 @@ def c129_local_tool_agent_contract():
     py = (ROOT / "app/agent_providers/local_tools.py").read_text(encoding="utf-8")
     init = (ROOT / "app/agent_providers/__init__.py").read_text(encoding="utf-8")
     js = (ROOT / "static/js/canvas-agent.js").read_text(encoding="utf-8")
-    assert "codex-cli" in init and "workbuddy" in init
+    assert "codex-cli" in init
+    # 2026-12-07 拍板：外部桌面助理接法（workbuddy）整条拆除，后端不许再注册它
+    assert "workbuddy" not in init.lower(), "provider 注册表里仍有已拆除的接法"
+    assert "workbuddy" not in py.lower(), "local_tools 里仍有已拆除的接法"
     assert '"exec", "--json"' in py, "Codex provider必须走固定 CLI 子命令"
     assert "--ephemeral" in py and "--skip-git-repo-check" in py
     assert "workspace-write" in py and "read-only" in py
     assert "creationflags" not in py and "shell=True" not in py
     assert "dangerously-bypass" not in py
-    assert "value=\"codex-cli\"" in js and "value=\"workbuddy\"" in js
+    # 2026-12-04 用户口径：配置里要能「通过 OpenAI 接口连」也能「通过网页版免积分连」，
+    # 界面上必须区分要不要积分。厂商卡与站点都来自服务端，页面里不写厂商地址与站名。
+    # 2026-12-05 拍板收窄：网页版**只**用于提示词框的 AI 扩写 / 润色——画布助手
+    # 面板不再提供网页接法（高频对话会把网页账号跑到封号），站点表归设置页。
+    # 2026-12-09 并行会话把接法下拉重构成模板字面量（value="${isCli ? ...}"），
+    # 字面量 'value="openai-http"' 不在了；改锁判定函数的默认与 hidden input 的取值。
+    assert "String(d.type || 'openai-http')" in js, "本地代理（OpenAI 接口）默认接法没了"
+    assert "isCli ? 'cli-agent' : 'openai-http'" in js, "接法 hidden input 没了"
+    assert "workbuddy" not in js.lower(), "画布助手面板仍有已拆除的接法"
+    assert 'value="codex-cli"' not in js, "运行方式里仍不该提供 Codex CLI"
+    assert "/webchat" not in js, "画布助手面板不该再接网页版（web 通道只留提示词框）"
+    assert "agents/vendors" in js, "厂商卡没走服务端清单"
+    for leaked in ("api.deepseek.com", "api.moonshot.cn", "open.bigmodel.cn"):
+        assert leaked not in js, "厂商地址被写进画布面板脚本：" + leaked
+    settings = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    for token in ("smAgVendorGrid", "smAgModeGrid", "agents/vendors", "需积分"):
+        assert token in settings, "助手表单缺 " + token
+    assert "workbuddy" not in settings.lower(), "设置页仍有已拆除的接法"
+    # 网页版建号入口仍在设置页（编辑旧 -web 助手要走 /api/webchat/accounts），
+    # 但 2026-12-09 用户口径「AI助手还是隐藏网页版，默认用OpenAPI」：新建/换接法
+    # 不再提供 webchat 选项，默认落 OpenAI 接口——见 c254 的锁定。
+    assert "/webchat" in settings, "设置页丢了网页版建号入口（编辑旧助手要用）"
+    for leaked in ("api.deepseek.com", "api.moonshot.cn", "open.bigmodel.cn"):
+        assert leaked not in settings, "厂商地址被写进设置脚本：" + leaked
     html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
     assert "canvas-agent.js" in html
 
@@ -5473,11 +5599,14 @@ def c94_unified_sidebar_nav():
                  "label: '工作流互通'", "href: '/model-providers'", "href: '/channels'"):
         assert gone not in nav, "接入项该收进设置页，不该还占侧栏：" + gone
     assert "label: '渠道'" not in nav, "「渠道」应改名为「执行端」"
-    # 接入类页面（含两个抽屉页）一起高亮「设置」：用户要知道自己还在同一片区域
-    for path in ("'/settings'", "'/model-providers'", "'/channels'", "'/plugins'",
+    # 接入类页面（含两个抽屉页）一起高亮「设置」：用户要知道自己还在同一片区域；
+    # 插件管理例外——它在设置组里有自己的链接，打开时高亮自己那一条。
+    for path in ("'/settings'", "'/model-providers'", "'/channels'",
                  "'/plugin-roots'", "'/workflow-exchange'", "'/workflow-hub'",
                  "'/param-panel'"):
         assert "path.indexOf(" + path + ") === 0" in nav, "这些页面要一起高亮设置：" + path
+    assert "path.indexOf('/plugins') === 0) return 'plugins'" in nav, \
+        "插件管理页要高亮自己的入口"
     for token in ("var FULL", "currentId", "data-nav-rendered",
                   "appnav:render", "href: '/apps'",
                   "href: '/canvas-list.html'", "href: '/h3'",
@@ -5494,11 +5623,12 @@ def c94_unified_sidebar_nav():
     # 自动高亮：按 pathname 判定，不靠各页手写 on
     assert "location.pathname" in nav and "item.id === active" in nav, "缺自动高亮"
     assert "app-nav.css" in nav_css or "#appNav" in nav_css, "组件样式缺容器选择器"
-    # 插件界面按能力位 + 注册表动态发现，不写死 appid；失败退回静态四组
-    for token in ("plugin-v2", "/api/channel-plugins", "插件界面", "key_issued",
-                  "loadPlugins", "pluginItems", "'plugin:' +"):
-        assert token in nav, "组件缺插件动态发现：" + token
-    assert "row.enabled" not in nav, "界面入口不该要求渠道先启用"
+    # 插件界面不再进侧栏（2026-12-09 用户口径「都集成在插件管理里面」）：
+    # 装多少个带界面的 v2 包，侧栏都只有一条「插件管理」，不再按 appid 动态发现。
+    assert "label: '插件管理'" in nav and "href: '/plugins'" in nav, "侧栏缺插件管理入口"
+    for gone in ("loadPlugins", "pluginItems", "'plugin:' +",
+                 'side-group">插件界面', "key_issued", "pluginsLoaded"):
+        assert gone not in nav, "侧栏不该再动态发现插件界面：" + gone
 
     # ② 8 个自建页全部接入；复杂页保留自己的功能槽（项目树 / 分类树 / 回收站）
     pages = ("canvas-list.html", "apps.html", "workflow-exchange.html",
@@ -5520,15 +5650,17 @@ def c94_unified_sidebar_nav():
                     name + " 组件脚本没排在 " + biz + " 之前"
     # 功能槽保留
     cl = (ROOT / "static/canvas-list.html").read_text(encoding="utf-8")
-    for fid in ("projectAll", "projectList", "newProjectBtn", "trashEntry", "appVersion"):
+    for fid in ("appNav", "trashEntry", "appVersion",
+                "folderTools", "newFolderBtn", "clearFolderBtn"):
         assert 'id="' + fid + '"' in cl, "画布管理页丢了功能槽 " + fid
-    # 侧栏顺序：项目（当前页的主对象）排全局导航之前，别再被挤到配置/插件界面下面
-    assert cl.index('class="side-group">项目') < cl.index('id="appNav"'), \
-        "项目组必须排在全局导航之前"
-    assert 'id="appNav" data-hide-current="1"' in cl, "画布页要告诉组件别重复当前页入口"
+    # 项目即文件夹：侧栏不再摆项目树，管理入口收进主区文件夹视图
+    for fid in ("projectAll", "projectList", "newProjectBtn"):
+        assert 'id="' + fid + '"' not in cl, "侧栏还残留项目树 " + fid
+    assert 'class="side-group">项目' not in cl, "侧栏还有「项目」分组标题"
+    assert '<div id="appNav"></div>' in cl, "侧栏没了「全部画布」，导航不能再隐藏当前页入口"
     for token in ("data-hide-current", "skipActive"):
-        assert token in nav, "组件缺「同一页入口不重复」逻辑：" + token
-    assert "label: '全部画布'" in nav, "导航入口文案应与项目组第一项一致"
+        assert token in nav, "组件仍保留「同一页入口不重复」逻辑（其它页在用）：" + token
+    assert "label: '全部画布'" in nav, "导航入口文案应与主区全部画布口径一致"
     am = (ROOT / "static/asset-manager.html").read_text(encoding="utf-8")
     for fid in ("categoryTree", "modelCloud", "tagCloud", "mediaCount"):
         assert 'id="' + fid + '"' in am, "资产页丢了功能槽 " + fid
@@ -6863,15 +6995,18 @@ def c109_model_rewrite_keeps_refs():
 
 @case
 def c110_media_auto_fit():
-    """素材卡按「尺寸规范」排版：宽度恒 332，高度吸附到常用比例清单的档位。
+    """素材卡按「尺寸规范」排版：横竖统一最大边 332，按常用比例内接、零留白。
 
     来历：2026-11-12 先做过「按素材真实比例自适应」（9:16 塞 332×220 会留大黑边），
     但自由比例让同一张画布上出现 166/187/249/443/520 一堆高度，用户 2026-11-15 反馈
     「框框显示不一致不好看」，要求「导入的图片素材和节点框不允许再自定义大小」。
     2026-11-29 用户要 1:1 / 16:9 / 9:16 / 4:3 这些最常用的比例都零留白，于是把三档
-    扩成常用比例清单（16:9 / 4:3 / 1:1 / 3:4 / 9:16），档高 = round(332 / ar)。
+    扩成常用比例清单（16:9 / 4:3 / 1:1 / 3:4 / 9:16）。
+    2026-12-09 用户「横版和竖版差异太大了」：宽恒 332 时 9:16 天然比 16:9 高 3.16 倍。
+    改为统一最大边 332（横竖共用 332×332 外接框，长边贴 332、短边按档位比例派生）：
+    16:9 仍 332×187，9:16 变 187×332；高度比降到 1.78，横竖极值面积相等。
 
-    现在的口径：宽度固定 332（贴合基线 364 排版栅格），高度按素材比例就近吸附到
+    现在的口径：长边固定 332（贴合基线 364 排版栅格），另一边按素材比例就近吸附到
     清单；清单外比例落最近档，残边由同图模糊铺底兜住；缩放柄 display:none。
     """
     js = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
@@ -6879,6 +7014,32 @@ def c110_media_auto_fit():
                   "cardW", "cardH", "specBox", "SPEC", "window.__nodeSpec",
                   "settle", "GAP", "renderWires", "scheduleSave"):
         assert token in js, "尺寸规范层缺 " + token
+    # 12-09 窄卡：标题栏必须跟卡片同宽，否则 187px 竖卡的长标题会撑开右列
+    # （12-11 起写入前先比值：同值重写会让 475 张卡的兜底扫描每轮上千次重算样式，
+    #  行为不变 —— 宽度仍然跟着 cardW 走，只是值没变时跳过）
+    assert "el.style.width !== wantW" in js and "el.style.width = wantW;" in js, \
+        "窄卡没约束标题栏宽度"
+    assert "var narrow = w < h;" in js and "el.classList.toggle('h3-narrow', narrow)" in js, \
+        "窄卡标记没打上"
+    assert "head.title = t.title || t.textContent || ''" in js, "窄卡隐藏时间后没留 hover 入口"
+    assert "decorate();" in js and "function decorate()" in js, "每次扫描都要重打标记"
+    # 12-09 刷新瞬间：图没到时不让模糊铺底先露出浅色竖带
+    assert "h3-media-loading" in js, "媒体加载期没打标记，刷新瞬间会露右侧框底"
+    assert "im.complete && im.naturalWidth > 0" in js, "图片加载完成判据丢了"
+    # 12-12 起判据收成一个变量 keepOwnFrame：素材没解码 / 占位卡还没出图（node.pending）
+    # 都要留住自己那份框，别塌回空占位档。
+    assert "(!ar && keepOwnFrame)" in js, \
+        "素材没解码时尺寸塌回空占位档，刷新瞬间仍有右侧浅带"
+    assert "hasMedia || !!n.pending" in js, \
+        "先落卡再跑的占位卡（node.pending）预摆的框被塌成 332×187 横框"
+    ux = (ROOT / "static/css/canvas-node-ux.css").read_text(encoding="utf-8")
+    assert ".h3-node > .h3-node-head { width:100%; max-width:100%; overflow:hidden; }" in ux, \
+        "窄卡标题栏省略规则丢了"
+    # 12-13 起窄卡不再藏时间角标：改由 canvas-node-time.js 打 .nt-tall 换行摆
+    assert ".nt-time { display:none; }" not in ux, \
+        "窄卡 / 紧凑档又把时间角标藏了（用户要所有节点都有时间与耗时）"
+    assert ".h3-media.h3-media-loading .h3-fit-bg{opacity:0;}" in ux, \
+        "加载期模糊铺底没隐身，刷新瞬间仍有右侧浅带"
     # 只改尺寸与纵向避让：不横向搬用户的节点
     assert "n.x =" not in js and "n.x +=" not in js
     # 手动缩放的整套机制（标记 / 双击恢复）必须消失，否则旧画布会永远逃出规范
@@ -6894,7 +7055,7 @@ def c110_media_auto_fit():
     baseline = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
     assert "canvas-media-fit" not in baseline and "__mf" not in baseline
 
-    # 常用比例清单真跑一遍：每个声明的比例都必须零留白（框高 = round(332/ar)）
+    # 常用比例清单真跑一遍：每档都内接 332×332 方框、长边贴 332、短边按原始比例派生
     if not shutil.which("node"):
         print("       skip（本机没有 node）")
         return
@@ -6908,13 +7069,15 @@ def c110_media_auto_fit():
         "const want=[16/9,4/3,1,3/4,9/16];"
         "for(const ar of want){if(!s.ratios.some(r=>Math.abs(r.ar-ar)<1e-9))throw new Error('常用比例缺 '+ar);}"
         "for(const r of s.ratios){const b=box(r.ar);"
-        "if(b.w!==332)throw new Error('宽必须恒 332，'+r.id+' → '+b.w);"
-        "const exact=332/r.ar;"
-        "if(Math.abs(b.h-exact)>1)throw new Error(r.id+' 没零留白：框高'+b.h+' vs 精确'+exact);}"
+        "if(Math.max(b.w,b.h)!==332)throw new Error('最大边不是 332，'+r.id+' → '+b.w+'x'+b.h);"
+        "const short=Math.round(332/Math.max(r.ar,1/r.ar));"
+        "if(Math.min(b.w,b.h)!==short)throw new Error(r.id+' 没按原始比例内接');}"
+        "const wide=box(16/9), tall=box(9/16);"
+        "if(wide.h!==187||tall.w!==187||tall.h!==332)throw new Error('横竖档位不对');"
+        "if(wide.w*wide.h!==tall.w*tall.h)throw new Error('横竖极值面积应相等');"
         "const cases=[[2.35,187],[0,187]];"
         "for(const [ar,h] of cases){const b=box(ar);"
-        "if(b.w!==332)throw new Error('宽必须恒 332，ar='+ar+' → '+b.w);"
-        "if(b.h!==h)throw new Error('ar='+ar+' 应吸附到 '+h+'，实得 '+b.h);}"
+        "if(Math.max(b.w,b.h)!==332||b.h!==h)throw new Error('ar='+ar+' 应吸附到 '+h+'，实得 '+b.w+'x'+b.h);}"
     )
     proc = subprocess.run(["node", "-e", script,
                            str(ROOT / "static/js/canvas-media-fit.js")],
@@ -6954,13 +7117,14 @@ def c111_site_dialog_replaces_native_confirm():
                  ".cdlg-input", ".cdlg-field[hidden]"):
         assert rule in css, "弹窗样式缺 " + rule
 
-    # 画布列表：新建画布 / 新建项目都不许再弹浏览器原生输入框
+    # 画布列表：新建画布 / 新建文件夹都不许再弹浏览器原生输入框
+    # （2026-12-11 用户把「项目」改叫「文件夹」，界面文案跟着改了，断言认现行文案）
     cl_js = (ROOT / "static/js/canvas-list.js").read_text(encoding="utf-8")
-    for token in ("window.sitePrompt", "title: '新建画布'", "title: '新建项目'"):
+    for token in ("window.sitePrompt", "title: '新建画布'", "title: '新建文件夹'"):
         assert token in cl_js, "画布列表缺站内输入弹窗：" + token
     assert "window.sitePrompt" in cl_js, "画布列表缺站内输入弹窗"
     # 原生 prompt 只能出现在「脚本没加载」的回退分支（`? … : prompt(`），不许别处再弹
-    # 4 处 = 新建画布 / 新建项目 / 重命名项目 / 移动画布时的新建项目，都在
+    # 4 处 = 新建画布 / 新建文件夹 / 重命名文件夹 / 移动画布时的新建文件夹，都在
     # `window.sitePrompt ? … : prompt(` 的回退分支里，别处不许再弹原生输入框。
     assert cl_js.count(": prompt(") == 4, "站内输入弹窗的原生回退应当只有 4 处"
 
@@ -6984,7 +7148,13 @@ def c111_site_dialog_replaces_native_confirm():
 
     # 全局铺开：这些页面都要引弹层脚本，删除动作里不许再有原生 confirm
     for page in ("apps.html", "canvas-list.html", "asset-manager.html",
-                 "plugins.html", "workflow-exchange.html", "model-providers.html"):
+                 "plugins.html", "workflow-exchange.html", "model-providers.html",
+                 # 2026-12-12：剩余 12 页统一接入（用户口径「检查下所有这种弹窗，需要适配下」
+                 # ——执行端释放显存的原生 confirm 白底系统框压在暗色主题上）
+                 "channels.html", "comfy-simple.html", "doubao.html", "messages.html",
+                 "model-app.html", "param-panel.html", "pipelines.html", "plugin-host.html",
+                 "plugin-roots.html", "settings.html", "tasks.html", "internal.html",
+                 "home.html"):
         body = (ROOT / "static" / page).read_text(encoding="utf-8")
         # 版本号不钉数字：升一次缓存就要改 5 处测试，判据交给 cache_bust_check.py
         assert re.search(r"canvas-dialog\.js", body), \
@@ -6992,11 +7162,19 @@ def c111_site_dialog_replaces_native_confirm():
 
     for name in ("apps.js", "canvas-list.js", "asset-manager.js", "canvas-agent.js",
                  "canvas-img-context.js", "workflow-models.js", "plugin-manager.js",
-                 "model-providers.js"):
+                 "model-providers.js",
+                 # 2026-12-12 新接入：原生框只许留在「弹层没加载」的回退分支
+                 "exec-pool.js", "comfy-simple.js", "settings-modal.js", "doubao.js",
+                 "global-agent.js", "inspiration-market.js", "dependency-panel.js",
+                 "side-dist.js", "app-studio.js"):
         src = (ROOT / "static/js" / name).read_text(encoding="utf-8")
-        assert "window.siteConfirm" in src, name + " 的删除确认没走站内弹窗"
+        if name in ("dependency-panel.js", "side-dist.js", "app-studio.js"):
+            # alert 类：走 siteToast，回退分支保留原生 alert
+            assert "window.siteToast" in src, name + " 的提示没走站内轻提示"
+        else:
+            assert "window.siteConfirm" in src, name + " 的删除确认没走站内弹窗"
         assert "!confirm(" not in src and "!window.confirm(" not in src, \
-            name + " 里还留着原生 confirm"
+            name + " 里还留着原生 confirm（回退分支应写成 `window.siteConfirm ? … : window.confirm(…)`）"
 
     # 基线偏移 #3 / #4（R3，两仓库同步义务，见 AGENTS 26（原 4.4））：
     # #3 删除节点改站内确认；#4 版本命名 / 插骨架 / 导入画布也改站内（原生全部保留为回退）
@@ -7283,8 +7461,9 @@ def c116_network_tidy_and_keep_revert():
     assert "label: LABEL_NET" in tidy, "菜单要有网络排版"
     assert "label: LABEL," not in tidy and "label: LABEL_RESTORE," not in tidy, \
         "整理派生排列 / 还原排版的菜单项要移除"
-    # 只动位置不动尺寸：自动适配的 cardW/cardH 原样保留
-    assert "n.x = xs[ci];" in tidy and "n.cardW" not in tidy.split("function networkLayout")[1]
+    # 只动位置不动尺寸：自动适配的 cardW/cardH 原样保留。
+    # 2026-11-15 起落位走 place(n, x, y)（列内贴紧 + 整列按上游中位数平移），不再直接写 n.x
+    assert "place(n, xs[ci], y);" in tidy and "n.cardW" not in tidy.split("function networkLayout")[1]
     # 交叉最小化（用户 2026-11-14「重排的效果继续优化，尽量减少连线交叉」）：
     # 列内按邻居中位位置重排 + 每轮数真实交叉数只留最好的一版
     for token in ("function medOfIndices", "function crossingsBetween",
@@ -7343,7 +7522,10 @@ def c144_custom_layout_zones():
     assert "colW[c] = Math.max(colW[c], m.w);" in tidy and \
         "rowH[r] = Math.max(rowH[r], m.h);" in tidy, \
         "九宫格要按列/行取最大格，避免互相压住"
-    assert "Math.floor(k / ZONE_PER_COL)" in tidy, "格内要按每列 N 张竖排"
+    # 格内每列 N 张竖排，但行距要按每张卡自己的整框走（竖版卡 356，不是 220）：
+    # 2026-12-10 竖版互相压住，就是因为格位按统一 332×220 套给每张卡。
+    assert "packCols(cell.nodes, x0, y0, ZONE_PER_COL, G, true)" in tidy, \
+        "格内要按每列 N 张竖排，且走 packCols 按实框算行距"
 
     # ④ 编辑器：点分类再点格子，目标格已占用则互换；草稿不落盘
     assert "function moveZone" in tidy and "zoneDraft[other] = from;" in tidy, \
@@ -7448,7 +7630,9 @@ def c118_model_app_upload_slot_contract():
     const sandbox = {
       window: stubFor({}),
       document: {
-        querySelector() { return ui; },
+        /* `#modelRunMode` 在真实页面上是独立元素；桩里返回 toastEl 会让
+           paintRunMode 把「当前：…」写进 toast，误伤下面的 toast 断言。 */
+        querySelector(sel) { return sel === '#modelRunMode' ? null : ui; },
         querySelectorAll() { return []; },
         createElement(tag) { const el = stubFor({}, tag); created.push(el); return el; },
         addEventListener: noop,
@@ -7458,6 +7642,7 @@ def c118_model_app_upload_slot_contract():
       console, setTimeout, clearTimeout
     };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const uploadSlot = sandbox.window.__modelApp.uploadSlot;
     const imgs = () => created.filter(el => el.tag === 'img');
@@ -7474,6 +7659,8 @@ def c118_model_app_upload_slot_contract():
         appended: [],
         appendChild(el) { this.appended.push(el); },
         html: '',
+        /* 真实 DOM 的上传位在 .form-block 里；这里没有外层容器，标题联动直接跳过 */
+        closest() { return null; },
         insertAdjacentHTML(pos, html) { this.html = html; },
         querySelector() { return { addEventListener() {} }; }
       };
@@ -8584,6 +8771,7 @@ def c181_builtin_tool_switch_keeps_param_pills():
       setTimeout: setTimeout, clearTimeout: clearTimeout, console: console
     };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const api = sandbox.window.__cmmTest;
     api.state.models = [
@@ -8776,6 +8964,7 @@ def c183_image_param_pills_follow_template_capability():
       setTimeout: setTimeout, clearTimeout: clearTimeout, console: console
     };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const api = sandbox.window.__cmmTest;
 
@@ -8962,7 +9151,9 @@ def c140_node_empty_hint_and_model_guard():
     # 3. 上传参考后宿主卡与连线一起重画（否则 dock 有 P1、卡上还写缺底图）
     dock_js = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
     ingest = dock_js[dock_js.index("async function ingestFor"):]
-    ingest = ingest[:ingest.index("/* 六段式")]
+    # 锚点用函数名而不是注释文案：模板那段的说明会随节点类型改写
+    # （2026-12-03 图片骨架），按注释切会在下次改文案时假红。
+    ingest = ingest[:ingest.index("async function insertTemplate")]
     assert "connectBridge" in ingest and "__h3.render" in ingest, \
         "连上参考后要重画整张画布（含宿主卡与连线）"
 
@@ -9003,8 +9194,11 @@ def c146_derived_nodes_follow_layout_template():
     assert "layout: 'network'" in tidy, "网络排版没把规范记进画布 settings"
 
     # 自由落点不许再一路向下堆；本列试满要横向换列
-    assert "var SPOT_ROWS = 8" in mt, "自由落点还是会无限下沉"
-    assert "x += w + DERIVE_GAP_X; y = ry;" in mt, "落点没横向换列兜底"
+    # 2026-12-12：落点改为「锁源图这一排 + 上下 4 格窗口」，横向换列改成
+    # DERIVE_COLS 档候选（见 c289）。口径不变：一定给落点、宁可换列也不无限下沉。
+    assert "var DERIVE_COLS = 3" in mt, "自由落点没有换列上限（会一路向右）"
+    assert "var SPOT_WINDOW_ROWS = 4" in mt, "自由落点没把竖直漂移限制在源图附近"
+    assert "colX + col * (w + DERIVE_GAP_X)" in mt, "落点没横向换列兜底"
     assert "function tidyDerived(ref, opts)" in mt, "派生整理没有静默参数"
 
     # 版本号不再写在 h3.html 里（AGENTS 8.1，出口统一注入）：只验引入了
@@ -9100,28 +9294,41 @@ process.stdout.write('OK');
 
 
 @case
-def c148_linked_nodes_stay_on_the_same_side():
-    """2026-11-15：连线的两端必须同侧，右侧视频的成片/截帧不许掉到左下。
+def c148_linked_nodes_stay_right_of_their_source():
+    """左右依赖必须体现在空间上（2026-12-12 升级版）。
 
-    用户第二张截图（画布 d95feb08…，逐镜检查模板）：分镜排在最右 x=2876，
-    它的成片与截帧还在 x=0，连线从右上斜拉到左下绕一大圈。口径「右侧的线的
-    节点要在右侧，左侧的节点在左侧」。
+    11-15 口径是「连线两端落在画布同一侧」；12-12 用户截图指出这不够——「有些左侧
+    的节点放右边，最好遵循左右节点关系，所有的排版模板都应该类似，如果有左右依赖
+    关系，都需要留空间体现」。中线是同侧校正的弱代理：上游在左半张、下游也塞进
+    左半张就算过，下游仍可能在它上游左边（多上游、扇出多的画布就是这么翻车的）。
+    现在的硬规矩：**下游左缘 ≥ 上游右缘 + FLOW_GAP**，只搬下游、上游一像素不动，
+    已经够右的不动（幂等）。细节见 tests/probe_link_flow.js。
     """
     tidy = (ROOT / "static/js/canvas-layout-tidy.js").read_text(encoding="utf-8")
     html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
 
-    body = tidy.split("var LINK_GAP = 32;")[1].split("function runPreset(it, opts)")[0]
-    assert "function keepLinksOnSameSide()" in body, "缺连线同侧校正"
-    assert "isShotNode(b)" in body, "素材→分镜是模板刻意分列，不该被搬"
-    assert "linkSide(a, mid) === linkSide(b, mid)" in body, "同侧判定没做"
-    assert "b.x = x; b.y = y;" in body, "只搬下游不搬上游"
+    body = tidy.split("var FLOW_GAP = 72;")[1].split("function runPreset(it, opts)")[0]
+    assert "function keepLinksFlow(onlyIds)" in body, "缺左右依赖校正"
+    # 判据是「下游左缘 vs 上游右缘 + 留白」，不是「同侧中线」
+    assert "var need = Math.round(Number(a.x || 0) + boxOf(a).w + FLOW_GAP);" in body, \
+        "留白没按上游右缘算"
+    assert "if (Number(b.x || 0) >= need) return;" in body, "已经够右还在搬（不幂等）"
+    assert "linkSide" not in body and "isShotNode" not in body, "中线口径回来了"
+    # 只搬下游：写 b 的坐标，a 一个像素不动；链式要收敛
+    assert "place(b, x, y);" in body, "只搬下游不搬上游"
     assert "if (!changed) break;" in body, "链式派生要收敛"
+    # 范围：生成后归位只许摆刚出来的那张
+    assert "if (allow && !allow[b.id]) return;" in body, "校正没有搬动范围"
 
     preset = tidy.split("function runPreset(it, opts)")[1].split("function presetItem")[0]
-    assert "keepLinksOnSameSide()" in preset, "点模板后没做同侧校正"
+    assert "keepLinksFlow()" in preset, "点模板后没做左右依赖校正（应为全量）"
     place = tidy.split("function placeDerived(ref)")[1].split("function wrapPresets")[0]
-    assert "key !== 'network'" in place, "网络排版不该被同侧校正破坏"
-    assert "keepLinksOnSameSide()" in place, "生成归位后没做同侧校正"
+    assert "keepLinksFlow(done ? null : [ref])" in place, \
+        "生成归位后没做左右依赖校正，或校正范围仍在漫游"
+    # 追加进菜单的两项（阵列 / 网络）也要走同一份校正；区域排版由 placeDerived 覆盖
+    items = tidy.split("function appendItem(el)")[1].split("function watch(el)")[0]
+    assert items.count("keepLinksFlow();") >= 2, "阵列 / 网络点完没做左右依赖校正"
+    assert "keepLinksFlow" in tidy.split("window.__ltidy = {")[1], "__ltidy 没导出校正入口"
 
     # 版本号不再写进 h3.html（AGENTS 8.1）：补丁只保留自己的内部版本号
     assert "canvas-layout-tidy.js" in html, "排版补丁没引入"
@@ -9129,42 +9336,18 @@ def c148_linked_nodes_stay_on_the_same_side():
     lv = tidy.split("window.__ltidy = {")[1].split("version: '")[1].split("'")[0]
     assert lv.isdigit(), "window.__ltidy.version 要留一个可读的版本号"
     baseline = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
-    assert "keepLinksOnSameSide" not in baseline, "R3：同侧校正不该进基线"
+    assert "keepLinksFlow" not in baseline and "FLOW_GAP" not in baseline, \
+        "R3：左右依赖校正不该进基线"
 
-    # 真跑一遍校正：右侧分镜的成片/截帧回右侧，左侧源与分镜一律不动，二次幂等
-    if shutil.which("node"):
-        probe = r'''
-const fs = require('fs'), vm = require('vm'), path = require('path');
-const src = fs.readFileSync(path.join(process.env.LT_ROOT, 'static/js/canvas-layout-tidy.js'), 'utf8');
-const block = src.slice(src.indexOf('var LINK_GAP = 32;'), src.indexOf('function runPreset(it, opts)'));
-const nodes = [
-  { id: 'left',  type: 'image',   x: 0,    y: 0,    w: 332, h: 220 },
-  { id: 'shot',  type: 'minimax', x: 2876, y: 292,  w: 430, h: 266 },
-  { id: 'out',   type: 'output',  x: 0,    y: 952,  w: 332, h: 220 },
-  { id: 'frame', type: 'image',   x: 0,    y: 1190, w: 332, h: 220 }
-];
-const st = { nodes: nodes, connections: [
-  { from: 'left', to: 'shot' }, { from: 'shot', to: 'out' }, { from: 'shot', to: 'frame' }
-] };
-const ctx = vm.createContext({ h3s: () => st, paintAll: () => {} });
-vm.runInContext(block + '\nkeepLinksOnSameSide();', ctx);
-const by = {}; nodes.forEach(n => by[n.id] = n);
-function ok(cond, msg) { if (!cond) throw new Error(msg); }
-ok(by.left.x === 0 && by.left.y === 0, '左侧源节点被搬了');
-ok(by.shot.x === 2876 && by.shot.y === 292, '分镜被搬了（素材→分镜要保留分列）');
-ok(by.out.x > 2876, '成片没回到右侧 got=' + by.out.x);
-ok(by.frame.x > 2876, '截帧没回到右侧 got=' + by.frame.x);
-ok(by.out.y !== by.frame.y, '两个下游重叠了');
-const snap = nodes.map(n => [n.x, n.y]);
-vm.runInContext('keepLinksOnSameSide();', ctx);
-ok(nodes.every((n, i) => n.x === snap[i][0] && n.y === snap[i][1]), '二次校正不幂等');
-process.stdout.write('OK');
-'''
-        out = subprocess.run(["node", "-"], input=probe, capture_output=True,
-                             text=True, timeout=40,
-                             env={**os.environ, "LT_ROOT": str(ROOT)})
-        assert out.returncode == 0 and out.stdout.strip() == "OK", \
-            "同侧校正行为回归：%s %s" % (out.stdout.strip(), out.stderr.strip())
+    node = shutil.which("node")
+    if not node:
+        return
+    probe = ROOT / "tests" / "probe_link_flow.js"
+    assert probe.is_file(), "缺左右依赖校正的探针"
+    proc = subprocess.run([node, str(probe)], capture_output=True, text=True,
+                          timeout=60, cwd=str(ROOT))
+    assert proc.returncode == 0, "左右依赖校正行为回归：%s %s" % (
+        (proc.stdout or "").strip()[-600:], (proc.stderr or "").strip()[-600:])
 
 
 # ------------------------------- 运行器 -------------------------------
@@ -9273,15 +9456,19 @@ def c150_app_exec_targets_default_and_multi():
                             {"execution": cfg})
         assert status == 200 and saved["enabled"] is True, saved
 
-        status, opts = api("GET", "/api/app-exec/options")
-        assert status == 200 and opts["total"] == 2, opts
-        dkey = opts["default_key"]
+        status, keys_opts = api("GET", "/api/app-exec/options")
+        assert status == 200 and keys_opts["total"] == 2, keys_opts
+        dkey = keys_opts["default_key"]
         assert dkey.startswith(pid + ":"), dkey
 
-        status, cur = api("GET", "/api/app-exec?model_id=" + mid)
-        assert status == 200 and cur["auto"] is True and cur["targets"] == [dkey], cur
-
+        # 「跟随全局」= 跟随执行端配置：候选是池里两台（池子挑一台跑），
+        # 不再固定只勾本机那台（2026-12-12 用户口径）。
         keys = [pid + ":ep-local", pid + ":ep-remote"]
+        status, cur = api("GET", "/api/app-exec?model_id=" + mid)
+        assert status == 200 and cur["auto"] is True, cur
+        assert sorted(cur["targets"]) == sorted(keys), cur
+        assert dkey in cur["targets"], cur
+
         status, out = api("PUT", "/api/app-exec",
                           {"model_id": mid, "targets": keys})
         assert status == 200 and out["targets"] == keys, out
@@ -9379,8 +9566,11 @@ def c152_dock_never_covers_selected_node():
     """
     dock_js = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
     html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
-    local_dock = (ROOT.parent / "libtvs-local/static/js/canvas-node-dock.js").read_text(encoding="utf-8")
-    local_html = (ROOT.parent / "libtvs-local/static/h3.html").read_text(encoding="utf-8")
+    local_dock = sibling_text("static/js/canvas-node-dock.js")
+    local_html = sibling_text("static/h3.html")
+    if local_dock is None or local_html is None:
+        print("       skip（%s）" % SIBLING_HINT)
+        return
 
     # 1. 避让契约：真实渲染尺寸（远景态有 scale:.88）、四方位候选、宿主矩形外扩
     for src, label in ((dock_js, "simple"), (local_dock, "local")):
@@ -9465,9 +9655,12 @@ def c153_far_mode_keeps_node_text():
     themes 的透明色用 !important 盖回来。
     """
     css = (ROOT / "static/css/canvas-far-mode.css").read_text(encoding="utf-8")
-    local_css = (ROOT.parent / "libtvs-local/static/css/canvas-far-mode.css").read_text(encoding="utf-8")
+    local_css = sibling_text("static/css/canvas-far-mode.css")
     html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
-    local_html = (ROOT.parent / "libtvs-local/static/h3.html").read_text(encoding="utf-8")
+    local_html = sibling_text("static/h3.html")
+    if local_css is None or local_html is None:
+        print("       skip（%s）" % SIBLING_HINT)
+        return
 
     for src, label in ((css, "simple"), (local_css, "local")):
         # 1. 隐藏清单里不能出现任何「内容型」文字
@@ -9636,9 +9829,12 @@ def c154_canvas_gpu_thin_no_backdrop_in_nodes():
     css_path = ROOT / "static/css/canvas-gpu-thin.css"
     assert css_path.exists(), "缺 canvas-gpu-thin.css"
     css = css_path.read_text(encoding="utf-8")
-    local_css = (ROOT.parent / "libtvs-local/static/css/canvas-gpu-thin.css")
-    assert local_css.exists(), "3100 端缺 canvas-gpu-thin.css"
-    assert local_css.read_text(encoding="utf-8") == css, "两端瘦身表必须一致"
+    local_css_text = sibling_text("static/css/canvas-gpu-thin.css")
+    local_html = sibling_text("static/h3.html")
+    if local_css_text is None or local_html is None:
+        print("       skip（%s）" % SIBLING_HINT)
+        return
+    assert local_css_text == css, "两端瘦身表必须一致"
 
     for token in ("#nodeLayer .h3-tag", "#nodeLayer .h3-ver-badge",
                   "#nodeLayer .h3-playbar button", "#nodeLayer .h3-card",
@@ -9647,7 +9843,7 @@ def c154_canvas_gpu_thin_no_backdrop_in_nodes():
 
     # 必须真的挂在页面上，否则规则不生效
     for doc, label in (((ROOT / "static/h3.html").read_text(encoding="utf-8"), "simple"),
-                       ((ROOT.parent / "libtvs-local/static/h3.html").read_text(encoding="utf-8"), "local")):
+                       (local_html, "local")):
         assert "canvas-gpu-thin.css" in doc, "%s 端没引瘦身表" % label
         # 必须在 boot-boost 之后（后写覆盖先写的 canvas-node-ux / themes）
         i = doc.index("canvas-gpu-thin.css")
@@ -9671,7 +9867,10 @@ def c156_wires_layer_stays_viewport_sized():
     实测层面积 849 → 191 MB、缩放最坏帧 157 → 22 ms、>50 ms 帧 6 → 0。
     """
     simple = ROOT
-    local = ROOT.parent / "libtvs-local"
+    local = sibling_root()
+    if local is None:
+        print("       skip（%s）" % SIBLING_HINT)
+        return
 
     for proj, label in ((simple, "simple"), (local, "local")):
         html = (proj / "static/h3.html").read_text(encoding="utf-8")
@@ -10031,8 +10230,10 @@ def c266_tool_links_binding_drives_canvas_tools():
     锁三件事：
     ① 清单只有一处（workflows/_spec/tool_links.json），前端不许再出现应用 id 字面量；
     ② 设置里有「画布工具」一栏，读的是同一份 /api/tool-links；
-    ③ 运行时按绑定提交：model_id 来自绑定、底图落应用声明的槽、长边只递声明过的参数，
-       产物走 __mt.derive 落新节点（与裁剪 / 蒙版同一套落点）。
+    ③ 运行时按绑定提交：model_id 来自绑定、底图落应用声明的槽、长边只递声明过的参数；
+       提交前先落一张占位卡（`__mt.derive(..., {pending:true})`）并把任务挂到它上面，
+       进度由 `__cgp.watch` 铺在卡上，产物 `__mt.commitDerived` 填回同一张卡
+       —— 2026-12-08 用户口径「点击放大其实可以立刻生成一个子节点，然后给进度就好」。
     """
     import json as _json
 
@@ -10041,10 +10242,16 @@ def c266_tool_links_binding_drives_canvas_tools():
     spec = _json.loads(spec_path.read_text(encoding="utf-8"))
     assert spec.get("schema") == "tool-links/v1"
     slots = {row["id"]: row for row in spec["slots"]}
-    for need in ("image.upscale.fast", "image.upscale", "video.upscale",
+    for need in ("image.upscale", "video.upscale",
                  "image.inpaint", "image.remove", "image.outpaint"):
         assert need in slots, "清单里缺槽位：" + need
-    assert slots["video.upscale"]["default"] == "", "视频高清出厂不绑定（不给假入口）"
+    # 2026-12-13 用户「那个老槽位不要了」：image.upscale.fast（快速放大·固定 4 倍）已退役。
+    # 放大只留 image.upscale 一条，倍数/长边都是它上面的参数；旧的按倍数开槽位不许回来。
+    assert "image.upscale.fast" not in slots, "老的「固定 4 倍」槽位又开回来了：放大只留 image.upscale 一条"
+    # 2026-12-09 用户拍板：视频放大默认 kandinsky（不再留空）。
+    # 2026-12-13 合并：x2/x4 两条合成一条，倍数成了参数（2/4），默认指合并后的 id。
+    assert slots["video.upscale"]["default"] == "builtin/vsr-kandinsky-sr2", "视频放大默认 kandinsky"
+    assert slots["video.upscale"].get("tiers", {}).get("values") == ["2", "4"], "视频放大档位参数化"
 
     ctx = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
     studio = (ROOT / "static/js/canvas-mask-studio.js").read_text(encoding="utf-8")
@@ -10063,8 +10270,13 @@ def c266_tool_links_binding_drives_canvas_tools():
     assert status == 200, live
     live_slots = {row["id"]: row for row in (live or {}).get("slots") or []}
     assert set(live_slots) == set(slots), "接口与清单不一致"
-    assert live_slots["image.upscale"]["tiers"] == [2048, 4096, 6144], live_slots["image.upscale"]
-    assert live_slots["video.upscale"]["bound"] is False
+    # 2026-12-09：图片/视频放大默认 kandinsky（倍数档），视频出厂即绑定。
+    # 2026-12-13：倍数值与契约枚举对齐（'1'/'2'/'4'，原 'x2'/'x4' 必 bad_enum）；
+    # 视频档位也是纯数字（'2'/'4'），默认绑合并后的 id。
+    assert live_slots["image.upscale"]["tiers"] == ["1", "2", "4"], live_slots["image.upscale"]
+    assert live_slots["video.upscale"]["bound"] is True
+    assert live_slots["video.upscale"]["app"]["id"] == "builtin/vsr-kandinsky-sr2"
+    assert live_slots["video.upscale"]["tiers"] == ["2", "4"]
 
     if not shutil.which("node"):
         print("       skip（本机没有 node，静态断言已过）")
@@ -10087,14 +10299,24 @@ def c266_tool_links_binding_drives_canvas_tools():
       return Promise.resolve({ ok: false, json: () => Promise.resolve({ detail: 'no route' }) });
     }
     const node = { id: 'n1', channelId: 'ch-1' };
-    let derived = null;
+    let holder = null, commits = [], drops = 0, watches = [];
     const sandbox = {
       window: {
-        __h3: { nodeById: (id) => (id === 'n1' ? node : null) },
+        __h3: { nodeById: (id) => (id === 'n1' ? node : null), scheduleSave: () => {} },
+        __cgp: { watch: (id, tag) => watches.push([id, tag]), done: () => {}, fail: () => {} },
         __mt: {
           finalUrl: () => '/assets/input/i.png',
           loadImage: () => Promise.resolve({ naturalWidth: 2048, naturalHeight: 1152 }),
-          derive: (host, file, label) => { derived = { host: host.id, url: file.url, kind: file.kind, label: label }; return { id: 'n2' }; },
+          /* 先落占位卡（url 空 + pending）→ 收尾 commitDerived 填回同一张 */
+          derive: (host, file, label, px, opts) => {
+            holder = { host: host.id, url: file.url, kind: file.kind, label: label,
+                       pending: !!(opts && opts.pending) };
+            return { id: 'n2' };
+          },
+          commitDerived: (n, url, label, kind, px) => {
+            commits.push({ id: n.id, url: url, label: label, kind: kind, px: px });
+          },
+          dropDerived: () => { drops += 1; },
           toast: () => {}
         }
       },
@@ -10116,8 +10338,16 @@ def c266_tool_links_binding_drives_canvas_tools():
         assert.strictEqual(body.refs.images[0].url, '/assets/input/i.png');
         assert.strictEqual(body.params.c_long_side, 4096, '长边只递声明过的参数名');
         assert.strictEqual(body.channel_id, 'ch-1', '渠道取节点上钉的那台');
-        assert.ok(derived && derived.url === '/assets/output/o.png' && derived.kind === 'image',
-          '产物要落新节点：' + JSON.stringify(derived));
+        /* 2026-12-08 用户口径「点击放大其实可以立刻生成一个子节点，然后给进度就好」：
+           提交前先落占位卡，任务挂到这张卡上（进度才长在卡上），产物填回同一张。 */
+        assert.ok(holder && holder.pending && holder.url === '',
+          '提交前要先落一张占位卡：' + JSON.stringify(holder));
+        assert.strictEqual(body.snapshot.node_id, 'n2', '任务要挂到占位卡上，进度才落在卡上');
+        assert.ok(watches.length === 1 && watches[0][0] === 'n2', '占位卡要登记进度');
+        assert.strictEqual(drops, 0, '成功路径不该撤卡');
+        assert.strictEqual(commits.length, 1, '产物要填回占位卡');
+        assert.ok(commits[0].id === 'n2' && commits[0].url === '/assets/output/o.png'
+          && commits[0].kind === 'image', '填图参数不对：' + JSON.stringify(commits[0]));
         slots[0].bound = false;
         slots[0].app = null;
         return api.run('image.upscale', 'n1', {});
@@ -10133,6 +10363,362 @@ def c266_tool_links_binding_drives_canvas_tools():
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     assert proc.returncode == 0, (proc.stdout + proc.stderr)
 
+
+@case
+def c280_tool_links_factor_tiers_channels_and_custom_slots():
+    """画布工具 2.0：倍数档、每条工具钉渠道、自定义槽位、按渠道体检。
+
+    2026-12-08 用户口径：「上面的只支持 comfyui-local 不支持远程的 GPU，高清放大怎么
+    不支持最新的 Kandinsky ImageSR 2.0 图像最强超分，其实只需要传不同的放大倍数就行；
+    重新设计这个工具，还可以增加自定义视频、图片工具」。
+
+    锁四件事：
+    ① 倍数档的值**原样**是字符串（'x2' / 'x4'），不做数字转换 —— 转了节点会报错；
+    ② 每条槽位能钉执行渠道（远程 GPU 也是渠道里的执行端），钉了要能读回、能清掉；
+    ③ 用户能自己加槽位（图片 / 视频），删掉时它留下的绑定与渠道覆盖一并清掉；
+    ④ 按渠道体检：返回那几台机器各自「能不能跑」，连不上也是结论而不是 500。
+    """
+    status, live = api("GET", "/api/tool-links")
+    assert status == 200, live
+    slots = {row["id"]: row for row in (live or {}).get("slots") or []}
+
+    # 2026-12-13 用户：「放大倍数最好是参数，从前端传，而不是一个 ×2 一个 ×4」。
+    # 同一个工作流只留一个槽位，倍数走 tiers 参数；档位值问应用声明，不另抄一份。
+    sr = slots.get("image.upscale") or {}
+    assert sr, "清单里没有放大入口 image.upscale"
+    assert sr.get("group") == "image.upscale", sr
+    assert sr.get("missing") is False, "放大绑的应用不在目录里：" + str(sr.get("app"))
+    # 档位参数写的是**应用目录 params 里的键**（c_upscale_factor），不是节点输入名：
+    # 应用没声明这个参数时接口一律不给档位（执行器对未知参数是 400，不是忽略）。
+    assert sr.get("tiers_param") == "c_upscale_factor", sr
+    assert sr.get("tiers_kind") == "factor", sr
+    assert sr.get("tiers") == ["1", "2", "4"], "倍数档要取应用声明的值：" + str(sr.get("tiers"))
+    assert sr.get("tier_labels", {}).get("2"), "档位要带应用声明的中文名：" + str(sr)
+    assert "image.upscale.sr" not in slots, "同一个工作流不许再开第二个槽位（菜单里会重复）"
+
+    # ② 渠道钉选：钉上要读得回，不存在的渠道给 400
+    status, out = api("POST", "/api/tool-links/channel",
+                      {"slot": "image.upscale", "channel": "any"})
+    assert status == 200, out
+    assert {r["id"]: r.get("channel") for r in out["slots"]}["image.upscale"] == "any"
+    status, bad = api("POST", "/api/tool-links/channel",
+                      {"slot": "image.upscale", "channel": "ch-nope"})
+    assert status == 400 and "没有这个渠道" in str((bad or {}).get("detail")), bad
+
+    # ③ 自定义槽位：建 → 校验分组 → 删；写它不能冲掉渠道小节
+    status, out = api("POST", "/api/tool-links/slots", {
+        "label": "我的视频放大", "accept": "video", "group": "video.tools",
+        "tiers": {"kind": "factor", "param": "scale", "values": ["2", "4"]}})
+    assert status == 200, out
+    rows = {r["id"]: r for r in out["slots"]}
+    mine = [k for k in rows if k.startswith("custom.")]
+    assert len(mine) == 1, "自定义槽位没建出来：" + str(sorted(rows))
+    cid = mine[0]
+    assert rows[cid]["custom"] is True and rows[cid]["group"] == "video.tools", rows[cid]
+    assert rows[cid]["accept"] == "video", rows[cid]
+    assert rows["image.upscale"]["channel"] == "any", "改自定义槽位把渠道钉选冲掉了"
+
+    status, bad = api("POST", "/api/tool-links/slots",
+                      {"label": "错位", "accept": "video", "group": "image.tools"})
+    assert status == 400, bad
+
+    status, out = api("DELETE", "/api/tool-links/slots/" + cid)
+    assert status == 200, out
+    assert not [r for r in out["slots"] if r["id"] == cid], "自定义槽位没删掉"
+
+    # ④ 体检：假 ComfyUI 认不认都行，接口必须 200 且按机器摊开
+    status, health = api("POST", "/api/tool-links/health", {"slot": "image.upscale"})
+    assert status == 200, health
+    assert isinstance((health or {}).get("machines"), list), health
+    for m in health["machines"]:
+        assert {"key", "label", "url", "ok", "level", "items"} <= set(m), m
+
+    # 收尾：把渠道钉选清掉，别留给后面的用例
+    status, out = api("POST", "/api/tool-links/channel",
+                      {"slot": "image.upscale", "channel": ""})
+    assert status == 200, out
+    assert {r["id"]: r.get("channel") for r in out["slots"]}["image.upscale"] == ""
+
+
+@case
+def c281_canvas_tool_menus_are_data_driven():
+    """画布上的工具入口按清单渲染：分组、倍数档、槽位钉的渠道、自定义工具。
+
+    用户口径同 c280。这里锁前端三件事：
+    ① 放大选档不再写死两条槽位 id，按 image.upscale 分组渲染；
+    ② 倍数档的值原样进请求（'x4' 是字符串），槽位钉了渠道就盖过节点渠道；
+    ③ 自定义工具进右键「我的工具」、视频工具进「视频工具」，面板能新增 / 体检。
+    """
+    links = (ROOT / "static/js/tool-links.js").read_text(encoding="utf-8")
+    ctx = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+    media = (ROOT / "static/js/canvas-media-tools.js").read_text(encoding="utf-8")
+    panel = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/settings.css").read_text(encoding="utf-8")
+
+    for token in ("function channelOf", "function byGroup", "function pickAndRun",
+                  "function tierLabel", "function appName",
+                  "opts.tier !== undefined", "params[tierParam] = tier",
+                  # 一级清单来自目录候选（不是槽位 × 绑定）：换绑不许把别的应用藏起来
+                  "function viewsOf", "binding.candidates"):
+        assert token in links, "tool-links.js 缺 " + token
+    assert "String(node.channelId || '')" in links, "没钉渠道时仍要跟随节点渠道"
+
+    assert "links.get('image.upscale.fast')" not in ctx, "放大选档还写死槽位 id"
+    assert "links.sync('image.upscale')" not in ctx, "放大说明还写死槽位 id"
+    for token in ("byGroup('image.upscale')", "function customToolsItem",
+                  "function runCustomTool", "byGroup('image.tools')"):
+        assert token in ctx, "canvas-img-context.js 缺 " + token
+    assert "function videoUpscaleItem" not in media, "视频高清入口还写死槽位"
+    for token in ("function toolItems", "k: 'tool'", "byGroup('video.tools')"):
+        assert token in media, "canvas-media-tools.js 缺 " + token
+
+    for token in ("data-tl-ch", "/api/tool-links/channel", "/api/tool-links/health",
+                  "/api/tool-links/slots", 'id="smTlNew"', 'id="smTlForm"',
+                  "function checkToolHealth", "function openCustomForm",
+                  "function deleteCustomSlot"):
+        assert token in panel, "settings-modal.js 缺 " + token
+    for token in (".sm-tl-machine", ".sm-tl-form", ".sm-tl-tag"):
+        assert token in css, "settings.css 缺 " + token
+
+    if not shutil.which("node"):
+        print("       skip（本机没有 node，静态断言已过）")
+        return
+    script = r"""
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const calls = [];
+const HD = { id: 'builtin/upscale-vosr2-seedvr2', label: '高清修复',
+  note: '先一步超分再用修复节点补纹理', ref_slot: 'input_image',
+  tiers: [2048, 4096, 6144], tiers_kind: 'long_side', tiers_param: 'c_long_side',
+  tier_labels: {} };
+const SR = { id: 'builtin/upscale-kandinsky-sr2', label: '超分', note: '单节点扩散超分',
+  ref_slot: 'input_image', tiers: ['1', '2', '4'], tiers_kind: 'factor',
+  tiers_param: 'c_upscale_factor',
+  tier_labels: { '1': '1 倍（只重建细节，不放大）', '2': '2 倍', '4': '4 倍' } };
+/* 只在候选里出现、没有任何槽位绑着的第三条：形态上是「本地秒级那档」 */
+const FAST = { id: 'builtin/upscale-esrgan', label: '本地超分', note: '本地秒级，只补细节',
+  ref_slot: 'input_image', tiers: [], tiers_kind: '', tiers_param: '', tier_labels: {} };
+const slots = [
+  { id: 'image.upscale', label: '图片高清修复', group: 'image.upscale', accept: 'image',
+    bound: true, missing: false,
+    app: { id: HD.id, label: HD.label, note: HD.note },
+    ref_slot: 'input_image', tiers: [2048, 4096, 6144], tiers_kind: 'long_side',
+    tiers_param: 'c_long_side', channel: '',
+    candidates: [Object.assign({ bound: true }, HD), Object.assign({ bound: false }, SR),
+                 Object.assign({ bound: false }, FAST)] },
+  { id: 'image.upscale.sr', label: 'AI 超分（倍数）', group: 'image.upscale', accept: 'image',
+    bound: true, missing: false,
+    app: { id: 'builtin/upscale-kandinsky-sr2', label: '超分', note: '单节点扩散超分' },
+    candidates: [Object.assign({ bound: false }, HD), Object.assign({ bound: true }, SR)],
+    ref_slot: 'input_image', tiers: ['1', '2', '4'], tiers_kind: 'factor',
+    tier_labels: { '1': '1 倍（只重建细节，不放大）', '2': '2 倍', '4': '4 倍' },
+    tiers_param: 'c_upscale_factor', channel: 'ch-remote' },
+  { id: 'custom.mine', label: '我的工具', group: 'image.tools', accept: 'image',
+    bound: false, missing: false, app: null, ref_slot: '', tiers: [], tiers_kind: '',
+    tiers_param: '', channel: '' },
+  { id: 'video.upscale', label: '视频高清放大', group: 'video.tools', accept: 'video',
+    bound: true, missing: false, app: { id: 'custom/vid', label: '视频放大' },
+    ref_slot: 'input_video', tiers: [], tiers_kind: '', tiers_param: '', channel: '' }
+];
+function fakeFetch(url, opts) {
+  calls.push({ url: url, opts: opts });
+  if (url === '/api/tool-links') return Promise.resolve({ ok: true, json: () => Promise.resolve({ slots: slots }) });
+  if (url === '/api/gen/tasks') return Promise.resolve({ ok: true, json: () => Promise.resolve({ task_id: 't1' }) });
+  if (String(url).indexOf('/api/gen/tasks/') === 0) {
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({
+      task_id: 't1', status: 'succeeded', result: { images: ['/assets/output/o.png'] } }) });
+  }
+  return Promise.resolve({ ok: false, json: () => Promise.resolve({ detail: 'no route' }) });
+}
+const node = { id: 'n1', channelId: 'ch-1' };
+const sandbox = {
+  window: {
+    __h3: { nodeById: (id) => (id === 'n1' ? node : null), scheduleSave: () => {} },
+    __cgp: { watch: () => {}, done: () => {}, fail: () => {} },
+    __mt: {
+      finalUrl: () => '/assets/input/i.png',
+      loadImage: () => Promise.resolve({ naturalWidth: 2048, naturalHeight: 1152 }),
+      derive: () => ({ id: 'n2' }),
+      commitDerived: () => {},
+      dropDerived: () => {},
+      toast: () => {}
+    }
+  },
+  fetch: fakeFetch, console: console, setTimeout: setTimeout, clearTimeout: clearTimeout,
+  Promise: Promise, JSON: JSON, Number: Number, String: String, Object: Object,
+  Array: Array, Error: Error
+};
+/* 选择弹层：pickGroup 会问两次（先工作流、再倍数），这里记下每次的清单，
+   用 pickSeq 决定点第几行 —— 断言看的是「问了什么」而不是「弹窗长什么样」。 */
+const asks = [];
+let pickSeq = 0;
+const returns = [];
+sandbox.window.siteChoose = (conf) => {
+  asks.push(conf);
+  /* 第三次只问一级（挑那条没绑过的候选）：选到最后一行 */
+  const pick = asks.length === 3 ? conf.items.length - 1 : pickSeq;
+  return Promise.resolve(pick);
+};vm.createContext(sandbox);
+vm.runInContext(src, sandbox);
+const api = sandbox.window.__toolLinks;
+
+api.load().then(() => {
+  const up = api.byGroup('image.upscale').map((r) => r.id).join(',');
+  assert.strictEqual(up, 'image.upscale,image.upscale.sr', '放大分组不对：' + up);
+  assert.strictEqual(api.byGroup('image.tools').length, 0, '未绑定的自定义工具不该出现在菜单里');
+  assert.strictEqual(api.byGroup('video.tools').length, 1, '视频工具分组不对');
+  /* 档位名：应用声明里给了中文名就用它，没有才按形态拼（老数据 'x4' 仍要能显示） */
+  assert.strictEqual(api.tierLabel('2', 'factor', { 2: '2 倍' }), '2 倍', '没读应用声明里的中文名');
+  assert.strictEqual(api.tierLabel('x4', 'factor'), '×4');
+  assert.strictEqual(api.tierLabel(4096, 'long_side'), '4K · 4096');
+  /* ① 先按工作流选：一级清单是「应用」而不是「应用 × 每一档」 */
+  pickSeq = 1;
+  return api.pickGroup('image.upscale', 'n1');
+}).then(() => {
+  assert.strictEqual(asks.length, 2, '两级选择要问两次（工作流、然后是倍数）：' + asks.length);
+  /* 一级清单来自目录候选，不是「槽位 × 绑定」：两条槽位 + 一条只当候选的工作流
+     → 三条都要出现（2026-12-13 用户：「放大还有一个怎么没放进来」） */
+  assert.strictEqual(asks[0].items.length, 3, '一级清单应用工作流条数：' + JSON.stringify(asks[0].items));
+  assert.strictEqual(asks[0].items[0].label, '高清修复', '绑定那条要排最前');
+  assert.ok(/可选/.test(asks[0].items[0].meta), '一级清单要带一句说明：' + asks[0].items[0].meta);
+  /* 用 JSON 比不用 deepStrictEqual：数组来自 vm 沙箱的另一个 realm，
+     deepStrictEqual 会因原型不同把「内容一样」判成不等 */
+  assert.strictEqual(JSON.stringify(asks[0].items.map((it) => it.label)),
+    JSON.stringify(['高清修复', '超分', '本地超分']),
+    '同一应用被两条槽位同时绑着时只能出现一次：' + JSON.stringify(asks[0].items.map((i) => i.label)));
+  assert.strictEqual(asks[1].items.length, 3, '二级清单是这条工作流声明的三档');
+  assert.strictEqual(asks[1].items[1].label, '2 倍', '二级清单要写应用声明的档位名');
+  const post = calls.filter((c) => c.url === '/api/gen/tasks').pop();
+  const body = JSON.parse(post.opts.body);
+  assert.strictEqual(body.model_id, 'builtin/upscale-kandinsky-sr2');
+  assert.strictEqual(body.params.c_upscale_factor, '2',
+    '倍数要作为参数原样传：' + JSON.stringify(body.params));
+  assert.strictEqual(body.channel_id, 'ch-remote', '槽位钉的渠道要盖过节点渠道');
+  return api.run('image.upscale', 'n1', { long_side: 4096 });
+}).then(() => {
+  const post = calls.filter((c) => c.url === '/api/gen/tasks').pop();
+  const body = JSON.parse(post.opts.body);
+  assert.strictEqual(body.params.c_long_side, 4096, '长边档仍要是数字');
+  assert.strictEqual(body.channel_id, 'ch-1', '没钉渠道就跟随节点');
+  /* ③ 挑「没有槽位绑着它的那条候选」：必须用**它自己**的 model_id 与素材槽，
+     不能回落到绑定（否则用户点 A 跑 B），没有档位就别多问一句 */
+  returns.push(api.pickGroup('image.upscale', 'n1'));
+  return Promise.all(returns).then(() => {
+    const askCount = asks.length;
+    assert.strictEqual(askCount, 3, '没档位的候选不该再问一次：' + askCount);
+    const last = calls.filter((c) => c.url === '/api/gen/tasks').pop();
+    const picked = JSON.parse(last.opts.body);
+    assert.strictEqual(picked.model_id, 'builtin/upscale-esrgan', '跑成了别的工作流：' + picked.model_id);
+    assert.strictEqual(JSON.stringify(picked.params), '{}',
+      '没档位就不该带档位参数：' + JSON.stringify(picked.params));
+    assert.strictEqual(picked.refs.images[0].slot, 'input_image');
+    console.log('画布工具菜单数据驱动 OK');
+  });
+}).catch((err) => { console.error(err); process.exit(1); });
+"""
+    proc = subprocess.run(["node", "-e", script, str(ROOT / "static/js/tool-links.js")],
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
+def c283_skill_packs_install_replace_and_settings_tab():
+    """技能包（AGENTS 27）：装 / 列 / 读 / 换包 / 卸载的接口契约 + 设置里的那一栏。
+
+    换包是这轮补的：zip 上传要收表单字段 `pack_id` 与 `replace`，同名未带 `replace`
+    一律 409，带了就覆盖且旧版进回收站。源目录只由后端枚举（`sources`）。
+    """
+    import io as _io
+    import zipfile as _zipfile
+
+    src = Path(STATE["home"]) / "skill-sources" / "e2e-pack"
+    skill = src / "e2e-pack"          # 标准：技能 = 一个目录，目录名 = frontmatter 的 name
+    (skill / "refs").mkdir(parents=True, exist_ok=True)
+    (skill / "scripts").mkdir(exist_ok=True)
+    long_body = "正文" + "甲" * 5000
+    (skill / "SKILL.md").write_text(
+        "---\nname: e2e-pack\ndescription: e2e 用的标准技能包\n---\n\n" + long_body,
+        encoding="utf-8")
+    (skill / "refs" / "rule.md").write_text("规则一\n", encoding="utf-8")
+    (skill / "scripts" / "run.py").write_text("print(1)", encoding="utf-8")
+    try:
+        # ① 清单：源目录由后端枚举，路径不是前端写死的
+        status, box = api("GET", "/api/prompt-skills/packs")
+        assert status == 200, box
+        assert box["source_root"].endswith("skill-sources"), box
+        assert any(row["name"] == "e2e-pack" for row in box["sources"]), box["sources"]
+
+        # ② 从源目录装：只装文本，脚本不进运行数据
+        status, made = api("POST", "/api/prompt-skills/packs", {"source_dir": str(src)})
+        assert status == 200 and made["pack"]["id"] == "e2e-pack", made
+        status, files = api("GET", "/api/prompt-skills/packs/e2e-pack/files")
+        paths = {row["path"] for row in files["files"]}
+        assert "e2e-pack/SKILL.md" in paths and "e2e-pack/refs/rule.md" in paths, paths
+        assert not [p for p in paths if p.endswith(".py")], "包内脚本不该装进来"
+
+        # ②b 不合标准的包一律拒，且不落盘（标准：技能 = 目录，目录名 = name，description 必填）
+        bad = Path(STATE["home"]) / "skill-sources" / "bad-pack"
+        bad.mkdir(parents=True, exist_ok=True)
+        (bad / "SKILL.md").write_text("---\nname: bad\n---\n\n正文", encoding="utf-8")
+        status, why = api("POST", "/api/prompt-skills/packs", {"source_dir": str(bad)})
+        assert status == 422, "不合标准的包必须 422：%s %s" % (status, why)
+        assert "标准" in str(why.get("detail")), why
+        assert not (E2E_DATA_DIR / "prompt-skills" / "packs" / "bad-pack").exists(), "拒了就不许留半成品"
+        # ③ 分页读原文：拼回来一字不差
+        status, page = api("POST", "/api/prompt-skills/packs/e2e-pack/read",
+                           {"path": "e2e-pack/SKILL.md"})
+        assert status == 200 and page["content"] and not page["complete"], page
+        status, page2 = api("POST", "/api/prompt-skills/packs/e2e-pack/read",
+                            {"path": "e2e-pack/SKILL.md", "cursor": page["next_cursor"]})
+        assert status == 200 and page2["complete"], page2
+        expected = (skill / "SKILL.md").read_text(encoding="utf-8")
+        assert page["content"] + page2["content"] == expected, "分页拼回必须一字不差"
+
+        # ④ 换包：同名未带 replace 一律 409
+        status, dup = api("POST", "/api/prompt-skills/packs", {"source_dir": str(src)})
+        assert status == 409, dup
+
+        # ⑤ zip 换包：pack_id / replace 是表单字段
+        buf = _io.BytesIO()
+        with _zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("e2e-pack/SKILL.md",
+                        "---\nname: e2e-pack\ndescription: 换包用的第二版\n---\n\n新版正文")
+        raw, headers = multipart({"pack_id": "zippack", "replace": "false"},
+                                 [("file", "pack.zip", buf.getvalue(), "application/zip")])
+        status, _, data = request("POST", "/api/prompt-skills/packs/upload", raw=raw, headers=headers)
+        assert status == 200, data[:200]
+        raw, headers = multipart({"pack_id": "zippack", "replace": "false"},
+                                 [("file", "pack.zip", buf.getvalue(), "application/zip")])
+        status, _, data = request("POST", "/api/prompt-skills/packs/upload", raw=raw, headers=headers)
+        assert status == 409, "同名未带 replace 必须 409：" + str(status)
+        raw, headers = multipart({"pack_id": "zippack", "replace": "true"},
+                                 [("file", "pack.zip", buf.getvalue(), "application/zip")])
+        status, _, data = request("POST", "/api/prompt-skills/packs/upload", raw=raw, headers=headers)
+        assert status == 200, data[:200]
+        status, page3 = api("POST", "/api/prompt-skills/packs/zippack/read",
+                            {"path": "e2e-pack/SKILL.md"})
+        assert status == 200 and "新版正文" in page3["content"], page3
+        trash = E2E_DATA_DIR / "prompt-skills" / "packs" / ".trash"
+        assert trash.is_dir() and list(trash.iterdir()), "覆盖装的旧包必须进回收站"
+
+        # ⑥ 卸载 = 进回收站，读不到了
+        for pid in ("e2e-pack", "zippack"):
+            status, gone = api("DELETE", "/api/prompt-skills/packs/" + pid)
+            assert status == 200 and gone.get("trashed"), gone
+            status, _ = api("POST", "/api/prompt-skills/packs/%s/read" % pid,
+                             {"path": "e2e-pack/SKILL.md"})
+            assert status == 404, pid
+    finally:
+        shutil.rmtree(src, ignore_errors=True)
+
+    # ⑦ 设置里的那一栏：弹窗内渲染，装 / 覆盖 / 卸载与读法都在
+    modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/settings.css").read_text(encoding="utf-8")
+    for token in ('data-tab="skills"', "/api/prompt-skills/packs", "smSkInstall",
+                  "smSkUpload", "pack_id", "replace", "smSkSrc"):
+        assert token in modal, "技能包栏缺 " + token
+    assert ".sm-sk" in css, "技能包栏缺样式"
 
 def main() -> int:
     # 排错时只跑几条：SIMPLE_E2E_ONLY="c94,c116"（按用例名前缀匹配）
@@ -10208,6 +10794,7 @@ const sandbox = { console: console, setTimeout: setTimeout, clearTimeout: clearT
   localStorage: { getItem: function () { return '[]'; }, setItem: noop } };
 sandbox.window = sandbox;
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox, { filename: 'canvas-model-menu.js' });
 
 const state = sandbox.__canvasModelMenu;
@@ -10290,6 +10877,7 @@ sandbox.__h3 = { state: { selId: 'n1' },
   },
   upstreamMedia: function () { return refs; }, isAssetNode: function () { return false; } };
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox, { filename: 'canvas-model-menu.js' });
 
 const st = sandbox.__canvasModelMenu;
@@ -10458,6 +11046,712 @@ console.log(JSON.stringify({ held: held,
 
 
 @case
+def c271_canvas_multi_plus_creates_linked_node():
+    """多选节点后出一颗「+」，点菜单项就新建节点并把每个选中的节点连过去。
+
+    需求（2026-12-06 用户截图）：多选 4 个图片节点 → 包围盒右侧出「+」→ 菜单标题
+    「引用选中的 4 个图片节点」→ 选一项就在右侧新建节点并接上参考。
+    锁七件事：① h3.html 挂了脚本与样式，且排在 canvas-multi-select.js 之后；
+    ② 选中 ≥2 个才出「+」，单选不出（单个节点有自己的左右 + 号）；
+    ③ 标题按媒体口径写「N 个图片节点」，选中里没有音频时「音频生成」置灰；
+    ④ 新节点落在包围盒右缘 + 96px、垂直居中，连线按从上到下的顺序（= P1..Pn）；
+    ⑤ 建完清空多选、整页重绘（侧栏节点列表与「N 个节点」才同步）+ 重画连线 + 存盘；
+    ⑥ 可点的菜单项不许带置灰原因（否则 tooltip 写反）；
+    ⑦ 选中集外圈虚线框 + 每个节点一条汇聚到「+」的预览连线：预览连线不许进
+    state.connections，建完连同框一起消失。
+    """
+    html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+    js = (ROOT / "static/js/canvas-multi-plus.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/canvas-multi-plus.css").read_text(encoding="utf-8")
+    assert 'src="/static/js/canvas-multi-plus.js"' in html, "h3.html 没挂 canvas-multi-plus.js"
+    assert 'href="/static/css/canvas-multi-plus.css"' in html, "h3.html 没引 canvas-multi-plus.css"
+    assert html.index('src="/static/js/canvas-multi-select.js"') \
+        < html.index('src="/static/js/canvas-multi-plus.js"'), \
+        "多选加号要排在 multi-select 之后（依赖它的 msel:change 广播）"
+    assert "?v=" not in js and "?v=" not in css, "版本串只能由服务端注入（R16）"
+    assert ".mp-plus" in css and "data-h3-far" in css, "样式缺圆钮 / 远景态让位"
+    for token in ("msel:change", "linkReason", "connectBridge", "renderWires", "__msel.clear"):
+        assert token in js, f"canvas-multi-plus.js 缺 {token}"
+
+    # 行为级：真跑脚本，喂两个图片节点，看按钮 / 菜单项 / 建出来的节点与连线。
+    script = r"""
+const vm = require('vm'), fs = require('fs');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+function mkEl(tag) {
+  return {
+    tagName: tag, dataset: {}, type: '', className: '', hidden: false, title: '', innerHTML: '',
+    offsetWidth: 180, offsetHeight: 120, _x: 0, _y: 0, children: [], _l: {},
+    style: { left: '', top: '', _v: {},
+      setProperty(k, v) { this._v[k] = v; },
+      getPropertyValue(k) { return this._v[k] || ''; } },
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    setAttribute() {}, getAttribute() { return null; },
+    addEventListener(t, fn) { this._l[t] = fn; },
+    appendChild(c) { this.children.push(c); return c; },
+    contains(t) { return t === this || this.children.indexOf(t) >= 0; },
+    closest() { return null; },
+    querySelector() { return null; },
+    getBoundingClientRect() {
+      return { left: this._x, top: this._y, width: this.offsetWidth, height: this.offsetHeight,
+               right: this._x + this.offsetWidth, bottom: this._y + this.offsetHeight };
+    }
+  };
+}
+function nodeEl(id, x, y) {
+  const el = mkEl('div');
+  el._x = x; el._y = y; el.offsetWidth = 332; el.offsetHeight = 244;
+  el.dataset.id = id;
+  return el;
+}
+const els = { n1: nodeEl('n1', 100, 100), n2: nodeEl('n2', 100, 400) };
+const board = mkEl('div');
+board.classList.contains = () => false;
+board.offsetWidth = 1500; board.offsetHeight = 900;   /* 画布可视区：+ 号与菜单只在这里面出现 */
+const doc = {
+  readyState: 'complete',
+  documentElement: { getAttribute: () => null },
+  body: mkEl('body'), head: mkEl('head'),
+  createElement: (t) => mkEl(t),
+  getElementById(id) {
+    if (id === 'board') return board;
+    if (id.indexOf('n_') === 0) return els[id.slice(2)] || null;
+    return null;
+  },
+  querySelector: () => null,
+  addEventListener() {}
+};
+const state = {
+  canvas: { id: 'c1' }, view: { x: 0, y: 0, s: 1 }, selId: '', connections: [],
+  nodes: [
+    { id: 'n1', type: 'image', nodeKind: 'asset', x: 100, y: 100, w: 332, h: 244,
+      images: [{ url: '/assets/input/a.png', kind: 'image' }] },
+    { id: 'n2', type: 'image', nodeKind: 'asset', x: 100, y: 400, w: 332, h: 244,
+      images: [{ url: '/assets/input/b.png', kind: 'image' }] }
+  ]
+};
+let sel = [], wires = 0, saves = 0, renders = 0;
+const toasts = [], committed = [];
+function addNode(s, at, extra) {
+  const n = Object.assign({ id: 'made_' + s.nodes.length, type: 'image', nodeKind: 'gen',
+    x: Math.round(at.x - 166), y: Math.round(at.y - 122), w: 332, h: 244, images: [], prompt: '' }, extra || {});
+  s.nodes.push(n);
+  return n;
+}
+const sandbox = {
+  console, document: doc, Date, Math, Array, String, Number, JSON, Object, Set, Uint8Array,
+  setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+  innerWidth: 1600, innerHeight: 900,
+  crypto: { randomUUID: () => 'uuid-0000' },
+  __h3: { state, render: () => { renders += 1; }, applyView: () => {},
+           renderWires: () => { wires += 1; }, scheduleSave: () => { saves += 1; },
+           toast: (m) => { toasts.push(m); } },
+  __msel: { selection: () => sel.slice(), clear: () => { sel = []; } },
+  __ab: {
+    nodeFinalUrl: (n) => (n.images && n.images[0] && n.images[0].url) || '',
+    linkReason: (s, from, to) => (from === to ? '不能连到自己' : ''),
+    connectBridge: (s, from, to) => { s.connections.push({ id: 'conn_' + s.connections.length, from, to }); },
+    addImageGenNode: (s, at) => addNode(s, at),
+    addImageEditNode: (s, at) => addNode(s, at, { id: 'made_edit' }),
+    addPromptNode: (s, at) => addNode(s, at, { id: 'made_prompt', type: 'prompt', w: 0, h: 0 }),
+    addVideoNode: (s, at) => addNode(s, at, { id: 'made_video', type: 'minimax' }),
+    addVoiceNode: (s, at) => addNode(s, at, { id: 'made_voice', type: 'voice' }),
+    commit: (s, node) => { s.selId = node.id; committed.push(node.id); }
+  }
+};
+sandbox.window = sandbox;
+sandbox.addEventListener = () => {};
+sandbox.removeEventListener = () => {};
+vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
+vm.runInContext(code, sandbox, { filename: 'canvas-multi-plus.js' });
+
+/* create 是 async（编辑节点要先问目录吃不吃得下几张图）：返回的是 Promise，
+   不 await 的话「拒绝」也会被 !! 当成 true。整段包进 async 再取值。 */
+(async () => {
+sel = ['n1'];
+sandbox.__mp.sync();
+const single = sandbox.__mp.visible();
+const decorSingle = sandbox.__mp.decor();
+const refused = await sandbox.__mp.create('video');   // 只选一个：必须拒绝（单个节点走自己的左右 + 号）
+sel = ['n2', 'n1'];                       // 故意倒着选：连线顺序要按从上到下重排
+sandbox.__mp.sync();
+const visible = sandbox.__mp.visible();
+const decorTwo = sandbox.__mp.decor();
+const connsBefore = state.connections.length;   // 预览连线不许进真连线表
+const title = sandbox.__mp.title();
+const items = sandbox.__mp.items().map(i => [i.k, i.on]);
+const whys = sandbox.__mp.items().map(i => [i.k, i.why || '']);
+const made = await sandbox.__mp.create('image');
+const selAfterCreate = sel.slice();      // 建完就该清空（下面还要再选一次做右缘场景）
+const decorAfter = sandbox.__mp.decor();
+
+// 贴着画布右缘再开一次菜单：菜单必须整个落在可视区里（早先贴右侧会被裁掉半截）
+els.n1._x = 1100; els.n2._x = 1100;
+sel = ['n1', 'n2'];
+sandbox.__mp.sync();
+const edgeVisible = sandbox.__mp.visible();
+sandbox.__mp.open();
+const menuEl = doc.body.children.filter(c => c.className === 'mp-menu')[0];
+const menuLeft = parseFloat(menuEl.style.left);
+const menuInside = menuLeft >= 8 && menuLeft + (menuEl.offsetWidth || 190) <= 1500 - 8;
+sandbox.__mp.close();
+
+console.log(JSON.stringify({ single, visible, title, items, whys, refused: !!refused,
+  decorSingle, decorTwo, decorAfter, connsBefore,
+  edgeVisible, menuLeft, menuInside, renders,
+  made: made && { id: made.id, x: made.x, y: made.y },
+  conns: state.connections, selAfter: selAfterCreate, selId: state.selId,
+  toasts, wires, saves, committed }));
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static/js/canvas-multi-plus.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["single"] is False, "只选一个节点不该出「+」（单个节点有自己的左右 + 号）"
+    assert out["visible"] is True, "选中两个节点必须出「+」"
+    assert out["title"] == "引用选中的 2 个图片节点", out["title"]
+    assert out["items"] == [["prompt", True], ["image", True], ["edit", True],
+                            ["video", True], ["voice", False]], out["items"]
+    whys = dict(out["whys"])
+    assert whys["edit"] == "", "可点的菜单项不许带置灰原因（tooltip 会写反）：%r" % (out["whys"],)
+    assert whys["voice"], "置灰项要写明原因：%r" % (out["whys"],)
+    assert out["decorSingle"] == {"frame": False, "wires": 0}, \
+        "只选一个节点不该出虚线框与预览连线：%r" % (out["decorSingle"],)
+    assert out["decorTwo"] == {"frame": True, "wires": 2}, \
+        "选中两个节点要出虚线框，且每个节点一条汇聚连线：%r" % (out["decorTwo"],)
+    assert out["connsBefore"] == 0, "预览连线不许写进 state.connections：%r" % (out["connsBefore"],)
+    assert out["decorAfter"] == {"frame": False, "wires": 0}, \
+        "建完要清空多选，框与预览连线一起消失：%r" % (out["decorAfter"],)
+    assert out["refused"] is False, "只选一个节点时不该建（单个节点走自己的左右 + 号）"
+    assert out["made"]["id"] == "made_2", out["made"]
+    assert out["made"]["x"] == 100 + 332 + 96, "新节点要落在包围盒右缘 + 96px：%r" % (out["made"],)
+    assert out["made"]["y"] == (100 + 644) // 2 - 122, "新节点要垂直居中：%r" % (out["made"],)
+    assert [(c["from"], c["to"]) for c in out["conns"]] == [("n1", "made_2"), ("n2", "made_2")], \
+        "两个选中的节点都要连到新节点，且按从上到下排序：%r" % (out["conns"],)
+    assert out["selAfter"] == [] and out["selId"] == "made_2", \
+        "建完要清空多选、把单选交给新节点：%r" % (out,)
+    assert out["toasts"] and "引用 2 个节点" in out["toasts"][-1], out["toasts"]
+    assert out["wires"] >= 1 and out["saves"] >= 1 and out["renders"] >= 1, \
+        "连线层要重画、要存盘、且整页重绘一次（侧栏节点列表与计数才跟得上）：%r" % (out,)
+    assert out["edgeVisible"] is True and out["menuInside"] is True, \
+        "贴着右缘时菜单必须整个落在可视区里：%r" % (out,)
+
+
+@case
+def c272_canvas_multi_delete_removes_selected_nodes():
+    """框选 / 多选之后按 Delete 删除选中节点（连同它们的连线）；单选也能删。
+
+    需求（2026-12-06 用户口径）：「框选节点后，可以按 del 删除节点」；
+    2026-12-08 扩到「删除键 或 del 都可以真的删除」—— 基线单选（state.selId）
+    的那一个节点同样要能按 Delete 删，且连带它的连线。基线 h3-canvas.js 写明
+    「键盘 Delete、Backspace 一律不删节点」（只删选中的连线），R3 不改基线，所以
+    这条落在多选补丁层 canvas-multi-select.js；删除动作只有 removeIds 一份。
+    锁八件事：① 多选集非空 → 批量删（确认框报数量）；② 多选为空但基线单选了节点
+    → 删那一个（确认框带节点标题）；两者都空、或这一下手势点的是连线 → 原样放行
+    给基线；吃了就 preventDefault + stopPropagation（基线那条「删选中连线」不能
+    同时触发）；③ 输入框 / 确认框开着时不删；④ 先问一次站内确认框，取消就什么都不做；
+    ⑤ 确认后节点与相关连线一起没，面板 / 连线选中 / 运行态不留悬空 id（基线单选态
+    selId 一律不碰，c126 锁死），选中集清空并广播，整页重绘并存盘；
+    ⑥ 有节点正在生成时确认框要如实提醒；⑦ 键盘 Delete / Del / Backspace、主键盘与
+    小键盘都认，输入框里的 Delete / Backspace 仍是改字。
+    """
+    js = (ROOT / "static/js/canvas-multi-select.js").read_text(encoding="utf-8")
+    canvas = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+    assert "?v=" not in js, "版本串只能由服务端注入（R16）"
+    for token in ("e.key === 'Delete'", "siteConfirm", "deleteSelected", "stopPropagation"):
+        assert token in js, "多选补丁层缺 " + token
+    assert not re.search(r"\b(?:state|s)\.selId\s*=", js), \
+        "补丁层不许写基线单选态 selId（c126 契约）：删掉的节点若正是基线单选，交给基线自愈"
+    assert "键盘 Delete、Backspace 一律不删节点" in canvas, \
+        "基线那条「键盘不删节点」的口径变了：这条用例的前提要跟着改"
+
+    script = r"""
+const vm = require('vm'), fs = require('fs');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const noop = function () {};
+function mkEl(id) {
+  return { dataset: { id: id }, style: {}, hidden: false, className: '',
+    classList: { toggle: noop, add: noop, remove: noop, contains: function () { return false; } },
+    getBoundingClientRect: function () {
+      return { left: 0, top: 0, width: 100, height: 60, right: 100, bottom: 60 }; },
+    closest: function (sel) { return sel === '.h3-node' ? this : null; },
+    contains: function () { return true; }, appendChild: noop, setAttribute: noop,
+    addEventListener: noop };
+}
+const nodes = [mkEl('n1'), mkEl('n2'), mkEl('n3')];
+const board = { contains: function () { return true; } };
+const docL = {}, winL = {}, changes = [];
+const doc = { readyState: 'loading',
+  getElementById: function (id) {
+    if (id === 'board') return board;
+    if (id === 'nodeLayer') return null;
+    if (id.indexOf('n_') === 0) return mkEl(id.slice(2));
+    return null; },
+  querySelectorAll: function (sel) { return sel === '.h3-node' ? nodes : []; },
+  addEventListener: function (t, fn) { (docL[t] = docL[t] || []).push(fn); },
+  createElement: function () { return mkEl('tmp'); },
+  body: { appendChild: noop }, head: { appendChild: noop }, activeElement: null };
+function CustomEvent(type, opts) { this.type = type; this.detail = opts && opts.detail; }
+const state = {
+  nodes: [{ id: 'n1' }, { id: 'n2' }, { id: 'n3' }],
+  connections: [{ id: 'c1', from: 'n1', to: 'n2' },
+                 { id: 'c2', from: 'n2', to: 'n3' },
+                 { id: 'c3', from: 'n3', to: 'n4' }],
+  selId: 'n1', panelId: 'n2', wireSel: 'c1', running: { n2: { startedAt: 1 } },
+  view: { x: 0, y: 0, s: 1 }
+};
+let renders = 0, saves = 0, closed = 0, answer = true, dialogOpen = false;
+const toasts = [], asked = [];
+const sandbox = { console: console, document: doc, Set: Set, Promise: Promise,
+  CustomEvent: CustomEvent, setTimeout: setTimeout, clearTimeout: clearTimeout,
+  setInterval: function () { return 0; }, clearInterval: noop,
+  Date: Date, Math: Math, Array: Array, String: String, Number: Number, JSON: JSON,
+  confirm: function () { asked.push('native'); return answer; },
+  __h3: { state: state, render: function () { renders += 1; },
+          scheduleSave: function () { saves += 1; },
+          closePanel: function () { closed += 1; },
+          nodeTitle: function (n) { return '标题:' + n.id; },
+          toast: function (m) { toasts.push(m); } },
+  __dlg: { isOpen: function () { return dialogOpen; } },
+  siteConfirm: function (opts) { asked.push(opts); return Promise.resolve(answer); } };
+sandbox.window = sandbox;
+sandbox.addEventListener = function (t, fn) { (winL[t] = winL[t] || []).push(fn); };
+sandbox.dispatchEvent = function (e) {
+  if (e.type === 'msel:change') changes.push(e.detail);
+  (winL[e.type] || []).forEach(function (fn) { fn(e); });
+};
+vm.createContext(sandbox);
+vm.runInContext(code, sandbox, { filename: 'canvas-multi-select.js' });
+(docL.DOMContentLoaded || []).forEach(function (fn) { fn(); });
+
+function key(k, mods) {
+  const e = Object.assign({ key: k, ctrlKey: false, metaKey: false, altKey: false,
+    prevented: false, stopped: false,
+    preventDefault: function () { this.prevented = true; },
+    stopPropagation: function () { this.stopped = true; } }, mods || {});
+  (docL.keydown || []).forEach(function (fn) { fn(e); });
+  return e;
+}
+const flush = () => new Promise(r => setTimeout(r, 0));
+const snap = () => ({
+  nodes: state.nodes.map(n => n.id), conns: state.connections.map(c => c.id),
+  sel: sandbox.__msel.selection(), selId: state.selId, panelId: state.panelId,
+  wireSel: state.wireSel, running: Object.keys(state.running || {}),
+  renders: renders, saves: saves, closed: closed, toasts: toasts.slice(),
+  asked: asked.length
+});
+
+(async () => {
+  const out = {};
+  /* ① 多选为空、基线也没单选：原样放行，基线还要用这条按键删它选中的连线 */
+  const keepSel = state.selId;
+  state.selId = '';
+  out.empty = { stopped: key('Delete').stopped, asked: asked.length };
+
+  /* ①b 基线单选了一个节点（没有多选）：Delete 由补丁层接管并为这一个节点弹确认框
+     （2026-12-08 用户口径「删除键 或 del 都可以真的删除」）。这里先取消，n1 后面还要用。 */
+  state.selId = 'n1';
+  answer = false;
+  const e1 = key('Delete');
+  await flush();
+  out.single = { stopped: e1.stopped, prevented: e1.prevented,
+    asked: asked[asked.length - 1], nodes: state.nodes.length, sel: sandbox.__msel.selection() };
+  answer = true;
+  state.selId = keepSel;
+
+  /* ①c Backspace 同样接管（用户口径 12-08：删除键、del、Backspace 都行）。同样取消。 */
+  state.selId = 'n1';
+  answer = false;
+  const e1b = key('Backspace');
+  await flush();
+  out.backspace = { stopped: e1b.stopped, prevented: e1b.prevented };
+  answer = true;
+  state.selId = keepSel;
+
+  /* ② 输入框里按 Delete：是在改字，不许删节点 */
+  sandbox.__msel.set(['n1', 'n2']);
+  doc.activeElement = { tagName: 'TEXTAREA', isContentEditable: false, closest: () => null };
+  out.inField = { stopped: key('Delete').stopped, asked: asked.length, nodes: state.nodes.length };
+  out.inFieldBs = { stopped: key('Backspace').stopped, nodes: state.nodes.length };
+  doc.activeElement = null;
+
+  /* ③ 确认框开着时再按 Delete：不重复弹 */
+  dialogOpen = true;
+  out.dialog = { stopped: key('Delete').stopped, asked: asked.length };
+  dialogOpen = false;
+
+  /* ④ 取消：什么都不做 */
+  answer = false;
+  key('Delete');
+  await flush();
+  out.cancel = snap();
+
+  /* ⑤ 确认：节点 + 相关连线一起没，悬空 id 收干净 */
+  answer = true;
+  sandbox.__msel.set(['n1', 'n2']);
+  const e5 = key('Delete');
+  await flush();
+  out.done = Object.assign(snap(), { stopped: e5.stopped, prevented: e5.prevented,
+    lastAsked: asked[asked.length - 1], lastChange: changes[changes.length - 1] });
+
+  /* ⑥ 钩子：跳过确认框直接删（自动化验收用） */
+  sandbox.__msel.set(['n3']);
+  out.hook = sandbox.__msel.deleteSelected();
+  out.afterHook = state.nodes.map(n => n.id);
+
+  /* ⑦ 单选真删（没有多选）：确认后节点与它的连线一起没，toast 报 1 个 */
+  state.nodes.push({ id: 'n9' });
+  state.connections.push({ id: 'c9', from: 'n3', to: 'n9' });
+  state.selId = 'n9';
+  answer = true;
+  const e7 = key('Delete');
+  await flush();
+  out.singleDelete = { nodes: state.nodes.map(n => n.id),
+    conns: state.connections.map(c => c.id),
+    stopped: e7.stopped, prevented: e7.prevented, toasts: toasts.slice() };
+
+  console.log(JSON.stringify(out));
+})();
+"""
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static/js/canvas-multi-select.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert out["empty"] == {"stopped": False, "asked": 0}, \
+        "多选为空、基线也没单选时，这条按键要原样放行（基线还要用它删选中的连线）：%r" % (out["empty"],)
+    s1 = out["single"]
+    assert s1["stopped"] is True and s1["prevented"] is True, \
+        "基线单选了节点时这条按键要归补丁层（基线那条只删连线，不会删节点）：%r" % (s1,)
+    assert s1["sel"] == [], "单选不是多选，不能顺手写选中集：%r" % (s1,)
+    assert "标题:n1" in s1["asked"]["message"] and "相关连线" in s1["asked"]["message"], \
+        "单选删除的确认框要写明删的是哪个节点、且会带走连线：%r" % (s1["asked"],)
+    assert s1["nodes"] == 3, "取消就什么都不删：%r" % (s1,)
+    s2 = out["backspace"]
+    assert s2["stopped"] is True and s2["prevented"] is True, \
+        "Backspace 也要能删节点（用户口径：删除键 / del / Backspace 都可以）：%r" % (s2,)
+    assert out["inField"]["stopped"] is False and out["inField"]["asked"] == 2 \
+        and out["inField"]["nodes"] == 3, \
+        "输入框里按 Delete 是在改字，不许删节点：%r" % (out["inField"],)
+    assert out["inFieldBs"]["stopped"] is False and out["inFieldBs"]["nodes"] == 3, \
+        "输入框里按 Backspace 也是改字，不许删节点：%r" % (out["inFieldBs"],)
+    assert out["dialog"]["stopped"] is False and out["dialog"]["asked"] == 2, \
+        "确认框开着时不该再弹一个：%r" % (out["dialog"],)
+
+    c = out["cancel"]
+    assert c["nodes"] == ["n1", "n2", "n3"] and len(c["conns"]) == 3 \
+        and c["sel"] == ["n1", "n2"] and c["renders"] == 0 and c["saves"] == 0 \
+        and c["asked"] == 3, "取消就什么都不做：%r" % (c,)
+
+    d = out["done"]
+    assert d["stopped"] is True and d["prevented"] is True, \
+        "吃掉这条按键就要 preventDefault + stopPropagation（基线那条删连线不能同时触发）：%r" % (d,)
+    assert d["nodes"] == ["n3"], "选中的节点要删掉，没选中的留着：%r" % (d,)
+    assert d["conns"] == ["c3"], "相关连线一起删，没被选中的连线留着：%r" % (d["conns"],)
+    assert d["sel"] == [] and d["selId"] == "n1" and d["panelId"] == "" \
+        and d["wireSel"] == "" and d["running"] == [], \
+        "面板 / 连线选中 / 运行态不许留悬空 id；基线单选态 selId 要原样不动：%r" % (d,)
+    assert d["closed"] == 1 and d["renders"] >= 1 and d["saves"] >= 1, \
+        "面板要关、整页要重绘、要存盘：%r" % (d,)
+    assert d["toasts"] and d["toasts"][-1] == "已删除 2 个节点", d["toasts"]
+    assert d["asked"] == 4, "Delete 接管一次 + Backspace 接管一次 + 取消一次 + 确认一次，共四次确认框：%r" % (d["asked"],)
+    ask = d["lastAsked"]
+    assert "2 个节点" in ask["message"] and ask["okText"] == "确定删除" \
+        and ask["danger"] is True, "确认框要写清删几个、且是危险操作：%r" % (ask,)
+    assert "正在生成" in ask["note"], "有节点正在生成时要如实提醒：%r" % (ask,)
+    assert d["lastChange"]["size"] == 0, "删完要广播选中集已清空：%r" % (d["lastChange"],)
+
+    assert out["hook"] == 1 and out["afterHook"] == [], \
+        "deleteSelected 钩子要真的删掉并返回删除数：%r" % (out["hook"],)
+
+    sd = out["singleDelete"]
+    assert sd["stopped"] is True and sd["prevented"] is True, \
+        "单选删除确认后这条按键仍要挡住基线：%r" % (sd,)
+    assert "n9" not in sd["nodes"] and "c9" not in sd["conns"], \
+        "单选 Delete 要真的删掉节点和它的连线：%r" % (sd,)
+    assert sd["toasts"] and sd["toasts"][-1] == "已删除 1 个节点", \
+        "单选删除也要给一条落地反馈：%r" % (sd["toasts"],)
+
+
+@case
+def c273_canvas_save_guard_blocks_stale_overwrite():
+    """落后标签页保存时不能静默整张覆盖别处的画布（2026-12-06 用户实际丢图）。
+
+    根因：基线 saveNow 遇 409 把 base_updated_at 置 0 重发，服务端
+    'if base and current and base < current' 在 base=0 时整段跳过 → 旧快照整张盖掉
+    新画布。R3 不改基线，守卫落在补丁层 canvas-save-guard.js（包 window.fetch）。
+
+    2026-12-13 用户口径「默认加载最新版本的，不要每次再问了」→ 默认 latest 档：
+    ① 服务端内容与本页要写的**一模一样**（别处存了同样的东西）→ 静默换基接着存；
+    ② 内容不一样 → 备份本页快照 + 整页重载取最新，刷新后一条 toast 说明；
+    ③ 服务端读不到 → 不覆盖也不刷新，改动留在本页；
+    ④ 30 秒内已经自动刷了 3 次还在冲突（两个标签页对着存）→ 退回三选一，
+       宁可问一句也不进无限刷新。ask 档保留原三选一（`__saveGuard.setMode('ask')`）。
+
+    另外锁：h3.html 挂载顺序且不带 `?v=`；只盯 PUT /api/canvases/<id>；base>0 放行；
+    没落后放行；冲突抛的错**不是 409**（409 会让基线再重发成弹窗循环）；
+    陌生画布 id（导入新建）与 /meta 子路径原样放行。
+    """
+    html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+    js = (ROOT / "static/js/canvas-save-guard.js").read_text(encoding="utf-8")
+    assert "?v=" not in js, "版本串只能由服务端注入（R16）"
+    guard_tag = '<script src="/static/js/canvas-save-guard.js"'
+    base_tag = '<script src="/static/js/h3-canvas.js"'
+    assert guard_tag in html and base_tag in html, "h3.html 没引入存盘守卫"
+    assert html.index(guard_tag) < html.index(base_tag), \
+        "守卫要排在基线脚本之前：包 window.fetch 必须早于基线第一次存盘"
+    for token in ("window.fetch", "base_updated_at", "siteChoose", "location.reload"):
+        assert token in js, "守卫缺 " + token
+
+    script = r"""
+const vm = require('vm'), fs = require('fs');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const calls = [];
+const asks = [];
+const toasts = [];
+let serverAt = 100;
+let serverOk = true;
+let serverNodes = [];
+let pick = false;
+let reloads = 0;
+
+function res(obj, ok) {
+  return { ok: ok !== false, status: ok !== false ? 200 : 409,
+           json: function () { return Promise.resolve(obj); } };
+}
+const native = function (url, init) {
+  const method = String((init && init.method) || 'GET').toUpperCase();
+  const raw = init && typeof init.body === 'string' ? init.body : null;
+  calls.push({ url: String(url), method: method, body: raw });
+  if (method === 'GET') {
+    if (!serverOk) return Promise.resolve(res({}, false));
+    return Promise.resolve(res({ canvas: {
+      id: 'c1', updated_at: serverAt, nodes: serverNodes, connections: [] } }));
+  }
+  const body = raw ? JSON.parse(raw) : {};
+  const base = Number(body.base_updated_at || 0);
+  if (base && base < serverAt) return Promise.resolve(res({ detail: 'conflict' }, false));
+  serverAt += 1;
+  return Promise.resolve(res({ canvas: { id: 'c1', updated_at: serverAt } }));
+};
+function memStore() {
+  const m = new Map();
+  return {
+    getItem: function (k) { return m.has(k) ? m.get(k) : null; },
+    setItem: function (k, v) { m.set(k, String(v)); },
+    removeItem: function (k) { m.delete(k); },
+    clear: function () { m.clear(); },
+    dump: function (k) { return m.has(k) ? m.get(k) : null; }
+  };
+}
+const stored = memStore(), sess = memStore();
+const state = { canvas: { id: 'c1', updated_at: 100 }, dirty: true };
+const sandbox = {
+  console: console, Promise: Promise, Date: Date, JSON: JSON, Object: Object,
+  Number: Number, String: String, RegExp: RegExp, Error: Error, URL: URL,
+  Array: Array, setTimeout: setTimeout, clearTimeout: clearTimeout,
+  localStorage: stored, sessionStorage: sess,
+  location: { origin: 'http://127.0.0.1:3200', reload: function () { reloads += 1; } },
+  __h3: { state: state, toast: function (m) { toasts.push(String(m)); } },
+  siteChoose: function (opts) { asks.push(opts); return Promise.resolve(pick); }
+};
+sandbox.window = sandbox;
+sandbox.fetch = native;
+vm.createContext(sandbox);
+vm.runInContext(code, sandbox, { filename: 'canvas-save-guard.js' });
+
+function put(id, base, nodes) {
+  return sandbox.fetch('/api/canvases/' + id, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 't', nodes: nodes || [], connections: [],
+                           base_updated_at: base })
+  }).then(function () { return { ok: true }; }, function (e) {
+    return { ok: false, status: e && e.status, guard: !!(e && e.saveGuard),
+             msg: String(e && e.message) };
+  });
+}
+function reset(known, at) {
+  calls.length = 0; asks.length = 0; toasts.length = 0;
+  reloads = 0; serverAt = at; serverOk = true; serverNodes = [];
+  state.canvas.updated_at = known; state.dirty = true;
+  stored.clear(); sess.clear();
+  sandbox.__saveGuard.reset();
+}
+function callList() { return calls.map(function (c) { return c.method + ' ' + c.url; }); }
+function putBases() {
+  return calls.filter(function (c) { return c.method === 'PUT'; })
+    .map(function (c) { return JSON.parse(c.body).base_updated_at; });
+}
+
+(async () => {
+  const out = {};
+
+  /* 1) base>0：原样放行，服务端自己判 */
+  reset(100, 100);
+  out.normal = await put('c1', 100, [{ id: 'n1' }]);
+  out.normalCalls = callList();
+
+  /* 2) base=0 但服务端没比本页新：探一次后原样发 */
+  reset(100, 100);
+  out.notBehind = await put('c1', 0, [{ id: 'n1' }]);
+  out.notBehindCalls = calls.map(function (c) { return c.method; });
+  out.notBehindBase = putBases();
+
+  /* 3) latest：内容一样 → 静默换基，不刷新不弹 */
+  reset(100, 105);
+  serverNodes = [{ id: 'n1' }];
+  out.same = await put('c1', 0, [{ id: 'n1' }]);
+  out.sameAsks = asks.length;
+  out.sameReloads = reloads;
+  out.sameBase = putBases();
+  out.sameToasts = toasts.slice();
+
+  /* 4) latest：内容不一样 → 备份 + 重载，刷新后 toast 说明 */
+  reset(100, 105);
+  serverNodes = [{ id: 'n1' }];
+  out.diff = await put('c1', 0, [{ id: 'n2' }]);
+  out.diffAsks = asks.length;
+  out.diffReloads = reloads;
+  out.diffPuts = calls.filter(function (c) { return c.method === 'PUT'; }).length;
+  out.diffDirty = state.dirty;
+  out.diffBackup = JSON.parse(stored.dump('tingyin.canvasConflict.bak.c1') || 'null');
+  out.diffNotice = JSON.parse(sess.dump('tingyin.canvasConflict.notice') || 'null');
+  out.diffBudget = JSON.parse(sess.dump('tingyin.canvasConflict.reloads') || '[]').length;
+
+  /* 5) 服务端读不到：不覆盖也不刷新 */
+  reset(100, 105);
+  serverOk = false;
+  out.offline = await put('c1', 0, [{ id: 'n2' }]);
+  out.offlineAsks = asks.length;
+  out.offlineReloads = reloads;
+  out.offlinePuts = calls.filter(function (c) { return c.method === 'PUT'; }).length;
+  out.offlineToasts = toasts.slice();
+
+  /* 6) 30 秒内已经刷了 3 次还在冲突 → 退回三选一，不许无限刷新 */
+  reset(100, 105);
+  serverNodes = [{ id: 'n1' }];
+  sess.setItem('tingyin.canvasConflict.reloads',
+               JSON.stringify([Date.now(), Date.now(), Date.now()]));
+  out.budget = await put('c1', 0, [{ id: 'n2' }]);
+  out.budgetAsks = asks.length;
+  out.budgetReloads = reloads;
+  out.budgetItems = asks[0] ? asks[0].items.map(function (i) { return i.label; }) : [];
+
+  /* 7) ask 档：三选一照旧（先不存 → 5 秒内不再弹） */
+  reset(100, 105);
+  sandbox.__saveGuard.setMode('ask');
+  out.mode = sandbox.__saveGuard.mode();
+  serverNodes = [{ id: 'n1' }];
+  pick = false;
+  out.hold = await put('c1', 0, [{ id: 'n2' }]);
+  out.holdPuts = calls.filter(function (c) { return c.method === 'PUT'; }).length;
+  out.holdAsks = asks.length;
+  out.holdCancel = asks[0] ? asks[0].cancelText : '';
+  out.holdQuiet = await put('c1', 0, [{ id: 'n2' }]);
+  out.holdQuietAsks = asks.length;
+
+  /* 7b) ask 档「仍然覆盖」：照服务端当前版本号写 */
+  reset(100, 105);
+  sandbox.__saveGuard.setMode('ask');
+  serverNodes = [{ id: 'n1' }];
+  pick = 1;
+  out.force = await put('c1', 0, [{ id: 'n2' }]);
+  out.forceBase = putBases();
+
+  /* 7c) ask 档「载入最新」：整页重载，别让 beforeunload 再存一次 */
+  reset(100, 105);
+  sandbox.__saveGuard.setMode('ask');
+  serverNodes = [{ id: 'n1' }];
+  pick = 0;
+  out.reload = await put('c1', 0, [{ id: 'n2' }]);
+  out.reloads = reloads;
+  out.reloadDirty = state.dirty;
+  out.reloadPuts = calls.filter(function (c) { return c.method === 'PUT'; }).length;
+
+  /* 8) 陌生画布 id（导入新建）原样放行 */
+  reset(100, 105);
+  sandbox.__saveGuard.setMode('latest');
+  out.other = await put('c2', 0, [{ id: 'n9' }]);
+  out.otherAsks = asks.length;
+  out.otherPuts = calls.filter(function (c) { return c.method === 'PUT'; }).length;
+
+  /* 9) /meta 子路径不拦 */
+  reset(100, 105);
+  out.meta = await sandbox.fetch('/api/canvases/c1/meta', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+  }).then(function () { return { ok: true }; }, function (e) { return { ok: false, msg: String(e) }; });
+  out.metaAsks = asks.length;
+  out.metaCalls = callList();
+
+  console.log(JSON.stringify(out));
+})();
+"""
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static/js/canvas-save-guard.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert out["normal"]["ok"] is True and out["normalCalls"] == ["PUT /api/canvases/c1"], \
+        "base>0 的正常保存要原样放行：%r" % (out["normalCalls"],)
+    assert out["notBehind"]["ok"] is True and out["notBehindCalls"] == ["GET", "PUT"] \
+        and out["notBehindBase"] == [0], \
+        "服务端没比本页新时 base=0 也要放行（先探一次再原样发）：%r" % (out,)
+
+    assert out["same"]["ok"] is True and out["sameAsks"] == 0 and out["sameReloads"] == 0 \
+        and out["sameBase"] == [105], \
+        "内容一样只该静默换基接着存，不刷新也不弹：%r" % (out["sameBase"],)
+    assert out["sameToasts"] and "一样" in out["sameToasts"][-1], \
+        "静默换基也该留一句说明：%r" % (out["sameToasts"],)
+
+    assert out["diff"]["ok"] is False and out["diff"]["guard"] is True \
+        and out["diff"]["status"] != 409, \
+        "内容不一样时不能发 PUT，也不能返回 409（基线会再重发）：%r" % (out["diff"],)
+    assert out["diffAsks"] == 0 and out["diffReloads"] == 1 and out["diffPuts"] == 0, \
+        "默认档不许再问，直接载入别处最新版本（整页重载）：%r" % (out,)
+    assert out["diffDirty"] is False, "重载前要清 dirty，别让 beforeunload 再存一次"
+    assert out["diffBackup"] and [n["id"] for n in out["diffBackup"]["nodes"]] == ["n2"], \
+        "重载前要把本页快照落一份备份：%r" % (out["diffBackup"],)
+    assert out["diffNotice"] and out["diffNotice"]["backed"] is True, \
+        "刷新后要有一条「已载入最新、改动已备份」的说明：%r" % (out["diffNotice"],)
+    assert out["diffBudget"] == 1, "自动重载要记账（防无限刷新）：%r" % (out["diffBudget"],)
+
+    assert out["offline"]["ok"] is False and out["offline"]["guard"] is True \
+        and out["offlineAsks"] == 0 and out["offlineReloads"] == 0 and out["offlinePuts"] == 0, \
+        "读不到服务端时既不覆盖也不刷新，改动留在本页：%r" % (out,)
+    assert any("连不上服务端" in t for t in out["offlineToasts"]), \
+        "离线时要说一句，不能静默吞掉：%r" % (out["offlineToasts"],)
+
+    assert out["budgetAsks"] == 1 and out["budgetReloads"] == 0, \
+        "30 秒内已经刷了 3 次还冲突时要退回三选一，不许无限刷新：%r" % (out["budgetAsks"],)
+    assert out["budgetItems"] == ["载入别处最新版本", "仍然覆盖别处的改动"], \
+        "兜底三选一的文案：%r" % (out["budgetItems"],)
+
+    assert out["mode"] == "ask", "setMode 没生效：%r" % (out["mode"],)
+    assert out["hold"]["ok"] is False and out["hold"]["guard"] is True \
+        and out["holdPuts"] == 0 and out["holdAsks"] == 1, \
+        "ask 档落后时不能静默覆盖、也不能返回 409：%r / PUT %r" % (out["hold"], out["holdPuts"])
+    assert out["holdCancel"] == "先不存，继续编辑", \
+        "ask 档要弹三选一：%r" % (out["holdCancel"],)
+    assert out["holdQuiet"]["ok"] is False and out["holdQuietAsks"] == 1, \
+        "选「先不存」后 5 秒内不该再弹：%r" % (out["holdQuietAsks"],)
+    assert out["force"]["ok"] is True and out["forceBase"] == [105], \
+        "选「仍然覆盖」要照服务端当前版本号写：%r" % (out["forceBase"],)
+    assert out["reload"]["ok"] is False and out["reloads"] == 1 \
+        and out["reloadDirty"] is False and out["reloadPuts"] == 0, \
+        "选「载入最新」要整页重载，且不能让 beforeunload 再存一次：%r" % (out,)
+
+    assert out["other"]["ok"] is True and out["otherAsks"] == 0 and out["otherPuts"] == 1, \
+        "这页没见过的画布 id（导入新建）要原样放行：%r" % (out["other"],)
+    assert out["meta"]["ok"] is True and out["metaAsks"] == 0 \
+        and out["metaCalls"] == ["POST /api/canvases/c1/meta"], \
+        "只盯 PUT /api/canvases/<id>，子路径不许拦：%r" % (out["metaCalls"],)
+
+
+@case
 def c236_canvas_image_has_4k_tier():
     """画布生成节点的清晰度补上 4K，且沿用标准面的长边口径（4096）。
 
@@ -10542,6 +11836,7 @@ sandbox.window = sandbox;
 const answers = [];
 sandbox.__dlg = { confirm: function (opts) { answers.push(opts.title); return Promise.resolve(true); } };
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox, { filename: 'canvas-model-menu.js' });
 
 const node = { id: 'n1', type: 'minimax',
@@ -10674,21 +11969,26 @@ def c159_task_center_records_every_channel():
 
 @case
 def c160_node_size_spec_no_manual_resize():
-    """节点尺寸由规范定死，用户不能再手拖改大小（2026-11-15 口径，11-29 扩展档位）。
+    """节点尺寸由规范定死，用户不能再手拖改大小（11-15 口径，11-29/12-09 扩展）。
 
     原话：「导入的图片素材和节点框不允许再自定义大小，避免框框显示不一致，
     不好看，定义好规范」。做法是两条腿：
       1. 规范表只有一份（canvas-media-fit.js 的 SPEC + RATIOS → window.__nodeSpec），
-         宽度恒 332，高度只允许常用比例清单派生的那几档（16:9/4:3/1:1/3:4/9:16）；
+         横竖统一最大边 332，另一边只允许常用比例清单派生（16:9/4:3/1:1/3:4/9:16）；
+         12-09 起竖版不再拿 332 当宽，而是拿 332 当高，横竖只有 1.78 倍高度差；
       2. 缩放柄 display:none —— display:none 不参与命中测试，基线里那段
          [data-resize] 的 mousedown 分支永远进不去，等于把「手动尺寸」整条路径关掉。
     基线不动（R3）：柄的标记还在，要恢复可拖拽只需删掉 CSS 里的 display:none。
     """
     spec_js = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
-    # 规范表：宽度来源唯一 + 比例清单唯一；档高由 332/ar 算出，不再写死数字
-    for token in ('var SPEC = {', 'var RATIOS = [', 'ratios: RATIOS',
-                  'audio: { w: 332, h: 168 }', 'empty: { w: 332, h: 187 }',
-                  'window.__nodeSpec =', 'Math.round(SPEC.w / r.ar)'):
+    # 规范表：最大边来源唯一 + 比例清单唯一；短边由档位比例算出，不再写死数字。
+    # 2026-12-11 加了紧凑档：最大边与音频 / 空占位的第二边都从 BASE 派生
+    # （这份结构由 test_core 的 test_compact_density_is_one_spec 锁着），这里的断言跟着走。
+    for token in ('var BASE = { max: 332, audioH: 168, emptyH: 187 };', 'var MAX = BASE.max;',
+                  'var SPEC = {', 'max: MAX,', 'var RATIOS = [',
+                  'ratios: RATIOS', 'audio: { w: MAX, h: BASE.audioH }',
+                  'empty: { w: MAX, h: BASE.emptyH }', 'window.__nodeSpec =',
+                  'Math.round(longSide / Math.max(r.ar, 1 / r.ar))'):
         assert token in spec_js, "尺寸规范表缺 " + token
     # 旧的硬阈值三档不许回来
     for gone in ('SPEC.wide', 'SPEC.square', 'SPEC.tall'):
@@ -10703,7 +12003,11 @@ def c160_node_size_spec_no_manual_resize():
     assert "DERIVE_CARD_H" not in tools, "派生卡还在用自己的高度常量"
 
     # 缩放柄在两个端都关掉；基线标记保留（可一行恢复）
-    for root, label in ((ROOT, "3200"), (ROOT.parent / "libtvs-local", "3100")):
+    local_root = sibling_root()
+    if local_root is None:
+        print("       skip（%s）" % SIBLING_HINT)
+        return
+    for root, label in ((ROOT, "3200"), (local_root, "3100")):
         css = (root / "static/css/h3-canvas.css").read_text(encoding="utf-8")
         assert re.search(r"\.h3-resize\{display:none", css), "%s 端缩放柄没关掉" % label
         base = (root / "static/js/h3-canvas.js").read_text(encoding="utf-8")
@@ -10720,9 +12024,11 @@ def c160_node_size_spec_no_manual_resize():
         "addEventListener(){},getElementById(){return null;}};"
         "new Function('window',fs.readFileSync(process.argv[1],'utf8'))(global.window);"
         "const s=window.__nodeSpec;"
-        "if(s.spec.w!==332)throw new Error('宽不是 332');"
+        "if(s.spec.max!==332)throw new Error('统一最大边不是 332');"
         "const hs=[s.box(16/9).h,s.box(4/3).h,s.box(1).h,s.box(3/4).h,s.box(9/16).h,s.box(0).h];"
-        "if(String(hs)!=='187,249,332,443,590,187')throw new Error('常用比例档位不对：'+hs);"
+        "if(String(hs)!=='187,249,332,332,332,187')throw new Error('常用比例档位不对：'+hs);"
+        "const ws=[s.box(16/9).w,s.box(4/3).w,s.box(1).w,s.box(3/4).w,s.box(9/16).w,s.box(0).w];"
+        "if(String(ws)!=='332,332,332,249,187,332')throw new Error('横竖宽度不对：'+ws);"
         "if(s.card('audio').w!==332||s.card('audio').h!==168)throw new Error('音频档不对');"
     )
     proc = subprocess.run(["node", "-e", script,
@@ -10815,10 +12121,15 @@ def c163_settings_is_a_layer_not_a_page():
     # 同日再加「画布工具」：右键里的放大 / 局部重绘 / 视频高清背后是哪个应用，
     # 用户既看不见也换不了（用户：「这种界面是联动的配置……需要有地方配置」），
     # 收成一栏 = 7 条。
+    # 2026-12-03 加「豆包账号」：画布执行源里已经能在原地开关账号，但批量改名 /
+    # 移除 / 额度明细这类低频操作仍要有整页入口；仍是 iframe 载 /doubao?embed=1，
+    # 不写第二份实现（与三条接入分类同一条规矩）。分类 = 8 条。
+    # 2026-12-09 加「技能包」：运行数据里的规则库（AGENTS 27），弹窗内渲染、不 iframe；
+    # 源目录只给下拉，不让用户手打本机路径。分类 = 9 条。
     tabs = re.findall(r"\{ id: '([a-z]+)', label: '([^']+)', icon:", modal)
-    assert len(tabs) == 7, "分类数量不对：" + repr(tabs)
+    assert len(tabs) == 9, "分类数量不对：" + repr(tabs)
     assert [t[0] for t in tabs] == ["appearance", "general", "tools", "comfy", "models",
-                                    "pipelines", "about"], tabs
+                                    "doubao", "pipelines", "skills", "about"], tabs
     # 合并不是删功能：两段各自还 iframe 载原页面，一个都不许少
     assert "interop" not in [t[0] for t in tabs], "工作流互通不该再单独占一栏"
     assert "'/comfy-simple'" in modal and "'/workflow-exchange'" in modal, \
@@ -10938,6 +12249,20 @@ def c164_comfy_simple_is_a_summary_not_a_form():
     assert "mode: 'unload'" in js and "mode: 'free'" not in js
     assert "window.confirm" in js
 
+    # ③′ 本地 LoRA 在 ComfyUI 栏（2026-12-09 用户「lora要放到comfyui里面」）：
+    #     挂载点与脚本都在这一页，外部 API 页不再渲染（那页连脚本引用都摘了）。
+    #     读写走 /api/lora/*，由 model-providers-lora.js 自己发，不算本页接口。
+    assert 'id="mpLora"' in page and "model-providers-lora.js" in page, \
+        "ComfyUI 栏缺本地 LoRA 区块"
+    assert page.index('id="csPool"') < page.index('id="mpLora"'), \
+        "LoRA 块要跟在执行端列表后面"
+    mp_page = (ROOT / "static/model-providers.html").read_text(encoding="utf-8")
+    assert "mpLora" not in mp_page and "model-providers-lora.js" not in mp_page, \
+        "外部 API 页还挂着 LoRA：一栏一事，LoRA 归 ComfyUI 栏"
+    mp_css = (ROOT / "static/css/model-providers.css").read_text(encoding="utf-8")
+    assert ".mp-lora {" not in mp_css, "LoRA 专属样式该跟着搬去 comfy-simple.css"
+    assert ".mp-lora {" in css, "comfy-simple.css 缺 LoRA 样式（两页各引各的，不共文件）"
+
     # ④ 后端只加页面路由与能力位
     assert '@app.get("/comfy-simple")' in main
     _, status_data = api("GET", "/api/status")
@@ -11040,6 +12365,15 @@ def c166_simple_import_is_typed_and_narrow():
         assert token in css, "三态样式缺 " + token
     for token in (".im-modal", ".im-bare", ".we-simple-sub[hidden]", ".im-drop"):
         assert token in im_css, "弹窗样式缺 " + token
+    # 选完文件不许只在底部多一行灰字（2026-12-08 用户口径「这个交互太差了」）：
+    # 拖拽区就地变成文件卡（文件名 / 节点数 / 大小 + 换一份 / 移除），底部固定单行，
+    # 主按钮永远在右下 —— 原来那句「已读取 <长文件名>」一长就把主按钮挤到第二行最左边。
+    for token in ('id="simpleFileRow"', 'id="simpleFileName"', 'id="simpleFileMeta"',
+                  'id="simpleReplace"', 'id="simpleClear"', "has-file", "nodeCount("):
+        assert token in js, "已选文件卡缺 " + token
+    for token in (".im-drop.has-file", ".im-file-act", ".im-file-main b",
+                  "flex-wrap: nowrap"):
+        assert token in im_css, "已选文件卡 / 底部单行样式缺 " + token
     assert "__weShowDone = renderDone" in we_js and "__importOpen" in we_js, "完成卡/深链没复用"
     for token in ("param_studio.standard_panel", "param_studio.save", "dry_run=True",
                   "workflow_import.import_workflow", "simple_face"):
@@ -11222,7 +12556,13 @@ def c169_exec_pool_lives_inside_comfyui_settings():
     # ① 设置左栏：没有执行端一栏，人头数落在 ComfyUI 那栏
     assert "id: 'exec'" not in modal, "设置里不该再有「执行端」栏"
     assert "window.__execPool" in pool and "mount:" in pool, "组件没暴露 mount"
+    # 2026-12-09 改名口径（用户截图）：设置左栏与画布执行厂商三档同名——
+    # ComfyUI / 外部 API / 本机浏览器，且三栏相邻（一类的放在一起）。
     assert "{ id: 'comfy', label: 'ComfyUI'" in modal and "count: 'navComfy'" in modal
+    assert "label: '外部 API'" in modal and "label: '本机浏览器'" in modal
+    ids = re.findall(r"\{ id: '([a-z]+)', label: '[^']+', icon:", modal)
+    assert abs(ids.index("comfy") - ids.index("models")) == 1 \
+        and abs(ids.index("models") - ids.index("doubao")) == 1, ids
     assert "setCount('navComfy'" in modal and "navExec" not in modal, \
         "执行端计数该跟着 ComfyUI 栏走"
 
@@ -11240,6 +12580,19 @@ def c169_exec_pool_lives_inside_comfyui_settings():
 
     # ③ 副作用口径不变：释放显存只卸模型、先问一句（两处都调组件，同一份口径）
     assert "window.confirm" in pool and "mode: 'free'" not in pool
+    # ③′ 一栏一事（2026-12-09 用户「不要台混用」）：组件只渲染 ComfyUI 行。
+    #    /api/exec-channels 的三档投影是给画布执行源/应用层的，channels.py 不动；
+    #    但豆包卡片 / 外部 API 只读卡不许再回到这份组件——它们各归「本机浏览器」
+    #    「外部 API」两栏。
+    assert "protocol === 'comfyui'" in pool, "组件要按协议过滤，只渲染 ComfyUI 执行端"
+    for gone in ("browserBody", "paintDoubao", "watchDoubao", "openDoubaoManager",
+                 "doubaoAct", "doubao-manage", "data-doubao-line",
+                 "externalFields", "extBody", "externalMovedNote", "test-base",
+                 "is-browser", "is-external", ".ch-account"):
+        assert gone not in pool, "执行端组件里残留混放内容：" + gone
+    ch_count = (ROOT / "static/js/channels.js").read_text(encoding="utf-8")
+    assert "个 ComfyUI 执行端" in ch_count and "豆包走本机浏览器" not in ch_count, \
+        "顶栏计数也别混口径：只数 ComfyUI"
     # ④ 数据边界不变：沿用 /api/exec-channels 那六条路由，没有新增后端
     routes = (ROOT / "app/routes_channels.py").read_text(encoding="utf-8")
     for verb_path in ('@router.get("/api/exec-channels")',
@@ -11247,6 +12600,14 @@ def c169_exec_pool_lives_inside_comfyui_settings():
                       '@router.put("/api/exec-channels/{cid}")',
                       '@router.delete("/api/exec-channels/{cid}")'):
         assert verb_path in routes, "执行端接口被改了：" + verb_path
+    # ④′ 端点停用入口（2026-12-12）：过期云实例在池里但不在任何渠道时，
+    #    过去界面上没有它、也没法停——任务与上传照样排过去。两处必须有：
+    #    节点行的「停用/启用」，以及「没挂到渠道的节点」这一段。
+    assert 'data-act="node-toggle"' in pool, "节点上要能停用/启用"
+    assert "/nodes/" in pool and "/enabled" in pool, "停用要打到端点级接口"
+    assert "unassigned" in pool, "没挂渠道的节点要单独列出来，否则用户看不见也停不了"
+    assert "off_nodes" in pool, "渠道里被停用的节点也要显示（能再启用回来）"
+    assert "nodes/{key:path}/enabled" in routes, "端点停用接口"
     for path in ("/comfy-simple", "/channels"):
         status, _, body = request("GET", path)
         assert status == 200 and b"exec-pool.js" in body, (path, status)
@@ -11701,6 +13062,13 @@ def c175_canvas_groups():
     assert "e.target.closest('.grp-box')" in js, "onDown 没接住「从组框起手」的拖动"
     assert "from: head ? 'head' : 'box'" in js, "组框拖动与组头单击要能区分"
 
+    # ⑥ click 委托必须限定在自己两块 UI 里，不许裸选 [data-a]：
+    #    document 捕获裸拦 [data-a] 会把别的浮层同名约定吃掉 —— 体检弹窗
+    #    （workflow-health.js）的 关闭/重新检查/复制/一键修复 也是 data-a，
+    #    被掐断后弹窗所有按钮点了全没反应（2026-12-12 用户实测）。
+    assert ".grp-bar [data-a], .grp-head [data-g]" in js, \
+        "分组浮条的 click 委托又改成裸选 [data-a] 了：会把体检弹窗的按钮吃掉"
+
 
 @case
 def c175b_image_slide_compare():
@@ -11731,6 +13099,14 @@ def c175b_image_slide_compare():
     assert "getElementById('lightbox')" not in js and 'getElementById("lightbox")' not in js
     # ⑤ 擦除实现：上层图 clip-path inset 随分割线比例走
     assert "clipPath" in js and "inset(" in js, "缺 clip-path 擦除实现"
+    # ⑤b 左右方向（2026-12-09 用户：「滑动对比标记搞反了」）：线左边露 A、右边露 B。
+    #     B 是叠在上层的那层，只能保留它的**右**半段 —— inset 第四个值（从左边裁掉）= pct。
+    #     旧写法 inset(0 (100-pct)% 0 0) 保留的是 B 的左半段，于是线左边露 B、右边露 A，
+    #     与左右两个标签（cmp-taga 在左、cmp-tagb 在右）正好相反。
+    assert "'inset(0 0 0 ' + pct + '%)'" in js, \
+        "clip 要裁掉 B 的左侧：线左露 A、线右露 B（别退回 inset(0 (100-pct)% 0 0)）"
+    assert "(k === 'a' || k === 'A') ? 100 : 0" in js, \
+        "按 A 是整幅看 A（线推到最右 = pct 100），按 B 是 pct 0"
     # ⑥ 分割线拖动：pointerdown 捕获启动、全局 move 跟随（setPointerCapture 不绑 document）
     assert "pointerdown" in js and "pointermove" in js and "pointerup" in js
     assert "setPct" in js
@@ -11953,6 +13329,7 @@ def c177_model_app_right_live_status():
     const sandbox = { window: {}, console,
       document: { querySelector(sel) { return el(sel.replace('#', '')); } } };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const api = sandbox.window.__modelApp;
 
@@ -12437,7 +13814,11 @@ def c197_selected_wire_flow_is_visible():
 
     锁三件事：补丁层不再硬隐藏、视口层护栏还在、reduced-motion 仍可全局关。
     """
-    for proj, label in ((ROOT, "simple"), (ROOT.parent / "libtvs-local", "local")):
+    local_root = sibling_root()
+    if local_root is None:
+        print("       skip（%s）" % SIBLING_HINT)
+        return
+    for proj, label in ((ROOT, "simple"), (local_root, "local")):
         css = (proj / "static/css/canvas-wire-select.css").read_text(encoding="utf-8")
         # 只看规则行：注释里出现旧字面量是为了记历史，不能拿整篇文本做断言
         rules = "\n".join(l for l in css.splitlines()
@@ -12503,6 +13884,7 @@ def c201_model_app_results_downloadable():
       document: { querySelector(){ return stub; }, querySelectorAll(){ return []; },
                   addEventListener(){}, createElement(){ return stub; } } };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const api = sandbox.window.__modelApp;
 
@@ -12577,28 +13959,29 @@ def c200_model_app_image_size_bounded():
 
 @case
 def c198_project_delete_entry_always_visible():
-    """删除项目必须是明确入口：管理键常驻显示，不再藏在 hover 里。
+    """删除文件夹必须是明确入口：管理键常驻显示，不再藏在 hover 里。
 
-    2026-11-18 用户反馈「项目只有新建没有删除吗」——删除逻辑一直都有，
-    但 ✎/🗑 是 display:none + :hover 才显示，用户根本看不到，等于没有。
-    现在管理键常驻、删除键默认带红；窄屏图标条收起避免撑破侧栏。
+    2026-11-18 用户反馈「只有新建没有删除吗」——逻辑一直有，但 ✎/🗑
+    靠 hover 才显形等于没有。2026-12-11 项目概念收敛为「文件夹」，管理键
+    从侧栏项目行移到主区文件夹标题上，常驻可见、删除键默认带红这条不变。
     """
     css = (ROOT / "static/css/canvas-list.css").read_text(encoding="utf-8")
     js = (ROOT / "static/js/canvas-list.js").read_text(encoding="utf-8")
 
-    block = css.split(".project-mgmt{", 1)[1].split("}", 1)[0]
-    assert "display:grid" in block, "管理键不是常驻显示，删除入口又被藏回 hover 了"
-    assert "display:none" not in block, "管理键默认 display:none，删除依然看不见"
-    assert ".project-row:hover .project-mgmt" not in css, "还在靠 hover 才浮出管理键"
-    del_rule = css.split(".project-mgmt[data-project-del]{", 1)[1].split("}", 1)[0]
-    assert "var(--danger)" in del_rule, "删除键没有默认红色，不够醒目"
-    assert "@media (max-width:820px){ .project-mgmt{display:none} }" in css, \
-        "窄屏图标条没收起管理键，会撑破 56px 侧栏"
+    block = css.split(".folder-mgmt-btn{", 1)[1].split("}", 1)[0]
+    assert "display:grid" in block, "文件夹管理键不是常驻显示，删除入口又被藏回 hover 了"
+    assert "display:none" not in block, "文件夹管理键默认 display:none，删除依然看不见"
+    assert ".folder-card:hover .folder-mgmt-btn" not in css, "还在靠 hover 才浮出管理键"
+    del_rule = css.split(".folder-mgmt-btn[data-folder-del]{", 1)[1].split("}", 1)[0]
+    assert "#c96a6a" in del_rule, "删除键没有默认暖色提示，不够醒目"
+    assert ".project-row" not in css, "旧侧栏项目行样式没清掉"
+    assert ".folder-head" not in css and ".folder-grid" not in css, \
+        "旧的分组列表样式没清掉（顶层现在只列文件夹卡片）"
 
     # 渲染必须真的产出删除按钮，且删的语义是「移回未分组」而非连画布一起删
-    assert 'data-project-del="${esc(name)}"' in js, "项目行没渲染删除按钮"
-    assert "async function deleteProject" in js, "缺删除项目逻辑"
-    assert "项目里 ${targets.length} 台画布不会被删除" in js, "删除确认没说明画布不删"
+    assert 'data-folder-del="${esc(g.name)}"' in js, "文件夹卡片没渲染删除按钮"
+    assert "async function deleteProject" in js, "缺删除文件夹逻辑"
+    assert "文件夹里 ${targets.length} 台画布不会被删除" in js, "删除确认没说明画布不删"
     assert "window.siteConfirm" in js, "删除确认没走站内弹窗"
 
     # 真接口：改 project 字段即可把画布移回未分组（删除项目用的就是这个动作）
@@ -12723,7 +14106,9 @@ def c203_agent_syscheck_self_diagnosis():
 
     # 前端接线：runTool 里必须有 sys.check 分支，模型调了才不会撞「未知工具」
     js = (ROOT / "static/js/canvas-agent.js").read_text(encoding="utf-8")
-    for token in ("case 'sys.check':", "'sys.check': '执行端体检'", "MAX_ROUNDS = 5"):
+    # 轮次契约 2026-12-13 改成「一批 6 轮 + 自动续 3 批」（见 c296），这里跟着走。
+    for token in ("case 'sys.check':", "'sys.check': '执行端体检'",
+                  "MAX_ROUNDS = 6", "MAX_BATCHES = 3"):
         assert token in js, "canvas-agent.js 缺 " + token
     # 结果回喂必须带 data：模型看不到工具返回的 id/URL 是助手变傻的根源
     assert "row.data = JSON.parse" in js, "sendResults 没把工具返回数据带给模型"
@@ -13001,7 +14386,9 @@ def c211_anchor_context_and_agent_compose_node():
                                    ensure_ascii=False), "参考视频没进模板"
 
     agent = (ROOT / "static/js/canvas-agent.js").read_text(encoding="utf-8")
-    assert "args.type_id" in agent, "助手建不了自定义类型节点"
+    # 5514a65 把 node.create 改成批量展开（args.nodes[]），单节点参数变量从 args 变 one：
+    # type_id / extNodes / asset 放行 / mediaKindOf 四个契约点不变，只换引用名。
+    assert "one.type_id" in agent, "助手建不了自定义类型节点"
     assert "__extNodes" in agent, "没走扩展节点创建入口"
     assert "'audio', 'asset'" in agent, "asset 素材卡没放行，成片放不上画布"
     assert "function mediaKindOf" in agent, "素材卡不计类型，mp4 会被当成参考图"
@@ -13366,6 +14753,7 @@ def c216_model_app_cancel_running_task():
       console, setTimeout, clearTimeout
     };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const api = sandbox.window.__modelApp;
     const calls = [];
@@ -13417,79 +14805,60 @@ def c216_model_app_cancel_running_task():
 
 
 @case
-def c220_concurrency_mode_is_configurable_at_runtime():
-    """生成并发：串行 / 并发 N 条，改完即生效，多台执行端才建议调大。
+def c220_tasks_go_straight_into_comfy_queue():
+    """本地提交不排队（2026-12-08）：队列只有 ComfyUI 那一份。
 
-    改造前上限是 `.env` 的 COMFY_CONCURRENCY，塞进模块级 BoundedSemaphore 后
-    容量就固定了 —— 加一台机器想同时跑两条，必须改环境变量再重启服务。
+    以前 `_run` 先抢一个本地执行位，抢不到就在自己的队列里等 —— 用户看得见的现象是
+    「ComfyUI 里明明有任务在跑，这里提交还要排队」，而且任务在本地干等时 ComfyUI
+    队列里根本没有它：服务一重启这条请求就丢（旧报错「任务没跑到 ComfyUI 就中断了」）。
+    客户端再排一次等于把任务藏起来，所以闸门整条拆掉，排队交给 ComfyUI。
     这条用例钉四件事：
 
-    ① 两种模式都能存，串行恒等于 1 条（不许嘴上串行实际放 6 条）；
-    ② 切回并发会恢复上次的数字，不用每次重填；
-    ③ 非法模式 / 越界数量返回 400 + 中文原因，绝不静默落盘；
-    ④ `/api/status` 里能看到当前模式与在跑条数（看不到就没法判断是排队还是卡死）。
+    ① 接口没了：`/api/gen-concurrency` 三件（读 / 写 / reset）都必须 404，
+       留着就是留着第二份队列配置；
+    ② 界面也没了：执行端组件与画布执行源弹层都不许再有并发控件 / 并发文案，
+       简洁页不许复活第二套（c164 白名单同一条规矩）；
+    ③ `/api/status.gen_queue` 仍在（运维要看在途），但 `waiting` 恒为 0，
+       模式写明「提交即入队」——看到非 0 就是在本地偷偷排队了；
+    ④ 后端模块删干净：`app/gen_concurrency.py` 不存在，`tasks` 上没有 `_acquire_gate`。
     """
     js = (ROOT / "static/js/exec-pool.js").read_text(encoding="utf-8")
-    css = (ROOT / "static/css/channels.css").read_text(encoding="utf-8")
+    src = (ROOT / "static/js/canvas-exec-source.js").read_text(encoding="utf-8")
     simple = (ROOT / "static/js/comfy-simple.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/channels.css").read_text(encoding="utf-8")
 
-    for token in ("data-conc-mode", "data-conc-num", "data-conc-note", "data-conc-state"):
-        assert token in js, "执行端组件缺并发控件 " + token
-    for token in ("/api/gen-concurrency", "paintConc", "saveConc", "concNote"):
-        assert token in js, "exec-pool.js 没接并发接口：" + token
-    for token in (".ch-conc", ".ch-conc-btn", ".ch-conc-num"):
-        assert token in css, "并发控件没样式：" + token
-    # 一份实现：并发控件跟着执行端组件走，简洁页不许再长一份表单（c164 白名单）
-    for token in ("data-conc-mode", "/api/gen-concurrency"):
-        assert token not in simple, "comfy-simple.js 又长出第二套并发控件：" + token
+    # ① 接口下线
+    for method, path, payload in (("GET", "/api/gen-concurrency", None),
+                                  ("PUT", "/api/gen-concurrency", {"mode": "serial"}),
+                                  ("POST", "/api/gen-concurrency/reset", None)):
+        status, _, body = request(method, path, payload)
+        assert status == 404, "并发闸门接口还在（%s %s → %s）：%s" % (method, path, status, body[:200])
 
-    def read() -> dict:
-        status, _, body = request("GET", "/api/gen-concurrency")
-        assert status == 200, body[:300]
-        return json.loads(body)
+    # ② 界面下线：一处都不要留
+    for token in ("data-conc-mode", "data-conc-num", "data-conc-note",
+                  "/api/gen-concurrency", "paintConc", "saveConc"):
+        assert token not in js, "执行端组件还在管本地并发：" + token
+        assert token not in simple, "简洁页又长出并发控件：" + token
+    for token in ("data-x=\"serial\"", "data-x=\"parallel\"", "data-x=\"limit\"",
+                  "loadConc", "saveConc"):
+        assert token not in src, "画布执行源弹层还在管本地并发：" + token
+    assert ".ch-conc" not in css, "并发控件样式该跟着控件一起删"
 
-    def write(payload: dict) -> dict:
-        status, _, body = request("PUT", "/api/gen-concurrency", payload)
-        assert status == 200, body[:300]
-        return json.loads(body)
+    # ③ 在途账：waiting 恒 0，没有「限几条」这回事
+    status, _, body = request("GET", "/api/status")
+    assert status == 200, body[:300]
+    queue = json.loads(body).get("gen_queue") or {}
+    assert queue.get("mode") == "direct", "gen_queue 该说「提交即入队」：" + str(queue)
+    assert queue.get("waiting") == 0, "本地不该有人在排队等执行位：" + str(queue)
+    for key in ("running", "pools"):
+        assert key in queue, "在途账缺 " + key
 
-    try:
-        # ① 并发 3 条：存下来的就是 3，不是「存了但按 1 跑」
-        got = write({"mode": "parallel", "limit": 3})
-        assert got["mode"] == "parallel" and got["limit"] == 3, got
-        assert read()["limit"] == 3, "写完再读到的不是 3：配置没真正落盘"
-
-        # ② 切串行恒等于 1 条，但把「刚才用了几条」记住
-        got = write({"mode": "serial"})
-        assert got["mode"] == "serial" and got["limit"] == 1, \
-            "串行必须收敛成 1 条，否则多台执行端还是会一起跑：" + str(got)
-        assert got["last_parallel_limit"] == 3, got
-        got = write({"mode": "parallel"})       # 只发模式，不带数字
-        assert got["limit"] == 3, "切回并发应恢复上次的 3 条，而不是退回 1：" + str(got)
-
-        # ③ 拒绝：模式不认识 / 数量越界 / 不是整数
-        for bad in ({"mode": "turbo"}, {"mode": "parallel", "limit": 0},
-                    {"mode": "parallel", "limit": 999},
-                    {"mode": "parallel", "limit": "三条"}):
-            status, _, body = request("PUT", "/api/gen-concurrency", bad)
-            assert status == 400, "非法并发配置必须 400：%r → %s" % (bad, status)
-            detail = json.loads(body).get("detail") or ""
-            assert any(k in detail for k in ("模式", "并发数量")), \
-                "拒绝原因要是中文人话：" + detail
-        assert read()["limit"] == 3, "被拒绝的请求不能把已有配置改坏"
-
-        # ④ 任务账上要能看到模式与在跑条数
-        status, _, body = request("GET", "/api/status")
-        assert status == 200, body[:300]
-        queue = json.loads(body).get("gen_queue") or {}
-        assert queue.get("mode") == "parallel" and queue.get("limit") == 3, queue
-        for key in ("running", "waiting", "pools"):
-            assert key in queue, "任务账缺 " + key
-    finally:
-        request("POST", "/api/gen-concurrency/reset")
-
-    # 单执行端却开多条会一起 OOM：这条提醒必须写进界面文案里
-    assert "OOM" in js, "只有一个执行端时没提醒显存风险"
+    # ④ 后端模块删干净
+    assert not (ROOT / "app/gen_concurrency.py").exists(), \
+        "app/gen_concurrency.py 不该还在（排队交给 ComfyUI）"
+    tasks_src = (ROOT / "app/tasks.py").read_text(encoding="utf-8")
+    for token in ("_acquire_gate", "_release_gate", "gen_concurrency"):
+        assert token not in tasks_src, "tasks.py 还留着本地闸门：" + token
 
 
 @case
@@ -13820,6 +15189,7 @@ def c225_model_app_result_replay():
         addEventListener(){}
       } };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const api = sandbox.window.__modelApp;
 
@@ -13898,6 +15268,7 @@ def c226_qwen_turbo_five_modes():
       document: { querySelector(sel){ return sel === '#qwenModes' ? box : loose; },
         addEventListener(){} } };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const api = sandbox.window.__modeTest;
     assert.ok(api && api.renderQwenModes, '测试钩子没挂上');
@@ -13989,6 +15360,7 @@ def c227_mask_studio_wiring():
         body: { appendChild(){} },
         addEventListener(){} } };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(src, sandbox);
     const api = sandbox.window.__maskstudio;
     assert.ok(api, '蒙版工作室没挂到 window.__maskstudio');
@@ -13997,8 +15369,9 @@ def c227_mask_studio_wiring():
     console.log('蒙版工作室启动 OK ' + api.version);
     """
 
-    # 拖图片在画布里平移：核心不变量是左右和/上下和不变（画布尺寸不变），
-    # 且位置随位移改变、越界时对边仍夹紧在 [-90,300]。
+    # 拖图片在画布里平移：① 图片永远完整（不留负留白）② 贴边不顶死（画布跟着长）
+    # ③ 0.1% 精度。12-12 用户：「很卡，一次只能一点点」—— 一半是跟手率（见下面
+    # pinStage 守卫），一半是旧实现允许对边裁到 -90%，把图裁成一条缝还以为卡了。
     script_shift = r"""
     const fs = require('fs'), vm = require('vm'), assert = require('assert');
     const src = fs.readFileSync(process.argv[1], 'utf8');
@@ -14022,19 +15395,187 @@ def c227_mask_studio_wiring():
     assert.strictEqual(typeof shift, 'function', 'padShift 没暴露');
     const base = { left: 20, right: 20, top: 20, bottom: 20 };
     const r = shift(base, 100, -50, 1, 1000, 800);
-    assert.strictEqual(r.left + r.right, base.left + base.right, '左右和变了，画布宽度会跳');
-    assert.strictEqual(r.top + r.bottom, base.top + base.bottom, '上下和变了，画布高度会跳');
+    assert.ok(Math.abs((r.left + r.right) - 40) < 1e-6, '左右和必须严格守恒（画布尺寸不变才跟手）');
+    assert.ok(Math.abs((r.top + r.bottom) - 40) < 1e-6, '上下和必须严格守恒');
+    assert.strictEqual(r.left, 30, '100px / 1000px 宽 = +10%');
+    assert.strictEqual(r.right, 10);
+    assert.strictEqual(r.top, 13.8, '50px / 800px 高 = -6.25%，留一位小数');
     assert.ok(r.left > base.left && r.right < base.right, '右拖应左pad增、右pad减');
-    assert.ok(r.top < base.top && r.bottom > base.bottom, '上拖应上pad减、下pad增');
+    /* 拖到边：单侧最多裁 85%（图片留 15% 可见），和仍然守恒 —— 画布不会被撑大，
+       也就不会触发视图重排/缩放（那才是「拖完弹回去」的根） */
     const far = shift(base, 100000, 100000, 1, 1000, 800);
-    assert.ok(far.left <= 300 && far.right >= -90 && far.right <= 300, '越界未夹紧');
-    assert.strictEqual(far.left + far.right, base.left + base.right, '越界后和也必须不变');
+    assert.ok(Math.abs(far.right + 85) < 1e-6, '拖到顶：右侧留白停在 -85（图片还剩 15%）');
+    assert.ok(Math.abs(far.bottom + 85) < 1e-6, '下侧同理');
+    assert.ok(Math.abs((far.left + far.right) - 40) < 1e-6, '到边后画布尺寸仍不许变');
+    /* 0.1% 精度：1% 一档在 576px 图上就是 11px，拖起来一跳一跳 */
+    const tiny = shift(base, 2, 0, 1, 1000, 800);
+    assert.ok(tiny.left > base.left, '2px 的位移也要落到 pads 上，别被取整吃掉');
+    assert.strictEqual(Math.round(tiny.left * 10), tiny.left * 10, '位移要留 0.1% 精度');
     console.log('拖图平移几何 OK');
     """
     proc_shift = subprocess.run(
         ["node", "-e", script_shift, str(ROOT / "static/js/canvas-mask-studio.js")],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     assert proc_shift.returncode == 0, (proc_shift.stdout + proc_shift.stderr)
+
+    # 12-12（用户：「中间的图片要能自己拖动位置，画布也能自己拖动大小，方便操作」）
+    # 两条拖拽各有归属：拖**画布边/角** = 改画布大小（改相邻那条 pad）；拖**图片内部**
+    # = 平移（成对改对边、和不变）。命中带必须含框线**外侧**一圈 —— 旧实现只认图片边
+    # 那 14px，用户去拖画布外框（截图红框圈的就是那条边）完全没反应。
+    script_grab = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    const loose = { hidden: true, style: {}, textContent: '', innerHTML: '', value: '',
+      files: [], className: '', disabled: false,
+      classList: { add(){}, remove(){}, toggle(){} },
+      addEventListener(){}, setAttribute(){}, appendChild(){},
+      querySelectorAll(){ return []; }, querySelector(){ return null; } };
+    const sandbox = { window: {}, console, setTimeout, clearTimeout,
+      JSON, Date, Math, Number, String, Object, Array, RegExp, Error,
+      URL, Blob: function(){}, Image: function(){},
+      document: { readyState: 'complete',
+        querySelector(){ return null; },
+        createElement(){ return Object.assign({}, loose, { getContext(){ return null; } }); },
+        head: { appendChild(){} },
+        body: { appendChild(){} },
+        addEventListener(){} } };
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    const api = sandbox.window.__maskstudio;
+    assert.strictEqual(typeof api.padHit, 'function', 'padHit 没暴露');
+    assert.strictEqual(typeof api.padDragPct, 'function', 'padDragPct 没暴露');
+    assert.strictEqual(typeof api.cursorFor, 'function', 'cursorFor 没暴露');
+    const geom = { dw: 400, dh: 500, ox: 40, oy: 50, iw: 320, ih: 400 };
+    const keys = function (h) { return Array.from((h && h.keys) || []).sort().join('+'); };
+
+    /* ① 角：两个方向一起改 */
+    let hit = api.padHit(2, 3, geom);
+    assert.strictEqual(hit.kind, 'frame', '左上角应判成画布边');
+    assert.strictEqual(keys(hit), 'left+top', '角上要同时改两条边');
+    /* ② 右边框线外侧 6px 也要抓得到（用户就是这么拖的） */
+    hit = api.padHit(geom.dw + 6, 250, geom);
+    assert.strictEqual(hit.kind, 'frame');
+    assert.strictEqual(keys(hit), 'right', '画布右边外侧应判成 right');
+    /* ③ 图片内部 = 平移，不是改大小 */
+    hit = api.padHit(200, 250, geom);
+    assert.strictEqual(hit.kind, 'move', '图片内部应是平移');
+    assert.strictEqual(keys(hit), '');
+    /* ④ 图片外、画布内的灰底也算平移：用户按在灰底上拖，想的是挪这张图；
+       旧实现返回 null（完全不动），就被当成「卡住了」 */
+    hit = api.padHit(20, 250, geom);
+    assert.strictEqual(hit.kind, 'move', '画布内的灰底也该能拖动图片');
+    /* ④b 画布之外那一圈不承载任何拖拽，别误触 */
+    hit = api.padHit(-40, 250, geom);
+    assert.strictEqual(hit, null, '画布外不该有命中');
+    /* ⑤ 画布裁得只剩一条缝时，带宽自动收窄：贴边仍然判边，中间那片仍是图片 */
+    const slim = { dw: 24, dh: 300, ox: 0, oy: 0, iw: 24, ih: 300 };
+    hit = api.padHit(2, 150, slim);
+    assert.strictEqual(hit.kind, 'frame', '窄画布贴边仍要能拖');
+    assert.strictEqual(keys(hit), 'left');
+    hit = api.padHit(12, 150, slim);
+    assert.strictEqual(hit.kind, 'move', '窄画布中间没边带，整片就是图片');
+
+    /* ⑥ pad 增量口径：右边界往右 = 右 pad 增；左边界往右 = 左 pad 减 */
+    let d = api.padDragPct(['right'], 100, 0, 1, 1000, 800);
+    assert.ok(Math.abs(d.right - 10) < 1e-6, '右拖 100px / 1000px 宽应是 +10%');
+    d = api.padDragPct(['left'], 100, 0, 1, 1000, 800);
+    assert.ok(Math.abs(d.left + 10) < 1e-6, '左边界右拖应是 -10%（画布变窄）');
+    d = api.padDragPct(['top', 'bottom'], 0, -50, 1, 1000, 800);
+    assert.ok(Math.abs(d.top - 6.25) < 1e-6, '上边界上拖应 +6.25%');
+    assert.ok(Math.abs(d.bottom + 6.25) < 1e-6, '下边界上拖应 -6.25%');
+    /* 比例只影响视觉，不该影响 pad 读数：scale 变了结果照样按原图折算 */
+    d = api.padDragPct(['right'], 50, 0, 0.5, 1000, 800);
+    assert.ok(Math.abs(d.right - 10) < 1e-6, 'scale=0.5 时 50px 也应是 +10%');
+
+    /* ⑦ 光标要跟命中走，否则用户看不出这块能拖 */
+    assert.strictEqual(api.cursorFor(null), 'default');
+    assert.strictEqual(api.cursorFor({ kind: 'move', keys: [] }), 'move');
+    assert.strictEqual(api.cursorFor({ kind: 'frame', keys: ['right'] }), 'ew-resize');
+    assert.strictEqual(api.cursorFor({ kind: 'frame', keys: ['bottom'] }), 'ns-resize');
+    assert.strictEqual(api.cursorFor({ kind: 'frame', keys: ['left', 'top'] }), 'nwse-resize');
+    assert.strictEqual(api.cursorFor({ kind: 'frame', keys: ['right', 'top'] }), 'nesw-resize');
+
+    /* ⑧ 两侧一起裁的把关：12-12 用户画板 左 189 / 右 -90，图只剩 10% 宽在右下角，
+       模型看不到主体，出来直接换了一张场景（沙发和人都没了）。 */
+    assert.strictEqual(typeof api.clampPadPair, 'function', 'clampPadPair 没暴露');
+    assert.strictEqual(typeof api.padVisible, 'function', 'padVisible 没暴露');
+    let pair = api.clampPadPair(189, -90);
+    let vis = api.padVisible({ left: pair[0], right: pair[1], top: 20, bottom: 20 });
+    assert.ok(vis.x >= 0.15 - 1e-6, '两侧裁切之和必须收在 85% 以内（要留 15% 可见）');
+    assert.ok(pair[0] === 189 && pair[1] < -84, '只该收被裁那一侧，正的留白不动');
+    pair = api.clampPadPair(-90, -90);
+    vis = api.padVisible({ left: pair[0], right: pair[1], top: pair[0], bottom: pair[1] });
+    assert.ok(vis.x >= 0.15 - 1e-6 && vis.y >= 0.15 - 1e-6, '两边都裁也要留 15%，不能裁没');
+    /* 成对修正不碰正常值 */
+    pair = api.clampPadPair(30, 12);
+    assert.ok(pair[0] === 30 && pair[1] === 12, '正常留白不该被改');
+    /* 采样长边建议值：跟画布长边走，上限 2048（再高只涨显存不涨画质） */
+    assert.strictEqual(typeof api.suggestMaxSide, 'function', 'suggestMaxSide 没暴露');
+    assert.strictEqual(api.suggestMaxSide({ w: 1873, h: 2341 }), 2048, '大画布取 2048');
+    assert.strictEqual(api.suggestMaxSide({ w: 1000, h: 1200 }), 1216, '小画布按 64 对齐到长边');
+    assert.strictEqual(api.suggestMaxSide({ w: 100, h: 100 }), 512, '再小也不低于滑块下限');
+    console.log('画布/图片拖拽命中 OK');
+    """
+    proc_grab = subprocess.run(
+        ["node", "-e", script_grab, str(ROOT / "static/js/canvas-mask-studio.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert proc_grab.returncode == 0, (proc_grab.stdout + proc_grab.stderr)
+
+    # 两条真 bug 的静态守卫：拖图必须就地重算 g.ox/g.oy（否则只改读数、画面不动），
+    # 拖拽监听必须挂在 wrap 上（否则画布外侧那一圈抓不到）。
+    mks = (ROOT / "static/js/canvas-mask-studio.js").read_text(encoding="utf-8")
+    # 绘制原点的换算是「百分比 → 屏幕像素」：必须 /100 * 图宽 * scale。
+    # 12-12 上一版漏了图宽（直接 pads.left * scale），ox 只有几像素 —— 拖 400px
+    # 画面几乎不动，用户报「卡、一次只能一点点」，就是这一行。这里连数值一起验。
+    assert "g.ox = Math.round(st.pads.left / 100 * st.w * g.scale)" in mks, \
+        "拖完图片没按「百分比 × 图宽 × scale」重算绘制原点，画面不会跟着走"
+    assert "g.oy = Math.round(st.pads.top / 100 * st.h * g.scale)" in mks, \
+        "纵向绘制原点同理"
+    assert "$('mksWrap').addEventListener('pointerdown', onDown)" in mks, \
+        "拖拽监听只在 stage 上，画布外框那圈抓不到"
+    assert "st.drag.kind === 'frame'" in mks, "拖完画布要区分是否重排视图"
+    # 12-12「扩图怎么大变样了」：pads 左 189 / 右 -90 时图片只剩右下角一角，
+    # 模型看不到主体就自己编场景。三道闸一起守：拖边成对收、手输成对收、提交前拦。
+    assert "var rx = clampPadPair(raw.left, raw.right)" in mks, "拖边没做两侧成对约束"
+    assert "图片只剩 " in mks and "padVisible(pads)" in mks, "提交前没校验图片可见比例"
+    # 手输 pad 必须走 layout（改 pad = 改画布尺寸，几何要重算）：
+    # 只 repaintPad 用旧 g.ox/g.oy —— 用户看到的图还是完整的，提交的却是裁过的。
+    assert "只 repaintPad 用的是旧几何" in mks, "手输 pads 后的几何重算说明被删了"
+    # 12-12 交互口径「点生成的时候直接新扩一个节点，当前页面关闭即可」：
+    # 任务号一到就落占位卡 + 关窗；产物由 __mt.trackPending 填回同一张卡（刷新也能续）。
+    assert "spawnPending(mode, task.task_id, hostNode, outPx)" in mks, \
+        "提交成功后还留在弹窗里干等，没先把节点扩出来"
+    assert "m.trackPending(ph, taskId, label, 'image')" in mks, \
+        "占位卡没挂到共享任务跟踪器（产物填不回来 / 刷新接不上）"
+    assert "ph.pending = { label: label, taskId: taskId, t0: Date.now(), kind: 'image' }" in mks, \
+        "占位卡没写 taskId/kind，resumePending 接不回来"
+    assert "function poll(id)" not in mks, \
+        "弹窗里又在自己轮询 —— 进度该长在画布上的卡片里"
+    # 12-12（用户：「执行元素移除、局部重绘、扩图的时候，原图的节点也跟着执行中显示」）：
+    # 旧实现把 snapshot.node_id 指向宿主节点，__cgp 按 node_id 画进度 → 原图跟着转圈。
+    # 现在占位卡先落、任务挂在它身上：三处必须成对 —— ① spawnPending 先于提交；
+    # ② snapshot.node_id 优先取占位卡 id；③ 提交失败撤占位卡（不留空壳）。
+    assert "var holder = spawnPending(mode, '', hostNode, outPx)" in mks, \
+        "提交前没先落占位卡：任务还会挂到宿主（原图）上"
+    assert "node_id: (holder && holder.id) || (hostNode && hostNode.id) || ''" in mks, \
+        "snapshot.node_id 没优先指向占位卡，原图又会被画上「执行中」"
+    assert "m.dropDerived(holder)" in mks, \
+        "提交失败没撤占位卡，画布会留一张永远空着的壳"
+    media = (ROOT / "static/js/canvas-media-tools.js").read_text(encoding="utf-8")
+    assert "trackPending: trackPending," in media, "媒体工具没导出 trackPending"
+    # 12-12 全量审计（用户：「其他单有没有也画错节点_id 的，一起查一遍」）结论：
+    # 生成类提交（图/视频/音频/语音/自定义节点）node_id 指自己 = 对；派生类提交
+    # （快捷放大 / 蒙版系 / 插帧）node_id 指占位卡 = 对。派生类的 snapshot 还必须
+    # 带画布号：任务账本按 canvas_id 查（canvas-task-recover 刷新回写、任务中心
+    # 过滤），缺了这些任务在账本里「无主」，刷新后产物回不到画布。
+    links = (ROOT / "static/js/tool-links.js").read_text(encoding="utf-8")
+    assert "canvas_id: canvasId()" in links, "快捷放大 snapshot 缺画布号，刷新后产物回写不到"
+    assert "canvas_id: canvasId()" in mks, "蒙版系 snapshot 缺画布号，刷新后产物回写不到"
+    assert "canvas_id: canvasId()" in media, "插帧 snapshot 缺画布号，刷新后产物回写不到"
+    for name in ("tool-links.js", "canvas-mask-studio.js", "canvas-media-tools.js"):
+        patch = (ROOT / "static/js" / name).read_text(encoding="utf-8")
+        assert "function canvasId()" in patch, name + " 没有画布号解析（基线没把 CANVAS_ID 出到 __h3）"
+
     proc = subprocess.run(
         ["node", "-e", script, str(ROOT / "static/js/canvas-mask-studio.js")],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
@@ -14055,8 +15596,9 @@ def c246_mask_studio_channel_picker():
     assert "/api/exec-channels?probe=1" in src, "渠道清单没带实时探测"
     assert "channel_id: channelId || ''" in src, "提交没带 channel_id"
     # 2026-11-29 起 submit 多收一个 binding：模型与底图槽名都来自「设置 → 画布工具」
-    assert "submit(mode, params, file.url, prompt, host, channelId, binding)" in src
-    assert "submit(mode, params, assetUrl, prompt, host, channelId, binding)" in src
+    # 12-12 起再多收一个 outPx：占位卡要按「提交出去的输出尺寸」预摆，落图才不跳
+    assert "submit(mode, params, file.url, prompt, host, channelId, binding, outPx)" in src
+    assert "submit(mode, params, assetUrl, prompt, host, channelId, binding, outPx)" in src
     # 快捷放大搬到联动客户端（应用与档位都由绑定给），渠道仍取节点上钉的那台
     links = (ROOT / "static/js/tool-links.js").read_text(encoding="utf-8")
     assert "String(node.channelId || '')" in links, "快捷放大没取节点渠道"
@@ -14083,6 +15625,7 @@ def c246_mask_studio_channel_picker():
         body: { appendChild(){} },
         addEventListener(){} } };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(src, sandbox);
     const api = sandbox.window.__maskstudio;
     assert.strictEqual(typeof api.channelOptions, 'function', 'channelOptions 没暴露');
@@ -14148,6 +15691,7 @@ def c247_other_gen_entries_carry_channel():
       JSON, Date, Math, Number, String, Object, Array, RegExp, Error,
       document: { querySelector() { return null; }, addEventListener() {} } };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(src, sandbox);
     const options = sandbox.window.InspirationMarket && sandbox.window.InspirationMarket.cmpChannelOptions;
     assert.strictEqual(typeof options, 'function', 'cmpChannelOptions 没暴露');
@@ -14406,6 +15950,7 @@ def c229_model_menu_series_card():
       setTimeout: setTimeout, clearTimeout: clearTimeout, console: console
     };
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(cut, sandbox);
     const seriesOf = sandbox.window.__seriesTest.seriesOf;
     assert.ok(seriesOf, '测试钩子没挂上');
@@ -14493,12 +16038,14 @@ def c231_multi_edit_sends_every_upstream_image():
     assert "h3.promptRefUrls(node, 'picture')" in mm, "要复用基线的引用顺序，别再排一次"
     assert "slot: String(names[i])" in mm, "每条素材必须显式带 slot，否则槽位会错位"
     # 顺序：先按契约槽位数取全，再覆盖 collectRefsPayload 的单张结果
-    take = mm.index("var refs = collectRefsPayload(kind, bodyParams);")
+    # （5514a65 起 collectRefsPayload 带 model 参数——豆包这类「无槽位、按序铺」的
+    #  窄接口也要吃上游清单；守卫从 ups.length && names.length 放宽成 ups.length，
+    #  槽名三元 names[i] ? {slot} : url 两种形态都处理，单图带槽名的语义不变）
+    take = mm.index("var refs = collectRefsPayload(kind, bodyParams, model);")
     fill = mm.index("refs.images = ups.map(", take)
     assert take < fill, "多图补齐要在 collectRefsPayload 之后"
     # 一张也要带槽名：P1 必须落进 input_image，不能被塞进「第一个空槽」。
-    # 早先这里是 ups.length > 1 才覆盖，单图走裸数组会被老口径排到 ref_image_2。
-    assert "ups.length && names.length" in mm[take:fill], \
+    assert "ups.length" in mm[take:fill], \
         "只连一张时也要显式带槽名，不能只在多图时才补"
 
     # 提示词语法：Qwen 只认 <imageN>，画布统一写的是 <Picture N>
@@ -14519,9 +16066,11 @@ def c237_model_menu_never_mixes_image_and_video():
     兼容子集；pickModel 再兜一道，避免别的入口绕过列表写错模型。
     """
     js = (ROOT / "static/js/canvas-model-menu.js").read_text(encoding="utf-8")
+    # pickModel 的兜底守卫返回 false（调用方按「没选成」走 toast 分支），
+    # 早期版本是裸 return——语义等价，形态随 5514a65 的返回值规约收紧。
     for token in ("function fitsKind",
                   "rows = rows.filter(function (model) { return fitsKind(model, kind); });",
-                  "if (model && !fitsKind(model, kindOf(node))) return;"):
+                  "if (model && !fitsKind(model, kindOf(node))) return false;"):
         assert token in js, "节点产物硬收窄缺 " + token
 
     script = r"""
@@ -14562,6 +16111,7 @@ sandbox.__h3 = { state: { selId: 'n1' },
   upstreamMedia: function () { return { images: [], videos: [], audios: [] }; },
   isAssetNode: function () { return false; } };
 vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
 vm.runInContext(code, sandbox, { filename: 'canvas-model-menu.js' });
 const st = sandbox.__canvasModelMenu, c = sandbox.__cmm;
 st.models = [
@@ -14702,39 +16252,47 @@ def c240_new_connection_picks_vendor_from_builtin_config():
     assert data.get("spec_version", 0) >= 1, data
     assert data.get("path") == "workflows/_spec/vendors.json", data
     assert data.get("errors") == [], "内置厂商配置自己有错"
-    ids = [v["id"] for v in data.get("vendors") or []]
-    assert "a2afans" in ids and len(ids) >= 5, ids
-    a2 = [v for v in data["vendors"] if v["id"] == "a2afans"][0]
-    assert "ref=2TYCDK3Y" in a2["console"], "邀请链接不在配置里（或变了）"
-    assert a2["sites"][0]["base"].startswith("https://"), a2
-    assert a2["models"], "预设型号丢了"
+    # 内置表只放 AI 助手默认的三家对话厂商（2026-12-11 晚口径），其余厂商一律由插件
+    # 带进来。所以这里认两件事：那三家在；别的一条都不许标成 builtin。
+    shipped = json.loads((ROOT / "workflows/_spec/vendors.json").read_text(encoding="utf-8"))
+    shipped_ids = [row.get("id") for row in shipped["vendors"]]
+    assert shipped_ids == ["glm", "minimax", "deepseek"], \
+        "内置厂商表只许放助手默认的三家：" + str(shipped_ids)
+    for row in data.get("vendors") or []:
+        source = str(row.get("source") or "")
+        assert source.startswith("plugin:") or row.get("id") in shipped_ids, row
 
-    # 落盘：vendor_id 决定连接 id，型号名保留大小写，目录来源不许冒充 remote
+    # 落盘：vendor_id 决定连接 id（预设缺失时地址 / 协议按表单来，与自定义接口同一条路），
+    # 型号名保留大小写，目录来源不许冒充 remote
     from app import provider_store
+    PROBE = "e2e-vendor-probe"
     try:
         status, done = api("POST", "/api/provider-wizard/commit", body={
-            "vendor_id": "a2afans", "key": "sk-" + "e2e-vendor-case-123456",
+            "vendor_id": PROBE, "base": "https://example.com/v1",
+            "policy_id": "openai-compatible", "domains": ["image"],
+            "key": "sk-" + "e2e-vendor-case-123456",
             "models": [{"name": "Image 2.5 Sunburst", "capability": "image"}],
         })
         assert status == 200, (status, done)
-        assert done["provider"]["id"] == "a2afans", "连接 id 没走厂商 id"
-        stored = provider_store.model_of("a2afans/image-2.5-sunburst")
+        assert done["provider"]["id"] == PROBE, "连接 id 没走 vendor_id"
+        stored = provider_store.model_of(PROBE + "/image-2.5-sunburst")
         assert stored and stored["name"] == "Image 2.5 Sunburst", stored
         assert "Image 2.5 Sunburst" in json.dumps(stored["protocol"], ensure_ascii=False), \
             "协议里烤的型号名被改写了"
-        catalog = provider_store.catalog_of("a2afans")
+        catalog = provider_store.catalog_of(PROBE)
         assert catalog["source"] == "static_unverified", catalog
         assert catalog["warning"], "非 remote 的目录来源必须带说明"
 
         again = api("POST", "/api/provider-wizard/commit", body={
-            "vendor_id": "a2afans", "key": "sk-" + "e2e-vendor-case-123456",
+            "vendor_id": PROBE, "base": "https://example.com/v1",
+            "key": "sk-" + "e2e-vendor-case-123456",
             "models": [{"name": "Image 2"}]})
         assert again[0] == 409, again
     finally:
-        for row in list(provider_store.models("a2afans")):
+        for row in list(provider_store.models(PROBE)):
             provider_store.remove_model(row["id"])
-        if provider_store.provider_of("a2afans"):
-            provider_store.remove_provider("a2afans")
+        if provider_store.provider_of(PROBE):
+            provider_store.remove_provider(PROBE)
 
 
 
@@ -14765,8 +16323,12 @@ def c241_model_use_and_kind_axes_stay_separate():
     assert '"mpCap"' not in page and "id=\"mpCap\"" not in page, \
         "「主领域」单选还在：会和能力勾选打架"
     wizard = (ROOT / "static/js/provider-wizard.js").read_text(encoding="utf-8")
-    for token in ("USE_GROUPS", "pw-group-head", "usesForCap"):
+    # 2026-12-09 用户口径：新建连接弹窗的**筛选与分组**按产物类型（文本/图片/视频/音频），
+    # 不再摆「AI 助手 / 画布生成」两档——助手模型归设置 →「AI 助手」栏自建，在这里勾了
+    # 也进不去助手下拉。数据侧仍是两轴：`usesForCap` 继续从 capability 推 uses。
+    for token in ("CAP_GROUPS", "pw-group-head", "usesForCap"):
         assert token in wizard, "向导缺 " + token
+    assert "USE_GROUPS" not in wizard, "用途分组的界面回来了：会让人以为勾了就能进助手"
 
     from app import provider_store
     pid = ""
@@ -14816,8 +16378,9 @@ def c242_catalog_import_picks_models_one_by_one():
     for token in ("data-adopt-name", "mp-adopt-pick", "mp-adopt-list",
                   "adopt-all", "adopt-none", "syncAdopt", "adoptPicked", "导入选中"):
         assert token in page, "接入页缺 " + token
-    # 默认全选未导入（保留一键手感），但用户取消后必须按取消的来
-    assert "state.adoptPicked[p.id] = pending.slice()" in page, "默认全选没了"
+    # 默认勾后端标的推荐项、没有推荐项才全选未导入（保留一键手感）；用户取消后必须按取消的来
+    assert "state.adoptPicked[p.id] = (rec.length ? rec : pending).slice();" in page, \
+        "默认勾选（推荐项，否则全选未导入）没了"
     # 提交时不能再出现「不传 names 就全加」的旧路径
     assert "names: '*', apply" not in page, "导入还在无脑全加"
     assert "var chosen = syncAdopt(id)" in page, "提交前没从界面回读勾选"
@@ -15033,12 +16596,16 @@ def c249_new_node_defaults_to_random_channel():
     assert 'health["available"] = available' in channels, \
         "后端 any 汇总没带可用节点清单"
     assert "_channel_name_of" in channels, "可用节点没优先报渠道名"
-    # 「随机可用」的在线节点清单落在渠道弹层右栏（2026-11-28 起是两栏：
-    # 左列渠道厂商 / 右列选中那一家的机器范围），不再是一条缩进小字
-    assert "machinesHtml" in dock and 'chState.any && chState.any.available' in dock, \
-        "随机可用档没有把可用节点清单摆到右栏"
-    assert ".ndch-machines" in css and ".ndch-m {" in css, \
-        "右栏的机器清单没有样式"
+    # 「随机可用」的在线节点清单收进胶囊悬停（2026-12-11 三档统一成
+    # 「胶囊 + 双列模型卡」后，两栏的机器清单没有版面了；地址 / 并发 / Token
+    # 一条都不许丢，全部走 epHint 的 title）
+    assert "const epHint = (e) =>" in dock, "执行端胶囊没挂端点信息"
+    assert "chState.any && Array.isArray(chState.any.available)" in dock, \
+        "随机可用档没读后端 any 汇总的可用节点清单"
+    assert "it.has_token" in dock and "'并发 '" in dock, \
+        "端点配置（地址/并发/Token）没写进胶囊悬停"
+    assert ".ndch-vchip" in css and ".ndch-vdot" in css, \
+        "执行端胶囊没有样式"
 
     if not shutil.which("node"):
         print("       skip（本机没有 node，静态断言已过）")
@@ -15429,12 +16996,26 @@ def c253_image_edit_defaults_to_source_ratio():
     (async () => {
       const b = await pw.chromium.launch({headless:true});
       const p = await b.newPage();
-      await p.goto('http://127.0.0.1:3200/static/h3.html', {waitUntil:'domcontentloaded'});
+      await p.goto('http://127.0.0.1:' + process.env.E2E_PORT + '/static/h3.html', {waitUntil:'domcontentloaded'});
       await p.waitForTimeout(1200);
       const r = await p.evaluate(() => {
         const h = window.__h3;
         const em = h.imageModels.find(m => h.needsSourceOf(m));
         const gm = h.imageModels.find(m => !h.needsSourceOf(m));
+        /* 2026-12-01：工具栏/双击菜单新建节点走的是「不给模型键」这条路，
+           以前那条路写死 'krea2'/'krea2-edit'，建出来的节点绑着目录里没有的 id
+           （pill 显示 krea2、点生成报缺）。这两个函数必须落在目录默认上。 */
+        const before = h.state.nodes.length;
+        const dGen = h.addImageGenNode();
+        const dEdit = h.addImageEditNode();
+        const dGenOk = !h.pickImageModel(dGen.imageModel).missing
+          && dGen.imageModel === (h.defaultImageModel() || {}).key;
+        const dEditOk = !h.pickImageModel(dEdit.imageModel).missing
+          && dEdit.imageModel === (h.defaultEditImageModel() || {}).key;
+        const dGenKey = dGen.imageModel, dEditKey = dEdit.imageModel;
+        h.state.nodes.length = before;      // 收尾：临时节点别留在用户画布上
+        h.state.selId = ''; h.state.panelId = '';
+        h.render(); h.scheduleSave();
         const e = h.addImageGenNodeAt(500,400,em.key);
         const g = h.addImageGenNodeAt(800,400,gm.key);
         // 打开 popover 点档位，验证 long 能写 0/4096
@@ -15448,11 +17029,16 @@ def c253_image_edit_defaults_to_source_ratio():
         };
         return { editAR: e.aspectRatio, editLong: e.imgLong,
                  genAR: g.aspectRatio, genLong: g.imgLong,
+                 dGenOk, dEditOk, dGenKey, dEditKey,
                  bridgeAR: (window.__ab ? window.__ab.addImageEditNode({nodes:[]}, {x:0,y:0}) : {}).aspectRatio,
                  bridgeLong: (window.__ab ? window.__ab.addImageEditNode({nodes:[]}, {x:0,y:0}) : {}).imgLong,
                  to4k: pick(4096), backToSrc: pick(0),
                  hasSrcLong: !!pop.querySelector('[data-long="0"]') };
       });
+      assert.strictEqual(r.dGenOk, true,
+        '工具栏新建的图片节点没落在目录默认上：' + r.dGenKey);
+      assert.strictEqual(r.dEditOk, true,
+        '工具栏新建的编辑节点没落在目录默认的编辑工具上：' + r.dEditKey);
       assert.strictEqual(r.editAR, '原图', '新建编辑节点默认比例不是原图');
       assert.strictEqual(r.editLong, 0, '新建编辑节点默认清晰度不是原图');
       assert.strictEqual(r.bridgeAR, '原图', '资产桥新建的编辑节点默认比例不是原图');
@@ -15466,7 +17052,8 @@ def c253_image_edit_defaults_to_source_ratio():
       console.log('c253 browser PASS');
     })().catch(e => { console.error(e); process.exit(1); });
     """
-    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True)
+    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True,
+                          env=dict(os.environ, E2E_PORT=str(STATE["port"])))
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
@@ -15506,6 +17093,13 @@ def c254_agent_config_lives_in_settings_modal():
     assert "payload.model_ref = d.model_ref" in modal
     # Key 留空不改：只有填了才带 api_key
     assert "if (k) payload.api_key = k;" in modal
+    # ③′ 网页版接法藏起、默认 OpenAI（2026-12-09 用户「AI助手还是隐藏网页版，
+    #    默认用OpenAPI」）：新建/换厂商都拿不到 webchat 当默认；接法排布只在
+    #    编辑旧 -web 助手时放行它自己。数据层（vendors 里的 webchat mode）不动
+    #    ——旧助手还要靠它渲染与保存（c270 锁接口形状）。
+    assert "m.mode !== AG_MODE_WEB" in modal, "新建/换厂商没有过滤网页版接法"
+    assert "默认走它的 OpenAI 接口" in modal or "默认用OpenAPI" in modal, \
+        "新建助手的默认口径没改口"
     # ③ 步骤 / 技能的入口还在
     assert 'href="/pipelines"' in modal
     # ④ 「拉取模型」复用模型接入向导那条只读端口（2026-11-28 用户口径：
@@ -15546,6 +17140,9 @@ def c254_agent_config_lives_in_settings_modal():
       console, setTimeout, clearTimeout,
       JSON, Date, Math, Number, String, Object, Array, RegExp, Error, Set, Promise,
       location: { search: '' },
+      /* 弹窗里还挂着 iframe 子页的 postMessage 中继（豆包账号 / 接入页）：真窗口有
+         这两个方法，沙箱里没有就会在 eval 阶段整段崩掉，跟被测的助手栏无关。 */
+      addEventListener() {}, removeEventListener() {},
       fetch: async function () {
         return { ok: true, text: async function () { return JSON.stringify({ agents }); } };
       },
@@ -15562,7 +17159,9 @@ def c254_agent_config_lives_in_settings_modal():
     };
     sandbox.window = sandbox;
     vm.createContext(sandbox);
+    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(src, sandbox);
+    vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', 'api.js'), 'utf8'), sandbox);
     const sm = sandbox.__settingsModal;
     assert.ok(sm && sm.agents, '__settingsModal 没暴露 agents');
     sm.agents.load().then(function () {
@@ -15630,7 +17229,7 @@ def c259_settings_close_never_focuses_a_text_field():
     (async () => {
       const b = await pw.chromium.launch({headless:true});
       const p = await b.newPage();
-      await p.goto('http://127.0.0.1:3200/canvas-list.html', {waitUntil:'domcontentloaded'});
+      await p.goto('http://127.0.0.1:' + process.env.E2E_PORT + '/canvas-list.html', {waitUntil:'domcontentloaded'});
       await p.waitForTimeout(1000);
       await p.click('#searchInput');
       await p.keyboard.press('Control+,');   /* 键盘开弹窗：lastFocus 就是搜索框 */
@@ -15653,7 +17252,8 @@ def c259_settings_close_never_focuses_a_text_field():
       console.log('c259 browser PASS');
     })().catch(e => { console.error(e); process.exit(1); });
     """
-    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True)
+    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True,
+                          env=dict(os.environ, E2E_PORT=str(STATE["port"])))
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
@@ -15702,7 +17302,7 @@ def c260_search_box_never_inherits_restored_value():
     (async () => {
       const b = await pw.chromium.launch({headless:true});
       const p = await b.newPage();
-      await p.goto('http://127.0.0.1:3200/canvas-list.html', {waitUntil:'load'});
+      await p.goto('http://127.0.0.1:' + process.env.E2E_PORT + '/canvas-list.html', {waitUntil:'load'});
       await p.waitForTimeout(900);
 
       /* ① 模拟浏览器还原：直接写 value，不派发 input —— 必须被清掉 */
@@ -15733,7 +17333,8 @@ def c260_search_box_never_inherits_restored_value():
       console.log('c260 browser PASS');
     })().catch(e => { console.error(e); process.exit(1); });
     """
-    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True)
+    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True,
+                          env=dict(os.environ, E2E_PORT=str(STATE["port"])))
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
@@ -15930,6 +17531,166 @@ def c263_listen_host_and_port_live_in_settings():
 
 
 @case
+def c263a_cross_site_write_blocked_by_origin():
+    """跨站写防护（鉴权加强）：带陌生 Origin 的状态变更请求一律 403。
+
+    为什么鉴权关着也要拦：关闸时接口对回环全开，而浏览器里任何网页都能对
+    127.0.0.1 发「简单请求」（无预检、POST 照发、只是读不到响应）——
+    本机恶意网页可以借用户的浏览器改鉴权配置、删画布。锁定六件事：
+    ① 恶意 Origin 的 POST 403，即使鉴权关着；
+    ② 端口不同的「假同源」也 403（http://127.0.0.1:别的端口 不是自己人）；
+    ③ Referer 跨站同样拦（老表单唯一线索，Origin 缺席时兜底）；
+    ④ 同源 Origin（127.0.0.1 / localhost 两种形态）放行；
+    ⑤ GET 不看 Origin（读无副作用；真正的读保护是鉴权开关的事）；
+    ⑥ /api/mcp 豁免——外部客户端可能带任意 Origin，且有自有令牌兜底。
+    """
+    port = STATE["port"]
+    evil = {"Origin": "https://evil.example.com"}
+    evil_port = {"Origin": "http://127.0.0.1:%d" % (port + 1)}
+    same = {"Origin": "http://127.0.0.1:%d" % port}
+
+    # ① 鉴权关闭态：恶意 Origin 改配置 → 403；不带 Origin（curl/SDK）→ 200
+    st, _ = api("POST", "/api/auth/config", {"enabled": False}, headers=evil)
+    assert st == 403, "恶意 Origin 在关闭态也必须拦，实际 %s" % st
+    st, _ = api("POST", "/api/auth/config", {"enabled": False})
+    assert st == 200, st
+
+    # ② 假同源（端口错）
+    st, _ = api("POST", "/api/auth/config", {"enabled": False}, headers=evil_port)
+    assert st == 403, "端口不同的 Origin 不是同源，实际 %s" % st
+
+    # ③ Referer 兜底
+    st, _ = api("POST", "/api/auth/config", {"enabled": False},
+                headers={"Referer": "https://evil.example.com/page"})
+    assert st == 403, "跨站 Referer 要拦，实际 %s" % st
+
+    # ④ 同源两种形态都放行
+    st, _ = api("POST", "/api/auth/config", {"enabled": False}, headers=same)
+    assert st == 200, "同源 Origin 不该拦，实际 %s" % st
+    st, _ = api("POST", "/api/auth/config", {"enabled": False},
+                headers={"Origin": "http://localhost:%d" % port})
+    assert st == 200, "localhost 形态也是同源，实际 %s" % st
+
+    # ⑤ GET 不看 Origin
+    st, _ = api("GET", "/api/auth/config", headers=evil)
+    assert st == 200, "GET 不归 Origin 闸管，实际 %s" % st
+
+    # ⑥ /api/mcp 豁免（有自有令牌的端点不认这道闸）
+    st, _ = api("POST", "/api/mcp", {"jsonrpc": "2.0", "id": 1, "method": "x"},
+                headers=evil)
+    assert st != 403, "/api/mcp 不该被 Origin 闸拦（自有令牌兜底）"
+
+    # 鉴权开着时 Origin 闸照常工作：同源 + 无凭据 = 401（闸过了、鉴权没过）
+    st, data = api("POST", "/api/auth/config",
+                   {"enabled": True, "username": "o", "password": "origin-pass"})
+    assert st == 200, data
+    good = {"Authorization": "Basic " + base64.b64encode(b"o:origin-pass").decode()}
+    try:
+        st, _ = api("POST", "/api/auth/config", {"enabled": True}, headers=evil)
+        assert st == 403, "开鉴权后 Origin 闸优先于 401，实际 %s" % st
+        st, _ = api("POST", "/api/auth/config", {"enabled": True},
+                    headers=dict(same, **{"Authorization": "Basic bm86bad"}))
+        assert st == 401, "同源但凭据错 = 401，实际 %s" % st
+    finally:
+        api("POST", "/api/auth/config", {"enabled": False}, headers=good)
+    assert api("GET", "/api/edition")[0] == 200, "关闭后没恢复"
+
+
+@case
+def c263b_api_key_channel_and_bruteforce_throttle():
+    """API Key 第二通道 + 暴力破解节流（鉴权加强）。
+
+    锁七件事：
+    ① Basic 之外，`Bearer tyk-…` 与 `X-API-Key` 都能进门（脚本/CI 场景）；
+    ② 明文只在创建响应出现一次：落盘是 SHA-256、清单只有 8 位指纹；
+    ③ 错的钥匙/错的基本凭据一样 401；
+    ④ 吊销立即生效（下一次请求就 401），吊销不存在的 id 404；
+    ⑤ Basic 暴力猜密码：窗口内第 10 次失败起 429 + Retry-After（本机回环
+       全是同一 IP，所以这里顺带验证「同源不断重试」这条现实路径）；
+    ⑥ 正确凭据永远放行：节流只拦猜错的，不把服务打成整体不可用；
+    ⑦ /api/mcp 不吃 Basic，也不吃 API Key（两把锁不通换，c261 的延伸）。
+    """
+    # 开 Basic
+    st, data = api("POST", "/api/auth/config",
+                   {"enabled": True, "username": "k", "password": "key-pass"})
+    assert st == 200, data
+    good = {"Authorization": "Basic " + base64.b64encode(b"k:key-pass").decode()}
+    try:
+        # ① 创建 key（需要凭据：开着鉴权呢）
+        st, made = api("POST", "/api/auth/keys", {"name": "e2e-ci"}, headers=good)
+        assert st == 200, made
+        plain = made["plaintext"]
+        assert plain.startswith("tyk-"), plain
+        assert request("GET", "/api/edition",
+                       headers={"Authorization": "Bearer " + plain})[0] == 200
+        assert request("GET", "/api/edition", headers={"X-API-Key": plain})[0] == 200
+
+        # ② 清单只有指纹；文件里没有明文
+        st, view = api("GET", "/api/auth/keys", headers=good)
+        assert st == 200 and len(view["keys"]) == 1, view
+        assert plain not in str(view), "清单把明文吐回来了"
+        text = (E2E_DATA_DIR / "auth.json").read_text(encoding="utf-8")
+        assert plain not in text, "auth.json 里存了 API Key 明文"
+        assert '"api_keys"' in text
+
+        # ③ 错的钥匙不行；没凭据不行
+        assert request("GET", "/api/edition",
+                       headers={"X-API-Key": "tyk-nope"})[0] == 401
+        assert request("GET", "/api/edition",
+                       headers={"Authorization": "Bearer tyk-nope"})[0] == 401
+
+        # ④ 吊销立即失效
+        kid = view["keys"][0]["id"]
+        assert api("DELETE", "/api/auth/keys/" + kid, headers=good)[0] == 200
+        assert request("GET", "/api/edition", headers={"X-API-Key": plain})[0] == 401
+        st, _ = api("DELETE", "/api/auth/keys/ghost", headers=good)
+        assert st == 404, st
+
+        # ⑤ 暴力猜 Basic：窗口内第 10 次失败起 429（回环都是同一来源）。
+        # 用**差值断言**：全量跑时前面用例（c261/c263 的 401 探测）可能在 60 秒
+        # 窗口内给同源留了失败计数，这里不能假设从零开始——先数出「再来几次锁」，
+        # 再验证锁定行为本身。
+        def guess_once():
+            st, hdrs, _ = request(
+                "GET", "/api/edition",
+                headers={"Authorization": "Basic "
+                         + base64.b64encode(("k:guess-%s" % uuid.uuid4().hex[:8]).encode()).decode()})
+            return st, (hdrs.get("retry-after") or "")
+
+        codes = [guess_once() for _ in range(12)]
+        n_to_lock = next((i + 1 for i, (st, _) in enumerate(codes) if st == 429), None)
+        assert n_to_lock is not None, "12 次内没触发锁定: %s" % codes
+        assert n_to_lock <= 10, "失败计数窗口不干净（要 >10 次才锁）: %s" % codes
+        first_401 = next(i for i, (st, _) in enumerate(codes) if st == 401)
+        assert all(st == 401 for st, _ in codes[first_401:n_to_lock - 1]), \
+            "锁定前应全是 401: %s" % codes
+        assert codes[n_to_lock - 1][1] and int(codes[n_to_lock - 1][1]) > 0, \
+            "429 要带 Retry-After"
+        # 锁定窗口内继续 429
+        st, ra = guess_once()
+        assert st == 429 and ra and int(ra) > 0, (st, ra)
+        # 429 不弹 Basic 框：带 WWW-Authenticate 会让浏览器在锁定期内反复弹框
+        st, hdrs, _ = request("GET", "/api/edition")
+        assert st == 429 and "www-authenticate" not in hdrs, (st, hdrs)
+
+        # ⑥ 正确凭据放行 + 顺带清掉锁定
+        assert request("GET", "/api/edition", headers=good)[0] == 200, \
+            "有效凭据永远放行（防 DoS 放大）"
+        assert request("GET", "/api/edition")[0] == 401, "成功后锁定解除，恢复 401"
+
+        # ⑦ /api/mcp 两把锁都不吃：Basic 不弹框（405 = 进到路由了），错 API Key
+        #    也不通。注意 MCP 开关的状态取决于前面用例（4316 行关掉后是 404），
+        #    所以这里只断言「不是 Basic/API-Key 放行的 200」——锁不通换才是重点。
+        assert request("GET", "/api/mcp", headers=good)[0] == 405
+        st, _, _ = request("POST", "/api/mcp", {"jsonrpc": "2.0", "id": 1},
+                           headers={"X-API-Key": "tyk-nope"})
+        assert st != 200, "/api/mcp 不该认 API Key（两把锁不通换），实际 %s" % st
+    finally:
+        api("POST", "/api/auth/config", {"enabled": False}, headers=good)
+    assert api("GET", "/api/edition")[0] == 200, "关闭后没恢复"
+
+
+@case
 def c264_app_health_report_and_repair_endpoints():
     """工作流体检（2026-11-29）：点生成之前就能说清「缺什么、怎么补」。
 
@@ -15938,7 +17699,8 @@ def c264_app_health_report_and_repair_endpoints():
     ② 检查按执行端节点表逐项核对：假执行端只有几个节点，内置 H3 模板必须报缺节点；
     ③ 每项都带「能照着做」的东西：步骤、路径、可复制给 AI 的说明；
     ④ 内置模板的必填项不给自动修复（不改仓库里的模板文件），只给步骤；
-    ⑤ 应用库与画布都挂了同一个组件（列表徽标 + 底栏「排查」）。
+    ⑤ 应用库与画布都挂了同一个组件（列表徽标 + 底栏「排查」）；
+    ⑥ 平台走统一层：执行端系统靠 `/system_stats` 认，命令与标签按那台机器写。
     """
     apps_js = (ROOT / "static/js/apps.js").read_text(encoding="utf-8")
     health_js = (ROOT / "static/js/workflow-health.js").read_text(encoding="utf-8")
@@ -15953,6 +17715,15 @@ def c264_app_health_report_and_repair_endpoints():
     assert "workflow-health.js" in apps_html and "workflow-health.css" in apps_html
     assert "workflow-health.js" in h3_html, "画布页没加载体检组件"
     assert 'data-nd="diag"' in dock_js, "底栏失败行没有「排查」入口"
+
+    # 平台口径（2026-12-13「linux / mac / windows 都要支持」）：执行端是什么系统
+    # 只能靠 /system_stats 认，命令与标签按那台机器写；不许再写死 Windows 的装法。
+    advice_src = (ROOT / "app/health_advice.py").read_text(encoding="utf-8")
+    health_src = (ROOT / "app/workflow_health.py").read_text(encoding="utf-8")
+    assert "host_os" in advice_src and "host_os" in health_src, "平台判断没走统一层 host_os"
+    assert "Windows 下逐步安装" not in advice_src, "命令写法不许写死 Windows"
+    assert "os_label" in health_js, "弹窗头部没显示执行端平台"
+    assert "os_label" in health_src, "报告里没记执行端平台"
 
     # ① 列表缓存口径：结构固定，空也必须给 items（前端直接 Object.keys）
     status, view = api("GET", "/api/apps/health")
@@ -15971,6 +17742,7 @@ def c264_app_health_report_and_repair_endpoints():
     assert rep["level"] in ("warn", "error"), rep["level"]
     codes = {row["code"] for row in rep["items"]}
     assert "executor_ok" in codes, "假执行端在线却报不可达：%s" % codes
+    assert "os_label" in rep["executor"], "执行端条目没带平台，弹窗无法标出是 Linux 还是 Windows"
     assert "node_missing" in codes, "H3 模板在假执行端上必然缺节点：%s" % codes
     node_row = next(row for row in rep["items"] if row["code"] == "node_missing")
     assert node_row["level"] == "error" and node_row["detail"], node_row
@@ -15999,6 +17771,16 @@ def c264_app_health_report_and_repair_endpoints():
         "体检组件没把「检查完了」回执给宿主页，徽标会一直停在旧结论"
     assert "onReport" in apps_js and "refreshHealth" in apps_js, \
         "应用库收到回执后没重读 /api/apps/health，徽标不会更新"
+
+    # ⑥ 查的是「这个应用会跑的那台」，不是插件默认地址（2026-12-12 用户截图：
+    #    默认渠道已经切到仙宫云1，点检查仍报「执行端 http://127.0.0.1:8188」）。
+    #    「缺什么权重」本来就取决于打哪台，所以解析必须与派单同源。
+    wh_src = (ROOT / "app/workflow_health.py").read_text(encoding="utf-8")
+    assert "def _targets_for" in wh_src and "app_exec.target_of_keys" in wh_src, \
+        "体检没有按应用执行端（渠道 / 全局默认）解析目标"
+    assert "_probe(_targets_for(" in wh_src, \
+        "体检探测换回插件默认地址了：会永远只查本机"
+    assert "target_scope" in wh_src, "探测没绑到目标端点上，打出去仍是默认地址"
 
 
 @case
@@ -16087,7 +17869,7 @@ def c265_unknown_image_model_never_runs_as_another():
     (async () => {
       const b = await pw.chromium.launch({headless:true});
       const p = await b.newPage();
-      await p.goto('http://127.0.0.1:3200/static/h3.html', {waitUntil:'domcontentloaded'});
+      await p.goto('http://127.0.0.1:' + process.env.E2E_PORT + '/static/h3.html', {waitUntil:'domcontentloaded'});
       await p.waitForTimeout(1200);
       const r = await p.evaluate(() => {
         const h = window.__h3;
@@ -16108,7 +17890,8 @@ def c265_unknown_image_model_never_runs_as_another():
       console.log('c265 browser PASS');
     })().catch(e => { console.error(e); process.exit(1); });
     """
-    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True)
+    proc = subprocess.run(["node", "-e", helper], capture_output=True, text=True,
+                          env=dict(os.environ, E2E_PORT=str(STATE["port"])))
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
@@ -16244,6 +18027,1147 @@ def c268_middle_button_drags_canvas():
     proc = subprocess.run(["node", "-e", helper, base], capture_output=True,
                           text=True, encoding="utf-8", errors="replace", timeout=180)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+@case
+def c269_image_template_is_not_video_six_section():
+    """「模板」按节点类型给骨架：图片节点插入的不能是视频六段式。
+
+    2026-12-03 用户截图：图片生成节点点「模板」，框里出现 subject_definitions /
+    summary / 镜头时长那套 H3 六段式。图片是静态单画面，没有时长、台词、音轨与
+    分镜（routes_prompt_ai 也按 target=image / h3 分流），拿视频口径填进去，
+    模型会顺手补对白与时间码。
+    """
+    dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
+    m = re.search(r"const IMAGE_TEMPLATE = `(.*?)`;", dock, re.S)
+    assert m, "dock 里没有图片提示词骨架"
+    body = m.group(1)
+    for bad in ("subject_definitions", "summary:", "镜头 1", "秒", "台词", "音轨", "配乐"):
+        assert bad not in body, "图片骨架混进了视频口径：" + bad
+    for sec in ("主体与动作", "场景", "构图与视角", "光影与色彩", "风格与质感", "不要出现"):
+        assert sec in body, "图片骨架缺段落：" + sec
+
+    assert "function templateOf(n)" in dock, "模板没有按节点类型分派"
+    assert "kindOf(n) === 'image' ? IMAGE_TEMPLATE : SIX_SECTION" in dock, \
+        "图片节点必须拿图片骨架，视频 / 提示词草稿才拿六段式"
+    ins = dock.split("async function insertTemplate", 1)[1][:1200]
+    assert "const tpl = templateOf(n)" in ins and "ta.value = tpl" in ins, \
+        "insertTemplate 还在写死六段式"
+    assert "插入图片提示词骨架" in dock and "插入六段式骨架" in dock, \
+        "按钮提示没有随节点类型变"
+
+    # 六段式本身不许被这次改动顺手动：基线 R3，与上游逐字一致
+    canvas = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+    up = re.search(r"const SIX_SECTION = `(.*?)`;", canvas, re.S)
+    mine = re.search(r"const SIX_SECTION = `(.*?)`;", dock, re.S)
+    assert up and mine and up.group(1) == mine.group(1), "六段式被改动了"
+
+
+@case
+def c270_agent_vendor_cards_say_whether_credits_are_needed():
+    """助手表单的厂商卡走 HTTP 契约：一家一条，带「要不要积分」的两种接法。
+
+    这一层只管接口形状与落盘：页面拿到的必须是**能直接渲染的卡片**（标签、
+    徽标、地址），而不是「厂商列表 + 前端自己拼」。所以这里既查响应，也查
+    存下来的助手认得回自己那张卡（vendor 字段）。
+    """
+    status, data = api("GET", "/api/agents/vendors")
+    assert status == 200, (status, data)
+    cards = [c for c in (data.get("vendors") or []) if c.get("id")]
+    assert cards, data
+    custom = [c for c in cards if c.get("custom")]
+    assert custom, "没有「自定义」卡"
+    # 每张卡的每种接法都必须自己说清「要不要积分」，前端不许靠猜。
+    # （厂商表默认为空，卡片来自网页站点 / 本机 CLI / 自定义，卡片数量不写死。）
+    for card in cards:
+        assert card["modes"], card["id"]
+        for mode in card["modes"]:
+            assert mode["mode"] in ("openai", "webchat", "cli"), mode
+            assert isinstance(mode["credits"], bool), mode
+            assert mode["badge"], mode
+            # 计费徽标只有两种说法；本机 CLI 不吃 token，自带「本机」徽标
+            if mode["mode"] != "cli":
+                assert mode["badge"] in ("免积分", "需积分"), mode
+            assert mode["label"], mode
+    # 网页版接法（免积分）必须进得来，且同一家有多种接法时排在前面：
+    # 默认点开「新建助手」不该先问用户要 Key。
+    web = [c for c in cards if any(m["mode"] == "webchat" for m in c["modes"])]
+    assert web, "一家网页版接法都没有（站点表没进来）"
+    for card in web:
+        assert card["modes"][0]["mode"] == "webchat", card["modes"]
+        assert card["modes"][0]["credits"] is False, card["modes"]
+    # 自定义卡是「表里没有的接法」：走 OpenAI 接口、按量计费
+    cm = custom[0]["modes"][0]
+    assert cm["mode"] == "openai" and cm["credits"] is True, custom[0]
+
+    made = api("POST", "/api/agents", body={
+        "name": "e2e 接口助手", "type": "openai-http", "vendor": custom[0]["id"],
+        "base_url": "https://api.example.com/v1", "models": ["demo-chat"],
+    })
+    assert made[0] == 200, made
+    agent_id = made[1]["agent"]["id"]
+    try:
+        assert made[1]["agent"]["vendor"] == custom[0]["id"], made[1]["agent"]
+        got = api("GET", "/api/agents")[1]
+        row = [a for a in got["agents"] if a["id"] == agent_id][0]
+        assert row["vendor"] == custom[0]["id"], row
+    finally:
+        api("DELETE", "/api/agents/" + agent_id)
+
+
+@case
+def c274_upload_media_accepts_image_video_audio():
+    """画布的「素材（上传）」入口默认收图片 / 视频 / 音频。
+
+    此前 fileImage 只挂了 accept="image/*"，Windows 文件对话框直接把音频和
+    视频过滤掉；基线 uploadFiles 本来就会按文件类型落不同素材卡，所以缺的
+    只是选择器这一层。这里锁住「入口放得开 + 后端按音频认」这条完整口径。
+    """
+    status, _, html = request("GET", "/h3")
+    assert status == 200, status
+    html = html.decode("utf-8")
+    tag = re.search(r'<input[^>]+id="fileImage"[^>]*>', html)
+    assert tag, "画布没有素材上传 input"
+    accept = re.search(r'accept="([^"]+)"', tag.group(0))
+    assert accept, "素材上传没声明 accept"
+    groups = {item.strip() for item in accept.group(1).split(",")}
+    assert {"image/*", "video/*", "audio/*"} <= groups, tag.group(0)
+    assert "multiple" in tag.group(0), "素材上传应允许一次选多个文件"
+    assert "素材（上传）" in html, "上传入口文案没有从「图片」改成「素材」"
+
+    data, headers = multipart({}, [
+        ("files", "c274.mp3", b"ID3\x00\x00\x00\x00\x00\x00\x00", "audio/mpeg")
+    ])
+    status, _, body = request("POST", "/api/upload", raw=data, headers=headers)
+    assert status == 200, body[:300]
+    info = json.loads(body)["files"][0]
+    assert info["kind"] == "audio", info
+    assert info["url"].startswith("/assets/input/"), info
+
+
+@case
+def c275_asset_panel_card_has_trash_action():
+    """画布左侧资产卡的删除只进回收站，不碰文件或画布引用。
+
+    市集卡不是自己的素材，不能出现删除；资产卡上的删除走单条 DELETE 默认软删，
+    确认文案必须说清楚「可在资产页恢复」，避免用户误以为物理删除。
+    """
+    js = (ROOT / "static/js/canvas-asset-bridge.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/canvas-asset-bridge.css").read_text(encoding="utf-8")
+
+    assert "data-ab-del=" in js, "资产卡没有删除按钮"
+    assert "method: 'DELETE'" in js, "删除没有走 /api/assets 的 DELETE"
+    assert "window.siteConfirm" in js and "移入回收站" in js, "删除前没有全局确认"
+    assert "随时可以在资产页恢复" in js, "确认文案没说清可恢复"
+    assert "await loadAssets()" in js, "删除后没有刷新资产列表"
+    market = js.split("function renderMarketGrid", 1)[1].split("function renderGrid", 1)[0]
+    assert "data-ab-del" not in market, "灵感市集的条目不该出现删除按钮"
+
+    css_block = css.split(".ab-del {", 1)[1].split("}", 1)[0]
+    assert "opacity: 0" in css_block, "删除按钮不该常驻小卡片"
+    assert ".ab-card:hover .ab-del { opacity: 1; }" in css, "悬停时删除按钮没出现"
+
+
+@case
+def c276_canvas_agent_v5_rewrite():
+    """画布 AI 助手界面重做：格式渲染 / 过程聚合 / 停止生效 / 引用与附件。
+
+    用户口径是「太难用了」：步骤卡太吵、停不下来、输入区别扭、面板太窄、
+    显示格式错乱。这里锁住重做后的行为，防止回退。
+    """
+    js = (ROOT / "static/js/canvas-agent.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/canvas-agent.css").read_text(encoding="utf-8")
+
+    # 格式渲染：整体转义这一层不能丢（模型输出的裸 HTML 不许进 innerHTML），
+    # 但行首的 > 必须在转义**之前**换成哨兵 —— 否则引用块判定成了死代码。
+    md = js[js.index("function mdToHtml"):js.index("function parseToolCalls")]
+    assert "const lines = esc(text).split" in md, "整体转义这一层丢了"
+    assert "\\u0000Q\\u0000" in md, "行首 > 没换成哨兵：引用块会渲染成一行普通文字"
+    assert "isTableSep" in md and "tableAlign" in md, "表格分隔行 / 对齐缺失"
+    assert "listHtml" in md, "列表没走分层渲染"
+    assert "function plainHtml" in js, "用户自己的话应当按纯文本渲染，不该走 md"
+
+    for token in ("function msgSegments", "function runHtml", "ag-proc",
+                  "function stopRun", "function uploadFiles", "function submitInput",
+                  "mentions: refs", "attachments: files", 'id="agFiles"'):
+        assert token in js, "助手重做缺 " + token
+    assert "if (options.internal && state.aborted) return;" in js, "停止后的续发必须作废"
+    assert js.count("if (state.aborted) return;") >= 2, "停止后不该再把结果回喂给模型"
+
+    # 消息分段函数不能跟节点分段同名：函数声明后声明覆盖先声明，
+    # 重名会让 segRead / applyParams 整片失效（等出片与改参数全错）。
+    assert js.count("function segmentsOf(") == 1, "segmentsOf 只能有节点分段那一份"
+
+    for token in (".ag-proc", ".ag-proc.t-run", ".ag-refs", ".ag-atts",
+                  ".ag-task", ".ag-btext blockquote", ".ag-btext hr"):
+        assert token in css, "重做样式缺 " + token
+
+    script = r"""
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const sandbox = {
+  console, location: { pathname: '/' }, navigator: {},
+  document: { readyState: 'complete' },
+  localStorage: { getItem() { return null; }, setItem() {} },
+  requestAnimationFrame(fn) { return fn(); },
+  setTimeout, clearTimeout,
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
+vm.runInContext(code, sandbox);
+const agent = sandbox.window.__agent;
+const F = String.fromCharCode(96).repeat(3);
+
+// 1) Markdown：引用 / 分隔线 / 链接 / 表格对齐 / 嵌套列表 / 任务项 / 安全
+let h = agent.mdToHtml('> 注意：留白\n> 第二行');
+assert.ok(h.indexOf('<blockquote>') >= 0 && h.indexOf('&gt;') < 0, '引用块没渲染：' + h);
+h = agent.mdToHtml('甲\n\n---\n\n乙');
+assert.ok(h.indexOf('<hr>') >= 0, '分隔线没渲染：' + h);
+h = agent.mdToHtml('看 [文档](https://example.com/a?b=1&c=2)');
+assert.ok(h.indexOf('<a href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">文档</a>') >= 0, h);
+h = agent.mdToHtml('| 镜 | 时长 |\n| :-- | --: |\n| 一 | 6s |');
+assert.ok(h.indexOf('<th style="text-align:left">镜</th>') >= 0
+  && h.indexOf('<th style="text-align:right">时长</th>') >= 0, h);
+h = agent.mdToHtml('- 一级\n  - 二级\n- [x] 做完了');
+assert.ok(h.indexOf('<ul><li>一级<ul><li>二级</li></ul></li>') >= 0, '嵌套列表塌了：' + h);
+assert.ok(h.indexOf('ag-task is-on') >= 0, '任务项没渲染：' + h);
+h = agent.mdToHtml('<img src=x onerror=alert(1)>\n\n[点](javascript:alert(1))');
+assert.ok(h.indexOf('<img') < 0 && h.indexOf('<a ') < 0, '不安全内容漏出来了：' + h);
+h = agent.mdToHtml(F + 'json\n{"a": 1}\n' + F);
+assert.ok(h.indexOf('ag-code') >= 0 && h.indexOf('tok-str') >= 0, h);
+
+// 2) 过程聚合：跑完收起、执行中展开、待确认给批量按钮
+const done = { id: 'm1', role: 'assistant', streaming: false, active: 0, blocks: [
+  { kind: 'think', text: '想一下' },
+  { kind: 'step', tool: 'node.create', label: '新建节点', status: 'done', args: {}, result: { ok: true, node_id: 'n1' }, ms: 3 },
+  { kind: 'step', tool: 'prompt.set', label: '替换提示词', status: 'error', args: {}, result: { ok: false, error: '找不到节点' }, note: '找不到节点', ms: 1 },
+  { kind: 'text', text: '结论' }] };
+h = agent.msgBodyHtml(done, 0);
+assert.ok(h.indexOf('ag-proc t-warn') >= 0 && h.indexOf('完成 1 步 · 1 步没成功') >= 0, h.slice(0, 300));
+assert.ok(h.indexOf(' open') < 0, '跑完应当默认收起');
+assert.strictEqual((h.match(/ag-proc /g) || []).length, 1, '应当只有一条过程');
+assert.ok(h.indexOf('结论') >= 0 && h.indexOf('新建节点') >= 0, '展开后要能看到每张卡');
+
+const running = { id: 'm2', role: 'assistant', streaming: true, active: 1, blocks: [
+  { kind: 'step', tool: 'node.create', label: '新建节点', status: 'running', args: {}, result: null, ms: 0 }] };
+h = agent.msgBodyHtml(running, 0);
+assert.ok(h.indexOf('ag-proc t-run') >= 0 && h.indexOf(' open') >= 0, h.slice(0, 300));
+assert.ok(h.indexOf('正在执行：新建节点') >= 0 && h.indexOf('第 1 / 1 步') >= 0, h.slice(0, 400));
+
+const asking = { id: 'm3', role: 'assistant', streaming: false, active: 0, blocks: [
+  { kind: 'step', tool: 'node.create', label: '新建节点', status: 'confirm', args: {}, result: null, ms: 0 },
+  { kind: 'step', tool: 'node.delete', label: '删除节点', status: 'confirm', args: {}, result: null, ms: 0 }] };
+h = agent.msgBodyHtml(asking, 0);
+assert.ok(h.indexOf('ag-proc t-ask') >= 0 && h.indexOf('2 步等你确认') >= 0, h.slice(0, 300));
+assert.ok(h.indexOf('data-ag="runall"') >= 0 && h.indexOf('data-ag="skipall"') >= 0, '批量确认按钮没了');
+
+// 3) 用户自己的话按纯文本，不走 md
+const mine = { id: 'u1', role: 'user', blocks: [{ kind: 'text', text: 'a < b\n---' }] };
+h = agent.msgBodyHtml(mine, 0, true);
+assert.ok(h.indexOf('a &lt; b') >= 0 && h.indexOf('<hr>') < 0, h);
+
+// 4) 停止：排队与执行中的都收掉，之后不再回喂
+const msg = { id: 'm4', role: 'assistant', blocks: [
+  { kind: 'step', tool: 'node.create', status: 'running', args: {}, result: null },
+  { kind: 'step', tool: 'node.delete', status: 'pending', args: {}, result: null },
+  { kind: 'step', tool: 'node.get', status: 'done', args: {}, result: { ok: true } }] };
+agent.state.messages = [msg];
+agent.state.aborted = false;
+agent.stopRun();
+assert.strictEqual(agent.state.aborted, true);
+assert.strictEqual(JSON.stringify(msg.blocks.map(function (b) { return b.status; })),
+  JSON.stringify(['skipped', 'skipped', 'done']), '停止后步骤状态不对');
+
+// 5) 引用 / 附件 chip
+assert.ok(agent.refsHtml([{ kind: 'node', id: 'n1', type: 'minimax', name: '镜头一' }], true)
+  .indexOf('data-ag="dropref"') >= 0, '引用 chip 没有删除按钮');
+assert.ok(agent.attsHtml([{ name: 'a.png', url: '/assets/input/a.png', kind: 'image' }], true)
+  .indexOf('data-ag="dropatt"') >= 0, '附件 chip 没有删除按钮');
+console.log('画布助手 v5：md / 过程聚合 / 停止 / 引用附件 OK');
+"""
+    proc = subprocess.run(["node", "-e", script, str(ROOT / "static/js/canvas-agent.js")],
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
+def c277_agent_default_is_floating_window():
+    """画布 AI 助手不再是贴右通高的分栏：浮窗形态默认落在右下角、高度封顶 420。
+
+    用户口径：「AI 框不能像 libtv 一样活动吗」——要的是默认就能拖的一扇窗。
+    拖动 / 缩放 / 收成球本来就有（c190 锁着），缺的是默认几何：
+    原来从 top 64 一直通到 bottom 10，看着就是一根贴右的柱子。
+    第二轮用户口径「还是定死在右侧」：右缘带空隙也像侧栏，落点改到右下角、
+    高度封顶 420，并把几何版本号升到 3 —— 打开过一次就会存下旧 rect，
+    不升版的话用户刷新后看到的还是老样子。
+    第三轮把默认形态换成贴右停靠（画布让位、不遮内容），几何版本号升到 4：
+    这里锁的是「版本号随默认形状递增，老存档的 rect 作废」与浮窗形态的默认落点。
+    """
+    js = (ROOT / "static/js/canvas-agent.js").read_text(encoding="utf-8")
+    menu = (ROOT / "static/js/canvas-model-menu.js").read_text(encoding="utf-8")
+
+    # 几何版本号：改了默认形状就得让老存档的 rect 作废，否则用户看到的还是老样子
+    assert "saved.uiV === 4" in js, "老存档（贴右通高 / 右缘 620 高 / 右下角浮窗）的 rect 不能沿用"
+    assert "uiV: 4" in js, "存偏好时没写几何版本号"
+
+    # 避让要按真实重叠判：浮窗能拖到中间、也不占满高度，「右缘超过 dockLeft」不等于被盖住
+    clear = menu.split("function keepPanelClear", 1)[1].split("\n  }", 1)[0]
+    assert "dr.bottom" in clear and "dr.right" in clear, "避让没按真实重叠判断"
+    assert "getElementById('agentDock')" in menu, "避让没读助手栏位置（c69 锁这条）"
+
+    script = r"""
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const sandbox = {
+  console, location: { pathname: '/' }, navigator: {},
+  innerWidth: 1440, innerHeight: 900,
+  document: { readyState: 'complete' },
+  localStorage: { getItem() { return null; }, setItem() {} },
+  requestAnimationFrame(fn) { return fn(); },
+  setTimeout, clearTimeout,
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
+vm.runInContext(code, sandbox);
+const agent = sandbox.window.__agent;
+
+// 默认几何：右下角一扇矮窗 —— 高度封顶、右下都贴着空隙，不是贴右通高的分栏
+const rect = agent.rectOrDefault();
+assert.ok(rect.h <= 420, '默认高度应当封顶在 420，现在是 ' + rect.h);
+assert.ok(rect.y + rect.h <= 900 - 20, '窗口下缘没留空隙：' + JSON.stringify(rect));
+assert.ok(rect.x + rect.w <= 1440 - 20, '窗口右缘没留空隙：' + JSON.stringify(rect));
+assert.ok(rect.w >= 320, '宽度被夹到最小值以下：' + rect.w);
+// 起点在右下角，不是右缘通高：下缘、右缘都贴着 FLOAT_GAP = 24
+assert.strictEqual(rect.y + rect.h, 900 - 24, '默认没停在下缘：' + JSON.stringify(rect));
+assert.strictEqual(rect.x + rect.w, 1440 - 24, '默认没停在右缘：' + JSON.stringify(rect));
+assert.ok(rect.y >= 64, '窗口顶到导航上了：' + rect.y);
+
+// 拖到屏幕中间：原样落在那儿，不被夹回右边
+const moved = agent.clampRect({ x: 300, y: 200, w: 420, h: 600 });
+assert.strictEqual(moved.x, 300, '拖到中间被夹回右边：' + JSON.stringify(moved));
+assert.strictEqual(moved.y, 200, JSON.stringify(moved));
+console.log('默认浮窗几何 OK');
+"""
+    proc = subprocess.run(["node", "-e", script, str(ROOT / "static/js/canvas-agent.js")],
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
+def c278_agent_drag_stays_where_dropped():
+    """画布 AI 助手「拖到哪停哪」：贴边吸附默认关，想要的人自己在副标题栏打开。
+
+    用户口径：「想拖到哪停哪，不要贴边自动吸附」。原来的松手逻辑无条件走 snapRect，
+    离边 20px 内就贴上去，拖到边上总会跳一下。snapRect 本身留着（c190 锁它的数值），
+    只是不再默认生效 —— 喜欢对齐的人自己开。
+    """
+    js = (ROOT / "static/js/canvas-agent.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/canvas-agent.css").read_text(encoding="utf-8")
+
+    # 默认关 + 存得下来 + 读得回来
+    assert "snap: false," in js, "贴边吸附默认必须是关的"
+    assert "if (typeof saved.snap === 'boolean') state.snap = saved.snap;" in js, "没读回吸附偏好"
+    assert "snap: state.snap" in js, "没存吸附偏好"
+
+    # 松手只有开了才吸：这是「拖到哪停哪」的唯一落点
+    assert "state.rect = state.snap ? snapRect(rectOrDefault()) : clampRect(rectOrDefault());" in js, \
+        "松手没有按吸附开关分流"
+    assert "function snapRect" in js, "snapRect 被删了（c190 锁它的数值行为）"
+
+    # 开关本体：副标题栏第三个拨杆
+    assert 'id="agSnap"' in js, "副标题栏没有吸附开关"
+    assert "贴边吸附" in js, "吸附开关没有中文标签"
+    assert "el.snap = dock.querySelector('#agSnap');" in js, "没接上吸附开关"
+    assert "if (el.snap) el.snap.checked = state.snap;" in js, "渲染没回显吸附状态"
+    assert "if (event.target === el.snap) { state.snap = el.snap.checked; savePrefs(); }" in js, \
+        "拨动开关没写回状态"
+
+    # 三个开关必须留在同一行：状态文字原来有 min-width:130px 顶着，
+    # 第三个开关在默认宽度下会被挤到第二行（实测 .ag-sub 从 34px 变成 63px）。
+    assert ".ag-sub span:not(.ag-ctxbar)" in css, "没给状态文字留出压缩余地"
+    assert "min-width: 0; overflow: hidden; text-overflow: ellipsis" in css, "状态文字没改成可截断"
+
+    script = r"""
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const sandbox = {
+  console, location: { pathname: '/' }, navigator: {},
+  innerWidth: 1440, innerHeight: 900,
+  document: { readyState: 'complete' },
+  localStorage: { getItem() { return null; }, setItem() {} },
+  requestAnimationFrame(fn) { return fn(); },
+  setTimeout, clearTimeout,
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
+vm.runInContext(code, sandbox);
+const agent = sandbox.window.__agent;
+
+// 默认不吸
+assert.strictEqual(agent.state.snap, false, '吸附默认必须是关的');
+
+// 离左边 14px（EDGE=10，SNAP=20 以内）：不吸就停在 14，吸了才贴到 10
+const near = { x: 14, y: 200, w: 420, h: 600 };
+assert.strictEqual(agent.clampRect(near).x, 14, '关着吸附时不该贴边：' + agent.clampRect(near).x);
+assert.strictEqual(agent.snapRect(near).x, 10, '开着吸附才贴边');
+
+// 右边同理：离右缘 12px 停在原处，开了才贴到 EDGE
+const right = { x: 1440 - 420 - 12, y: 200, w: 420, h: 600 };
+assert.strictEqual(agent.clampRect(right).x, 1008, '关着吸附时右边不该贴边');
+assert.strictEqual(agent.snapRect(right).x, 1010, '开着吸附右边才贴边');
+
+// 底边同理
+const bottom = { x: 300, y: 900 - 600 - 12, w: 420, h: 600 };
+assert.strictEqual(agent.clampRect(bottom).y, 288, '关着吸附时底边不该贴边');
+assert.strictEqual(agent.snapRect(bottom).y, 290, '开着吸附底边才贴边');
+
+// 离边够远：两条路径都不动
+const far = { x: 300, y: 200, w: 420, h: 600 };
+assert.strictEqual(agent.clampRect(far).x, 300);
+assert.strictEqual(agent.snapRect(far).x, 300);
+console.log('拖到哪停哪 OK');
+"""
+    proc = subprocess.run(["node", "-e", script, str(ROOT / "static/js/canvas-agent.js")],
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
+def c279_global_agent_is_a_draggable_floating_window():
+    """全局助手是一扇能拖能缩放的浮窗，不是贴右通高的抽屉。
+
+    用户口径：「这个框一直在右侧呀，libtv 那个可以灵活移动」——截图里那个面板
+    是全局助手（请求批准 / 画布会话 / 剧本成片只出现在 global-agent.js），
+    之前是 position:fixed; top:0; right:0; bottom:0 的抽屉，外加一层全屏遮罩：
+    打开就压暗整个画布、点外面就关，想边看边改画布也做不到。
+
+    锁四件事：① 默认落点在画面中间、四边都留空隙；② 拖动 / 缩放监听挂 window
+    （实测指针捕获按下后第一步就丢，挂元素上等于指针一离开就断）；③ 浮窗不再压暗
+    画布（遮罩只在窄屏抽屉里保留）；④ 几何夹取保证窗口完整留在视口里。
+    """
+    js = (ROOT / "static/js/global-agent.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/global-agent.css").read_text(encoding="utf-8")
+
+    for token in ("function defaultRect", "function clampRect", "function applyRect",
+                  "function bindMove", "function bindResize", "function floating",
+                  "rect: null", "raw.rect", "rect: state.rect",
+                  'id="gaResize"', "el.resize = panel.querySelector('#gaResize')",
+                  "el.panel.classList.add('is-float')"):
+        assert token in js, "global-agent.js 缺浮窗的 " + token
+
+    # 遮罩：浮窗不压暗画布，只在窄屏抽屉里保留
+    assert "el.veil.hidden = !open || floating();" in js, "浮窗还在压暗画布"
+    # 拖动 / 缩放的 move / up 必须挂 window，不能挂元素（指针捕获会丢）
+    assert js.count("window.addEventListener('pointermove', move)") == 2, \
+        "拖动与缩放的 move 监听必须各挂一次 window"
+    assert "head.addEventListener('pointermove', move)" not in js, "move 还挂在标题栏上"
+    assert "handle.addEventListener('pointermove', move)" not in js, "move 还挂在缩放手柄上"
+
+    for token in (".ga-panel.is-float", ".ga-resize", "cursor: grab",
+                  ".ga-resize[hidden]", "body.ga-dragging"):
+        assert token in css, "global-agent.css 缺浮窗的 " + token
+
+    script = r"""
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+function make(vw, vh) {
+  const sandbox = {
+    console, location: { pathname: '/', search: '' }, navigator: {},
+    innerWidth: vw, innerHeight: vh,
+    document: { readyState: 'complete', getElementById() { return {}; },
+      addEventListener() {}, querySelector() { return null; },
+      querySelectorAll() { return []; } },
+    localStorage: { getItem() { return null; }, setItem() {} },
+    setTimeout, clearTimeout, requestAnimationFrame(fn) { return fn(); },
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
+  vm.runInContext(code, sandbox);
+  return sandbox.window.__globalAgent;
+}
+
+// 宽屏：浮窗，默认落在画面中间，四边都留空隙
+const g = make(1440, 900);
+assert.strictEqual(g.floating(), true, '宽屏应当是浮窗');
+const rect = g.defaultRect();
+assert.strictEqual(rect.w, 460, '默认宽度变了：' + rect.w);
+assert.strictEqual(rect.h, 680, '默认高度应当封顶在 680：' + rect.h);
+assert.strictEqual(rect.x, 490, '默认应当水平居中：' + rect.x);
+assert.ok(rect.x > 0 && rect.x + rect.w < 1440, '左右没留空隙，不像浮窗：' + JSON.stringify(rect));
+assert.ok(rect.y >= 64 && rect.y + rect.h < 900, '上下没留空隙：' + JSON.stringify(rect));
+
+// 逐字段比：vm 里出来的对象与本 realm 原型不同，deepStrictEqual 会误报
+function same(r, want, msg) {
+  assert.strictEqual(r.x, want.x, msg + ' x=' + r.x);
+  assert.strictEqual(r.y, want.y, msg + ' y=' + r.y);
+  assert.strictEqual(r.w, want.w, msg + ' w=' + r.w);
+  assert.strictEqual(r.h, want.h, msg + ' h=' + r.h);
+}
+// 夹取：已经合法的位置原样不动
+same(g.clampRect({ x: 300, y: 200, w: 460, h: 600 }),
+  { x: 300, y: 200, w: 460, h: 600 }, '合法位置被夹动了');
+// 夹取：越界与超限都收进视口，窗口完整可见
+same(g.clampRect({ x: 5000, y: 5000, w: 9999, h: 9999 }),
+  { x: 530, y: 10, w: 900, h: 880 }, '越界没收进视口');
+same(g.clampRect({ x: -400, y: -900, w: 380, h: 400 }),
+  { x: 10, y: 10, w: 380, h: 400 }, '负坐标没收进视口');
+
+// 窄屏：仍是贴右通高的抽屉，不做浮窗
+const narrow = make(700, 900);
+assert.strictEqual(narrow.floating(), false, '窄屏不该浮窗化');
+console.log('全局助手浮窗 OK');
+"""
+    proc = subprocess.run(["node", "-e", script, str(ROOT / "static/js/global-agent.js")],
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
+def c282_agent_mode_sections_are_mutually_exclusive():
+    """接法只能选一种：字段跟着选中的那条走，不并排摆两套。
+
+    2026-12-08 用户截图：表单里「API 地址 / API Key / 模型」和「本机账号 / 复用网页
+    会话」同时露着，看不出保存时会按哪条接法落盘。切换逻辑本来就在（agPaintForm
+    三段互斥），但三段自己声明了 display:grid / inline-flex，作者样式盖掉 UA 的
+    [hidden]{display:none}，于是 hidden 设了也不生效。锁三件事：
+    ① 样式里有一条兜底，sm-ag-form 内任何 [hidden] 都真正隐藏；
+    ② 切换接法只改显隐、不重建 DOM（重建会把刚填的显示名冲掉）；
+    ③ 「测试连接」不露给网页版——那条接法能不能用看本机窗口登没登录，用「检查登录」验；
+       本机 CLI 两种状态都露（新建时走 test-draft，2026-12-10 用户截图那条红色
+       「最近测试失败」就出在 CLI 上：不点测试拿不到原因，指引也落不了地）。
+    """
+    css = (ROOT / "static/css/settings.css").read_text(encoding="utf-8")
+    js = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+
+    rule = re.search(r"\.sm-ag-form \[hidden\]\s*\{([^}]*)\}", css)
+    assert rule, "没有兜底规则：接法各段自己声明了 display，[hidden] 会被盖掉"
+    body = rule.group(1)
+    assert "display: none" in body and "!important" in body, \
+        "兜底规则必须是 display:none !important，否则照样露出来"
+
+    form = js.split("function agPaintForm", 1)[1][:1400]
+    for sec, mode in (("smAgApiSec", "AG_MODE_OPENAI"),
+                      ("smAgCliSec", "AG_MODE_CLI"),
+                      ("smAgWcSec", "AG_MODE_WEB")):
+        assert ("$('%s').hidden = kind !== %s" % (sec, mode)) in form, \
+            "agPaintForm 没有把 %s 按接法切成互斥" % sec
+
+    assert "$('smAgTest').hidden = kind === AG_MODE_WEB || (kind !== AG_MODE_CLI && !d.id)" in js, \
+        "「测试连接」只藏给网页版；本机 CLI 新建时也要能测（走 test-draft）"
+    # 选中那张接法卡片自带「当前」，别让人从字段显隐反推选了哪个
+    assert "sm-ag-tag.cur" in css and "sm-ag-tag cur" in js, \
+        "接入方式缺少「当前」标记"
+
+
+@case
+def c286_cli_agent_ships_first_use_guide_and_tests_the_pinned_model():
+    """本机 CLI：要给首次使用指引，测试不许替用户挑型号（2026-12-10 用户截图）。
+
+    现场：新建/编辑「本机 CLI」时表单只有一行模型输入框，列表里挂着红色
+    「最近测试失败」，「（未填地址）」看着像漏填；用户的原话是「这个需要增加指引」。
+    实测根因是**测试挑了一个他没选过的型号**：`/test` 取 `model_options[0]`，那是
+    CLI `--help` 里排第一的名字（本机 v2.190 是 `auto`），一测就 429「额度已用尽」；
+    同一个助手把型号留空，CLI 默认档回「正常」。
+
+    锁四件事：
+      ① 后端把指引作为数据下发（`cli_agent.guide` → `mode.guide`），命令名不写进页面；
+      ② 页面渲染这块指引，并带上「可执行文件在哪 / 装什么」；
+      ③ 列表行认得出本机 CLI（不套「OpenAI 接口 · 需积分 ·（未填地址）」）；
+      ④ 测试型号：CLI 只用钉的那个，接口接法才回落到候选清单。
+    """
+    from app import agent_vendors
+    from app.agent_providers import cli_agent
+
+    js = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/settings.css").read_text(encoding="utf-8")
+
+    # ① 指引是数据：卡片自己不带，补在路由层（依赖这台机器装的那一版）
+    cli_mode = agent_vendors._local_cli_card()["modes"][0]
+    assert "guide" not in cli_mode, "指引取决于这台机器，别塞进纯数据的厂商表"
+    g = cli_agent.guide()
+    assert g["login"] and g["install"], g
+    assert len(g["steps"]) >= 3, g["steps"]
+    keys = " ".join(s["text"] for s in g["steps"])
+    assert "/login" in keys, "第一步必须说清「去终端登录一次」——登录没法代做"
+    assert cli_agent.DEFAULT_CLI in keys, "步骤里要写出真实命令名，而不是「CLI」这种泛称"
+    assert not any("auto" in s["text"] for s in g["steps"]), \
+        "指引里别点型号名：有哪些型号随 CLI 版本与账号变"
+
+    status, data = api("GET", "/api/agents/vendors")
+    assert status == 200, (status, data)
+    card = [c for c in data["vendors"] if c["id"] == "local-cli"][0]
+    mode = card["modes"][0]
+    assert mode.get("guide", {}).get("steps"), "厂商卡没把本机 CLI 的指引带下来"
+    assert "status" in mode, "「装没装、在哪」仍要一起下发"
+
+    # ② 页面渲染这块：独立容器 + 路径/安装命令 + 上次失败的原因
+    assert 'class="sm-ag-guide" id="smAgCliGuide"' in js, "表单里没有指引容器"
+    assert "$('smAgCliGuide').hidden = kind !== AG_MODE_CLI" in js, \
+        "指引块要跟着接法显隐，别的接法不该露本机 CLI 的步骤"
+    assert "g.steps" in js and "g.install" in js and "g.exe" in js, \
+        "指引块没读后端下发的字段"
+    assert "last_test_ok === false" in js, \
+        "没解释「上次测试没通过」：这正是用户看到的红标"
+    assert ".sm-ag-guide" in css and ".sm-ag-guide ol" in css, "指引块没有样式"
+
+    # ③ 列表行认得出本机 CLI
+    assert "isCli ? '本机 CLI · 免积分'" in js, "本机 CLI 仍被标成「OpenAI 接口 · 需积分」"
+    assert "'本机 CLI · 用 '" in js, "本机 CLI 那行没说清「用哪个型号 / 默认档」"
+    assert "a.base_url || '（未填地址）'" in js, "接口接法的「未填地址」被动了"
+
+    # ④ 测试型号：CLI 用钉的那个，留空交给默认档
+    body = js.split("async function testAgent", 1)[1][:1200]
+    assert "isCli\n      ? String((a.models || [])[0] || '')" in body, \
+        "本机 CLI 的测试还在拿候选清单第一个当型号（那是 --help 的排序，不是用户选的）"
+    assert "(a.model_options || [])[0] || {}).name" in body, "接口接法那条回落被删掉了"
+    assert "testCliDraft" in js and "/api/agents/test-draft" in js, \
+        "新建（还没有 id）的本机 CLI 测不了：缺 test-draft 这条路"
+
+
+@case
+def c284_keys_modal_sits_on_the_canvas():
+    """快捷键入口搬到画布上（2026-12-09 用户：「将快捷键放到画布上比较显眼的位置」）。
+
+    原来键位表藏在「使用说明」弹窗的 <details> 折叠区里，而顶栏那个 ? 图标
+    又被 canvas-topbar-tools.js 收进隐藏容器（ITEMS 里就有 btnHelp）——
+    画布上等于没有入口。现在：入口收进顶栏「更多」菜单（2026-12-11 用户口径），
+    按 ? 也随时能开 #keysModal，键位表整块搬过去，说明弹窗里只留指针 + 按钮。
+
+    锁三件事：
+      ① 清单唯一：键盘表全仓只有一份（别在说明弹窗里再复制一遍）；
+      ② 入口在「更多」菜单里（不在顶栏右列占常驻 chip，也不被 topbar-tools 收走）；
+      ③ 开关与 Esc / ? 的行为在补丁层，输入框里不抢键。
+    """
+    html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+    js = (ROOT / "static/js/canvas-keys.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/canvas-keys.css").read_text(encoding="utf-8")
+    topbar = (ROOT / "static/js/canvas-topbar-tools.js").read_text(encoding="utf-8")
+
+    # ① 键位表全仓一份，且落在 #keysModal 里
+    assert html.count('class="h3-kb-grid"') == 1, \
+        "键位表出现了不止一份：说明弹窗别再复制一遍（清单唯一）"
+    head, tail = html.split('id="keysModal"', 1)
+    assert 'class="h3-kb-grid"' in tail, "键位表要在 #keysModal 里"
+    assert 'class="h3-kb-grid"' not in head, "键位表还留在别的弹窗里"
+    assert "h3-kb-box" not in html, "折叠区（<details>）该撤掉：它就是「藏得深」的源头"
+    assert 'data-act="keys"' in head, "说明弹窗里没有指向键位表的那一个入口"
+
+    # ② 入口收进「更多」菜单：#moreMenu 里有 data-act=keys，顶栏右列不再占常驻 chip
+    more = html.split('id="moreMenu"', 1)[1].split("</div>", 1)[0]
+    assert 'data-act="keys"' in more, "「键盘快捷键」入口必须在「更多」菜单里"
+    top_right = html.split('class="h3-top-right"', 1)[1].split("</header>", 1)[0]
+    assert 'id="btnKeys"' not in top_right, \
+        "快捷键 chip 已收进「更多」菜单，不该再占顶栏右列"
+    assert "btnKeys" not in topbar, \
+        "chip 的 id 进了 canvas-topbar-tools 的 ITEMS 收纳名单，会被塞进隐藏容器"
+    assert '#moreMenu [data-act="keys"]' in js, \
+        "canvas-keys.js 没绑「更多」菜单里的快捷键入口"
+
+    # ③ 行为全在补丁层，且不抢输入框的键
+    assert 'src="/static/js/canvas-keys.js"' in html, "h3.html 没挂 canvas-keys.js"
+    assert 'href="/static/css/canvas-keys.css"' in html, "h3.html 没挂 canvas-keys.css"
+    assert "window.__keys" in js, "缺对外句柄（探针 / 别的补丁要用）"
+    assert "e.key !== '?'" in js, "? 要能随时打开键位表"
+    assert "isContentEditable" in js, "输入框里打字时不能抢 ? 键"
+    assert "Escape" in js, "Esc 要能关这一层"
+    assert ".h3-keys-body" in css and "overflow: auto" in css, \
+        "正文要能滚：键位多，卡片高度有上限"
+    assert ".h3-kb-key" not in css, \
+        "键帽样式沿用基线，别在补丁层复制第二套（改了基线就两处不一致）"
+
+
+@case
+def c285_plugin_ui_drawer_inside_manager():
+    """插件界面收进插件管理：侧栏只有一条入口，界面在本页抽屉里开。
+
+    2026-12-09 用户口径：「插件上传和管理需要一个入口，插件界面这两个显示有点丑，
+    默认都集成在插件管理里面」。以前每装一个带界面的 v2 包，侧栏就多一条，
+    装两个就是一组两条、分组标题比内容还显眼，且同一个界面有两处入口。
+    现在：侧栏设置组固定「插件管理」一条；详情点「打开插件界面」在本页右侧抽屉里
+    载入宿主页；关掉时把 iframe 的 src 清空（插件界面自己会轮询，留着白烧请求）。
+    """
+    page = (ROOT / "static/plugins.html").read_text(encoding="utf-8")
+    js = (ROOT / "static/js/plugin-manager.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/plugin-manager.css").read_text(encoding="utf-8")
+    nav = (ROOT / "static/js/app-nav.js").read_text(encoding="utf-8")
+    host = (ROOT / "static/js/plugin-host.js").read_text(encoding="utf-8")
+
+    # ① 抽屉本体：遮罩 + 头部 + iframe，另留一个新窗口降级入口
+    for token in ('id="uiMask"', 'id="uiPanel"', 'id="uiFrame"',
+                  'data-act="close-ui"', 'id="uiOpen"'):
+        assert token in page, "插件页缺抽屉结构：" + token
+    assert "在新窗口打开" in page, "抽屉要留一个降级入口"
+    assert 'target="_blank"' in page and 'rel="noopener"' in page, "新窗口入口要带 noopener"
+
+    # ② 详情里改成页内打开，且关抽屉要停掉 iframe
+    assert 'data-act="open-ui"' in js, "详情里应改成抽屉按钮"
+    assert "function openUi" in js and "function closeUi" in js, "缺抽屉开关"
+    assert "src = 'about:blank'" in js, "关抽屉要把 iframe 停掉"
+    assert "encodeURIComponent(appid)" in js, "抽屉地址要按 appid 拼宿主页"
+    assert 'href="/plugin/' not in js, "插件界面不该再有整页跳转的旧入口"
+    for token in (".pm-ui", ".pm-ui-head", ".pm-ui iframe"):
+        assert token in css, "抽屉样式缺 " + token
+
+    # ③ 侧栏只有一条「插件管理」，不再按 appid 发现插件界面
+    assert "label: '插件管理'" in nav and "href: '/plugins'" in nav
+    for gone in ("loadPlugins", "pluginItems", "'plugin:' +", 'side-group">插件界面'):
+        assert gone not in nav, "侧栏不该再动态发现插件界面：" + gone
+
+    # ④ 宿主把深浅传给插件（插件是 opaque origin，读不到主站 CSS 变量）
+    assert "scheme: scheme()" in host, "握手要带 scheme"
+    assert "__themeRegistry" in host and "0.2126" in host, \
+        "scheme 要按主题注册表里 bg 的亮度算，不在宿主里写死哪几个 key 算深色"
+
+
+@case
+def c287_canvas_onboarding_guide():
+    """画布「新手引导」：顶栏 chip 开分步导引，遮罩高亮 + 说明卡（2026-12-11）。
+
+    锁四件事：
+      ① 入口在 .h3-top-right，id 不能撞 topbar-tools 的 ITEMS（否则被收进隐藏容器）；
+      ② js/css 都在 h3.html 静态引入，步骤清单只有一份（加步只改一处）；
+      ③ 目标用多定位器从真实元素里挑，锚点成对；卡片摆位按高亮框算；
+      ④ 键盘只在这一层开着时接管：Esc 关、←/→ 翻步，打字时不抢键。
+    """
+    html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+    js = (ROOT / "static/js/canvas-guide.js").read_text(encoding="utf-8")
+    css = (ROOT / "static/css/canvas-guide.css").read_text(encoding="utf-8")
+    topbar = (ROOT / "static/js/canvas-topbar-tools.js").read_text(encoding="utf-8")
+
+    # ① 顶栏 chip：右列、id 独特、不是 help 那个被收走的 id
+    top_right = html.split('class="h3-top-right"', 1)[1].split("</header>", 1)[0]
+    assert 'id="btnGuide"' in top_right, "「新手引导」chip 要在顶栏右列"
+    assert "btnGuide" not in topbar, "btnGuide 进了 topbar-tools 的 ITEMS，会被塞进隐藏容器"
+    assert "新手引导" in top_right, "chip 上要有看得懂的文案"
+
+    # ② 静态引入 + 清单唯一
+    assert 'href="/static/css/canvas-guide.css"' in html, "h3.html 没挂 canvas-guide.css"
+    assert 'src="/static/js/canvas-guide.js"' in html, "h3.html 没挂 canvas-guide.js"
+    assert '?v=' not in js.split("VERSION =")[0], "源码不许写死版本戳（出口统一注入）"
+    assert "var steps = [" in js, "步骤清单要只有一份数组（加步只改这里）"
+    assert "var STEPS" not in js, "步骤别用大写常量名，会撞硬编码审计的 MODEL_LIST 规则"
+    assert "hardcode-audit: ui-form" in js, "界面文案清单要声明 ui-form，别当业务数据审"
+    assert "window.__canvasGuide" in js, "缺对外句柄（探针 / 别的补丁要用）"
+    assert 'data-act="guide"' in html, "帮助弹窗里没有「重看引导」指针"
+
+    # ③ 目标与摆位：多定位器 + 卡片贴框（不是写死屏幕坐标）
+    for token in ("targetOf", "ringRect", "cardRect", "locate: ['sel=.h3-node'",
+                  "anchor=board", "getBoundingClientRect", "function audit()",
+                  "function byText(word)"):
+        assert token in js, "引导缺关键能力：" + token
+    for anchor in ("sideNav", "boardEmpty", "board", "topCenter", "canvasTitle", "moreMenu"):
+        assert 'data-guide="%s"' % anchor in html, "静态目标缺锚点：" + anchor
+    assert "setAttribute('data-guide', 'topTools')" in (
+        ROOT / "static/js/canvas-topbar-tools.js").read_text(encoding="utf-8"), \
+        "动态创建的设置按钮也要有锚点"
+    assert "'新手引导（' + steps.length + ' 步）'" in js, "步数要由清单写入 chip"
+    assert "新手引导（7 步）" not in html, "h3.html 不许手写第二份步数"
+    assert "h3-gd-ring" in css and "h3-gd-card" in css, "遮罩高亮 / 说明卡的样式缺失"
+    assert "box-shadow" in css, "高亮框要靠外扩阴影压暗四周（不用 clip-path）"
+    assert "--h3-accent" in css and "--h3-panel" in css, "颜色必须读主题令牌"
+
+    # ④ 键盘：只在开着时 eat，打字时不抢
+    assert "function onKey(e)" in js and "state.on" in js.split("function onKey(e)", 1)[1][:120], \
+        "键盘要只在这一层开着时接管"
+    assert "Escape" in js and "ArrowRight" in js and "ArrowLeft" in js, "Esc / ← / → 没接"
+    assert "isTyping(e)" in js and "isContentEditable" in js, "输入框里打字时不能抢键"
+
+
+@case
+def c288_canvas_guide_locator_contract():
+    """引导目标契约：界面改了指引要跟着改，锚点/定位器由门禁对账（2026-12-11）。
+
+    锁两件事：① 七步首选定位器都还落在页面源码上、锚点唯一、每步至少两个独立定位器；
+    ② 失效能被认出来（改掉锚点名就红），并且门禁已接进 release_check。
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "guide_check_contract", ROOT / "scripts" / "guide_check.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    result = mod.check()
+    assert result["issues"] == [], "引导目标契约被破坏：" + "；".join(result["issues"])
+    assert result["steps"] == 7 and result["locators"] >= 14, \
+        "七步 / 每步至少两个定位器才叫有兜底：" + str(result)
+    assert result["anchors"] >= 6, "静态锚点数量不对：" + str(result)
+
+    page, other, all_src = mod.sources()
+    assert mod.hit("anchor", "sideNav", page, other, all_src), "现有锚点应命中"
+    assert not mod.hit("anchor", "sideNavRenamedAway", page, other, all_src), \
+        "界面把锚点改名后门禁必须能认出失效"
+
+    rc = (ROOT / "scripts/release_check.py").read_text(encoding="utf-8")
+    assert "def check_guide()" in rc and "check_guide()," in rc, "引导门禁没接进发布检查"
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "7.6 新手引导目标契约" in agents, "规范没写进 AGENTS 7.6"
+
+
+@case
+def c289_array_layout_groups_families_and_blocks():
+    """阵列排版：源图与派生排成一块（2026-12-12）。
+
+    用户指着图片节点 15「怎么和原图离这么远，其他图片也都类似」，要的是另一张画布
+    那种「一族几列、列等距、父子上沿齐平、族与族并排成块」的观感，不是一条被挤到
+    画布底下的长竖蛇。这里锁：① 入口在「排版模板」面板且只此一处；② 分族 / 分列 /
+    切块的算法在一个实现里；③ 真跑一遍探针（父子上沿齐平、块不漏族、排完不压卡）。
+    """
+    tidy = (ROOT / "static/js/canvas-layout-tidy.js").read_text(encoding="utf-8")
+    html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+
+    # ① 入口：与网络 / 区域同挂在「排版模板」面板尾部，不新开菜单
+    assert "var LABEL_ARR = '阵列排版';" in tidy, "阵列排版没有菜单项"
+    tail = tidy.split("var tail = [")[1].split("]")[0]
+    assert "LABEL_ARR" in tail, "阵列排版没进「排版模板」面板尾部"
+    assert "arrayLayout();" in tidy.split("onClick: function ()")[1], "菜单点击没接阵列排版"
+    assert "if (!done && key === 'array') { arrayLayout(); done = true; }" in tidy, \
+        "选了阵列模板后，新派生卡没有按同一套动作归位"
+
+    # ② 算法：分族 / 分列 / 出方案 / 落位各一份实现，块与块共用同一份列位
+    for token in ("function arrayGroups(s)", "function arrayCols(groups)",
+                  "function arrayPlan(groups, xs, cursor)", "function arrayLayout()",
+                  "var ARR = { col:", "function arrayFreeSpot(",
+                  "layout: 'array'", "arrayLayout: arrayLayout"):
+        assert token in tidy, "阵列排版缺 " + token
+    # 组 = 连通块，深度按**全部上游**算：多上游的分镜不许只认第一条上游（12-12 用户
+    # 「有些左侧的节点放右边」就是这么来的）
+    groups_body = tidy.split("function arrayGroups(s)")[1].split("function depthsOf")[0]
+    assert "(ups[c.to] = ups[c.to] || []).push(c.from);" in groups_body, \
+        "分族又只认第一条上游了（多上游的卡会跑到某一族左边）"
+    assert "g.depth = depthsOf(g.members, ups);" in groups_body, "深度没按全部上游算"
+    # 列宽按该档最宽卡现算，不许写死 332
+    cols = tidy.split("function arrayCols(groups)")[1].split("/* 只出坐标")[0]
+    assert "boxOf(mem[j]).w" in cols, "列宽没按卡片整框现算"
+    assert "332" not in cols, "列宽又写死 332"
+    # 切块必须重试这一族：漏族时整块阵列会被 arrayFreeSpot 推下去，页面上只剩半张
+    assert "while (i < groups.length)" in tidy, "切块用了 for + continue（会漏族）"
+    # 列位按块现算：全局统一列宽会让「一族深、一族浅」的画布每块都按最深的预留（空半屏）
+    assert "var bcols = arrayCols(list);" in tidy, "落位还在用全局列宽（块间会空出一大截）"
+
+    # ③ 层内顺序要压交叉（2026-12-12 用户「减少交叉以及节点回头」）：排序和落位必须
+    #    共用同一份坐标记分，只按原 y 排一遍是治不了交叉的（实测 31 对）
+    for token in ("var ORDER_SWEEPS = 6;", "var ORDER_MAX_EDGES = 120;",
+                  "function roughLayers(g, maxD, layers)", "function arrayOrder(g)",
+                  "function arraySweep(layers, d, g, nb)", "function arrayTranspose(layers, d, g)",
+                  "function arrayScore(layers, g)", "function wireCross(p1, p2, p3, p4)"):
+        assert token in tidy, "阵列排序缺 " + token
+    score = tidy.split("function arrayScore(layers, g)")[1].split("function wireCross")[0]
+    assert "cross * 1e6 + len" in score, "记分没把交叉放在长度前面（先减交叉、再缩长度）"
+    assert "Math.abs(b1.y - a1.y)" in score, "长度按竖直落差算（长线会斜穿别的列）"
+    # 只收改进，且每轮留最好的一份：局部搜索会某一轮反而变差
+    assert "if (sc < bestScore)" in tidy, "排序没有「留最好一份」兜底"
+    # 大图护栏：记分是 O(边²)，几百条边一次记分就是十万级判交，点一下会卡住
+    assert "if (g.edges.length > ORDER_MAX_EDGES) return roughLayers(g, maxD, layers);" in tidy, \
+        "大图没走退路（几百张卡排一次板会卡住）"
+    # 网络排版（同名 orderLayers）也加了相邻换位：以前只有中位数横扫
+    net = tidy.split("function orderLayers(layers, pairs)")[1].split("function netColumns")[0]
+    assert "totalCrossings(cur, pairs)" in net, "网络排版没按交叉数记分"
+    assert "if (totalCrossings(cur, pairs) >= s0)" in net, "网络排版没有相邻换位"
+
+    # 版本号不再写进 h3.html（AGENTS 8.1）：只验引入
+    assert "canvas-layout-tidy.js" in html, "排版补丁没引入"
+    assert "?v=" not in html, "h3.html 又写死版本号了"
+
+    # R3：阵列排版只在补丁层
+    baseline = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+    for token in ("arrayLayout", "arrayFamilies", "阵列排版", "arrayTranspose"):
+        assert token not in baseline, "阵列排版不该进基线：" + token
+
+    # ③ 真跑一遍（父子上沿齐平 / 块不漏族 / 排完不压卡）
+    node = shutil.which("node")
+    if not node:
+        return
+    proc = subprocess.run([node, str(ROOT / "tests/probe_array_layout.js")],
+                          capture_output=True, text=True, timeout=90, cwd=str(ROOT))
+    assert proc.returncode == 0, "阵列排版探针失败：%s %s" % (
+        (proc.stdout or "").strip()[-600:], (proc.stderr or "").strip()[-600:])
+
+
+@case
+def c290_agent_continue_button_resets_tool_budget():
+    """「继续跑」必须真的续跑：预算按用户这一轮算，回喂结果不算新的一轮。
+
+    2026-12-12 现场：全局助手建完 6 个服装节点，第 6 轮想调 node.set_params +
+    node.generate_many，撞上 MAX_ROUNDS=5，两步落成「未执行」，用户点「继续跑」
+    连点三次都没动静。根因不是上限本身，而是预算只在 submit() 里重置，而
+    「继续跑」走 doErrAction → send('继续')，绕过了 submit：状态仍是 5/5，
+    模型再声明一遍、步骤再落一遍「未执行」，按钮成了永远无效的假按钮。
+
+    这里用 vm 真跑 send()：① 继续跑把 hops 归零并发出一条新请求；② 带
+    tool_results 的续跑不归零（否则读类工具能无限续命，预算就没了意义）。
+    """
+    node = shutil.which("node")
+    if not node:
+        return
+    script = r"""
+const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const sandbox = {
+  console, location: { pathname: '/h3/abc', search: '' }, navigator: {},
+  innerWidth: 1440, innerHeight: 900,
+  document: { readyState: 'complete', getElementById() { return {}; },
+    addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; } },
+  localStorage: { getItem() { return null; }, setItem() {} },
+  setTimeout, clearTimeout, requestAnimationFrame(fn) { return fn(); },
+  fetch(url, opt) { sandbox.__req = JSON.parse(opt.body); return new Promise(function () {}); },
+  AbortController, TextDecoder, Promise, Object, Array, String, Number, JSON, Math, Date,
+  Error, encodeURIComponent, decodeURIComponent,
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+const lib = path.join(path.dirname(process.argv[1]), 'lib');
+for (const f of fs.readdirSync(lib)) vm.runInContext(fs.readFileSync(path.join(lib, f), 'utf8'), sandbox);
+vm.runInContext(code, sandbox);
+const g = sandbox.window.__globalAgent;
+assert.ok(g && typeof g.send === 'function', '没拿到全局助手入口');
+
+// ① 轮次到顶后点「继续跑」：预算归零，请求带用户这句话与新的一轮权限
+g.state.hops = 5;
+g.state.agentId = 'a1';
+g.send('继续');
+assert.strictEqual(g.state.hops, 0, '继续跑没重置工具预算（按钮会永远无效）');
+assert.ok(sandbox.__req, '继续跑没发出请求');
+assert.strictEqual(sandbox.__req.message, '继续', '继续跑发的内容不对');
+assert.strictEqual(sandbox.__req.permission.mode, 'request', '继续跑丢了本轮权限');
+
+// ② 工具结果回喂不是新的一轮：预算保留，避免读类工具无限续命
+g.state.hops = 3;
+g.send('', { results: [{ tool: 'node.get', ok: true, summary: '读完了', data: {} }] });
+assert.strictEqual(g.state.hops, 3, '工具结果回喂不该重置预算');
+console.log('继续跑预算 OK');
+"""
+    proc = subprocess.run([node, "-e", script, str(ROOT / "static/js/global-agent.js")],
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=60)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)
+
+
+@case
+def c291_boot_boost_releases_save_label():
+    """「同步画布…」不许挂死在打开的画布上（2026-12-12）。
+
+    用户截图：`0 个节点 · 0 段 · 同步画布…`——一个空画布，看起来在后台一直同步。
+    实测（真浏览器，空画布 + 36 节点画布各开 7 秒）：**PUT 0 次、updated_at 不变、
+    state.dirty=false**，根本没有同步动作。真相是 `canvas-boot-boost.js` 在 boot 早期
+    把「已同步」盖成「同步画布…」当载入遮罩，而基线 `#saveState` **只在真要存盘时**
+    才重写它（scheduleSave / saveNow）——打开看看不编辑的画布一次都不写，遮罩就留在
+    那儿了。
+
+    这里锁三条：① 载入完成/超时两条路都归位；② 只动我们自己写的那句，上游写的
+    「未保存 / 保存失败」不许覆盖；③ 归位值按 `state.dirty` 现判，不许无脑写「已同步」
+    （那会把真有改动说成已经存好）。
+    """
+    boost = (ROOT / "static/js/canvas-boot-boost.js").read_text(encoding="utf-8")
+    html = (ROOT / "static/h3.html").read_text(encoding="utf-8")
+
+    assert "canvas-boot-boost.js" in html, "页面没挂载入提速补丁"
+    assert "function settleSave()" in boost, "没有归位函数（遮罩会一直挂着）"
+    # ② 只认自己写的那句：文案不是「同步画布…」就早退
+    settle = boost.split("function settleSave()")[1].split("/* ----")[0]
+    assert "el.textContent !== '同步画布…'" in settle, \
+        "归位没做守卫（会把上游的「未保存 / 保存失败」也改掉）"
+    # ③ 按 dirty 现判，禁止写死「已同步」
+    assert "h.state.dirty" in settle, "归位没看 state.dirty"
+    assert "dirty ? '未保存' : '已同步'" in settle, "归位值写死成「已同步」了"
+    # ① 两条路都过 finish：完成信号与 12s 超时兜底
+    finish = boost.split("function finish()")[1].split("/* ---- 保存态文案归位")[0]
+    assert "settleSave();" in finish, "finish() 没归位（完成信号那条路仍会挂着）"
+    timeout_tail = boost.split("var BOOT_TIMEOUT_MS")[1]
+    assert "finish();" in timeout_tail, "超时兜底没归位（失败态仍会挂着）"
+    # 遮罩文案只在 boot 那一句里出现，别的地方不许再写一份
+    assert boost.count("'同步画布…'") == 2, \
+        "「同步画布…」写了几份（应只有盖遮罩 + 归位里的这一处判断）"
+
+
+@case
+def c292_edition_is_visible_in_the_ui():
+    """内部版 / 开源版在界面上分得清（2026-12-12 用户：「开源版要和内部版在界面上
+    也要区分清楚」）。
+
+    两种包共用同一批页面文件、同一个版本号，所以光看「画布版 vX」永远认不出是哪一种；
+    而画布页那枚版本徽标（`#editionTag`）早被 topbar-tools 收进隐藏容器，用户根本
+    看不到 —— 等于没有标识。现在版本类型落在**每页都有的一处**：品牌名后面那枚徽标
+    （`app/edition_mark.py` 在统一出口注入），样式由 `asset_version.render` 挂载。
+
+    这里对真服务验四件事：① 接口与 `edition.mark()` 同值（不许两份来源）；
+    ② 自建页与画布页都带 `html[data-edition]` + 徽标 + 徽标文案；
+    ③ 徽标样式由出口注入且带版本戳（不是逐页写死 link）；
+    ④ 设置 → 关于 读同一个 `pack`，没有前端自判。
+    """
+    status, _, body = request("GET", "/api/edition")
+    assert status == 200, "/api/edition -> %s" % status
+    info = json.loads(body.decode("utf-8"))
+    pack = info.get("pack") or {}
+    assert pack.get("kind") in ("internal", "open"), "接口没报版本类型（pack.kind）"
+    assert pack.get("label"), "版本类型没有给人看的名字"
+    assert pack.get("note"), "版本类型没有一句说明"
+
+    from app import edition as _ed
+    assert pack == _ed.mark(), "接口里的 pack 与 edition.mark() 不一致（两处各判一套）"
+
+    for path in ("/home", "/h3", "/canvas-list.html"):
+        status, _, body = request("GET", path)
+        assert status == 200, "%s -> %s" % (path, status)
+        text = body.decode("utf-8")
+        assert 'data-edition="%s"' % pack["kind"] in text, path + " 没标版本类型"
+        assert "ed-badge ed-" in text, path + " 品牌区没有版本徽标"
+        assert pack["label"] in text, path + " 徽标文案没落到页面上"
+        assert "edition-badge.css?v=" in text, path + " 徽标样式没挂上（或没带版本戳）"
+
+    about = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+    assert "'版本类型'" in about, "设置 → 关于没有「版本类型」那一行"
+    assert "s.pack" in about, "关于页没读 pack（前端又自己判一套，两处必然走样）"
+
+
+@case
+def c293_dialog_style_ships_with_dialog_script():
+    """站内弹层样式跟着 canvas-dialog.js 一起到每个页面。
+
+    2026-12-12 实测：`siteConfirm` / `siteToast` 在 19 个页面是裸 DOM ——
+    canvas-dialog.js 全站加载，但 `canvas-dialog.css` 只有 home.html 自己引，
+    别的页面弹出来的确认框没有遮罩层级、角标是浅底黑字。JS 与样式必须同生共死：
+    谁加载了脚本，谁就得有那份 CSS，由出口统一注入而不是逐个改 HTML。
+
+    判据不写页面清单：扫 static/*.html，凡是引了 canvas-dialog.js 的就请求一遍，
+    渲染结果里必须有带版本戳的 canvas-dialog.css。新增页面会自动纳入。
+
+    页面 URL 有三种写法（`/canvas-list.html`、`/h3`、只能从 `/static/名.html` 取的
+    iframe 页），所以每条按「/名 → /词干 → /static/名」试，取先返回 200 的那个。
+    三条都走 `_html()` 出口，注入必然发生 —— 校验的是「这个页面拿到的 HTML 有没有
+    那份样式」，不是某个 URL 拼法。
+    """
+    pages = []
+    for html in sorted((ROOT / "static").glob("*.html")):
+        if "canvas-dialog.js" in html.read_text(encoding="utf-8"):
+            pages.append(html.name)
+    assert len(pages) >= 15, "引 canvas-dialog.js 的页面少了（扫描口径变了？）: %s" % pages
+    for name in pages:
+        stem = name[:-5] if name.endswith(".html") else name
+        text = ""
+        for path in ("/" + name, "/" + stem, "/static/" + name):
+            status, _, body = request("GET", path)
+            if status == 200:
+                text = body.decode("utf-8")
+                break
+        else:
+            raise AssertionError("%s 三种 URL 都取不到（/名、/词干、/static/名）" % name)
+        assert "canvas-dialog.css?v=" in text, name + " 加载了 canvas-dialog.js 却没有弹层样式"
+
+    # 轻提示只有一份实现：lib/dom.js 提供，canvas-dialog.js 只做一行别名
+    dom = (ROOT / "static" / "js" / "lib" / "dom.js").read_text(encoding="utf-8")
+    assert "function toast(msg, bad)" in dom, "lib/dom.js 没有 toast 实现"
+    assert "window.siteToast = toast" in dom, "siteToast 没随实现一起挂出来"
+    dlg = (ROOT / "static" / "js" / "canvas-dialog.js").read_text(encoding="utf-8")
+    assert "function toast(msg, bad) { return window.TingyinDOM.toast(msg, bad); }" in dlg, \
+        "canvas-dialog.js 的 toast 又写回实现体了（只许保留一行别名）"
+
+
+@case
+def c294_tests_never_write_user_data():
+    """测试脚本不许写用户机器的真实配置。
+
+    2026-12-12 事故：`SIMPLE_HOME` 在用户机上本来就是设好的，几个脚本用「没设才设
+    临时根」隔离 = 没隔离 —— 跑一次门禁就把执行端池子换成了夹具端点
+    （ep-a/ep-b/ep-off = 8188/8189/9999），用户的「仙宫云1」被顶掉，蒙版工作室的
+    渠道下拉只剩本机、重绘全打到离线的 8188。判定与清单都在
+    `tests/test_data_isolation.py`（一份实现，两处调用：那个文件自己跑 + 这里）。
+    """
+    from tests import test_data_isolation
+    bad = test_data_isolation.problems()
+    assert not bad, "测试会写用户数据：\n  " + "\n  ".join(bad)
+
+
+@case
+def c295_paste_never_wires_to_selection():
+    """外部文件粘贴 / 资产插入都不许「自动连到当前选中的节点」。
+
+    2026-12-12 用户两次报同一件事：「从其他地方复制的节点，怎么和本地节点自动连上了」，
+    截图里画布右侧一个输入口收了 15 条线。根因是两条「插入素材」的路都回落到
+    `s.selId`：一次粘 6 张就凭空长出 6 条线，全扇进当时选中的那个生成节点。
+    选中是「我正在看谁」，不是「我要连给谁」——连线只认显式动作
+    （面板「＋」上传、左＋「插入素材」选了宿主、拖线到卡片）。
+    """
+    ux = (ROOT / "static" / "js" / "canvas-node-ux.js").read_text(encoding="utf-8")
+    at = ux.index("async function importExternal")
+    body = ux[at:at + 3000]
+    assert "linkTo" not in body.split("function scheduleSaveSafe")[0], \
+        "importExternal 又按选中节点连线了（粘贴多张会长出一把长线）"
+    assert "s.connections.push" not in body.split("function scheduleSaveSafe")[0], \
+        "importExternal 里不许再建线：粘贴只负责把素材放上画布"
+
+    ab = (ROOT / "static" / "js" / "canvas-asset-bridge.js").read_text(encoding="utf-8")
+    assert "已上画布并连线为参考" not in ab, \
+        "资产插入又回到「按选中节点自动连线」了"
+    label = ab[ab.index("function insertTargetLabel"):]
+    label = label[:label.index("\n  }")]
+    assert "selId" not in label, \
+        "放大层又照着选中节点承诺连线（承诺与 insertAsset 的真实行为必须一致）"
+
+
+@case
+def c296_agent_tool_trace_survives_next_round():
+    """两个助手面板同一套口径：工具结果必须跟着历史回喂（2026-12-13 现场）。
+
+    现场：整段对话全是「我先读一下…稍等」，工具结果只活在当轮，下一轮模型看不到
+    自己读过什么，于是反复重读、最后自己承认卡在循环里。三处一起改：
+      ① 历史回喂带「已经执行过的工具」轨迹（入参 + 结果摘要），只给最近几条；
+      ② 轮次到顶先自动续批（一批 MAX_ROUNDS 轮，最多 MAX_BATCHES 批），
+         整批全失败才停 —— 那不是轮次不够，是它卡住了；
+      ③ 安全判定块 <ds_safety>…</ds_safety> 不再显示，也不再回喂模型。
+    """
+    for name in ("global-agent.js", "canvas-agent.js"):
+        js = (ROOT / "static/js" / name).read_text(encoding="utf-8")
+        for token in ("function scrub(", "function traceText(", "你已经执行过的工具",
+                      "MAX_ROUNDS = 6", "MAX_BATCHES = 3", "historyText("):
+            assert token in js, name + " 缺 " + token
+    node = shutil.which("node")
+    if node:
+        probe = r"""
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+for (const file of process.argv.slice(1)) {
+  const src = fs.readFileSync(file, 'utf8');
+  const at = src.indexOf('SAFETY_BLOCK =');
+  const a = src.lastIndexOf('\n', at) + 1;
+  const b = src.indexOf('function compact(', at);
+  assert.ok(at >= 0 && b > a, file + ' 缺 scrub 实现');
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(src.slice(a, b) + '\nthis.scrub = scrub;', ctx);
+  const out = ctx.scrub('结论前<ds_safety>内部判定</ds_safety>结论后');
+  assert.strictEqual(out, '结论前结论后', file + ' 清洗结果不对：' + out);
+  assert.strictEqual(ctx.scrub('未闭合<ds_safety>尾巴'), '未闭合', file + ' 未闭合的安全块没清掉');
+  /* 轨迹块是给模型看的机器说明：落盘 / 读回时都不能让它出现在正文里（2026-12-13 现场）。 */
+  const leaked = ctx.scrub('结论\n\n【这一轮你已经执行过的工具（结果仍在上下文里，不要重读）】\n1. node.get · 成功｜读取一个节点的详情');
+  assert.strictEqual(leaked, '结论', file + ' 轨迹块没摘掉：' + leaked);
+}
+console.log('scrub OK');
+"""
+        proc = subprocess.run([node, "-e", probe,
+                               str(ROOT / "static/js/global-agent.js"),
+                               str(ROOT / "static/js/canvas-agent.js")],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=60)
+        assert proc.returncode == 0, (proc.stdout + proc.stderr)
+    from app import agent_conduct
+    rows = agent_conduct.clean_steps([{"tool": "node.list", "brief": "列节点",
+                                       "status": "done", "args": {"limit": 5},
+                                       "result": {"ok": True, "total": 7}}])
+    assert rows and rows[0]["args"] and rows[0]["result"], "步骤落盘丢了入参或结果"
+    assert "已省略" in agent_conduct.clip_middle("x" * 100, 20)
+    threads = (ROOT / "app/agent_threads.py").read_text(encoding="utf-8")
+    assert "agent_conduct.clean_steps" in threads, "落盘没走 clean_steps"
+    routes = (ROOT / "app/routes_agent.py").read_text(encoding="utf-8")
+    assert "agent_conduct.apply_conduct" in routes, "行为准则没接上"
+    prot = (ROOT / "app/agent_protocol.py").read_text(encoding="utf-8")
+    assert "agent_conduct.clip_middle" in prot, "结果截断没走 clip_middle"
 
 
 if __name__ == "__main__":

@@ -703,3 +703,10 @@ body.vh-resizing { user-select: none; cursor: nwse-resize; }
   .vh-body { grid-template-columns: minmax(0, 1fr); }
   .vh-right { border-left: 0; border-top: 1px solid var(--h3-line, rgba(255, 255, 255, .075)); max-height: 40%; }
 }
+
+/* 提示词是「兜底来的」时给一句说明：导入的老版本没随版本存提示词，
+   显示的是节点最早的原稿——不加这句会被当成这一版当时的原文。 */
+.vh-sub .vh-note {
+  margin-left: 6px; font-style: normal; font-weight: 400;
+  font-size: 10px; color: var(--h3-text-3, #6f6f7a); opacity: .85;
+}

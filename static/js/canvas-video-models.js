@@ -26,12 +26,9 @@
     general: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'
   };
   var SOURCE_LABEL = { builtin: '内置', local: '本地', imported: '已接入',
-                       cloud: '云端', external: '外部 API' };
+                       cloud: '云端', browser: '本机浏览器', external: '外部 API' };
 
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
   function icon(body) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">' + body + '</svg>';
   }
@@ -82,6 +79,11 @@
       '.cvm-tag.default{background:rgba(91,140,255,.2);color:var(--tone-info)}',
       '.cvm-flag{position:absolute;right:10px;top:10px;font-size:10px;color:#8b8b98}',
       '.cvm-foot{padding:8px 13px;border-top:1px solid #2b2b34;color:#7e7e8c;font-size:10.5px;line-height:1.5}',
+      '.cvm-foot-row{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:10.5px}',
+      '.cvm-prep{display:inline-flex;align-items:center;gap:5px;background:#232330;color:#cfd6ee;',
+      'border:1px solid #3a3a48;border-radius:8px;padding:4px 9px;font-size:11px;cursor:pointer}',
+      '.cvm-prep:hover{border-color:#5b6ea8;color:#e8ecff}',
+      '.cvm-prep svg{width:13px;height:13px}',
       '.cvm-foot a{color:#8fb0ff;text-decoration:none}',
       '.cvm-empty{padding:30px 10px;text-align:center;color:#8b8b98;font-size:11.5px}'
     ].join('');
@@ -94,6 +96,9 @@
     return '';
   }
   function srcTag(m) {
+    /* 浏览器渠道（豆包这类）不是「外部 API」：它没有接口地址，点的是用户自己
+       浏览器里的网页。标成外部 API 用户会去找一个并不存在的 Key。 */
+    if (m.channel === 'browser') return '<i class="cvm-tag ext">本机浏览器</i>';
     if (m.source_kind === 'external') return '<i class="cvm-tag ext">外部 API</i>';
     return '';
   }
@@ -183,12 +188,16 @@
       n.workflow = hit.workflow;
       delete n.customModel;
       delete n.customParams;
+      n.vendor = 'comfyui';
       toast('视频模型：' + hit.label);
     } else {
-      // 云端 / 外部：交给 canvas-model-menu 的提交改写链路
+      // 云端 / 外部 / 浏览器：交给 canvas-model-menu 的提交改写链路
       n.customModel = { id: hit.id, label: hit.label, kind: 'video' };
       n.customParams = {};
       delete n.workflow;
+      /* 厂商不在这儿猜：vendorOf 用 browserOf / extVendorOf 查渠道行，
+         写死成某一档会让豆包节点挂着「本机 ComfyUI」。 */
+      delete n.vendor;
       toast('视频模型：' + hit.label + '（' +
         (hit.billing === 'credits' ? '需积分' : '免费') + '）');
     }
@@ -241,7 +250,12 @@
       '<label class="cvm-search">' + icon('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>') +
       '<input type="search" placeholder="搜模型名 / 用途 / 服务商"></label>' +
       '<div class="cvm-body"><div class="cvm-empty">目录读取中…</div></div>' +
-      '<div class="cvm-foot">本地模型走画布原生 H3 模板（免费）；云端/外部模型走统一任务通道（可能需积分）。' +
+      '<div class="cvm-foot"><div class="cvm-foot-row">' +
+      '<button type="button" class="cvm-prep" data-cvm="prep" title="权重或自定义节点缺失时，三步引导装好再回画布">' +
+      icon('<path d="M12 3v12M7 10l5 5 5-5M4 18h16"/>') + '本地组件准备</button>' +
+      '<span>缺权重 / 节点时先在这里装</span></div>' +
+      '本地模型走画布原生 H3 模板（免费）；云端/外部模型走统一任务通道（可能需积分）；' +
+      '豆包这类「本机浏览器」模型用你自己浏览器里已登录的账号出片，需在渠道页连上浏览器。' +
       '当前选择只影响这个节点，<a href="/model-providers" target="_blank">去模型接入</a>改全局默认。</div>';
     document.body.appendChild(menu);
     state.anchorRect = anchor.getBoundingClientRect();
@@ -257,15 +271,27 @@
       applyModel(item.dataset.id);
       closeMenu();
     });
+    /* 本地组件准备：交给 h3-setup 的三步弹层（选用途 → 确认清单 → 安装） */
+    var prep = menu.querySelector('[data-cvm="prep"]');
+    if (prep) prep.addEventListener('click', function () {
+      closeMenu();
+      if (window.__h3Setup) window.__h3Setup.open({});
+      else toast('准备向导没加载（刷新页面再试）');
+    });
     setTimeout(function () { menu.querySelector('.cvm-search input').focus(); }, 30);
 
-    if (state.presets) { renderBody(menu, ''); return; }
+    /* 菜单内容（模型目录）是异步填进来的：先量高度会把菜单位置钉在半屏，
+       footer 被顶出视口。每次重绘后按新高度重新贴边。 */
+    if (state.presets) { renderBody(menu, ''); placeMenu(menu); return; }
     fetch(API, { cache: 'no-store' })
       .then(function (r) { return r.json(); })
-      .then(function (d) { state.presets = d; renderBody(menu, ''); refreshPill(currentNode() || {}); })
+      .then(function (d) {
+        state.presets = d; renderBody(menu, ''); placeMenu(menu); refreshPill(currentNode() || {});
+      })
       .catch(function () {
         menu.querySelector('.cvm-body').innerHTML =
           '<div class="cvm-empty">模型目录读不到，请确认服务已重启（新增 /api/gen/models/presets）</div>';
+        placeMenu(menu);
       });
   }
 

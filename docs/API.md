@@ -6,12 +6,13 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/status` | 版本、端口、画布数、数据目录、降级记录 |
+| GET | `/api/status` | 版本、端口、画布数、数据目录、降级记录；`corrupt_canvases` 是读不出 JSON 的画布文件 |
 | GET | `/api/edition` | `{edition:"simple", generation:bool, version, author}`；前端据此显示生成入口 |
-| GET/POST | `/api/canvases` | 列表 / 新建 |
+| GET/POST | `/api/canvases` | 列表 / 新建。列表响应除 `canvases` 外带 `corrupt`：读不出 JSON 的画布文件（列表里看不到，文件还在盘上） |
 | GET/PUT | `/api/canvases/{id}` | 读 / 整体保存（带 `base_updated_at`，落后返回 409） |
 | GET/POST | `/api/canvases/{id}/meta` | 元信息；改名、置顶、项目分组 |
 | POST | `/api/canvases/{id}/duplicate` | 复制画布 |
+| POST | `/api/canvases/{id}/repair` | 损坏画布从最近一份自动备份恢复；文件是好的就 409，坏文件改名留证不删 |
 | DELETE / POST / DELETE | `/api/canvases/{id}` · `/restore` · `/purge` | 软删 / 恢复 / 彻底删除 |
 | GET/POST | `/api/canvases/{id}/versions` | 命名版本列表 / 打一个版本 |
 | POST | `/api/canvases/{id}/versions/{vid}/restore` | 恢复到某版（默认先留一版当前状态） |
@@ -55,6 +56,7 @@
 | POST | `/api/apps/dependencies/download/{id}/cancel` | 取消下载（保留 `.part`，下次续传） |
 | GET | `/api/gen/models` `?capability=&source_kind=&billing=&purpose=` | 统一模型目录（含分类 / 来源 / 计费 / 用途元数据，支持四者筛选） |
 | GET | `/api/gen/models/presets` | 统一视频模型选择器：按用途分组 → 按来源分节，带默认 / 计费 / 推荐，画布与设置页共用一份 |
+| GET | `/api/gen/models/stats?days=7` | 模型使用统计：近 N 天（1–30）每个模型的调用次数与最近一次使用时间，只读 `data/tasks`，60 秒缓存；选择弹窗的「热门 / 最新」用它排序 |
 | GET/POST/DELETE | `/api/external-models` | 外部 REST API 模型：配置摘要（不回显 key）/ 登记 provider 或模型 / 移除 |
 | POST | `/api/external-models/test` | 外部模型配置连通性探测（不产生成品） |
 | GET | `/api/channel-plugins` · `/api/channels` | 渠道插件列表（含内置）/ 可用执行端与默认渠道 |
@@ -77,6 +79,7 @@
 | POST | `/api/gen/tasks` | 统一提交：`{model_id, prompt, params, vars, refs}`；**主提示词走顶层 `prompt`**（画布/应用页/脚本共用）；无契约本地模板的 `seed`/`steps`/`width`/`height` 等语义参数由后端按工作流连线与节点类翻译成节点补丁；枚举值做同义归一（`16:9` ⇄ `16:9 (Widescreen)`），语义不同的值报错不猜 |
 | POST | `/api/canvas-comfy-tasks` | 旧契约提交（画布 inline `workflow_json + params`），与上者同一张任务表；带 `snapshot.node_id` 时，画布若给该节点选了接入模型，前端会把它改写成 `/api/gen/tasks` |
 | GET/POST/DELETE | `/api/gen/tasks/{id}` · `/cancel` | 轮询 / 取消 / 清理 |
+| POST/GET | `/api/longform/jobs` · `/{id}` · `/{id}/cancel` · `/{id}/resume` · `/api/longform/recipe` | **长视频编排**：提交整曲（audio + images + prompt + target_seconds）→ 服务端分段生成衔接合并；job 视图含逐段账目；失败/取消可续跑（已完成段跳过）；recipe 回配方声明（模板/段长档位） |
 | GET | `/api/task-center/tasks` `?q=&status=&source=&since=&until=&limit=&offset=` | 任务记录列表：本机 / 外部 / 云端同一张表；`status=active` 是「还在跑」的伪状态；返回当页 + 过滤后全集的汇总（条数 / 成功失败 / 执行时长 / 积分） |
 | GET | `/api/task-center/tasks/{id}` | 任务详情：`io.in`（提示词 / 参数 / 变量 / 素材 / 最终 workflow）+ `io.out`（产物 / usage）+ `audit`（脱敏报文）+ `events`（状态流水） |
 | POST | `/api/task-center/tasks/{id}/retry` | 按记录重跑：本地走快照（素材对齐 + 原 seed），外部 / 云端重发留存入参；产出一条新任务 |
@@ -94,6 +97,8 @@
 | GET | `/api/snapshots/{id}/workflow` · `/verify` | 当次最终 workflow / 指纹校验 |
 | POST | `/api/prompt-tasks` | **501**：提示词改写需要对话模型，仍未实现 |
 | GET/POST/PUT/DELETE | `/api/agents*` · `/bind` · `/session` · `/chat`(SSE) | AI 助手：配置 CRUD、连通性测试、画布绑定、会话落盘、流式对话 |
+| GET | `/api/agents/vendors` | 助手表单的厂商卡：一家一条，带它支持的接法（`openai` / `webchat`）与 `credits`（要不要积分）；地址、控制台链接、预设型号都在响应里，页面不存厂商数据 |
+| POST | `/api/agents/approval` | 审批决策回传（accept / acceptForSession / decline）；决策只唤醒画布这一侧的流 |
 
 ### MCP 与实况桥
 

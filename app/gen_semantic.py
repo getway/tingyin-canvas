@@ -155,7 +155,7 @@ def scan(workflow: str) -> dict[str, tuple[str, str]]:
     if not workflow:
         return {}
     try:
-        from .workflows import path_of
+        from .workflow_paths import path_of
 
         with open(path_of(workflow), "r", encoding="utf-8") as handle:
             data = json.load(handle) or {}

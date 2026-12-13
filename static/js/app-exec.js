@@ -10,10 +10,7 @@
 
   var state = { modelId: '', data: null, dirty: false, creating: false };
 
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
 
   function box() { return document.getElementById('appExecBox'); }
 
@@ -54,19 +51,7 @@
     }, 3600);
   }
 
-  async function api(path, method, body) {
-    var res = await fetch(path, {
-      method: method || 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
-      cache: 'no-store'
-    });
-    var text = await res.text();
-    var data;
-    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
-    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-    return data;
-  }
+  async function api(path, method, body) { return window.TingyinAPI.json(path, method, body); }
 
   function rowHtml(ep, picked) {
     var on = picked.indexOf(ep.key) >= 0;
@@ -130,8 +115,72 @@
       '<div class="ap-exec-acts"><a class="ap-btn" href="/channels">去渠道页管理</a></div>';
   }
 
+  /* 浏览器渠道（豆包这类）：执行端不是机器，是用户自己浏览器里已登录的账号。
+     它没有渠道可换、没有节点可勾，所以这一块只做两件事：把「现在能不能跑」
+     说清楚，给一个能去开窗口/换号的入口。
+     状态接口与入口地址都从渠道行上取（`status_api` / `manage_url`），这里不认识
+     具体是哪一家——以后接第二家浏览器渠道，后端给得出同样的 status 就能直接用。 */
+  function browserHtml(d) {
+    var manage = String(d.manage_url || '');
+    return '<div class="ap-detail-sec-head"><b>执行渠道</b>' +
+      '<span>跑在你自己电脑上的浏览器里，不占 ComfyUI 的机器</span></div>' +
+      '<div class="ap-exec-chan"><b>' + esc(d.channel_name || '本机浏览器') + '</b>' +
+        '<span class="ap-exec-tag">本机浏览器</span>' +
+        '<span class="chstat" id="apExecBrowserState"><i></i>正在读取账号状态…</span></div>' +
+      '<div class="ap-exec-accounts" id="apExecBrowserAccounts"></div>' +
+      '<p class="ap-exec-hint">先开窗口并登录一个号，它才跑得动；账号没就绪时提交会停在' +
+        '「检查登录」，不会带着未登录的页面瞎点。</p>' +
+      '<div class="ap-exec-acts">' +
+        (manage ? '<a class="ap-btn primary" href="' + esc(manage) + '"' +
+          ' target="_blank" rel="noopener">管理账号 →</a>' : '') +
+        '<button class="ap-btn" type="button" data-exec="browser-refresh">刷新状态</button>' +
+      '</div>';
+  }
+
+  /* 账号状态：文案与「豆包账号」页同一套（窗口开着 / 没打开 / 未登录 / 就绪）。
+     后端那句「未检查」不直接摆给用户——它说的是「我们还没看」，不是「有问题」。 */
+  async function paintBrowser(d) {
+    var stateEl = document.getElementById('apExecBrowserState');
+    var listEl = document.getElementById('apExecBrowserAccounts');
+    if (!stateEl || !listEl) return;
+    var url = String(d.status_api || '');
+    if (!url) { stateEl.innerHTML = '<i></i>这个渠道没有提供状态接口'; return; }
+    try {
+      var st = await api(url);
+      if (!box() || state.modelId !== d.model_id) return;
+      var rows = st.accounts || [];
+      var ready = Number(st.ready_count || 0);
+      var usable = typeof st.available_count === 'number' ? st.available_count : ready;
+      var cls = 'chstat', word;
+      if (st.connecting) word = '正在检查：' + (st.phase || '…');
+      else if (st.connected && usable > 0) {
+        word = usable + ' 个号可接活' + (ready > usable ? '（' + (ready - usable) + ' 个额度用尽）' : '');
+        cls += ' cl-idle';
+      } else if (st.connected) { word = '已连接 · 额度都用尽了'; cls += ' cl-off'; }
+      else if (rows.length) { word = '未连接'; cls += ' cl-off'; }
+      else { word = '还没有账号'; cls += ' cl-off'; }
+      stateEl.className = cls;
+      stateEl.innerHTML = '<i></i>' + esc(word);
+      listEl.innerHTML = rows.length ? rows.map(function (a) {
+        var q = a.quota || {};
+        var live = a.running && a.ready && !q.exhausted;
+        var txt = !a.running ? '窗口没打开'
+          : (q.exhausted ? '额度用尽 · 等恢复'
+            : (a.ready ? ('就绪' + (q.used ? ' · 今日 ' + q.used + ' 次' : ''))
+              : (a.logged === false ? '未登录' : (a.status || '检查中'))));
+        return '<div class="ap-exec-account"><i class="dot' + (live ? ' live' : '') + '"></i>' +
+          '<b>' + esc(a.name || a.id) + '</b><span>' + esc(txt) + '</span></div>';
+      }).join('') : '<p class="ap-exec-hint">这个渠道还没有账号，去管理页加一个。</p>';
+    } catch (e) {
+      stateEl.className = 'chstat cl-off';
+      stateEl.innerHTML = '<i></i>读不到账号状态';
+      listEl.innerHTML = '';
+    }
+  }
+
   function html(d) {
     if (d.kind === 'external') return fixedHtml(d);
+    if (d.kind === 'browser') return browserHtml(d);
     // 外部 API 渠道只服务外部模型应用，不出现在 ComfyUI 应用的候选里
     var channels = (d.channels || []).filter(function (c) {
       return c.protocol !== 'external';
@@ -189,9 +238,11 @@
       state.data = d;
       host.innerHTML = html(d);
       paintChanState();
+      /* 浏览器渠道没有机器可探：直接读账号状态，省一次白跑的请求 */
+      if (d.kind === 'browser') paintBrowser(d);
       /* 状态要逐台打执行端（网络超时兜底），别挡「先看到选项」：
          探回来再补一次，只补状态，不覆盖用户在这一秒里已经改的选择 */
-      probe(modelId);
+      else probe(modelId);
     } catch (e) {
       host.innerHTML = '<div class="ap-detail-sec-head"><b>执行渠道</b>' +
         '<span>读取失败</span></div><p class="ap-exec-hint">' + esc(e.message) + '</p>';
@@ -199,6 +250,7 @@
   }
 
   async function probe(modelId) {
+    if (state.data && state.data.kind === 'browser') return;
     try {
       var d = await api('/api/app-exec?model_id=' + encodeURIComponent(modelId) + '&probe=1');
       if (state.modelId !== modelId || !box() || state.dirty || state.creating) return;
@@ -218,7 +270,8 @@
     if (host) host.innerHTML = html(state.data);
     paintChanState();
     state.dirty = false;
-    probe(state.modelId);
+    if (state.data.kind === 'browser') paintBrowser(state.data);
+    else probe(state.modelId);
   }
 
   function markDirty() {
@@ -306,6 +359,7 @@
     else if (act === 'cancel-new') { state.creating = false; if (box()) box().innerHTML = html(state.data); }
     else if (act === 'create') createChannel();
     else if (act === 'test-new') testNew();
+    else if (act === 'browser-refresh') paintBrowser(state.data || {});
   });
 
   window.AppExec = { render: render };

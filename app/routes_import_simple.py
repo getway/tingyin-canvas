@@ -17,7 +17,12 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import dependency_check, param_studio, workflow_import
+from . import dependency_check, import_hooks, param_studio, workflow_health, workflow_import
+
+# 导入要用两项能力（自动适配面板、接进来就体检一次），它们反过来都要用 workflow_import：
+# 由这一层登记过去（见 app/import_hooks.py）；没人登记时导入照常成功，只是这两项不做。
+import_hooks.bind("autopanel", lambda *a: param_studio.autopanel(*a))
+import_hooks.bind("health_check", lambda *a, **k: workflow_health.check(*a, **k))
 
 router = APIRouter()
 

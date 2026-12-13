@@ -36,6 +36,12 @@
   function tplShort() { return anchorSpec().label; }
   const PATCH_FLAG = 'data-anc';
   const POLL = 900;
+  /* 节点底下那颗「接续源」药丸：2026-12-10 用户「底下这个接续源也不用了」——收起不挂。
+     这颗药丸是每个视频节点都会拖着一颗（不论模板是不是接续模板），比参数条那排还显眼。
+     收起的只是**入口**：执行期接线（包 fetch 往 params[slot] 塞文件名）、节点字段
+     n.anchor、接续虚线、选择菜单全部保留，已有接续数据的节点照常出片；要恢复入口
+     把这里改成 true 即可。 */
+  const SHOW_CHIP = false;
   const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" '
     + 'stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h9"/><path d="M9 7l5 5-5 5"/>'
     + '<path d="M18 5v14"/></svg>';
@@ -471,6 +477,8 @@
     const rec = anchorOf(n);
     const sig = rec ? rec.url + '|' + (rec.name || '') : '';
     const have = el.querySelector('.anc-wrap');
+    /* 入口收起（见 SHOW_CHIP）：顺手把之前挂上去的摘掉，别等刷新 */
+    if (!SHOW_CHIP) { if (have) have.remove(); return; }
     if (have && have.dataset.sig === sig) return;
     if (have) have.remove();
     const wrap = makeChip(n, rec);

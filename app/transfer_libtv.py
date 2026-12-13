@@ -110,11 +110,15 @@ def _rewrite(node: Any, mapping: dict[str, str]) -> Any:
 
 
 def import_archive(archive, infos, state: dict, report: Callable[..., None],
-                   absorb: Callable[[Any, str], None]) -> int:
+                   absorb: Callable[[Any, str], None],
+                   should_stop: Callable[[], bool] | None = None) -> int:
     """把 libtv 包解开：资源落 assets/，画布交给 absorb。
 
-    state 是 transfer 那份进度字典（assets / assets_skipped / processed / canvases），
-    返回本次读到的资源条目数（给调用方做核对）。
+    state 是 transfer 那份进度字典（assets / assets_skipped / processed / canvases /
+    done_bytes），返回本次读到的资源条目数（给调用方做核对）。
+
+    取消走 `state["cancelled"]` 而不是在这里抛异常：`ImportCancelled` 归 transfer 所有，
+    这个模块 reverse-import 它会在模块加载期撑出一个环（import_lint 会红）。
     """
     try:
         manifest = json.loads(archive.read(RES_MANIFEST).decode("utf-8-sig"))
@@ -125,15 +129,20 @@ def import_archive(archive, infos, state: dict, report: Callable[..., None],
     touched = 0
 
     for info in infos:
+        if should_stop and should_stop():
+            state["cancelled"] = True
+            return touched
         state["processed"] += 1
         name = _safe_member(info.filename)
         label = os.path.basename(name or info.filename or "")
         if name and name.startswith(RES_DIR):
             rel = files.get(name)
             if not rel:
+                state["done_bytes"] += int(getattr(info, "file_size", 0) or 0)
                 continue
             touched += 1
             _copy_asset(archive, info, rel, state)
+        state["done_bytes"] += int(getattr(info, "file_size", 0) or 0)
         report(total, label)
 
     try:

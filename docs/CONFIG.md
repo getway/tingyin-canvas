@@ -32,6 +32,7 @@ export SIMPLE_HOME="$HOME/.local/share/tingyin-canvas"
 | `SIMPLE_PORT` | `3200` | 监听端口（同上；桌面版被占用时在 3200–3209 顺延） |
 | `SIMPLE_ALLOW_REMOTE` | `0` | 默认只接受 Host 为本机名的请求（其它返 421）。对外服务**必须先开启访问鉴权** |
 | `SIMPLE_AUTH_DISABLED` | 空 | 设 `1` 强制关闭访问鉴权（忘了密码时的逃生口）；正常开关在「设置 → 常规 → 访问鉴权」 |
+| `SIMPLE_ALLOW_MULTI_INSTANCE` | 空 | 设 `1` 允许同一个数据目录同时跑两个实例。默认拒绝：画布锁是进程内的，两个实例会互相覆盖画布文件（只有调试、迁移时才需要） |
 | `SIMPLE_OPEN_BROWSER` | `1` | 启动后自动开浏览器 |
 
 ### 在界面里改监听地址与端口
@@ -139,6 +140,21 @@ SIMPLE_COMFY_MODEL_MIRROR=https://hf-mirror.com
 | `SIMPLE_PLUGIN_REGISTRY_FILE` | `<数据根>/data/plugins.json` | 插件注册表 |
 | `SIMPLE_PLUGIN_MAX_ZIP_MB` | `8` | 插件 zip 大小上限 |
 | `SIMPLE_PUBLIC_BASE_URL` | 空 | 外部 API 渠道取参考素材用的公网基址；不配则把素材内联成 base64 |
+
+---
+
+## AI 助手 · 本机 CLI 接法
+
+「设置 → AI 助手」选「本机 CLI」时生效，详见 [CLI-AGENT.md](CLI-AGENT.md)。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `TINGYIN_CLI_AGENT` | 空 | 可执行文件完整路径。不配则先按名字找 PATH，再扫 npm 全局 bin 常见位置 |
+| `TINGYIN_CLI_AGENT_DIRS` | 空 | 额外搜索目录（`;` 或换行分隔）。npm 装进某个 node 的 bin 而它不在 PATH 上时把目录写这里 |
+| `TINGYIN_CLI_AGENT_WARM` | `1` | 常驻会话：一个「画布 × 助手 × 模型」常驻一个进程，同会话第二轮 9.8s → 1.4s；每进程约 320MB。`0` 回落每轮一进程 |
+| `TINGYIN_CLI_AGENT_PREWARM` | `1` | 打开助手面板就发一次极小调用，把新进程首轮初始化提前跑掉（首字 7.5s → 1.9s）。`0` 关掉，功能不变只是第一句等十秒 |
+
+换助手 / 换模型会自动补一次预热（warm key 含模型）；进程空闲 10 分钟回收、最多常驻 4 个。
 
 ---
 

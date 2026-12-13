@@ -79,6 +79,13 @@ html.wfhealth-open { overflow: hidden; }
 }
 .wfhealth-steps li { margin: 0 0 2px; }
 .wfhealth-paths { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+/* 一条路径 = 标签（本机 / 执行端）+ 可复制的路径本身。标签在左、不换行。 */
+.wfhealth-path-item { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; }
+.wfhealth-path-tag {
+  flex: 0 0 auto; font-size: 10.5px; line-height: 16px; padding: 0 6px;
+  border-radius: 999px; border: 1px solid var(--wf-line); color: var(--wf-text3);
+  white-space: nowrap;
+}
 .wfhealth-path {
   font: 11px/1.5 ui-monospace, Consolas, monospace; color: var(--wf-text2);
   background: rgba(120, 130, 150, .13); border: 1px solid transparent;
@@ -91,8 +98,10 @@ html.wfhealth-open { overflow: hidden; }
 .wfhealth-btn {
   font-size: 12px; line-height: 26px; padding: 0 12px; border-radius: 7px;
   border: 1px solid var(--wf-line); background: transparent; color: var(--wf-text);
-  cursor: pointer;
+  cursor: pointer; display: inline-block;
 }
+/* 「执行渠道」是链接，和旁边几个按钮排一行时要一模一样（不带上默认下划线）。 */
+a.wfhealth-btn { text-decoration: none; }
 .wfhealth-btn:hover { background: rgba(120, 130, 150, .14); }
 .wfhealth-btn.primary { background: var(--wf-text); color: var(--wf-panel); border-color: transparent; }
 .wfhealth-btn.primary:hover { opacity: .88; }

@@ -81,6 +81,7 @@
         "kind": "identity"
       },
       "kind": "slot",
+      "required": true,
       "slot": {
         "kind": "audio",
         "loader": "LoadAudio",

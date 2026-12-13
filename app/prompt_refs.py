@@ -21,6 +21,15 @@
 
 语义和双花括号完全一样，也要一起改写；半角 `()` 与全角 `（）` 都认。
 
+另有一种 `@` 写法，是从别的工具/聊天框粘进来的（用户 2026-12-04 报的原话）：
+
+    @image#1:image.png    →  <Picture 1>
+    @image#2              →  <Picture 2>
+    @video#1 / @audio#1    →  <Video 1> / <Audio 1>
+
+冒号后面只是给人看的文件名，提交前一起吃掉；否则上游 H3 只收到一串
+`@image#1:image.png`，参考图等于没接。
+
 **只认白名单标签。** `{{prompt}}`、`{{refs.images.0}}`、`{{task_id}}` 是
 api_studio / external_api 的模板占位符，长得一样但语义完全不同，必须原样保留 ——
 所以这里不能用「把 {{...}} 全换掉」这种粗暴正则。
@@ -63,20 +72,30 @@ _REF_PAREN = re.compile(
 
 _USE = re.compile(r"<\s*(Picture|Video|Audio)\s*(\d{1,3})\s*>", re.IGNORECASE)
 
+# `@image#1:image.png` 这种「别家引用写法」：标签仍是白名单里的那几个，
+# `#N` 是编号，冒号后面是可选的展示文件名（只在看起来像文件时才吃掉，
+# 免得把 `@image#1：描述…` 后面的正文一起吞了）。
+_AT_REF = re.compile(
+    r"[@＠]\s*(" + "|".join(sorted(TAGS, key=len, reverse=True)) + r")\s*#\s*(\d{1,3})"
+    r"(?:\s*[:：]\s*[^\s，,。；;、]*\.[A-Za-z0-9]{2,5})?",
+    re.IGNORECASE,
+)
+
 _BUCKET = {"picture": "images", "video": "videos", "audio": "audios"}
 
 
 def normalize(text: Any) -> str:
     """把 libtv 引用写法改写成 H3 写法；已经是 H3 写法的文本原样返回（幂等）。
 
-    双花括号和圆括号两种写法都认：
-        {{Mixed 1}} / （Mixed 1） / (Mixed 1)  →  <Picture 1>
+    三种写法都认（可以混在一段里）：
+        {{Mixed 1}} / （Mixed 1） / (Mixed 1) / @image#1:image.png  →  <Picture 1>
     改写只发生在提交那一刻，画布 JSON 里永远留用户原文。
     """
     if not isinstance(text, str):
         return ""
-    # 快速通道：一个括号都没有，不可能有引用
-    if "{{" not in text and "(" not in text and "（" not in text:
+    # 快速通道：一个括号和 @ 都没有，不可能有引用
+    if ("{{" not in text and "(" not in text and "（" not in text
+            and "@" not in text and "＠" not in text):
         return text
 
     def swap(match: "re.Match[str]") -> str:
@@ -89,8 +108,8 @@ def normalize(text: Any) -> str:
             return match.group(0)      # 明显笔误：留住原文，让上层报「超出范围」
         return f"<{tag} {index}>"
 
-    # 先换 {{...}} 再换 (...)：两者不重叠，顺序只影响可读性
-    return _REF_PAREN.sub(swap, _REF.sub(swap, text))
+    # 三种写法互不重叠，顺序只影响可读性
+    return _REF_PAREN.sub(swap, _REF.sub(swap, _AT_REF.sub(swap, text)))
 
 
 # 目标模型的引用语法。H3 认 `<Picture N>`，Qwen-Image-Edit（Qwen2.1 Turbo 系）
@@ -134,7 +153,21 @@ def usage(text: Any) -> dict[str, list[int]]:
 
 
 def has_libtv_refs(text: Any) -> bool:
-    """这段提示词里有没有待转换的 libtv 引用（给前端提示「提交时会自动改写」）。"""
+    """这段提示词里有没有待转换的引用（给前端提示「提交时会自动改写」）。"""
     if not isinstance(text, str):
         return False
-    return bool(_REF.search(text) or _REF_PAREN.search(text))
+    return bool(_REF.search(text) or _REF_PAREN.search(text) or _AT_REF.search(text))
+
+
+def refs_lost(source: Any, text: Any) -> bool:
+    """改写前带着素材引用、改写后一个都不剩：这次生成的参考素材等于白接。
+
+    只比「有没有」，不比编号 —— 三张图并成 `<Picture 1>` 是允许的写法，
+    但整段标记消失就是事故（模型把 `<Audio 1>` 抄成了「A1」或干脆删掉，
+    上游 H3 收到的是没有任何指向的正文，口型对不上就是这么来的）。
+    """
+    if not isinstance(source, str) or not source:
+        return False
+    if not any(usage(source).values()):
+        return False
+    return not any(usage(text).values())

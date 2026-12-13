@@ -211,7 +211,12 @@
         });
         return r.json();
       }).then(function (d) {
-        notify('已在文件夹中定位：' + (d.name || '素材'));
+        /* 服务端会逐级降级：explorer /select 被环境挡住时退成「只开目录」，
+           这时如实说「未选中」，别让用户以为选中了。 */
+        if (d && d.selected === false)
+          notify('已打开所在文件夹（系统未自动选中）：' + (d.folder || d.name || '素材'), true);
+        else
+          notify('已在文件夹中定位：' + (d.name || '素材'));
         return true;
       }).catch(function (e) {
         notify('打开文件夹失败：' + msgOf(e), true);

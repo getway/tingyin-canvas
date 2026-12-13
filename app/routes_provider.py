@@ -16,11 +16,14 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, HTTPException
+from fastapi.responses import Response
 
-from . import (capability, capability_profile, domains, model_protocol, ops,
-               provider_policies, provider_store, secrets_store, vendor_catalog)
+from . import (capability, capability_profile, catalog_rank, domains, model_draft,
+               model_protocol, ops, provider_export, provider_policies, provider_store,
+               secrets_store, vendor_catalog)
 
 router = APIRouter()
 ERRORS = (provider_store.StoreError, model_protocol.ProtocolError,
@@ -35,8 +38,27 @@ def _bad(exc: Exception) -> None:
 
 @router.get("/api/model-providers")
 def list_providers():
-    """三张表的对外视图：连接 + 模型 + 策略 + 计数。永远不含明文凭据。"""
-    return provider_store.summary()
+    """三张表的对外视图：连接 + 模型 + 策略 + 计数。永远不含明文凭据。
+
+    每条连接补一份 `vendor`（名字 / 图标 / 角标 / 排序权重）：接入页要按厂商预设的
+    `order` 排队（常用、低价渠道置顶），也直接把「低价渠道」这类角标画在连接卡上——
+    连接 id 与厂商 id 同名是既有约定（向导落盘就是这么写的），查一次即可。
+    """
+    data = provider_store.summary()
+    rows = []
+    for pos, row in enumerate(data["providers"]):
+        vendor = vendor_catalog.get(str(row.get("id") or "")) or {}
+        row = dict(row)
+        row["vendor"] = {
+            "label": str(vendor.get("label") or ""),
+            "icon": str(vendor.get("icon_url") or ""),
+            "badges": vendor.get("badges") or [],
+            "order": int(vendor.get("order") or 0),
+        }
+        rows.append((row["vendor"]["order"], pos, row))
+    rows.sort(key=lambda item: (item[0], item[1]))
+    data["providers"] = [item[2] for item in rows]
+    return data
 
 
 @router.get("/api/model-providers/policies")
@@ -94,7 +116,11 @@ def create_provider(payload: dict = Body(default={})):
 
 @router.get("/api/model-providers/vendors")
 def list_vendors():
-    """内置厂商表：加一家 = 改那份配置，存盘即生效（按 mtime 重读）。"""
+    """厂商清单：内置表与已装插件合并后的结果，按 mtime / 插件清单重读。
+
+    内置表只放 AI 助手默认的三家对话厂商（智谱 / MiniMax / DeepSeek），其余靠插件；
+    带进来的厂商，一条都没有时前端仍会摆「自定义接口」。
+    """
     return vendor_catalog.catalog()
 
 
@@ -109,11 +135,13 @@ def update_provider(provider_id: str, payload: dict = Body(default={})):
 
 
 @router.delete("/api/model-providers/{provider_id}")
-def delete_provider(provider_id: str):
+def delete_provider(provider_id: str, cascade: bool = False):
+    """`cascade=1` 表示连同这条连接下的模型一起删（界面确认框会写明台数）。
+    不带时为老口径：还有模型就 400，让调用方先自己摘。"""
     if provider_store.provider_of(provider_id) is None:
         raise HTTPException(status_code=404, detail=f"找不到 provider {provider_id}")
     try:
-        return provider_store.remove_provider(provider_id)
+        return provider_store.remove_provider(provider_id, cascade=cascade)
     except ERRORS as exc:
         _bad(exc)
 
@@ -138,11 +166,12 @@ def set_provider_key(provider_id: str, payload: dict = Body(default={})):
 
 @router.post("/api/model-providers/{provider_id}/test")
 def test_provider(provider_id: str, payload: dict = Body(default={})):
-    """测试连接：默认打 `/models`（只读、不扣费），可用 body.path 改。"""
+    """测试连接：打连接声明的只读端点（默认 `/models`），可用 body.path 改。"""
     provider = provider_store.provider_of(provider_id)
     if provider is None:
         raise HTTPException(status_code=404, detail=f"找不到 provider {provider_id}")
-    path = str(payload.get("path") or "/models")
+    path = str(payload.get("path") or "").strip() or provider_policies.probe_path(
+        str(provider.get("policy_id") or ""), str(provider.get("probe_path") or ""))
     result = model_protocol.probe(provider, path, "GET", provider_store.key_of(provider))
     result.pop("raw", None)  # 响应体可能很大，也可能含账号信息，不回前端
     return result
@@ -150,25 +179,44 @@ def test_provider(provider_id: str, payload: dict = Body(default={})):
 
 @router.post("/api/model-providers/{provider_id}/catalog/refresh")
 def refresh_catalog(provider_id: str, payload: dict = Body(default={})):
-    """刷新目录。拉失败**不会**显示成成功——按策略落 keep_last / static_unverified。"""
+    """刷新目录。拉失败**不会**显示成成功——按策略落 keep_last / static_unverified。
+
+    `catalog.source` 说的是「目录从哪来」，不是「能不能拉」。以前按它一刀切：
+    策略标 `static` 就直接回「这个连接没有目录接口」，连试都不试——于是同一家厂商
+    在建连接时（向导按 `probe_path` 打）能拉到型号，加第二个型号时却拉不到，
+    界面只剩空勾选，只能手抄型号名（2026-12-12 用户口径：「最初新建的时候能拉模型，
+    为什么现在不行了」）。
+
+    现在只判「有没有可打的只读端点」，用的是与「测试连接」同一份判定
+    （`provider_policies.probe_path`：连接声明的 `probe_path` → 策略的 GET 探测 →
+    `/models`）。真拉到了才记 `remote`；端点回 200 但没有型号清单（拿 `/` 当目录的
+    那种）算**没拉到**，按策略落兜底并写明原因——不许拿一份空清单冒充已验证。
+    """
     provider = provider_store.provider_of(provider_id)
     if provider is None:
         raise HTTPException(status_code=404, detail=f"找不到 provider {provider_id}")
     policy = provider_policies.get(str(provider.get("policy_id") or ""))
-    if (policy.get("catalog") or {}).get("source") != "remote":
-        # 静态目录的厂商：没有「刷新」这回事，直接告诉用户候选来自本地登记
-        return {"catalog": provider_store.catalog_result(
-            provider_id, fetched=None, error="这个连接没有目录接口")}
-    path = str(payload.get("path") or "/models")
+    path = str(payload.get("path") or "").strip() or provider_policies.probe_path(
+        str(provider.get("policy_id") or ""), str(provider.get("probe_path") or ""))
     probe = model_protocol.probe(provider, path, "GET", provider_store.key_of(provider))
     if not probe.get("ok"):
         return {"catalog": provider_store.catalog_result(
             provider_id, fetched=None, error=str(probe.get("reason") or "拉取失败"))}
     models = [m for m in (probe.get("models") or [])]
+    if not models:
+        return {"catalog": provider_store.catalog_result(
+            provider_id, fetched=None,
+            error=f"{path} 没有返回型号清单（这个端点可能不是目录接口）")}
+    # 策略没声明「目录来自厂商」时补一句实话：清单是拉到的，但不保证覆盖全部产物
+    # （视频类接口的 /models 往往只有对话模型）。
+    note = ""
+    if str((policy.get("catalog") or {}).get("source") or "") != "remote":
+        note = (f"清单来自 {path}；这家没有声明官方目录接口，列出来的不一定覆盖全部产物类型，"
+                "没出现的型号手动填即可")
     # 目录里带的窗口 / 输出上限一起落盘：采纳型号时写进模型行，助手预算就不用
     # 按模型名猜（猜不出来的只能按 32K 保守估，等于把 128K 的模型当 32K 用）。
     return {"catalog": provider_store.catalog_result(
-        provider_id, fetched=models, meta=probe.get("meta") or {})}
+        provider_id, fetched=models, meta=probe.get("meta") or {}, note=note)}
 
 
 @router.get("/api/model-providers/{provider_id}/catalog")
@@ -176,6 +224,23 @@ def get_catalog(provider_id: str):
     if provider_store.provider_of(provider_id) is None:
         raise HTTPException(status_code=404, detail=f"找不到 provider {provider_id}")
     return {"catalog": provider_store.catalog_of(provider_id)}
+
+
+@router.get("/api/model-providers/{provider_id}/catalog/entries")
+def catalog_entries(provider_id: str):
+    """导入面板的展示数据：按「低价优质」排好序，每条带说明与起价。
+
+    为什么不塞进 `summary()`：一条连接的目录动辄四五百个型号（实测 456），
+    给每个连接都算一遍说明与分数，会让「打开接入页」变成几万次字符串拼接。
+    界面展开某条连接时再问这一次就够。
+    """
+    if provider_store.provider_of(provider_id) is None:
+        raise HTTPException(status_code=404, detail=f"找不到 provider {provider_id}")
+    rows = catalog_rank.entries_for(provider_id)
+    return {"entries": rows,
+            "recommended": [row["name"] for row in rows if row.get("recommended")],
+            "suggested": [row["name"] for row in rows if row.get("suggested")],
+            "count": len(rows)}
 
 
 @router.post("/api/model-providers/{provider_id}/catalog/adopt")
@@ -207,8 +272,16 @@ def adopt_catalog(provider_id: str, payload: dict = Body(default={})):
                 for item in provider_store.models(provider_id)]
     # 连接的领域声明也参与分类兜底：只声明「图片」的连接，目录里出现没有语义的
     # 型号名（Demo Gamma / m1）时不该被策略分组兜成对话（2026-11-26 实测）。
+    # 厂商预设里同名型号的动作必须带过来：那是按厂商文档核对过的（图生图 /
+    # 参考生图 / 参考生视频），丢了就只剩「按分类推导」的文生图 / 文生视频。
+    preset = vendor_catalog.get(str(provider.get("id") or provider_id)) or {}
+    presets = {str(m.get("name") or "").strip(): m for m in (preset.get("models") or [])}
+    # 插件声明过的型号（含还没登记过的）才带着按文档核对的动作；内置厂商表里的候选
+    # 没有能力声明，合并进去也不会覆盖推导值。
+    presets.update(vendor_catalog.declared_models(str(provider.get("id") or provider_id)))
     plan = capability.adopt_plan(names, existing, provider=provider_id, group=group,
-                                 domains=provider.get("domains") or [])
+                                 domains=provider.get("domains") or [], presets=presets,
+                                 metas=provider_store.catalog_of(provider_id).get("meta") or {})
     if not plan:
         return {"plan": [], "added": [], "skipped": [], "failed": [],
                 "note": "目录里没有可加的型号：先拉一次目录，或检查型号名是否被目录收录"}
@@ -228,7 +301,19 @@ def adopt_catalog(provider_id: str, payload: dict = Body(default={})):
             # 只写 id/分类会造出跑不起来的空壳：列表「0 参数」、详情页没提示词框、
             # 运行报「submit.path 不能为空」。按策略补一份最小可跑契约再落盘。
             starter = model_protocol.starter_contract(
-                str(provider.get("policy_id") or ""), item["name"], provider)
+                str(provider.get("policy_id") or ""), item["name"], provider,
+                capability=str(item.get("capability") or ""))
+            # 厂商插件按文档核对过的参数必须带过来（与上面 `capabilities.ops` 同一条
+            # 口径）：starter 只给「这条协议大概会用到哪几个字段」的通用声明（清晰度是
+            # 自由文本、输出格式是自由文本），插件里有档位表就不用猜。2026-12-10 用户
+            # 截图里「清晰度 / 输出格式 = 按模板默认」的空输入框就是这条丢了。
+            preset_row = presets.get(str(item.get("name") or "").strip()) or {}
+            params = dict(starter.get("params") or {})
+            for key, decl in (preset_row.get("params") or {}).items():
+                if isinstance(decl, dict):
+                    params[str(key)] = decl
+            if params:
+                starter["params"] = params
             extra = meta.get(str(item.get("name") or "")) or {}
             provider_store.upsert_model({**item, "provider": provider_id,
                                          **starter, **extra})
@@ -245,6 +330,25 @@ def list_models(provider_id: str):
     if provider_store.provider_of(provider_id) is None:
         raise HTTPException(status_code=404, detail=f"找不到 provider {provider_id}")
     return {"models": provider_store.models(provider_id)}
+
+
+@router.post("/api/model-providers/{provider_id}/models/draft")
+def draft_model(provider_id: str, payload: dict = Body(default={})):
+    """加模型前先给一份草稿：分类 / 动作 / 协议 / 参数。
+
+    表单里那 40 行协议 JSON 是同一条连接上所有型号共用的一份，只有 `model` 那个值
+    不同。这条端点把「填型号名 → 自动配好其余」做成一次只读请求，落盘仍然只有
+    `POST /models` 一条路。
+    """
+    if provider_store.provider_of(provider_id) is None:
+        raise HTTPException(status_code=404, detail=f"找不到 provider {provider_id}")
+    try:
+        return model_draft.build(provider_id, str(payload.get("name") or ""),
+                                 like=str(payload.get("like") or ""),
+                                 use=str(payload.get("use") or ""),
+                                 kind=str(payload.get("kind") or ""))
+    except ERRORS as exc:
+        _bad(exc)
 
 
 @router.post("/api/model-providers/{provider_id}/models")
@@ -285,7 +389,50 @@ def delete_model(provider_id: str, model_name: str):
 
 @router.get("/api/model-protocol/presets")
 def list_presets():
-    return {"presets": model_protocol.presets()}
+    """协议库：内置草稿 + 插件契约。
+
+    `presets` 与旧契约逐字同构（名字 → 协议体），老调用方不用改；`sources` 补一份
+    「这条是哪来的、哪一版」，界面据此标出插件来源、也便于排查「是不是插件旧了」。
+    """
+    lib = model_protocol.library()
+    return {"presets": {name: item["protocol"] for name, item in lib.items()},
+            "sources": {name: {"source": item.get("source") or "builtin",
+                               "label": item.get("label") or name,
+                               "updated": item.get("updated") or ""}
+                        for name, item in lib.items()}}
+
+
+# --------------------------------------------------------------------- 导出插件包
+
+@router.get("/api/model-providers/{provider_id}/export/plan")
+def export_plan(provider_id: str):
+    """导出前给界面的建议值：包名、能带几个型号、有没有「别人连不上」的风险。"""
+    provider = provider_store.provider_of(provider_id)
+    if not provider:
+        raise HTTPException(status_code=404, detail=f"没有这条连接：{provider_id}")
+    return {"plugin_id": provider_export.suggest_id(provider_id),
+            "label": str(provider.get("label") or provider_id),
+            "models": len([m for m in provider_store.models(provider_id)
+                           if m.get("enabled", True)]),
+            "warning": provider_export.warning_of(provider_id) or ""}
+
+
+@router.get("/api/model-providers/{provider_id}/export")
+def export_provider(provider_id: str, plugin_id: str = ""):
+    """把这条跑通的连接导出成插件包（zip）。
+
+    包里只有声明、没有凭据；导出前会过一遍 `validate_manifest`——导出的包必须能被
+    自家的安装入口直接装回去，差一个字就得让人手改，那等于没导出。
+    """
+    if not provider_store.provider_of(provider_id):
+        raise HTTPException(status_code=404, detail=f"没有这条连接：{provider_id}")
+    try:
+        filename, data = provider_export.package(provider_id, plugin_id)
+    except ValueError as exc:
+        _bad(exc)
+    return Response(content=data, media_type="application/zip",
+                    headers={"Content-Disposition":
+                             f"attachment; filename*=UTF-8''{quote(filename)}"})
 
 
 @router.post("/api/model-protocol/validate")

@@ -183,7 +183,9 @@ def _slot_of(row: dict) -> str:
     # 以下按前缀的内置规则保持不变
     if mid.startswith("up/"):
         return "upscale"
-    if mid.startswith("img/") and ("edit" in mid or "wf-02" in wf or "qwen21-edit" in mid):
+    # 编辑类只按「id 里有 edit」判：以前还额外地写了 `or "qwen21-edit" in mid`，
+    # 而它就包含 edit —— 同一个判据写两遍，换名字时只会让人以为还有第二条路。
+    if mid.startswith("img/") and ("edit" in mid or "wf-02" in wf):
         return "i2i"
     if mid.startswith("img/"):
         return "t2i"

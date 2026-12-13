@@ -1,8 +1,9 @@
 /* 新建连接向导：选择 API 厂商 → 填连接信息 → 勾选型号（AGENTS 13.5 / 4.59）
  *
- * 厂商清单来自内置配置 `workflows/_spec/vendors.json`（`GET /api/model-providers/vendors`
- * 读出来）：加一家厂商改那份文件即可，这一页不用动。表里没有的走「自定义接口」，
- * 字段与协议自己填。
+ * 厂商清单来自 `workflows/_spec/vendors.json` 与已装渠道插件（`GET /api/model-providers/vendors`
+ * 合并读出来）。**纯对话（只有 text）的厂商不摆在这里**：那几家归「AI 助手」（它的厂商卡
+ * 默认就带三家对话厂商）。要加一家生图 / 视频厂商 = 装一个厂商插件包，这一页不用动；
+ * 表里没有的走「自定义接口」，字段与协议自己填。
  *
  * 四条不破的规矩：
  *   1. **草稿不落盘**。验证 / 拉模型走 `/api/provider-wizard/{test,catalog}`，不写
@@ -40,17 +41,23 @@
     (host.__ASSET_V__ || window.__ASSET_V__ || '');
   var WIZ = '/api/provider-wizard';
   var VENDORS = '/api/model-providers/vendors';
+  var PROVIDERS = '/api/model-providers';
   var CAPS = [
     ['text', '文本'], ['image', '图片'], ['video', '视频'],
     ['audio', '音频'], ['multimodal', '多模态']
   ];
-  /* 筛选按**用途**分，不再按模态分四档：用户真正要区分的是「这个型号给谁用」，
-     给助手还是给画布节点。模态是选完之后的事（每行一个下拉）。
-     顺序与后端 /vocab 的 uses 一致：助手在前，生成在后。 */
-  var FILTERS = [['all', '全部'], ['chat', 'AI 助手'], ['generate', '画布生成']];
-  var USE_GROUPS = [
-    ['chat', 'AI 助手（对话）', '进助手模型下拉；勾「图片」＝能看图'],
-    ['generate', '画布生成（节点）', '进画布节点菜单；勾的就是产物']
+  /* 筛选按**产物类型**分：这个弹窗要回答的只有一件事 —— 这个型号产什么。
+     不再提供「AI 助手 / 画布生成」两个用途档：助手模型归设置 →「AI 助手」栏
+     自己建（那里管 `data/agents.json`），在这里勾了也进不去助手下拉；留着只会
+     让人以为「勾了 AI 助手就能用」，实际白勾（2026-12-09 用户口径）。
+     每行的 capability 下拉仍是唯一可编辑源，`uses` 由它推（见 `usesForCap`）。 */
+  var FILTERS = [['all', '全部']].concat(CAPS);
+  var CAP_GROUPS = [
+    ['text', '文本', '对话 / 理解类型号；要当助手用请到设置 →「AI 助手」栏'],
+    ['image', '图片', '产物是图片：进画布「图片」节点菜单'],
+    ['video', '视频', '产物是视频：进画布「视频」节点菜单'],
+    ['audio', '音频', '产物是语音 / 音乐'],
+    ['multimodal', '多模态', '文本与图像都能处理']
   ];
 
   /* 用途与能力由「模态」推：文本→助手，图片/视频/音频→生成，多模态两边都算。
@@ -67,6 +74,7 @@
     'openai-compatible': '使用 Chat Completions、Bearer Key 和 OpenAI SSE；验证连接打 GET /models，不产生计费。',
     'local-openai': '本地 OpenAI 兼容服务；可不填 Key，验证连接打 GET /models。',
     'media-async': '通用 REST 媒体：提交 + 轮询，参考图按公网链接传；协议可在高级表单里改。',
+    'openai-video': '视频 / 图片异步任务：提交回任务号 → 轮询 → 取成片，参考素材会自动换成上游公网链接。型号可以直接勾下面的预设；手填时大小写与空格要和厂商文档一致。',
     'media-sync': '通用 REST 同步返回，参考图按公网链接传；协议可在高级表单里改。',
     'generic-rest': '未分类外部 REST：只登记连接，协议骨架需要在高级表单里补齐。'
   };
@@ -74,16 +82,17 @@
 
   var state = {
     vendors: [], vendorsPath: '', vendorErrors: [], vendorsLoaded: false,
+    /* mode：`connect` = 新建连接（两步）；`models` = 给已有连接加型号
+       （跳过第一步与连接信息，只留型号列表 + 手填）。两条走同一份界面，
+       所以「加型号」看到的就是「刚接入」那个样子，不再另有一张长表单。 */
+    mode: 'connect', provider: null,
     step: 'pick', vendor: null, siteId: '',
-    policies: [], rows: [], filter: 'all', busy: false,
+    policies: [], rows: [], filter: 'all', q: '', emptyText: '', busy: false,
     catalogSource: 'manual', catalogIds: [], verified: false
   };
   var modal = null;
 
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
   function $(id) { return doc.getElementById(id); }
   function capLabel(v) {
     for (var i = 0; i < CAPS.length; i++) if (CAPS[i][0] === v) return CAPS[i][1];
@@ -116,6 +125,7 @@
     + '        <button class="pw-x" id="pwClose" type="button" title="关闭">✕</button>'
     + '      </div>'
     + '      <div class="pw-body">'
+    + '        <div id="pwConnBox">'
     + '        <div class="pw-sec"><b>连接信息</b>'
     + '          <span id="pwSecHint">兼容接口；非标准协议在高级表单里单独声明</span>'
     + '          <button class="pw-link" id="pwSwitch" type="button">更换厂商</button></div>'
@@ -124,7 +134,7 @@
     + '          <input id="pwLabel" type="text" maxlength="60" placeholder="给这条连接起个名字"></label>'
     + '        <div class="pw-field" id="pwSiteField" hidden><span>API 站点</span>'
     + '          <select id="pwSite"></select></div>'
-    + '        <div class="pw-field" id="pwPolicyField"><span>对话协议</span>'
+    + '        <div class="pw-field" id="pwPolicyField"><span>接口协议</span>'
     + '          <select id="pwPolicy"></select>'
     + '          <em id="pwPolicyNote"></em></div>'
     + '        <div class="pw-grid2">'
@@ -134,7 +144,7 @@
     + '            <input id="pwBase" type="text" spellcheck="false" placeholder="https://api.example.com/v1"></label>'
     + '        </div>'
     + '        <div class="pw-links" id="pwLinks" hidden></div>'
-    + '        <div class="pw-verify">'
+    + '        <div class="pw-verify" id="pwVerify">'
     + '          <button class="pw-btn" id="pwTest" type="button">验证连接</button>'
     + '          <span id="pwTestState">只读探测，不产生计费</span>'
     + '        </div>'
@@ -150,12 +160,18 @@
     + '            <label class="pw-field"><span>备注（可选）</span>'
     + '              <input id="pwNotes" type="text" placeholder="例如：走代理、限流 10 次/分"></label>'
     + '          </div>'
-    + '          <p>参考图怎么发由「对话协议」对应的接线策略决定（base64 / 公网链接），'
+    + '          <p>参考图怎么发由「接口协议」对应的接线策略决定（base64 / 公网链接），'
     + '            这里不额外登记图床；需要自定义上传端点时，在高级表单里补请求头与协议。</p>'
     + '        </details>'
-    + '        <div class="pw-sec pw-sec-models"><b>启用模型</b>'
-    + '          <span>对话模型进 AI 助手，生成模型进画布节点</span>'
+    + '        </div>'
+    /* 给已有连接加型号时，连接信息不再可编辑：这里只摆一行只读摘要
+       （地址 / 协议 / Key 末四位），剩下的与新建连接完全同一套界面。 */
+    + '        <div class="pw-ro" id="pwRo" hidden></div>'
+    + '        <div class="pw-sec pw-sec-models"><b id="pwModelsTitle">启用模型</b>'
+    + '          <span id="pwModelsHint">按产物类型筛：文本 / 图片 / 视频 / 音频</span>'
     + '          <button class="pw-btn" id="pwFetch" type="button">拉取模型</button></div>'
+    + '        <div class="pw-find"><input id="pwSearch" type="search" spellcheck="false"'
+    + '          autocomplete="off" placeholder="搜型号名（不区分大小写，与上面的类型筛选叠加）"></div>'
     + '        <div class="pw-filters" id="pwFilters"></div>'
     + '        <div class="pw-empty" id="pwEmpty">还没有模型。点「拉取模型」向厂商要目录，或在下面手动输入模型 ID。</div>'
     + '        <div class="pw-rows" id="pwRows"></div>'
@@ -207,17 +223,7 @@
     return modal;
   }
 
-  async function api(path, body, method) {
-    var res = await fetch(path, {
-      method: method || 'POST', headers: { 'Content-Type': 'application/json' },
-      body: method === 'GET' ? undefined : JSON.stringify(body || {}), cache: 'no-store'
-    });
-    var text = await res.text();
-    var data;
-    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
-    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-    return data;
-  }
+  async function api(path, body, method) { return window.TingyinAPI.jsonWizard(path, body, method); }
 
   function note(msg, bad) {
     var el = $('pwFootHint');
@@ -235,12 +241,48 @@
 
   /* ------------------------------------------------------------ 第一步：厂商表 */
 
+  // 这条厂商是插件带来的还是随包内置的。两处来源共用一个列表，但用户有权知道
+  // 「这一家是哪来的」——卸载插件后它会消失，内置那份不会。
+  function isPlugin(v) {
+    return String((v && v.source) || '').indexOf('plugin:') === 0;
+  }
+
+  // 只出文本的厂商不在这里新建连接：放进 AI 助手设置里选厂商、填 Key、测通再用。
+  // 图像 / 视频 / 多模态厂商仍走这套向导，避免把生成模型入口一起搬走。
+  function isLlmOnly(v) {
+    var domains = (v && v.domains) || [];
+    if (!domains.length) return false;
+    for (var i = 0; i < domains.length; i++) {
+      if (String(domains[i]) !== 'text') return false;
+    }
+    return true;
+  }
+
+  /* 厂商头像：包里有图标就用图，没有才回落到 abbr 色块。
+     图标地址由后端拼好（/plugin/<appid>/assets/<file>），前端不碰插件目录结构。 */
+  function avatar(v) {
+    if (v && v.icon_url) {
+      return '<span class="pw-av has-icon"><img src="' + esc(v.icon_url) + '" alt=""'
+        + ' loading="lazy" onerror="this.parentNode.classList.remove(\'has-icon\')"></span>';
+    }
+    return '<span class="pw-av" data-tone="' + esc((v && v.tone) || 'info') + '">'
+      + esc((v && v.abbr) || '') + '</span>';
+  }
+
   function renderGrid() {
-    var cards = state.vendors.map(function (v) {
+    var rows = state.vendors.filter(function (v) { return !isLlmOnly(v); });
+    var cards = rows.map(function (v) {
       return '<button class="pw-vcard" type="button" data-vendor="' + esc(v.id) + '">'
-        + '<span class="pw-av" data-tone="' + esc(v.tone || 'info') + '">' + esc(v.abbr) + '</span>'
+        + avatar(v)
         + '<span class="pw-vmain"><b>' + esc(v.label) + '</b>'
         + '<small>' + esc(v.desc || v.policy_label || '') + '</small>'
+        + ((v.badges || []).length ? '<span class="pw-vbadges">'
+            + v.badges.map(function (x) {
+                return '<i class="pw-vbadge" data-tone="' + esc(x.tone || 'info') + '">'
+                  + esc(x.label) + '</i>';
+              }).join('') + '</span>' : '')
+        + (isPlugin(v) ? '<i class="pw-vbadge is-plugin">插件 · '
+            + esc(v.plugin_label || String(v.source).split(':')[1] || '') + '</i>' : '')
         + (v.installed ? '<i class="pw-vbadge">已有连接</i>' : '') + '</span>'
         + '<span class="pw-vchev">›</span></button>';
     }).join('');
@@ -253,9 +295,18 @@
     var errs = (state.vendorErrors || []).length
       ? '（配置有 ' + state.vendorErrors.length + ' 处问题：' + state.vendorErrors.join('；') + '）'
       : '';
+    var byPlugin = rows.filter(isPlugin).length;
+    var moved = state.vendors.length - rows.length;
+    // 纯对话厂商已过滤（上面 isLlmOnly 那段），这一页剩下的靠插件带进来：文案先说「插件」，
+    // 别再把用户引去改内置文件。
     $('pwPresetPath').textContent = state.vendorsPath
-      ? '厂商清单来自内置配置 ' + state.vendorsPath + '：加一家改那份文件，存盘即生效。' + errs
-      : errs || '暂时读不到内置厂商清单，先用「自定义接口」。';
+      ? (byPlugin
+        ? '厂商清单来自 ' + state.vendorsPath + '：其中 ' + byPlugin
+          + ' 家由渠道插件带入，装卸插件即时生效。'
+        : '厂商一律由插件带进来：装上厂商插件包，这里就会多出一家；'
+          + '表里没有的中转站 / 自建网关用下面的「自定义接口」。')
+        + (moved ? '仅 LLM 的 ' + moved + ' 家已移到「AI 助手」里配置。' : '') + errs
+      : errs || '暂时读不到厂商清单，先用「自定义接口」。';
   }
 
   async function loadVendors() {
@@ -284,8 +335,16 @@
     state.catalogIds = [];
     state.catalogSource = 'manual';
     state.filter = 'all';
-    $('pwAv').textContent = v ? v.abbr : '自';
-    $('pwAv').setAttribute('data-tone', v ? (v.tone || 'info') : 'warn');
+    clearQuery();
+    var av = $('pwAv');
+    av.className = 'pw-av' + (v && v.icon_url ? ' has-icon' : '');
+    av.setAttribute('data-tone', v ? (v.tone || 'info') : 'warn');
+    if (v && v.icon_url) {
+      av.innerHTML = '<img src="' + esc(v.icon_url) + '" alt=""'
+        + ' onerror="this.parentNode.className=\'pw-av\'">';
+    } else {
+      av.textContent = v ? v.abbr : '自';
+    }
     $('pwCrumb').textContent = '新建连接';
     $('pwTitle').textContent = v ? v.label : '自定义接口';
     $('pwSecHint').textContent = v
@@ -361,8 +420,12 @@
       out.push('<a href="' + esc(v.console) + '" target="_blank" rel="noreferrer noopener">'
         + '前往厂商控制台</a>');
     }
+    if (v && v.signup) {
+      out.push('<a href="' + esc(v.signup) + '" target="_blank" rel="noreferrer noopener">'
+        + '注册 / 邀请码</a>');
+    }
     if (v && v.docs) {
-      out.push('<a href="' + esc(v.docs) + '" target="_blank" rel="noreferrer noopener">官方文档</a>');
+      out.push('<a href="' + esc(v.docs) + '" target="_blank" rel="noreferrer noopener">接口文档</a>');
     }
     box.innerHTML = out.join('<span> · </span>');
     box.hidden = !out.length;
@@ -423,9 +486,15 @@
       var row = null;
       for (var j = 0; j < state.rows.length; j++) if (state.rows[j].name === name) row = state.rows[j];
       if (!row) continue;
-      row.selected = node.querySelector('.pw-sel').checked;
-      row.label = node.querySelector('.pw-mlabel').value.trim() || row.name;
-      var capValue = node.querySelector('.pw-mcap').value;
+      /* 已添加那几行只有一个禁用的勾选框，没有可改的控件：按元素在不在读，
+         不给「灰行」硬套一份不存在的输入框。 */
+      var selEl = node.querySelector('.pw-sel');
+      if (selEl) row.selected = selEl.checked;
+      var labelEl = node.querySelector('.pw-mlabel');
+      if (labelEl) row.label = labelEl.value.trim() || row.name;
+      var capEl = node.querySelector('.pw-mcap');
+      if (!capEl) continue;
+      var capValue = capEl.value;
       /* 改模态 = 同时改用途与能力：文本进助手，图片/视频/音频进生成，多模态两边。
          三处必须一起变，只改一个会让这一行在界面上属于 A 组、落盘却在 B 组。 */
       if (row.capability !== capValue) {
@@ -458,13 +527,28 @@
     }).join('');
   }
 
+  /* 清搜索词（含输入框）。型号过滤是「类型 + 名字」两层，换数据源（拉取 / 手填 / 换厂商）
+     时必须拆掉名字这层，否则用户对着筛空的列表会以为拉取失败或没加上。 */
+  function clearQuery() {
+    state.q = '';
+    var box = $('pwSearch');
+    if (box) box.value = '';
+  }
+
   function rowHtml(r) {
     var caps = CAPS.map(function (c) {
       return '<option value="' + c[0] + '"' + (r.capability === c[0] ? ' selected' : '') + '>' + c[1] + '</option>';
     }).join('');
-    var uses = r.uses || usesForCap(r.capability);
-    return '<div class="pw-row" data-name="' + esc(r.name) + '" data-cap="' + esc(r.capability) +
-      '" data-use="' + esc(uses[0] || 'generate') + '">'
+    /* 已经在这条连接里的型号：整行灰掉只留一个「已添加」。
+       它本来就是拿来回答「目录总貌」的，留着可编辑控件只会让人以为能改两遍。 */
+    if (r.has) {
+      return '<div class="pw-row is-has" data-name="' + esc(r.name) + '">'
+        + '<label class="pw-check"><input class="pw-sel" type="checkbox" disabled></label>'
+        + '<code class="pw-mid" title="' + esc(r.name) + '">' + esc(r.name) + '</code>'
+        + '<span class="pw-mhas">已添加</span>'
+        + '</div>';
+    }
+    return '<div class="pw-row" data-name="' + esc(r.name) + '">'
       + '<label class="pw-check"><input class="pw-sel" type="checkbox"' + (r.selected ? ' checked' : '') + '></label>'
       + '<code class="pw-mid" title="' + esc(r.name) + '">' + esc(r.name) + '</code>'
       + '<input class="pw-mlabel" type="text" value="'
@@ -475,33 +559,61 @@
       + '</div>';
   }
 
-  /* 型号按用途分两组摆：组头写明「这些会被谁看见」。混着列的时候，用户只能靠
-     型号名猜哪条会进助手下拉——猜错就是「加了模型，助手还是说没模型」。 */
+  /* 型号按**产物类型**分组摆：组头写的是「这批产什么」，与上面的筛选同一套词。
+     以前按用途分两组（AI 助手 / 画布生成），但助手那条路在这个弹窗里是死的：
+     勾了也只是往 providers.json 写一行，助手栏读的是 agents.json。
+     搜索词与类型筛选是**叠加**的：先按类型，再按名字；一条型号几十上百时，
+     靠类型分组仍需滚很久才能找到某个型号。 */
   function renderRows() {
+    var q = String(state.q || '').trim().toLowerCase();
     var visible = state.rows.filter(function (r) {
-      return state.filter === 'all' || (r.uses || usesForCap(r.capability)).indexOf(state.filter) >= 0;
+      if (state.filter !== 'all' && r.capability !== state.filter) return false;
+      if (!q) return true;
+      // 型号名与显示名一起搜：用户可能记得中文别名而不记得上游 id。
+      return (String(r.name || '') + ' ' + String(r.label || '')).toLowerCase().indexOf(q) >= 0;
     });
-    var html = USE_GROUPS.map(function (group) {
+    var html = CAP_GROUPS.map(function (group) {
       var rows = visible.filter(function (r) {
-        return (r.uses || usesForCap(r.capability))[0] === group[0];
+        return r.capability === group[0];
       });
       if (!rows.length) return '';
-      return '<div class="pw-group" data-use="' + group[0] + '">'
+      return '<div class="pw-group" data-cap="' + group[0] + '">'
         + '<div class="pw-group-head"><b>' + group[1] + '（' + rows.length + '）</b>'
         + '<span>' + group[2] + '</span></div>'
         + rows.map(rowHtml).join('') + '</div>';
     }).join('');
+    /* 兜底：capability 不在上面五档里的（老数据 / 手填乱值）也别整条消失。 */
+    var rest = visible.filter(function (r) {
+      return !CAP_GROUPS.some(function (g) { return g[0] === r.capability; });
+    });
+    if (rest.length) {
+      html += '<div class="pw-group" data-cap="other">'
+        + '<div class="pw-group-head"><b>未分类（' + rest.length + '）</b>'
+        + '<span>改一下每行的类型就能归组</span></div>'
+        + rest.map(rowHtml).join('') + '</div>';
+    }
     $('pwRows').innerHTML = html;
-    $('pwEmpty').hidden = state.rows.length > 0;
+    /* 空态三种原因，出路不同，文案必须分开：一条型号都没有（去拉取）/ 类型筛空了（点「全部」）/
+       搜索没命中（清搜索框）。写成同一句话，用户会去点错按钮。 */
+    var empty = $('pwEmpty');
+    if (visible.length) {
+      empty.hidden = true;
+    } else {
+      empty.hidden = false;
+      if (!state.rows.length) empty.textContent = state.emptyText || '还没有模型。点「拉取模型」向厂商要目录，或在下面手动输入模型 ID。';
+      else if (q) empty.textContent = '没有名字含「' + String(state.q).trim() + '」的型号；清空搜索框看全部。';
+      else empty.textContent = '「' + capLabel(state.filter) + '」下暂无型号，点「全部」看其它类型。';
+    }
     $('pwRows').hidden = !visible.length;
     refreshFoot();
   }
 
   function refreshFoot() {
     var n = selected().length;
+    var noun = state.mode === 'models' ? '型号' : '模型';
     $('pwFootHint').textContent = n
-      ? ('已选 ' + n + ' 个模型，添加后立刻出现在画布与应用里')
-      : '至少选择一个模型';
+      ? ('已选 ' + n + ' 个' + noun + '，添加后立刻出现在画布与应用里')
+      : ('至少勾选一个' + noun);
     $('pwFootHint').className = n ? 'is-ok' : '';
     $('pwSubmit').disabled = !n || state.busy;
   }
@@ -512,6 +624,22 @@
     /* 本地服务允许不填 Key；其余协议的 Key 是硬要求，占位符直接把规矩说出来。 */
     $('pwKey').placeholder = (id === 'local-openai')
       ? '本地服务可留空' : '只写不读，保存后仅显示末四位';
+    /* 视频类接口的 /models 里往往只有对话模型，列出来全是无关项。但有的厂商自己
+       声明了目录端点（probe_path）——那种就该让用户点「拉取」。按厂商声明说话，
+       不按协议名一刀切。 */
+    var empty = $('pwEmpty');
+    if (empty) {
+      var hasCatalog = !!(state.vendor && state.vendor.probe_path);
+      /* 文案存进 state：列表为空时 renderRows 要拿它兜底，否则一次「搜索没命中」
+         的提示会一直留在框里，等型号全删光了还在说「清空搜索框」。 */
+      state.emptyText = (id === 'openai-video')
+        ? (hasCatalog
+            ? '点「拉取模型」按这家声明的目录端点要型号；也可以直接手填（大小写与空格要和文档一致）。'
+            : '视频型号请手动填（例如 minimax H3，大小写与空格要和厂商文档一致）。'
+              + '这类接口的 /models 只有对话模型，拉取不会列出视频目录。')
+        : '还没有模型。点「拉取模型」向厂商要目录，或在下面手动输入模型 ID。';
+      empty.textContent = state.emptyText;
+    }
   }
 
   /* ------------------------------------------------------------ 动作 */
@@ -549,6 +677,7 @@
   }
 
   async function doFetch() {
+    if (state.mode === 'models') { await refreshCatalog(); return; }
     if (!requireBase()) return;
     busy(true);
     note('正在向厂商拉取模型目录…');
@@ -570,6 +699,7 @@
       });
       state.catalogSource = 'remote';
       state.catalogIds = (r.models || []).map(function (m) { return m.name; });
+      clearQuery();
       renderRows();
       note('拉到 ' + (r.count || 0) + ' 个模型，勾选要启用的型号');
     } catch (e) {
@@ -593,6 +723,9 @@
     }
     $('pwManualId').value = '';
     $('pwManualLabel').value = '';
+    /* 手填完就清搜索 + 回到「全部」：否则刚加的型号可能被搜索词或旧类型筛挡在外面，
+       用户看到的仍是那张没变化的列表，以为没加上。 */
+    clearQuery();
     state.filter = 'all';
     renderFilters();
     renderRows();
@@ -611,7 +744,179 @@
     return s;
   }
 
+  /* ---------------------------------------------- 只加型号（复用同一套界面） */
+  /* 用户口径（2026-12-12）：「这个模型添加要和刚接入的时候那个样式」。
+     所以这里不另做一张表单：同一个弹窗、同一份型号行列表、同一个类型筛选与搜索，
+     只有三处不同 —— 没有第一步选厂商、连接信息换成只读摘要、提交改成加型号。
+     型号从目录来的走 `catalog/adopt`（id 规范化 + 分类 + 可跑契约一次做完），
+     手填的走 `models/draft` 拿同族协议再 `POST /models`。 */
+
+  function roHtml(p) {
+    var bits = [];
+    var base = String(p.base || '').replace(/^https?:\/\//, '');
+    if (base) bits.push('<code>' + esc(base) + '</code>');
+    if (p.policy_id) bits.push(esc(p.policy_id));
+    bits.push(p.has_key ? ('Key ' + esc(p.key_hint || '已配置')) : '未配 Key');
+    if (p.model_count) bits.push('已加 ' + p.model_count + ' 个型号');
+    return '<span class="pw-ro-tag">这条连接</span>' + bits.join('<span>·</span>') +
+      '<em>连接信息不用再填，只挑型号。</em>';
+  }
+
+  /* 两种模式的界面差异只在这几个开关里，型号区两边完全共用。 */
+  function applyMode() {
+    var models = state.mode === 'models';
+    $('pwConnBox').hidden = models;
+    $('pwRo').hidden = !models;
+    $('pwAdvanced').hidden = models;
+    $('pwVerify').hidden = models;
+    $('pwModelsTitle').textContent = models ? '目录型号' : '启用模型';
+    $('pwModelsHint').textContent = models
+      ? '勾选要加的型号；已经加过的会灰掉。目录里没有的，可在下面手填。'
+      : '按产物类型筛：文本 / 图片 / 视频 / 音频';
+    $('pwFetch').textContent = models ? '刷新目录' : '拉取模型';
+    $('pwSubmit').textContent = models ? '添加模型' : '添加厂商';
+    if (models) $('pwRo').innerHTML = roHtml(state.provider || {});
+  }
+
+  async function loadProviderModels() {
+    var p = state.provider;
+    if (!p) return;
+    var pid = encodeURIComponent(p.id);
+    state.emptyText = '正在读这条连接的目录…';
+    renderRows();
+    busy(true);
+    try {
+      var r = await api(PROVIDERS + '/' + pid + '/catalog/entries', null, 'GET');
+      state.rows = (r.entries || []).map(function (row) {
+        var cap = row.capability || 'image';
+        return { name: row.name, label: row.label || row.name,
+                 capability: cap, kinds: kindsForCap(cap), uses: usesForCap(cap),
+                 has: !!row.imported, price: row.price || '',
+                 selected: false, source: 'remote' };
+      });
+      state.catalogSource = 'remote';
+      state.catalogIds = state.rows.map(function (row) { return row.name; });
+      state.emptyText = state.rows.length
+        ? ''
+        : '这条连接的目录还是空的：点「刷新目录」向厂商要一次，或在下面直接手填型号 ID。';
+      note(state.rows.length
+        ? ('目录里有 ' + state.rows.length + ' 个型号，勾选要加的；已加过的会灰掉')
+        : '目录为空：刷新一次，或手填型号 ID');
+    } catch (e) {
+      state.rows = [];
+      state.emptyText = '读目录失败：' + e.message + '；可以点「刷新目录」重拉，或手填型号 ID。';
+      note('读目录失败：' + e.message, true);
+    } finally {
+      busy(false);
+      applyMode();
+      renderRows();
+    }
+  }
+
+  async function refreshCatalog() {
+    var p = state.provider;
+    if (!p) return;
+    busy(true);
+    note('正在向厂商拉取目录…');
+    try {
+      var r = await api(PROVIDERS + '/' + encodeURIComponent(p.id) + '/catalog/refresh', {}, 'POST');
+      var cat = r.catalog || {};
+      if (!(cat.models || []).length) {
+        note(cat.warning || '没拉到型号（这家可能没有目录接口），手填型号名即可', true);
+      }
+    } catch (e) {
+      note('拉取失败：' + e.message, true);
+    } finally { busy(false); }
+    /* 无论拉没拉到都重读一次：目录可能刚被换掉，界面要显示真实清单。 */
+    await loadProviderModels();
+  }
+
+  async function commitModels() {
+    var rows = selected();
+    if (!rows.length) { note('至少勾一个型号', true); return; }
+    var fromCatalog = [], manual = [];
+    rows.forEach(function (row) {
+      (row.source === 'manual' ? manual : fromCatalog).push(row);
+    });
+    var pid = encodeURIComponent(state.provider.id);
+    var added = 0, failed = [];
+    busy(true);
+    note('正在添加…');
+    try {
+      if (fromCatalog.length) {
+        var r = await api(PROVIDERS + '/' + pid + '/catalog/adopt',
+          { names: fromCatalog.map(function (row) { return row.name; }), apply: true }, 'POST');
+        added += (r.added || []).length;
+        (r.failed || []).forEach(function (item) {
+          failed.push(String(item.id) + '：' + String(item.error || '失败'));
+        });
+      }
+      for (var i = 0; i < manual.length; i++) {
+        try {
+          var d = await api(PROVIDERS + '/' + pid + '/models/draft',
+            { name: manual[i].name }, 'POST');
+          if (d.exists) continue;
+          var draft = d.draft || {};
+          await api(PROVIDERS + '/' + pid + '/models', {
+            provider: state.provider.id,
+            name: draft.name,
+            label: draft.label || draft.name,
+            capability: (draft.kinds || ['text'])[0],
+            kinds: draft.kinds,
+            uses: draft.uses,
+            domains: draft.kinds,
+            billing: draft.billing || 'unknown',
+            context_window: draft.context_window || 0,
+            max_output: draft.max_output || 0,
+            protocol: draft.protocol || {},
+            capabilities: draft.capabilities || {}
+          }, 'POST');
+          added += 1;
+        } catch (e) {
+          failed.push(manual[i].name + '：' + (e.message || e));
+        }
+      }
+      note('已添加 ' + added + ' 个型号' +
+        (failed.length ? ('；' + failed.length + ' 个没加上：' + failed[0]) : ''),
+        !!failed.length);
+      if (added) { notifyChanged(); setTimeout(close, 600); }
+    } catch (e) {
+      note('添加失败：' + e.message, true);
+    } finally { busy(false); }
+  }
+
+  /* 从「＋ 添加」进来：不选厂商、不填连接信息，直接到型号列表。 */
+  function openModels(p) {
+    ensure();
+    state.mode = 'models';
+    state.provider = p;
+    state.vendor = null;
+    state.rows = [];
+    state.filter = 'all';
+    state.q = '';
+    state.emptyText = '';
+    state.catalogIds = [];
+    state.catalogSource = 'remote';
+    state.verified = true;
+    clearQuery();
+    var av = $('pwAv');
+    av.className = 'pw-av';
+    av.removeAttribute('data-tone');
+    av.textContent = String(p.label || p.id || '自').slice(0, 1);
+    $('pwCrumb').textContent = '添加模型';
+    $('pwTitle').textContent = p.label || p.id;
+    $('pwLabel').value = p.label || p.id;
+    applyMode();
+    renderFilters();
+    renderRows();
+    showStep('form');
+    modal.hidden = false;
+    doc.body.classList.add('pw-locked');
+    loadProviderModels();
+  }
+
   async function doCommit() {
+    if (state.mode === 'models') { await commitModels(); return; }
     var rows = selected();
     if (!rows.length) { note('至少选择一个模型', true); return; }
     if (!requireBase()) return;
@@ -709,7 +1014,16 @@
   }
 
   function onFormInput(ev) {
-    if (ev.target.id === 'pwBase' || ev.target.id === 'pwKey') {
+    var t = ev.target;
+    /* 搜索会重建行：先把行里改了一半的显示名 / 勾选收回 state，否则边搜边勾的
+       结果会被旧值刷掉（同一类问题在切换类型筛选时也踩过，见 onClick）。 */
+    if (t.id === 'pwSearch') {
+      syncRows();
+      state.q = t.value || '';
+      renderRows();
+      return;
+    }
+    if (t.id === 'pwBase' || t.id === 'pwKey') {
       state.verified = false;
       $('pwTestState').textContent = '只读探测，不产生计费';
       $('pwTestState').className = '';
@@ -717,13 +1031,26 @@
   }
 
   function onKey(ev) {
+    /* 搜索框里的 Esc 先清词，不关弹窗：手滑打错字时，重新打开一遍太贵。 */
+    var s = $('pwSearch');
+    if (ev.key === 'Escape' && s && doc.activeElement === s && s.value) {
+      s.value = '';
+      state.q = '';
+      renderRows();
+      return;
+    }
     if (ev.key === 'Escape' && modal && !modal.hidden) close();
   }
 
-  function open() {
+  function open(opts) {
     ensure();
+    /* 从连接页「＋ 添加」进来时带 connection：直接进「只挑型号」那一步。 */
+    if (opts && opts.provider) { openModels(opts.provider); return; }
+    state.mode = 'connect';
+    state.provider = null;
     state.rows = [];
     state.filter = 'all';
+    clearQuery();
     state.catalogIds = [];
     state.catalogSource = 'manual';
     state.verified = false;
@@ -746,6 +1073,7 @@
     $('pwVendorNote').hidden = true;
     $('pwLinks').hidden = true;
     $('pwSiteField').hidden = true;
+    applyMode();
     renderFilters();
     renderRows();
     loadPolicies();

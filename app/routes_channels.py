@@ -58,11 +58,37 @@ def update_channel(cid: str, payload: dict = Body(default={})):
         _bad(exc)
 
 
+@router.post("/api/exec-channels/nodes/{key:path}/enabled")
+def toggle_node(key: str, payload: dict = Body(default={})):
+    """停用 / 启用单个端点。key 是 ``<插件 id>:<端点 id>``，含冒号所以用 path。
+
+    停用后三处同时生效：渠道展开、应用勾选、素材上传目标都不再包含它
+    （都读 ``available_keys()``）。生成任务不会再排到那台机器上。
+    """
+    try:
+        return channels.set_node_enabled(key, bool(payload.get("enabled", True)))
+    except ERRORS as exc:
+        _bad(exc)
+
+
 @router.post("/api/exec-channels/{cid}/default")
 def default_channel(cid: str):
     """设为全局默认：所有「跟随全局」的应用立即跟着变。"""
     try:
         return channels.set_default(cid)
+    except ERRORS as exc:
+        _bad(exc)
+
+
+@router.post("/api/exec-channels/default/reset")
+def reset_default_channel():
+    """取消钉住的全局默认，回到「跟随执行端配置」（界面说「自动调度」）。
+
+    路径写成两段固定词，别用 ``DELETE /api/exec-channels/default`` ——
+    那会和 ``/{cid}`` 的删除撞在同一个形状上，先注册谁就吃掉谁。
+    """
+    try:
+        return channels.clear_default()
     except ERRORS as exc:
         _bad(exc)
 

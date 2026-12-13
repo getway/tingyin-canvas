@@ -210,10 +210,14 @@
    "ref_images.ref_image_2": [
     "189",
     0
+   ],
+   "ref_audios.ref_audio_0": [
+    "9060",
+    0
    ]
   },
   "_meta": {
-   "title": "H3 多参生视频（满血）"
+   "title": "H3 参考条件（<Picture i> / <Video k> / <Audio j>）"
   }
  },
  "123": {
@@ -270,8 +274,8 @@
     0
    ],
    "latent_image": [
-    "136",
-    1
+    "9001",
+    0
    ]
   },
   "_meta": {
@@ -318,8 +322,8 @@
     0
    ],
    "audio": [
-    "121",
-    0
+    "9001",
+    1
    ],
    "frame_rate": 24,
    "loop_count": 0,
@@ -334,6 +338,56 @@
   },
   "_meta": {
    "title": "合成输出"
+  }
+ },
+ "9060": {
+  "class_type": "LoadAudio",
+  "inputs": {
+   "audio": "example_ref_audio_1.wav"
+  },
+  "_meta": {
+   "title": "参考音频 1（同时进条件与音频锁定）"
+  }
+ },
+ "9001": {
+  "class_type": "MiniMaxH3AudioLock",
+  "inputs": {
+   "av_latent": [
+    "136",
+    1
+   ],
+   "audio": [
+    "9060",
+    0
+   ],
+   "audio_vae": [
+    "235",
+    0
+   ],
+   "mode": "off",
+   "strength": 0.35
+  },
+  "_meta": {
+   "title": "音频锁定（不锁时自动绕开）"
+  },
+  "_bypass": {
+   "when_missing": "audio",
+   "outputs": {
+    "0": "av_latent"
+   },
+   "defaults": {
+    "1": [
+     "121",
+     0
+    ]
+   },
+   "requires_node": "MiniMaxH3AudioLock",
+   "when_value": {
+    "input": "mode",
+    "in": [
+     "off"
+    ]
+   }
   }
  }
 }

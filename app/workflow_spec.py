@@ -22,6 +22,7 @@ import re
 from typing import Optional
 
 from .workflow_vars import (
+    KIND_CN,
     SpecError,
     coerce,
     duration_scale,
@@ -29,9 +30,12 @@ from .workflow_vars import (
     match_var,
     profile,
     scale_value,
+    slot_reads,
     workflow_vars,
 )
 from . import workflow_custom, workflow_slots
+# 路径解析走叶子模块：注册表（workflows）反过来依赖本模块，绕开它就不成环。
+from .workflow_paths import path_of
 
 SPEC_VERSION = 2
 CUSTOM_QUOTA = workflow_custom.DEFAULT_QUOTA
@@ -147,12 +151,75 @@ def slot_order(entries: dict, bucket: str) -> list[str]:
 
 # ---------------------------------------------------------------- 契约解析
 
+def public_entries(entries: dict) -> list[str]:
+    """entries 键 → 对外参数名：多落点的合成名（名#i）折回声明名，其余原样。"""
+    return sorted({str(name).split("#", 1)[0] for name in (entries or {})})
+
+
+def has_public_entry(entries: dict, name: str) -> bool:
+    """对外参数名在不在契约里：直接命中，或是多落点参数的声明名（组名）。"""
+    wanted = str(name or "")
+    if wanted in (entries or {}):
+        return True
+    return any(str(entry.get("group") or "") == wanted
+               for entry in (entries or {}).values())
+
+
+def entry_of_public(entries: dict, name: str) -> Optional[dict]:
+    """对外参数名 → 代表 entry（多落点参数取 #0，其余原样）。"""
+    wanted = str(name or "")
+    if wanted in (entries or {}):
+        return entries[wanted]
+    first = (entries or {}).get(f"{wanted}#0")
+    if first is not None and str(first.get("group") or "") == wanted:
+        return first
+    return None
+
+
 def _as_entries(decls: list, layer: str) -> dict:
-    """把 [{var|id, node, input, scale?}] 解析成 {public_name: entry}。"""
+    """把 [{var|id, node, input, scale?}] 解析成 {public_name: entry}。
+
+    多落点：custom 声明可以写 `targets: [{node, input, scale?}, …]` 代替 node/input ——
+    一个参数同一个值落多个节点输入（视频超分的「放大倍数」要同时落到 latent 放大器的
+    target_scale 与超分节点的 scale，两处值必须配套，拆成两个参数反而容易调出不合法组合）。
+    展开成内部名 `名#0 / 名#1 …` 的多个 entry，`def.group` 记对外名，apply 时按组联动。
+    """
     table = workflow_vars()
     out: dict[str, dict] = {}
     for decl in decls or []:
         name = str(decl.get("var") or decl.get("id") or "")
+        targets = decl.get("targets") if isinstance(decl.get("targets"), list) else None
+        if targets:
+            if layer != "custom":
+                raise SpecError("bad_spec", f"targets 多落点只支持 custom 层：{name}")
+            if not name:
+                raise SpecError("bad_spec", f"{layer} 条目缺 id：{decl}")
+            if not targets:
+                raise SpecError("bad_spec", f"{name} 的 targets 是空数组")
+            defn = dict(decl)
+            defn.setdefault("type", "text")
+            defn.pop("node", None)
+            defn.pop("input", None)
+            for i, tgt in enumerate(targets):
+                if not isinstance(tgt, dict) or not str(tgt.get("node") or "") \
+                        or not str(tgt.get("input") or ""):
+                    raise SpecError("bad_spec", f"{name} 的 targets[{i}] 缺 node/input：{tgt}")
+                inner = f"{name}#{i}"
+                if inner in out:
+                    raise SpecError("bad_spec", f"参数名重复：{inner}")
+                out[inner] = {
+                    "name": inner,
+                    "group": name,
+                    "layer": layer,
+                    "node": str(tgt["node"]),
+                    "input": str(tgt["input"]),
+                    "kind": decl.get("kind") or "param",
+                    "default": decl.get("default", defn.get("default")),
+                    "required": bool(decl.get("required")),
+                    "scale": tgt.get("scale") or {"kind": "identity"},
+                    "def": defn,
+                }
+            continue
         node = str(decl.get("node") or "")
         src = str(decl.get("input") or "")
         if not name or not node or not src:
@@ -205,10 +272,14 @@ def parse(raw: dict) -> dict:
     quota = int(raw.get("custom_quota") or CUSTOM_QUOTA)
     if quota > CUSTOM_CAP:
         raise SpecError("quota", f"custom_quota={quota} 超过硬上限 {CUSTOM_CAP}")
-    layers = [entry["layer"] for entry in entries.values()]
-    if layers.count("custom") > quota:
-        raise SpecError("quota", f"自定义参数 {layers.count('custom')} 个，超过配额 {quota}")
-    if layers.count("standard") > STANDARD_QUOTA:
+    # 配额按**对外参数**数（多落点的合成 entry 名#0/#1 折回同一个声明名），
+    # 不按落点数：一个倍数旋钮写两处是一个参数，不是两个。
+    layers = [str(entry.get("group") or entry["layer"])
+              for entry in entries.values() if entry["layer"] == "custom"]
+    custom_count = len(set(layers))
+    if custom_count > quota:
+        raise SpecError("quota", f"自定义参数 {custom_count} 个，超过配额 {quota}")
+    if sum(1 for entry in entries.values() if entry["layer"] == "standard") > STANDARD_QUOTA:
         raise SpecError("quota", f"标准变量槽位超过 {STANDARD_QUOTA} 个")
     locked_keys = {(item["node"], item["input"]) for item in locked}
     for entry in entries.values():
@@ -217,8 +288,17 @@ def parse(raw: dict) -> dict:
             raise SpecError("bad_spec", f"{entry['name']} 同时出现在 locked 与 {entry['layer']}：{where}")
     warns: list[str] = []
     for name, entry in entries.items():
-        if entry["layer"] == "custom":
-            warns.extend(workflow_custom.validate(name, entry["def"]))
+        if entry["layer"] != "custom":
+            continue
+        defn = entry["def"]
+        group = str(entry.get("group") or "")
+        if group and "#" in str(name):
+            # 多落点的合成 entry：声明体（def）按对外名只校验一次，组内每条都一样，
+            # 反复跑只会重复报同一批 warning。
+            if str(name) == f"{group}#0":
+                warns.extend(workflow_custom.validate(group, defn))
+            continue
+        warns.extend(workflow_custom.validate(name, defn))
     return {
         "version": int(raw.get("spec_version") or SPEC_VERSION),
         "title": raw.get("title") or "",
@@ -293,8 +373,6 @@ def derive_spec(config_json: dict, workflow: dict) -> dict:
 
 def load(name_or_path: str, workflow: Optional[dict] = None) -> dict:
     """读工作流同名 .config.json 的 spec 段；没有 spec 但有 fields 就走反推。"""
-    from .workflows import path_of
-
     wf_path = path_of(name_or_path)
     cfg_path = wf_path.with_name(wf_path.stem + ".config.json")
     if not cfg_path.is_file():
@@ -315,21 +393,85 @@ def _locked_index(spec: dict) -> dict:
     return {(item["node"], item["input"]): item for item in spec.get("locked") or []}
 
 
-def _resolve_vars(spec: dict, incoming: dict, report: dict) -> None:
+def _template_raw(workflow: Any, node: str, src: str) -> tuple[Any, bool]:
+    """模板里这个落点当前的值。和契约的默认值是两回事：默认值是给面板的初值，
+    这个值是「模板原本就会写进去的东西」。"""
+    body = (workflow.get(str(node)) or {}) if isinstance(workflow, dict) else {}
+    inputs = body.get("inputs") if isinstance(body, dict) else None
+    if not isinstance(inputs, dict) or str(src) not in inputs:
+        return None, False
+    return inputs[str(src)], True
+
+
+def _unchanged(workflow: Any, entry: dict, defn: dict, value: Any) -> bool:
+    """这次传的值是不是「模板原样」。是的话它没有改变任何东西，等价于没传。"""
+    if str(defn.get("type") or "") in ("image", "video", "audio"):
+        # 素材槽不参与这条放行：素材自己有自己的规则（占位文件名要报 missing），
+        # 不能借「等于模板原值」绕过去
+        return False
+    if str((entry.get("scale") or {}).get("kind") or "identity") != "identity":
+        # 对外单位与节点单位不同（秒 vs 帧），"相等"没有可比性
+        return False
+    raw, ok = _template_raw(workflow, entry["node"], entry["input"])
+    if not ok or isinstance(raw, (list, dict)) or isinstance(value, (list, dict)):
+        return False
+    if isinstance(raw, bool) or isinstance(value, bool):
+        return raw is value
+    return str(raw).strip() == str(value).strip()
+
+
+def _resolve_vars(spec: dict, incoming: dict, report: dict,
+                  workflow: Optional[dict] = None) -> None:
     entries = spec.get("entries") or {}
     for name, value in incoming.items():
         entry = entries.get(name)
-        if entry is None:
-            raise SpecError(
-                "unsupported_var",
-                f"该工作流不支持参数 {name}；可用：{sorted(entries)}",
-                param=name,
-            )
+        if entry is not None:
+            # 直接命中：单落点参数名，或多落点的内部名（名#i）——后者一样展开整组
+            group = str(entry.get("group") or name)
+        else:
+            # 对外名（多落点参数的声明名）：entries 里只有 名#0/#1/…，
+            # 按 #0 那条找到组。报错文案 / 校验都用对外名，别让用户去猜内部名。
+            head = name.split("#", 1)[0]
+            first = entries.get(f"{head}#0") if f"{head}#0" in entries else None
+            if first is None or str(first.get("group") or "") != head:
+                raise SpecError(
+                    "unsupported_var",
+                    f"该工作流不支持参数 {name}；可用：{sorted(public_entries(entries))}",
+                    param=name,
+                )
+            entry, group = first, head
+        members = ([item for item in entries.values()
+                    if str(item.get("group") or "") == group]
+                   if entry.get("group") else [entry])
+        public = group
         defn = dict(entry["def"])
-        defn["id"] = name
-        clean = coerce(defn, value)
-        report["applied"][name] = {"node": entry["node"], "input": entry["input"], "value": clean}
-        report["set"][(entry["node"], entry["input"])] = scale_value(entry["scale"], clean)
+        defn["id"] = public
+        try:
+            clean = coerce(defn, value)
+        except SpecError:
+            # 模板原值不一定过得了标准枚举/范围：H3 Continuum 的 `aspect` 是 V3.8 遗留
+            # 输入（节点声明里只剩 default、没有 options，tooltip 也写着 legacy），
+            # 模板存着 "Auto from First Image"，而画面比例的对外枚举是 8 个画幅。
+            # 画布、快照、长视频配方都会把这个值原样递回来 —— 它不是用户的新输入，
+            # 也不会改变工作流，拒掉等于让模板自己跑不起来。
+            # 只放行「值 == 模板原值」；用户真传一个非法值照样 400。
+            if not _unchanged(workflow, entry, defn, value):
+                raise
+            report["applied"][public] = {"node": entry["node"], "input": entry["input"],
+                                         "value": value, "unchanged": True}
+            for item in members:
+                report["set"][(item["node"], item["input"])] = value
+            continue
+        # applied 按对外名记一条（node/input 是组内第一个落点，向后兼容老读者），
+        # 各落点的实际写入值进 targets；set map 每个落点用自己的换算器。
+        report["applied"][public] = {
+            "node": entry["node"], "input": entry["input"], "value": clean,
+            "targets": [{"node": item["node"], "input": item["input"],
+                         "value": scale_value(item["scale"], clean)}
+                        for item in members],
+        }
+        for item in members:
+            report["set"][(item["node"], item["input"])] = scale_value(item["scale"], clean)
 
 
 def _check_required(spec: dict, report: dict) -> None:
@@ -342,8 +484,10 @@ def _check_required(spec: dict, report: dict) -> None:
     ref_audio_1」，用户不知道该上传什么；只报中文名又对不上接口字段。
     """
     missing = sorted(
-        entry["name"] for entry in (spec.get("entries") or {}).values()
+        str(entry.get("group") or entry["name"])
+        for entry in (spec.get("entries") or {}).values()
         if entry.get("required") and (entry["node"], entry["input"]) not in report["set"])
+    missing = sorted(set(missing))  # 多落点参数的合成 entry 共享组名，去重后才是一条参数
     if not missing:
         return
     labels = []
@@ -383,6 +527,46 @@ def _resolve_node_patch(spec: dict, node: str, patch: dict, report: dict, strict
 
 
 
+def _check_media_kinds(spec: dict, report: dict) -> None:
+    """素材槽收到的是不是它读得动的文件：能证伪才拦。
+
+    提交前 `LoadImage` 收到 `a.mp4` 是能看出来的（扩展名就是证据），但以前一路
+    放行，等 ComfyUI 执行时才报一句 `Invalid image file`，排查方向全错。判据只用
+    两件现成的东西：契约里这个槽的 `type` + 扩展名归属（`config.kind_of`，与上传
+    校验同一张表），再拿 `standard_vars.json` 的 `rules.slot_reads` 判「这个槽读不读得动」。
+
+    音频槽收视频不算错：`LoadAudio` 走 av 解码，带音轨的 mp4 读得动（「拿上一段成片
+    当驱动音频」就是这条路）。所以这张「能读什么」的表住数据字典，不写在这里。
+    扩展名不认识（`clip`、`.jfif` 这种）一律放行 —— ComfyUI 侧文件名本来就可能
+    没有扩展名或带子目录，只拦「已经能证明类型不符」的。
+    """
+    from . import config as app_config
+
+    wrong: list[str] = []
+    for name, entry in (spec.get("entries") or {}).items():
+        if entry.get("kind") != "slot":
+            continue
+        value = report["set"].get((entry["node"], entry["input"]))
+        if not isinstance(value, str) or not value:
+            continue
+        defn = entry.get("def") or {}
+        want = str(defn.get("type") or "")
+        if want not in ("image", "video", "audio"):
+            continue
+        got = app_config.kind_of(value)
+        if got not in ("image", "video", "audio"):
+            continue
+        reads = slot_reads(want, defn)
+        if got in reads:
+            continue
+        label = defn.get("label") or name
+        wrong.append(f"{label}（{name}）只能放"
+                     f"{'/'.join(KIND_CN.get(k, k) for k in reads)}，"
+                     f"收到 {value}（{KIND_CN.get(got, got)}）")
+    if wrong:
+        raise SpecError("wrong_media_type", "素材类型不对：" + "；".join(wrong))
+
+
 def normalize(spec: dict, request: dict, workflow: Optional[dict] = None,
               strict: bool = False) -> tuple[dict, dict]:
     """把请求归一化成可直接喂 apply_params 的 params，并给出审计报告。
@@ -395,7 +579,7 @@ def normalize(spec: dict, request: dict, workflow: Optional[dict] = None,
               "applied": {}, "strict": strict}
     incoming = request.get("vars") if isinstance(request.get("vars"), dict) else {}
     if incoming:
-        _resolve_vars(spec, incoming, report)
+        _resolve_vars(spec, incoming, report, workflow)
     params = request.get("params") if isinstance(request.get("params"), dict) else {}
     for node_id, body in params.items():
         key = str(node_id)
@@ -413,6 +597,7 @@ def normalize(spec: dict, request: dict, workflow: Optional[dict] = None,
             continue
         _resolve_node_patch(spec, key, body, report, strict)
     _check_required(spec, report)
+    _check_media_kinds(spec, report)
     if workflow is not None:
         workflow_slots.expand(workflow, report["set"], spec)
     return report["set"], report
@@ -454,12 +639,26 @@ def missing_targets(workflow: dict, spec: dict) -> list[str]:
 def describe(spec: dict) -> dict:
     """给前端/CLI 渲染参数面板用的描述（不含 locked 的具体值，只有计数）。"""
     public = []
-    for name, entry in (spec.get("entries") or {}).items():
+    all_entries = spec.get("entries") or {}
+    for name, entry in all_entries.items():
+        group = str(entry.get("group") or "")
+        if group and "#" in str(name):
+            # 多落点参数的合成 entry（名#0/名#1/…）：只在 #0 渲染一次；
+            # bind 列出全部落点，排查时看得见写了哪几处。
+            if str(name) != f"{group}#0":
+                continue
         defn = entry["def"]
+        members = sorted(
+            (item for item in all_entries.values()
+             if str(item.get("group") or "") == (group or name)),
+            key=lambda item: str(item["name"]),
+        )
+        binds = [f"{item['node']}.{item['input']}" for item in members] \
+            or [f"{entry['node']}.{entry['input']}"]
         public.append({
-            "name": name,
+            "name": group or name,
             "layer": entry["layer"],
-            "label": defn.get("label") or name,
+            "label": defn.get("label") or group or name,
             "type": defn.get("type") or "text",
             "default": defn.get("default"),
             "min": defn.get("min"),
@@ -469,7 +668,8 @@ def describe(spec: dict) -> dict:
             "group": defn.get("group") or "",
             "preset": entry["def"].get("preset") or "",
             "note": defn.get("note") or defn.get("reason") or "",
-            "bind": f"{entry['node']}.{entry['input']}",
+            "bind": binds[0],
+            "binds": binds,
         })
     return {
         "spec_version": spec.get("version"),

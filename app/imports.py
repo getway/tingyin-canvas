@@ -1,101 +1,44 @@
 # -*- coding: utf-8 -*-
-"""导入任务：服务端执行 + 进度持久化 + 导入记录。
+"""导入任务：服务端执行 + 进度 + 导入记录。
 
-为什么不在浏览器里循环导入：
-  - 刷新/关页会导致前端循环中断，用户不知道导入到哪一步
-  - 大 zip 包导入耗时较长，需要能看到进度与失败明细
-所以导入统一提交为服务端任务：
-  data/imports/<job_id>.json  任务快照（滚动保留 100 条）
-导入是“逐项落盘”的：每导入一台画布就立即写盘，任务中断也不会丢已完成的画布。
+为什么不在浏览器里循环导入：刷新/关页会中断，用户不知道导入到哪一步。
+所以统一提交为服务端任务，记录由 `app/job_store.py` 统一管（与「数据目录迁移」
+共用一份状态机；记录仍写 `data/imports/<id>.json`，旧记录照常列出来）。
+
+**进度用字节，不用条目数**：实测一个真实包是 639 条目 / 6.94GB，按条目算的话一条
+2GB 素材只推进 0.16%，百分比先爬后跳、还会提前显示 99%。分母取包的解压后总字节，
+条目数降为副标题（「488/639 个文件」）。
+
+导入是「逐项落盘」的：每导入一台画布就立即写盘；用户点取消时在**下一条目开始前**
+收摊，已经进库的画布与已落盘的素材一律保留（R2）。
 """
 from __future__ import annotations
 
-import json
-import os
 import threading
 import time
-import uuid
 from pathlib import Path
 from typing import Optional
 
-from . import canvas_store, config, node_spec, transfer
+from . import canvas_store, config, job_store, node_spec, transfer
 
-LOCK = threading.RLock()
-JOBS: dict[str, dict] = {}
-MAX_JOBS = 100
-_LAST_REPORT: dict[str, float] = {}
+# 兼容旧调用方（routes 曾经直接用这两个常量）
+ACTIVE_STATUSES = job_store.ACTIVE_STATUSES
+MAX_JOBS = job_store.MAX_JOBS
+
 _INITED = False
-
-ACTIVE_STATUSES = {"queued", "running"}
-
-
-def now_ms() -> int:
-    return int(time.time() * 1000)
-
-
-def _job_path(job_id: str) -> Path:
-    safe = "".join(char for char in str(job_id) if char.isalnum() or char in "_-")
-    return config.IMPORT_DIR / f"{safe}.json"
-
-
-def _persist(job: dict) -> None:
-    try:
-        config.IMPORT_DIR.mkdir(parents=True, exist_ok=True)
-        target = _job_path(job["id"])
-        tmp = target.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(job, handle, ensure_ascii=False, indent=2)
-        os.replace(tmp, target)
-    except OSError:
-        return
-
-
-def _prune() -> None:
-    if not config.IMPORT_DIR.is_dir():
-        return
-    files = sorted(config.IMPORT_DIR.glob("*.json"), key=lambda path: path.stat().st_mtime)
-    for path in files[:-MAX_JOBS]:
-        try:
-            path.unlink()
-        except OSError:
-            pass
-
-
-def _load(job_id: str) -> Optional[dict]:
-    path = _job_path(job_id)
-    if not path.is_file():
-        return None
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, json.JSONDecodeError):
-        return None
 
 
 def init() -> None:
     """进程启动后做一次清理：
-    - 上一个进程遗留的 running/queued 任务标记为中断（本进程内存里的活动任务不动）
+    - 上一进程遗留的 running/queued 任务标记为中断（由 job_store 统一做）
     - 清理一天前的临时上传包
     """
     global _INITED
     if _INITED:
         return
     config.ensure_dirs()
+    job_store.init()
     cutoff = time.time() - 24 * 3600
-    for path in config.IMPORT_DIR.glob("*.json"):
-        if path.stem in JOBS:
-            continue
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                job = json.load(handle)
-        except (OSError, json.JSONDecodeError):
-            continue
-        if job.get("status") in ACTIVE_STATUSES:
-            job["status"] = "failed"
-            job["error"] = "服务重启导致导入中断；已写入的画布与素材已保留，可重新导入剩余部分"
-            job["finished_at"] = now_ms()
-            job["updated_at"] = now_ms()
-            _persist(job)
     for leftover in config.IMPORT_UPLOAD_DIR.glob("*.zip"):
         try:
             if leftover.stat().st_mtime < cutoff:
@@ -105,105 +48,7 @@ def init() -> None:
     _INITED = True
 
 
-def _new_job(kind: str, sources: list[str], total: int = 0,
-             project: str = "", project_mode: str = "keep") -> dict:
-    stamp = now_ms()
-    return {
-        "id": f"imp_{uuid.uuid4().hex[:16]}",
-        "kind": kind,
-        "status": "queued",
-        "sources": [str(name)[:160] for name in sources][:200],
-        # 导入归属：project=目标项目名（target 模式），project_mode=keep|target|clear，
-        # source_project=包内 manifest 记录的原项目名（导入完成后回填）
-        "project": str(project or "").strip()[:80],
-        "project_mode": transfer.normalize_project_mode(project_mode),
-        "source_project": "",
-        "total": total,
-        "processed": 0,
-        "imported": 0,
-        "failed": 0,
-        "assets": 0,
-        "bytes": 0,
-        "current": "",
-        "error": "",
-        "items": [],
-        "created_at": stamp,
-        "updated_at": stamp,
-        "finished_at": 0,
-    }
-
-
-def update(job_id: str, **patch) -> Optional[dict]:
-    with LOCK:
-        job = JOBS.get(job_id) or _load(job_id)
-        if not job:
-            return None
-        JOBS[job_id] = job
-        job.update(patch)
-        job["updated_at"] = now_ms()
-        snapshot = json.loads(json.dumps(job))
-    _persist(snapshot)
-    return snapshot
-
-
-def get(job_id: str) -> Optional[dict]:
-    with LOCK:
-        job = JOBS.get(job_id) or _load(job_id)
-        if job:
-            JOBS[job_id] = job
-            return json.loads(json.dumps(job))
-    return None
-
-
-def list_jobs(active_only: bool = False, limit: int = 50, include_items: bool = True) -> list[dict]:
-    init()
-    jobs: list[dict] = []
-    if config.IMPORT_DIR.is_dir():
-        for path in config.IMPORT_DIR.glob("*.json"):
-            try:
-                with open(path, "r", encoding="utf-8") as handle:
-                    jobs.append(json.load(handle))
-            except (OSError, json.JSONDecodeError):
-                continue
-    if active_only:
-        jobs = [job for job in jobs if job.get("status") in ACTIVE_STATUSES]
-    jobs.sort(key=lambda job: int(job.get("created_at") or 0), reverse=True)
-    jobs = jobs[: max(1, min(200, int(limit or 50)))]
-    if not include_items:
-        for job in jobs:
-            job["items"] = (job.get("items") or [])[:20]
-    return jobs
-
-
-def remove(job_id: str) -> bool:
-    with LOCK:
-        JOBS.pop(job_id, None)
-    path = _job_path(job_id)
-    if path.is_file():
-        try:
-            path.unlink()
-        except OSError:
-            return False
-        return True
-    return False
-
-
-# ------------------------------- 任务执行 -------------------------------
-
-def submit_json(entries: list[tuple[str, Optional[dict]]], project: str = "",
-                project_mode: str = "keep") -> dict:
-    job = _new_job("json", [name for name, _data in entries], total=len(entries),
-                   project=project, project_mode=project_mode)
-    job["items"] = [{"name": name, "status": "pending", "canvas_id": "", "title": "", "error": ""}
-                    for name, _data in entries]
-    with LOCK:
-        JOBS[job["id"]] = job
-    _persist(job)
-    threading.Thread(target=_run_json,
-                     args=(job["id"], entries, job["project"], job["project_mode"]),
-                     daemon=True).start()
-    return get(job["id"]) or job
-
+# ------------------------------- 任务创建 -------------------------------
 
 def _scoped_payload(payload: Optional[dict], project: str, project_mode: str) -> Optional[dict]:
     """JSON 导入：先归一成裸画布，再按目标项目规则注入 project 字段。
@@ -221,12 +66,44 @@ def _scoped_payload(payload: Optional[dict], project: str, project_mode: str) ->
     return clone
 
 
+def submit_json(entries: list[tuple[str, Optional[dict]]], project: str = "",
+                project_mode: str = "keep", job_id: str = "",
+                total_bytes: int = 0) -> dict:
+    items = [{"name": name, "status": "pending", "canvas_id": "", "title": "", "error": ""}
+             for name, _data in entries]
+    job = job_store.create("import", job_id=job_id, sources=[name for name, _ in entries],
+                           total=len(entries), items=items, project=project,
+                           project_mode=transfer.normalize_project_mode(project_mode),
+                           total_bytes=int(total_bytes or 0), stage="queue")
+    threading.Thread(target=_run_json,
+                     args=(job["id"], entries, job["project"], job["project_mode"]),
+                     daemon=True).start()
+    return job_store.get(job["id"]) or job
+
+
+def submit_package(zip_path: Path, filename: str, project: str = "",
+                   project_mode: str = "keep", job_id: str = "",
+                   total_bytes: int = 0) -> dict:
+    job = job_store.create("import", job_id=job_id, sources=[filename], project=project,
+                           project_mode=transfer.normalize_project_mode(project_mode),
+                           total_bytes=int(total_bytes or 0), stage="queue")
+    threading.Thread(target=_run_package,
+                     args=(job["id"], Path(zip_path), job["project"], job["project_mode"]),
+                     daemon=True).start()
+    return job_store.get(job["id"]) or job
+
+
+# ------------------------------- 任务执行 -------------------------------
+
 def _run_json(job_id: str, entries: list[tuple[str, Optional[dict]]],
               project: str = "", project_mode: str = "keep") -> None:
-    update(job_id, status="running", current="开始导入画布")
+    job_store.patch(job_id, status="running", stage="write", current="开始导入画布")
     imported = 0
     failed = 0
     for index, (entry_name, payload) in enumerate(entries):
+        if job_store.cancelled(job_id):
+            _finish_cancelled(job_id, imported)
+            return
         name = entry_name
         try:
             if payload is None:
@@ -243,65 +120,50 @@ def _run_json(job_id: str, entries: list[tuple[str, Optional[dict]]],
             item = {"name": name, "status": "failed", "canvas_id": "", "title": "",
                     "error": str(detail)[:300]}
             failed += 1
-        with LOCK:
-            job = JOBS.get(job_id)
-            if not job:
-                return
-            job["items"][index] = item
-        update(
-            job_id,
-            status="running",
-            processed=index + 1,
-            imported=imported,
-            failed=failed,
+        job = job_store.get(job_id) or {}
+        items = list(job.get("items") or [])
+        if index < len(items):
+            items[index] = item
+        job_store.progress(
+            job_id, index + 1, len(entries), items=items,
+            status="running", stage="write", processed=index + 1,
+            imported=imported, failed=failed,
             current=f"{name} · {'成功' if item['status'] == 'succeeded' else '失败'}",
+            force=True,
         )
 
     status = "succeeded" if failed == 0 else ("partial" if imported else "failed")
-    update(job_id, status=status, processed=len(entries), imported=imported, failed=failed,
-           current="", finished_at=now_ms(),
-           error="" if imported else "全部画布导入失败")
-    _LAST_REPORT.pop(job_id, None)
+    job_store.finish(job_id, status, processed=len(entries), imported=imported, failed=failed,
+                     stage="finalize", current="",
+                     error="" if imported else "全部画布导入失败")
 
 
-def submit_package(zip_path: Path, filename: str, project: str = "",
-                   project_mode: str = "keep") -> dict:
-    job = _new_job("package", [filename], project=project, project_mode=project_mode)
-    with LOCK:
-        JOBS[job["id"]] = job
-    _persist(job)
-    threading.Thread(target=_run_package,
-                     args=(job["id"], Path(zip_path), job["project"], job["project_mode"]),
-                     daemon=True).start()
-    return get(job["id"]) or job
+def _finish_cancelled(job_id: str, imported: int) -> None:
+    """取消：把已经进库的数量写清楚，别让用户以为「什么都没发生」。"""
+    job = job_store.get(job_id) or {}
+    job_store.finish(job_id, "cancelled", stage="finalize", current="",
+                     imported=int(job.get("imported") or imported),
+                     assets=int(job.get("assets") or 0),
+                     error="已取消；已写入的画布与素材保留，可重新导入剩余部分")
 
 
 def _run_package(job_id: str, zip_path: Path, project: str = "",
                  project_mode: str = "keep") -> None:
-    update(job_id, status="running", current="读取压缩包")
-    _LAST_REPORT[job_id] = 0.0
+    job_store.patch(job_id, status="running", stage="scan", current="读取压缩包")
 
     def on_progress(processed: int, total: int, state: dict) -> None:
-        now = time.time()
-        last = _LAST_REPORT.get(job_id, 0.0)
-        # 大包每 0.5s 落一次盘，避免频繁写索引
-        if now - last < 0.5 and processed not in (0, total):
-            return
-        _LAST_REPORT[job_id] = now
         canvases = state.get("canvases") or []
-        update(
-            job_id,
-            status="running",
-            processed=int(processed),
-            total=int(total),
-            assets=int(state.get("assets") or 0),
-            imported=len(canvases),
-            current=str(state.get("current") or ""),
+        job_store.progress(
+            job_id, int(state.get("done_bytes") or 0), int(state.get("total_bytes") or 0),
+            processed=int(processed), total=int(total),
+            assets=int(state.get("assets") or 0), imported=len(canvases),
+            current=str(state.get("current") or ""), stage="write",
         )
 
     try:
-        result = transfer.import_package(zip_path, on_progress=on_progress,
-                                         project_mode=project_mode, project=project)
+        result = transfer.import_package(
+            zip_path, on_progress=on_progress, project_mode=project_mode, project=project,
+            should_stop=lambda: job_store.cancelled(job_id))
         items = [{"name": item.get("title") or item.get("id"), "status": "succeeded",
                   "canvas_id": item.get("id"), "title": item.get("title") or "", "error": ""}
                  for item in result.get("canvases") or []]
@@ -310,7 +172,7 @@ def _run_package(job_id: str, zip_path: Path, project: str = "",
                       "error": "画布 JSON 无法解析"} for name in skipped)
         imported = len(result.get("canvases") or [])
         failed = len(skipped)
-        current = get(job_id) or {}
+        current = job_store.get(job_id) or {}
         # 一条画布都没进库就不能报 succeeded：老逻辑只看 failed，
         # 「包布局不认识」会变成 0 画布 / 0 失败 / 已完成，用户以为导完了。
         if not imported and not failed:
@@ -320,26 +182,48 @@ def _run_package(job_id: str, zip_path: Path, project: str = "",
         else:
             status = "partial" if failed else "succeeded"
             error = ""
-        update(
-            job_id,
-            status=status,
+        job_store.finish(
+            job_id, status, stage="finalize",
             processed=int(current.get("total") or 0),
-            imported=imported,
-            failed=failed,
+            imported=imported, failed=failed,
             assets=int(result.get("assets") or 0),
             bytes=int(result.get("bytes") or 0),
+            total_bytes=int(result.get("bytes") or current.get("total_bytes") or 0),
+            done_bytes=int(result.get("bytes") or current.get("done_bytes") or 0),
             source_project=str(result.get("source_project") or ""),
-            current="",
-            items=items,
-            finished_at=now_ms(),
-            error=error,
+            current="", items=items, error=error,
         )
+    except transfer.ImportCancelled:
+        _finish_cancelled(job_id, int((job_store.get(job_id) or {}).get("imported") or 0))
     except Exception as exc:  # noqa: BLE001 - 导入失败要回传原因
-        update(job_id, status="failed", error=str(getattr(exc, "detail", None) or exc),
-               finished_at=now_ms(), current="")
+        job_store.finish(job_id, "failed", stage="finalize", current="",
+                         error=str(getattr(exc, "detail", None) or exc))
     finally:
-        _LAST_REPORT.pop(job_id, None)
         try:
             zip_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+# ------------------------------- 查与删 -------------------------------
+
+def get(job_id: str) -> Optional[dict]:
+    return job_store.get(job_id)
+
+
+def list_jobs(active_only: bool = False, limit: int = 50, include_items: bool = True) -> list[dict]:
+    return job_store.list_jobs(kind="import", active_only=active_only, limit=limit,
+                               include_items=include_items)
+
+
+def remove(job_id: str) -> bool:
+    return job_store.remove(job_id)
+
+
+def cancel(job_id: str) -> Optional[dict]:
+    return job_store.cancel(job_id)
+
+
+def busy() -> int:
+    """正在跑的导入任务数（含上传阶段）：路由用它做并发闸。"""
+    return job_store.active_count("import")

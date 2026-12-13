@@ -281,7 +281,12 @@ async def import_app_package(file: UploadFile = File(...), overwrite: bool = For
 
 
 def _deps_workflow(app_id: str) -> tuple[dict, dict]:
-    """从目录条目取应用的工作流与 requirements；取不到就返回空壳。"""
+    """从目录条目取应用的工作流与 requirements；取不到就返回空壳。
+
+    模板里存的是**占位符**（`model-weights-3.safetensors`），直接拿原文出清单
+    等于把假名字报给用户。这里先本地化成 ComfyUI 认得的真实文件，再把清单里
+    核对过的标题 / 体积 / 来源并进 declared（优先级低于包内 requirements）。
+    """
     from . import config, gen_catalog
     model = gen_catalog.model(app_id)
     if not model:
@@ -298,8 +303,23 @@ def _deps_workflow(app_id: str) -> tuple[dict, dict]:
             workflow = loaded if isinstance(loaded, dict) else {}
         except (ValueError, OSError, json.JSONDecodeError):
             workflow = {}
-    return workflow, model.get("requirements") if isinstance(
+    declared = model.get("requirements") if isinstance(
         model.get("requirements"), dict) else {}
+    if not workflow:
+        return workflow, declared
+    try:
+        from . import h3_setup, workflow_models
+        extra = h3_setup.panel_declared(workflow).get("models") or []
+        localized = workflow_models.localize(workflow)
+        if isinstance(localized, dict) and localized:
+            workflow = localized
+    except Exception:  # noqa: BLE001 - 解析失败就按原文报，不让依赖面板 500
+        extra = []
+    if extra:
+        declared = dict(declared)
+        declared["models"] = extra + [item for item in (declared.get("models") or [])
+                                      if isinstance(item, dict)]
+    return workflow, declared
 
 
 def _deps_node_types() -> Optional[set[str]]:
@@ -375,6 +395,17 @@ def app_dependency_download_cancel(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="没有这个下载任务")
     return job
+
+
+# ---------------------------------------------------------------- H3 本地准备
+# 三步引导的数据源：哪套模板要哪些权重/节点、本机缺什么、缺的有没有公开来源。
+# 只读，不下载不安装；下载仍走上面的 /api/apps/dependencies/download。
+
+@router.get("/api/h3/setup")
+def h3_setup_report(app: str = ""):
+    from . import h3_setup
+
+    return h3_setup.report(app)
 
 
 # ---------------------------------------------------------------- 可用性体检

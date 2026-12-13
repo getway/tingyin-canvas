@@ -110,6 +110,9 @@ body.pw-locked { overflow: hidden; }
 .pw-av[data-tone="ok"] { color: var(--tone-ok, #a7f0d2); }
 .pw-av[data-tone="warn"] { color: var(--tone-warn, #f5c97b); }
 .pw-av[data-tone="danger"] { color: var(--tone-danger, #ffb3b3); }
+/* 带图标的厂商：底色让给图片，圆角兜住；图裂了 onerror 摘掉 has-icon 回落 abbr */
+.pw-av.has-icon { background: var(--pwc-card2); overflow: hidden; padding: 0; }
+.pw-av.has-icon img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: inherit; }
 .pw-vmain { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .pw-vmain b { font-size: 12.5px; font-weight: 600; color: var(--pwc-text); }
 .pw-vmain small {
@@ -117,6 +120,13 @@ body.pw-locked { overflow: hidden; }
   overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
 }
 .pw-vbadge { font-size: 10.5px; color: var(--pwc-accent); font-style: normal; }
+.pw-vbadges { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 插件带入的厂商：颜色刻意压过「已有连接」，它只是来源说明，不是状态 */
+.pw-vbadge.is-plugin { color: var(--pwc-text2); }
+/* 厂商角标（如「低价渠道」）：颜色由声明的 tone 决定，与插件管理页同一套语义 */
+.pw-vbadge[data-tone="deal"] { color: var(--ok, #40bea0); }
+.pw-vbadge[data-tone="hot"] { color: var(--tone-warn, #ffd48a); }
+.pw-vbadge + .pw-vbadge { margin-left: 8px; }
 .pw-vchev { color: var(--pwc-text3); font-size: 15px; flex-shrink: 0; }
 
 /* ------------------------------------------------------------------ 表单字段 */
@@ -152,6 +162,16 @@ body.pw-locked { overflow: hidden; }
 .pw-btn:disabled { opacity: .45; cursor: not-allowed; }
 
 /* ------------------------------------------------------------------ 型号清单 */
+/* 搜索框：与类型筛选并存（叠加过滤）。宽度跟着弹窗走，不固定——
+   型号名有的很长（claude-opus-4-8-official），窄了只能看到前半截。 */
+.pw-find { margin: 0 0 8px; }
+.pw-find input {
+  width: 100%; box-sizing: border-box; padding: 6px 10px;
+  font: inherit; font-size: 11.5px; color: var(--pwc-text);
+  background: var(--pwc-card2); border: 1px solid var(--pwc-line2); border-radius: 8px;
+}
+.pw-find input::placeholder { color: var(--pwc-text3); }
+.pw-find input:focus { outline: none; border-color: var(--pwc-accent); }
 .pw-filters { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
 .pw-filters button {
   padding: 3px 10px; font: inherit; font-size: 11px; cursor: pointer;
@@ -167,8 +187,8 @@ body.pw-locked { overflow: hidden; }
 .pw-empty[hidden] { display: none !important; }
 .pw-rows { display: grid; gap: 10px; max-height: 34vh; overflow-y: auto; padding-right: 2px; }
 .pw-rows[hidden] { display: none !important; }
-/* 用途分组：组头是「这些型号会被谁看见」的答案，不是装饰。
-   两组的分隔靠一条细线与更小的字号，不用大色块——弹窗里已经有一个厂商网格了。 */
+/* 产物分组：组头是「这批型号产什么」的答案，与上面的筛选按钮同一套词。
+   各组的分隔靠一条细线与更小的字号，不用大色块——弹窗里已经有一个厂商网格了。 */
 .pw-group { display: grid; gap: 6px; }
 .pw-group + .pw-group { padding-top: 10px; border-top: 1px solid var(--pwc-line); }
 .pw-group-head {
@@ -203,6 +223,30 @@ body.pw-locked { overflow: hidden; }
   font-size: 12px; cursor: pointer; padding: 0;
 }
 .pw-mdel:hover { color: var(--pwc-danger); }
+/* 已经在这条连接里的型号：只留名字与「已添加」，整行降权。
+   第三列直接跨到末尾——灰行没有显示名 / 类型 / 来源 / 删除这四格。 */
+.pw-row.is-has { opacity: .6; }
+.pw-row.is-has .pw-mhas {
+  grid-column: 3 / -1; font-size: 10.5px; color: var(--pwc-text3);
+}
+/* 「只加型号」模式的连接摘要：一行说清这条连接是谁、地址、Key 有没有配。 */
+.pw-ro {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 0 0 12px; padding: 9px 12px; border-radius: 10px;
+  border: 1px solid var(--pwc-line2); background: var(--pwc-card2);
+  font-size: 11.5px; line-height: 1.6; color: var(--pwc-text2);
+}
+.pw-ro[hidden] { display: none !important; }
+.pw-ro code {
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px;
+  color: var(--pwc-text); word-break: break-all;
+}
+.pw-ro span { color: var(--pwc-text3); }
+.pw-ro em { font-style: normal; margin-left: auto; font-size: 11px; color: var(--pwc-text3); }
+.pw-ro-tag {
+  padding: 1px 7px; border-radius: 999px; font-size: 10.5px;
+  border: 1px solid var(--pwc-line2); color: var(--pwc-accent) !important;
+}
 
 .pw-add { display: grid; grid-template-columns: minmax(0, 1fr) 160px 90px 40px; gap: 8px; margin-top: 8px; }
 .pw-add input, .pw-add select {

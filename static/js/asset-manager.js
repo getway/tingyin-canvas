@@ -38,21 +38,7 @@ function toast(msg, isErr) {
   toast._t = setTimeout(() => el.classList.remove('show'), isErr ? 5000 : 2200);
 }
 
-async function api(url, opt = {}) {
-  const res = await fetch(url, opt);
-  let data = null;
-  try { data = await res.json(); } catch (e) { }
-  if (!res.ok) {
-    const detail = data && data.detail;
-    const text = typeof detail === 'string'
-      ? detail : (detail && detail.message) || `请求失败（${res.status}）`;
-    const err = new Error(text);
-    err.detail = detail;
-    err.status = res.status;
-    throw err;
-  }
-  return data || {};
-}
+async function api(url, opt = {}) { return window.TingyinAPI.getRich(url, opt); }
 
 function fmtBytes(n) {
   const value = Number(n) || 0;

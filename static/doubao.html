@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="/static/images/logo.png" type="image/png">
+<title>账号管理 · 听音</title>
+<link rel="stylesheet" href="/static/css/shell.css">
+<link rel="stylesheet" href="/static/css/app-nav.css">
+<link rel="stylesheet" href="/static/css/channels.css">
+<link rel="stylesheet" href="/static/css/doubao.css">
+<script src="/static/js/theme-registry.js"></script>
+<script src="/static/js/site-theme.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.1" y="8.6" width="2.6" height="6.8" rx="1.3" fill="currentColor" opacity=".5"/><rect x="6.4" y="5.4" width="2.6" height="13.2" rx="1.3" fill="currentColor" opacity=".72"/><rect x="10.7" y="3" width="2.6" height="18" rx="1.3" fill="currentColor"/><rect x="15" y="6.6" width="2.6" height="10.8" rx="1.3" fill="currentColor" opacity=".8"/><rect x="19.3" y="9.6" width="2.6" height="4.8" rx="1.3" fill="currentColor" opacity=".45"/></svg>
+      </div>
+      <div>
+        <div class="brand-name">听音</div>
+        <div class="brand-sub">账号管理</div>
+      </div>
+    </div>
+    <div class="side-scroll" id="appNav"></div>
+    <div class="side-foot">
+      <div class="side-meta"><span class="dot" id="engineDot"></span><span id="engineText">检查浏览器…</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <h1>账号管理</h1>
+      <span class="count" id="dbCount">读取中…</span>
+    </header>
+
+    <div class="ch-body">
+      <!-- 版本门横幅：开源包里豆包后端被剔，这里由 doubao.js 按 /api/edition
+           填一张「仅内部版」说明卡 + 禁用下面的操作区。内部版不显示。 -->
+      <div class="db-gate" id="dbGate" hidden></div>
+
+      <div class="ch-intro">
+        <div>
+          <h2>豆包生成账号：登录、检查、按策略挑号</h2>
+          <p>这一页管<b>出片用的豆包账号</b>（图片 / 视频）。每个账号一份独立的浏览器用户目录，
+             登录态互不干扰；窗口里登录、扫码、过验证都由你完成，这里不保存密码、不导出 Cookie。</p>
+          <p class="db-quota-note">豆包网页<b>不显示剩余次数</b>，所以这里报的是「今日用了几次」和
+             「有没有被网页判定用尽」，不是猜出来的余量。</p>
+        </div>
+        <div class="ch-stat">
+          <div><b id="dbTotal">—</b><span>账号</span></div>
+          <div><b id="dbReady">—</b><span>已登录</span></div>
+          <div><b id="dbAvail">—</b><span>可接活</span></div>
+        </div>
+      </div>
+
+      <div class="ch-alert" id="dbWarn" hidden></div>
+
+      <!-- 2026-12-09 用户「这个太乱了」重排，随后同日「第二组整个撤掉」收口：
+           本页只管豆包生成账号，对话账号统一归「AI 助手」栏，不再有第二组。
+           动作下沉进区头，不靠顶栏猜。（注释别写会被测试断言命中的字面量） -->
+      <section class="db-section">
+        <div class="db-section-head">
+          <div class="db-section-title">
+            <b>豆包账号 · 生成图片 / 视频</b>
+            <span class="ch-hint" id="dbBrowser">—</span>
+          </div>
+          <div class="db-section-acts">
+            <button class="btn ghost" id="dbCheck" title="把豆包窗口逐个打开并检查登录态">检查登录</button>
+            <button class="btn ghost" id="dbQuota" title="只看网页上有没有「额度已用尽」的提示，不发消息、不消耗额度">检查额度</button>
+            <button class="btn ghost" id="dbStopAll">关闭窗口</button>
+            <button class="btn" id="dbAdd">添加账号</button>
+          </div>
+          <p class="db-section-note">即画布执行厂商里的「本机浏览器」：出片跑在你电脑已登录的
+             浏览器里。生成时按下方账号策略挑号。</p>
+        </div>
+        <div class="ch-list" id="dbList"></div>
+        <div class="db-policy" id="dbPolicy"></div>
+      </section>
+
+      <div class="ch-foot">
+        实例的浏览器目录在 <code>data/doubao/profiles/&lt;编号&gt;</code>，删除账号只从列表里移除，
+        <b>不会删目录</b>（里面有登录态和可能还没取走的产物）。<br>
+        豆包对话账号不在这页：到「设置 → AI 助手」新建一条「豆包 网页版」助手时就地建号。<br>
+        网页版服务属于第三方，通过浏览器自动化访问可能违反其用户条款，账号风险由使用者自行承担。
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="pm-toast" id="toast" hidden></div>
+<script src="/static/js/app-nav.js"></script>
+<script src="/static/js/canvas-dialog.js"></script>
+<script src="/static/js/edition-gate.js"></script>
+<script src="/static/js/doubao.js"></script>
+<script src="/static/js/settings-modal.js"></script>
+</body>
+</html>

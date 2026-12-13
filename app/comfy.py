@@ -12,13 +12,15 @@ import threading
 import time
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
 import httpx
 
-from . import channel_plugins, comfy_result, config, media, workflow_probe
+from . import (channel_plugins, comfy_result, comfy_shell, config, media, node_meta,
+               workflow_probe, workflow_slots)
 
 log = logging.getLogger("storyboard.comfy")
 
@@ -168,6 +170,14 @@ def _bound_timeout(key: str, fallback: float) -> float:
 
 class ComfyError(RuntimeError):
     pass
+
+
+class ComfyNodeMissing(ComfyError):
+    """问过了，这个 ComfyUI 上确实没有这个节点类（404）。
+
+    和「问不到」（服务没起、超时）必须分开：前者可以据此改走别的支路，
+    后者只能保持原样让真实错误露出来。见 `object_info_class`。
+    """
 
 
 class ComfyValidation(ComfyError):
@@ -341,6 +351,31 @@ def _fetch_info(base: str) -> dict:
     return data
 
 
+def _announce(data: dict) -> dict:
+    """节点表到手就交给 `node_meta` 建索引（哪些类算素材加载器 / autogrow 上限）。
+
+    为什么挂在这里：素材加载器的类表、autogrow 的槽位上限本来就写在 ComfyUI 的
+    `/object_info` 里，代码里再抄一份必然落后（六个模块各抄过一遍，加一个类要改六处）。
+    挂成「拿到表就灌」，任何调用方拉过一次节点表，全进程的分类就是机器真值；
+    问不到（离线 / 单测）时 `node_meta` 自己退回数据文件 `workflows/_spec/node_meta.json`。
+    """
+    try:
+        from . import node_meta
+
+        node_meta.discover(data)
+    except Exception:  # noqa: BLE001 - 分类元数据坏了绝不能挡节点表
+        pass
+    return data
+
+
+def cached_info() -> dict:
+    """内存里现有的节点表；没有返回空 dict。**绝不联网**（给离线路径做预热用）。"""
+    base = _current_base()
+    with _INFO_LOCK:
+        hit = _INFO_CACHE.get(base)
+    return hit["data"] if hit and isinstance(hit.get("data"), dict) else {}
+
+
 def _store_info(base: str, data: dict) -> None:
     ts = time.time()
     with _INFO_LOCK:
@@ -422,6 +457,20 @@ def system_stats() -> dict:
         raise ComfyError(f"ComfyUI 不可达：{exc}") from exc
 
 
+def alive(target: Optional[dict] = None, timeout: float = 1.5) -> bool:
+    """最轻探活：HEAD /system_stats。给「默认机死了换一台读状态」这类只读调度用。
+
+    只把 5xx / 连不上当死；404/405 之类的实现差异当活（同 `_live_targets`），
+    宁可多试一台也不能漏掉真在跑的机器。默认 1.5s 是因为侧栏 5s 轮询一次，
+    死机不能把这一轮拖满超时。
+    """
+    try:
+        with _client(timeout, target=target) as client:
+            return client.head("/system_stats").status_code < 500
+    except Exception:
+        return False
+
+
 def _upload_once(name: str, source, content_type: str, target: Optional[dict],
                  timeout: float) -> str:
     """把一份素材传到**一台**机器，返回 ComfyUI 侧文件名。
@@ -465,24 +514,43 @@ def _upload_dispatch(name: str, opener, content_type: str, timeout: float) -> st
 
     ``opener()`` 每次调用返回一份可发送的 source：多端时要重开文件句柄，
     同一个句柄第二次发出去是空的（流已读完）。
+
+    多台**并行**发（2026-12-12）：以前是串行 for，5 台执行端（1 台本机 + 4 台云端）
+    的往返一份份累加——1.7MB 参考图就要 2–3 秒，换成 10MB 级素材直接顶满前端
+    20 秒超时（用户报「请求超时 20s：/api/upload/ensure」）。上传是幂等的、
+    各台互不依赖，并行后总耗时约等于最慢那一台，不再按台数翻倍。
+    每台在自己的线程里 opener()，文件句柄不跨线程复用。
     """
     targets = current_targets()
     if not targets:
         return _upload_once(name, opener(), content_type, current_target(), timeout)
-    done: list[str] = []
-    failures: list[str] = []
-    for target in targets:
+    targets = _live_targets(targets)
+    if len(targets) == 1:
         source = opener()
         try:
-            done.append(_upload_once(name, source, content_type, target, timeout))
-        except ComfyError as exc:
-            failures.append(str(exc))
+            return _upload_once(name, source, content_type, targets[0], timeout)
         finally:
-            # httpx 只读不关用户给的文件对象；Windows 下句柄不释放，这个素材
-            # 后面就删不掉/覆盖不了（WinError 32）。多端时每台一个句柄，必须自己收。
-            close = getattr(source, "close", None)
-            if callable(close):
-                close()
+            _close_source(source)
+    done: list[str] = []
+    failures: list[str] = []
+
+    def _one(target: dict) -> str:
+        source = opener()
+        try:
+            return _upload_once(name, source, content_type, target, timeout)
+        finally:
+            _close_source(source)
+
+    with ThreadPoolExecutor(max_workers=min(8, len(targets)),
+                            thread_name_prefix="comfy-upload") as pool:
+        futures = {pool.submit(_one, target): target for target in targets}
+        for future, target in futures.items():
+            try:
+                done.append(future.result())
+            except ComfyError as exc:
+                failures.append(str(exc))
+            except Exception as exc:  # noqa: BLE001 - 单台异常不拖垮其它台
+                failures.append(f"{target.get('base') or ''}：{exc}")
     if not done:
         raise ComfyError("；".join(failures) or "上传到 ComfyUI 失败")
     if failures:
@@ -492,6 +560,46 @@ def _upload_dispatch(name: str, opener, content_type: str, timeout: float) -> st
                     name, len(done), len(targets), "；".join(failures))
     # 各台都用同一个 name + overwrite，返回名一致；这里取任意一个即可
     return done[0]
+
+
+def _close_source(source) -> None:
+    """httpx 只读不关用户给的文件对象；Windows 下句柄不释放，这个素材
+    后面就删不掉/覆盖不了（WinError 32）。多端时每台一个句柄，必须自己收。"""
+    close = getattr(source, "close", None)
+    if callable(close):
+        close()
+
+
+def _live_targets(targets: list) -> list:
+    """上传前并发探一次「这台现在能不能接请求」，把 5xx / 连不上的剔出去。
+
+    为什么值得先探：执行池里常留着一批过期的云端临时实例（x-gpu 这类），
+    它们的 ComfyUI 回 503「实例可能正在启动中」，但上传请求会先把整包 body
+    发完才收到 503 —— 6MB 参考图 × 4 台失效机器 = 24MB 白传，每张参考图
+    都要重来一遍（它们永远不会「已有这个文件」，复用判定永远 False）。
+    实测这就是「请求超时 20s：/api/upload/ensure」（2026-12-12）。
+
+    HEAD /system_stats 是各端 alive 的最轻信号（本机 0.04s、云端 0.2s）；
+    只看 5xx 判死（405/404 之类的分支实现当活的处理，宁可多传一台也不能
+    漏传真在跑的机器）。全死时返回原清单，让真上传的错误自然暴露。
+    """
+    if not targets:
+        return targets
+
+    def _alive(target: Optional[dict]) -> bool:
+        return alive(target, timeout=_bound_timeout("request", 5))
+
+    with ThreadPoolExecutor(max_workers=min(8, len(targets)),
+                            thread_name_prefix="comfy-probe") as pool:
+        flags = list(pool.map(_alive, targets))
+    live = [t for t, ok in zip(targets, flags) if ok]
+    if not live:
+        return targets
+    if len(live) < len(targets):
+        log.info("素材上传跳过 %d 台当前接不了请求的执行端：%s",
+                 len(targets) - len(live),
+                 "；".join(str(t.get("base")) for t, ok in zip(targets, flags) if not ok))
+    return live
 
 
 def upload(filename: str, content: bytes, content_type: str = "application/octet-stream") -> str:
@@ -599,9 +707,9 @@ def object_info(force: bool = False) -> dict:
         hit = _INFO_CACHE.get(base)
     if not force and hit:
         if now - float(hit["ts"] or 0) < _INFO_TTL:
-            return hit["data"]
+            return _announce(hit["data"])
         _refresh_info_async(base, target)
-        return hit["data"]
+        return _announce(hit["data"])
     # 内存是空的（进程刚起 / 刚清过缓存）：磁盘快照能顶上就不用等网络。
     snapshot = None if force else _read_info_snapshot(base)
     if snapshot is not None:
@@ -609,12 +717,12 @@ def object_info(force: bool = False) -> dict:
         with _INFO_LOCK:
             hit = _INFO_CACHE.setdefault(base, {"data": data, "ts": ts})
         if now - float(hit["ts"] or 0) < _INFO_TTL:
-            return hit["data"]
+            return _announce(hit["data"])
         _refresh_info_async(base, target)
-        return hit["data"]
+        return _announce(hit["data"])
     data = _fetch_info(base)
     _store_info(base, data)
-    return data
+    return _announce(data)
 
 
 def object_info_class(class_type: str, force: bool = False) -> dict:
@@ -639,7 +747,7 @@ def object_info_class(class_type: str, force: bool = False) -> dict:
         with _client(15) as client:
             response = client.get(f"/object_info/{urllib.parse.quote(name)}")
             if response.status_code == 404:
-                raise ComfyError(f"ComfyUI 上没有 {name} 这个节点")
+                raise ComfyNodeMissing(f"ComfyUI 上没有 {name} 这个节点")
             response.raise_for_status()
             data = response.json()
     except ComfyError:
@@ -647,6 +755,13 @@ def object_info_class(class_type: str, force: bool = False) -> dict:
     except Exception as exc:
         raise ComfyError(f"读取 ComfyUI 节点声明失败：{exc}") from exc
     payload = data if isinstance(data, dict) else {}
+    try:
+        from . import node_meta
+
+        for class_type, entry in (payload or {}).items():
+            node_meta.notice(str(class_type), entry)
+    except Exception:  # noqa: BLE001
+        pass
     with _INFO_LOCK:
         _CLASS_CACHE[key] = {"data": payload, "ts": time.time()}
         if len(_CLASS_CACHE) > 64:
@@ -679,6 +794,49 @@ def vram(target: Optional[dict] = None) -> dict:
     return {"ok": True, "device": str(device.get("name") or ""),
             "total_mb": round(total / 1048576), "free_mb": round(free / 1048576),
             "used_mb": round(max(0, total - free) / 1048576)}
+
+
+def system_snapshot(target: Optional[dict] = None) -> dict:
+    """读一次 `/system_stats`，给系统状态胶囊返回显存 / 内存 / 配置快照。
+
+    只读、无副作用，可以随便轮询。数据全部来自 ComfyUI 自己上报的
+    `system` / `devices` 字段（不读系统命令、不引入 psutil）：
+    `{ok, device, vram:{total_mb,free_mb,used_mb}, ram:{...},
+      versions:{comfyui,python,pytorch}, os}`；读不到时 `{ok:False, reason}`。
+    内存与显存都按 MiB 取整，前端自己换算 GB。缺字段给 0，不让整块面板报错。
+    """
+    try:
+        with target_scope(target):
+            with _client(5) as client:
+                response = client.get("/system_stats")
+                if response.status_code != 200:
+                    return {"ok": False, "reason": _error_text(response)[:200]}
+                data = response.json()
+    except Exception as exc:  # noqa: BLE001 - 读系统状态失败不该让页面报错
+        return {"ok": False, "reason": f"读取系统状态失败：{exc}"[:200]}
+    if not isinstance(data, dict):
+        return {"ok": False, "reason": "系统状态返回格式不正确"}
+    system = data.get("system") if isinstance(data.get("system"), dict) else {}
+    devices = data.get("devices") if isinstance(data.get("devices"), list) else []
+    device = devices[0] if devices and isinstance(devices[0], dict) else {}
+    vram_total = int(device.get("vram_total") or 0)
+    vram_free = int(device.get("vram_free") or 0)
+    ram_total = int(system.get("ram_total") or 0)
+    ram_free = int(system.get("ram_free") or 0)
+    return {
+        "ok": True,
+        "device": str(device.get("name") or ""),
+        "vram": {"total_mb": round(vram_total / 1048576),
+                 "free_mb": round(vram_free / 1048576),
+                 "used_mb": round(max(0, vram_total - vram_free) / 1048576)},
+        "ram": {"total_mb": round(ram_total / 1048576),
+                "free_mb": round(ram_free / 1048576),
+                "used_mb": round(max(0, ram_total - ram_free) / 1048576)},
+        "versions": {"comfyui": str(system.get("comfyui_version") or ""),
+                     "python": str(system.get("python_version") or "").split(" ")[0],
+                     "pytorch": str(system.get("pytorch_version") or "")},
+        "os": str(system.get("os") or ""),
+    }
 
 
 def free_memory(unload_models: bool = True, free_cache: bool = False,
@@ -920,9 +1078,12 @@ def fill_required_defaults(workflow: dict, info: Optional[dict] = None) -> list[
     导出/保存的，JSON 里根本没有这个键。导入本身没问题，一提交就是整张图校验失败
     「Required input is missing」——报错只给键名，看不出是「导出早了」还是「图坏了」。
 
-    只补缺的键，用户填过的（含连线和显式值）一个都不动；没有默认值的（模型类、
-    autogrow 素材组）也不动。返回补了什么，供调用方记一笔。
+    只补缺的键，用户填过的（含连线和显式值）一个都不动；没有默认值的（模型类）也不动。
+    例外是**空着就合法**的 autogrow 组（声明里 min=0，如 `TextEncodeQwenImage21.images`）：
+    补成 `{}`（零个槽）而不是留空——节点包把它从 optional 改成 required 后，留空就是
+    「Required input is missing」，整张图跑不了。返回补了什么，供调用方记一笔。
     """
+    from . import node_decl
     graph = workflow if isinstance(workflow, dict) else {}
     if not graph:
         return []
@@ -957,7 +1118,9 @@ def fill_required_defaults(workflow: dict, info: Optional[dict] = None) -> list[
                 continue
             default = _decl_default(decl)
             if default is _NO_DEFAULT:
-                continue
+                if not node_decl.empty_autogrow_ok(decl):
+                    continue
+                default = {}      # 零个槽：autogrow 组空着合法，留空反而是缺必填
             inputs[name] = default
             filled.append({"node": str(node_id), "class_type": str(node.get("class_type") or ""),
                            "input": name, "value": default})
@@ -1125,12 +1288,11 @@ def _merge_hub(state: dict, prompt_id: str) -> dict:
     hub 说 done 不代表任务成功——那是 judge() 按 history 判定的事，
     这里只透传百分比，不透传结论。
     """
-    from . import progress_hub  # 延迟导入：保持 comfy 的 import 依赖图不变
-
-    snap = progress_hub.snapshot(prompt_id)
+    snap = comfy_shell.COMFY.progress_snapshot(prompt_id)
     if not snap:
         return state
-    for key in ("percent", "step", "total"):
+    for key in ("percent", "pct", "step", "total", "overall", "eta_s", "avg_step_s",
+                "phase", "phase_label"):
         value = snap.get(key)
         if value:
             state[key] = value
@@ -1162,8 +1324,46 @@ def _class_type_of(workflow: dict, node_id: str) -> str:
 
 
 def _is_preview(class_type: str) -> bool:
+    """只「看一眼」的显示节点（PreviewImage / PreviewBridge 这类）。
+
+    对比节点（rgthree 的 Image Comparer 等）**不**算预览，单独一档见
+    `_is_compare`：它把 A/B 两张已经存在的图各写一份 temp 副本，数量翻倍，
+    而且内容与真正的成片重复。
+    """
     text = str(class_type or "").lower()
-    return any(hint in text for hint in ("previewimage", "comparer", "imagecompare"))
+    return any(hint in text for hint in ("previewimage", "preview_image", "previewbridge"))
+
+
+def _is_compare(class_type: str) -> bool:
+    """对比 / AB 并列类节点：产物是 temp 里的副本，不是这次生成的东西。"""
+    text = str(class_type or "").lower()
+    return any(hint in text for hint in ("comparer", "imagecompare", "image_compare"))
+
+
+# 产物分档，0 最好。只在最小非空档里交付：
+#   0 正式保存节点写进 output/ 的文件（SaveImage / SaveVideo …）
+#   1 output/ 里的显示节点（少见：自定义节点把预览写进了 output/）
+#   2 temp/ 里的显示节点（PreviewImage 的正常行为）
+#   3 其它 temp/ 文件（既不保存也不预览的中间副本）
+#   4 对比图（comparer 的 A/B 副本，永远排最后、且只取一张）
+def _tier_of(item: dict, class_type: str) -> int:
+    if _is_compare(class_type):
+        return 4
+    ftype = str((item or {}).get("type") or "output").strip().lower()
+    if ftype == "output":
+        return 1 if _is_preview(class_type) else 0
+    return 2 if _is_preview(class_type) else 3
+
+
+def _pixels_of(item: dict) -> int:
+    """文件描述里 ComfyUI 会带 metadata.width/height；没有就当 0。"""
+    meta = (item or {}).get("metadata")
+    if not isinstance(meta, dict):
+        return 0
+    try:
+        return int(meta.get("width") or 0) * int(meta.get("height") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _file_items(node_output: dict) -> list[tuple[str, dict]]:
@@ -1239,16 +1439,57 @@ def outputs_of(workflow: dict, entry: dict) -> list[dict]:
                 "item": item,
                 "kind": kind,
                 "preview": _is_preview(class_type),
+                "compare": _is_compare(class_type),
+                "tier": _tier_of(item, class_type),
                 "depth": workflow_probe.upstream_size(workflow, str(node_id)),
                 # 双输出模板要能分清哪张是「一采直出」、哪张是「二采精修」
                 "label": route.get("label") or "",
                 "route": route.get("role") or "",
             })
-    has_primary_image = any(c["kind"] == "image" and not c["preview"] for c in candidates)
-    kept = []
-    for candidate in candidates:
-        if candidate["kind"] == "image" and has_primary_image and candidate["preview"]:
-            continue
-        kept.append(candidate)
+    kept = _pick_tiers(candidates)
     kept.sort(key=lambda c: -c["depth"])
     return kept
+
+
+def _pick_tiers(candidates: list[dict]) -> list[dict]:
+    """按 kind 各自取「最好的那一档」，不要在产物里混进预览副本。
+
+    为什么必须分档而不是「有非预览图就丢预览图」：真实踩到的现场是一条
+    Krea2 工作流，保存节点（自定义节点）在 Linux 容器上没写盘，history 里
+    只剩 PreviewImage 一张 + 三个 comparer 各写 A/B 两份 temp 副本 —— 一条
+    output 都没有。旧规则看到「有非预览图（comparer 不算 preview）」就一张不
+    丢，7 张全交付，用户以为一次出了 7 张；而真正的原因是这个工作流根本没
+    保存任何东西。
+
+    每条 kind 单独分档，是为了不误伤混合产物：视频模板里音频常常只有 temp
+    预览，图片却有正式保存，按全局档位取会直接把音轨丢掉。
+    """
+    groups: dict[str, list[dict]] = {}
+    for candidate in candidates:
+        groups.setdefault(str(candidate.get("kind") or "file"), []).append(candidate)
+
+    kept: list[dict] = []
+    for group in groups.values():
+        best: list[dict] = []
+        for tier in range(5):
+            best = [c for c in group if int(c.get("tier") or 0) == tier]
+            if best:
+                break
+        if best and int(best[0].get("tier") or 0) == 4:
+            # 只有对比图：A/B 是同一内容的副本，交给前端一张就够
+            best = [max(best, key=lambda c: _pixels_of(c.get("item") or {}))]
+        kept.extend(best)
+    return kept
+
+
+# ---------------------------------------------------------------- 依赖倒置登记
+# 下面几个模块都要「执行端的节点表 / 缓存」，又各自被本模块用到；让它们 import 本模块会成环，
+# 所以由本模块在导入末尾把函数登记过去（lora_lib / workflow_models 走 comfy_shell 这个叶子）。
+# 登记的是晚绑定（调用时才取本模块的函数）：单测 patch comfy 属性时钩子照样跟着变。
+channel_plugins.bind_info_cache_clear(lambda: clear_info_cache())
+node_meta.bind_info_source(lambda: cached_info())
+workflow_slots.bind_object_info(lambda: object_info())
+comfy_shell.bind({
+    "current_target": lambda: current_target(), "options_in": lambda *a: options_in(*a),
+    "file_options": lambda: file_options(), "object_info": lambda: object_info(),
+    "cached_info": lambda: cached_info(), "model_exts": lambda: MODEL_EXTS, "comfy_error": lambda: ComfyError})

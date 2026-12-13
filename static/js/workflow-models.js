@@ -21,11 +21,7 @@
   /* 从模型应用页的「编辑」跳过来：?edit=<model id> 直接开那张弹窗 */
   var editWanted = new URLSearchParams(location.search).get('edit') || '';
 
-  function esc(text) {
-    return String(text == null ? '' : text).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
+  function esc(text) { return window.TingyinDOM.esc(text); }
 
   function toast(msg, isErr) {
     var el = $('#toast');
@@ -37,17 +33,7 @@
     toast._t = setTimeout(function () { el.classList.remove('show'); }, isErr ? 5600 : 2400);
   }
 
-  async function api(url, opt) {
-    var res = await fetch(url, opt || {});
-    var data = null;
-    try { data = await res.json(); } catch (e) { /* 空响应 */ }
-    if (!res.ok) {
-      var detail = data && data.detail;
-      throw new Error(typeof detail === 'string' ? detail
-        : (detail && detail.message) || ('请求失败（' + res.status + '）'));
-    }
-    return data || {};
-  }
+  async function api(url, opt) { return window.TingyinAPI.getDetail(url, opt); }
 
   function tagsOf(model) {
     var raw = model.tags;

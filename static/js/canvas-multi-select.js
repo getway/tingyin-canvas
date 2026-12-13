@@ -10,6 +10,15 @@
  *   · Ctrl/⌘ + 左键点节点 = 切换该节点；点空白 = 清空；
  *   · 直接拖动任一已选节点 = 全部选中节点一起移动；
  *   · 普通点空白 / 未选节点 = 清空多选（回到基线单选）；Ctrl+A 全选；Esc 取消。
+ *   · 2026-12-06（用户口径「框选节点后可以按 del 删除节点」）：选中集非空时按 Delete
+ *     弹站内确认框，确认后把选中节点连同它们的连线一起删掉。基线 h3-canvas.js 写明
+ *     「键盘 Delete、Backspace 一律不删节点」（只删选中的连线），所以这里只认本脚本
+ *     的选中集，不碰 state.selId；输入框里按 Delete 归浏览器（改字）。
+ *   · 2026-12-08（用户口径「删除键 或 del 都可以真的删除」→ 随后补「Backspace 也可以」）：
+ *     多选集为空时，Delete / Del / Backspace 删掉基线单选（state.selId）的那一个节点，
+ *     连带它的连线。删哪个不看 wireSel/selId 的固定优先级 —— 基线点连线并不清 selId，
+ *     两者能同时为真；按手势记录 lastPick，这次点的是线就交回基线删线，点的是节点就删节点。
+ *     删除动作只有 removeIds 一份。
  *   · 2026-11-24：Ctrl/⌘ 起手的选中，msel:change 带 detail.multi=true。对比浮层据此
  *     延迟自动弹——否则 Ctrl+点第二张图就被全屏浮层盖住，第三张根本点不到。
  *
@@ -34,12 +43,16 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026.11.24.1';
+  var VERSION = '2026.12.08.2';
   var selected = new Set();
   var box = null, tip = null, obs = null;
   var marquee = null, batch = null;
   var suppressUntil = 0;
   var multiGesture = false;   /* 最近一次选中来自 Ctrl/⌘ 多选手势（供对比浮层让路） */
+  var deleting = false;       /* 删除确认框开着：期间再按 Delete 不重复弹 */
+  /* 最近一次按下的对象（'node' / 'wire' / ''）。Delete 删谁只认它：
+     基线点连线不会清 state.selId，只看「谁有选中态」分不出用户这次要删哪个。 */
+  var lastPick = { kind: '', id: '', at: 0 };
 
   function st() {
     var h = window.__h3;
@@ -93,7 +106,7 @@
     if (tip) {
       tip.hidden = selected.size === 0;
       if (selected.size) {
-        tip.textContent = '已选 ' + selected.size + ' 个节点 · 拖动任一节点批量移动 · Ctrl+框选加选 · Esc 取消';
+        tip.textContent = '已选 ' + selected.size + ' 个节点 · 拖动任一节点批量移动 · Del 删除 · Ctrl+框选加选 · Esc 取消';
       }
     }
     /* 选中集变化广播：分组脚本（canvas-groups.js）据此画「新建分组」浮条与组框高亮，
@@ -245,8 +258,22 @@
     } catch (err) { /* 基线未就绪时下一次 mousemove 会补上 */ }
   }
 
+  /* 记下这次点中的是节点还是连线（只读旁听，不改任何状态）。
+     端口别记：按下端口是起手拉线，不是「选中」。 */
+  function notePick(e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    if (t.closest('.h3-port')) return;
+    var wire = t.closest('[data-wire]');
+    if (wire) { lastPick = { kind: 'wire', id: wire.dataset.wire, at: Date.now() }; return; }
+    var node = t.closest('.h3-node');
+    if (node) { lastPick = { kind: 'node', id: node.dataset.id, at: Date.now() }; return; }
+    lastPick = { kind: '', id: '', at: 0 };
+  }
+
   function onDown(e) {
     if (e.button !== 0) return;
+    notePick(e);
     var b = board();
     if (!b || !b.contains(e.target)) return;
     /* 分组组头 / 浮条：交给 canvas-groups.js（拖组头 = 整组移动，单击 = 选中整组）。
@@ -288,11 +315,160 @@
     suppressUntil = 0;
   }
 
+  /* ------------------------------ Del 批量删除 ------------------------------
+   * 基线 h3-canvas.js 的按键处理写着「键盘 Delete、Backspace 一律不删节点」，只删
+   * 选中的连线（R3 不改基线）。这里补「框选/多选之后按 Delete 删节点」：
+   *   · 只认本脚本的选中集，state.selId（基线单选）不碰；
+   *   · 输入框 / 可编辑区里按 Delete 归浏览器（改字），不删节点；
+   *   · 先问一次站内确认框（canvas-dialog.js 的 siteConfirm），取消就什么都不做；
+   *   · 删完清空选中集、整页重绘并存盘（scheduleSave 顺带记一步撤销快照）。
+   * ---------------------------------------------------------------------- */
+
+  function inField() {
+    var ae = document.activeElement;
+    if (!ae) return false;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || '')) return true;
+    if (ae.isContentEditable) return true;
+    return !!(ae.closest && ae.closest('[contenteditable="true"], .h3-prompt-editor'));
+  }
+
+  function dialogOpen() {
+    return !!(window.__dlg && typeof window.__dlg.isOpen === 'function' && window.__dlg.isOpen());
+  }
+
+  /* 基线的键盘处理是「先关浮层、再谈别的」，而那几条判断在 window 冒泡阶段；
+     本脚本在 document 捕获阶段先跑，必须同样让路 —— 否则在灯箱 / 对比浮层里按
+     Delete，会把背后选中的节点删掉。浮层 id 是基线 DOM 的稳定契约。 */
+  function overlayOpen() {
+    var ids = ['lightbox', 'compareModal', 'opLogModal', 'verHistModal', 'popover'];
+    for (var i = 0; i < ids.length; i += 1) {
+      var el = document.getElementById(ids[i]);
+      if (el && !el.hidden) return true;
+    }
+    return false;
+  }
+
+  /* 删一组节点：连带相关连线、面板、运行态、连线选中一并收掉，整页重绘 + 存盘。
+     单选键删（Delete × state.selId）与多选批量删共用这一份，别再抄第二套。 */
+  function removeIds(ids) {
+    var s = st();
+    if (!s || !ids || !ids.size) return 0;
+    var h = window.__h3;
+    var before = (s.nodes || []).length;
+    s.nodes = (s.nodes || []).filter(function (n) { return !ids.has(n.id); });
+    s.connections = (s.connections || []).filter(function (c) {
+      return !ids.has(c.from) && !ids.has(c.to);
+    });
+    /* 面板 / 连线选中 / 运行态指向被删对象时一并收掉：留着悬空 id，基线会接着画 */
+    if (s.panelId && ids.has(s.panelId)) {
+      try { if (h && h.closePanel) h.closePanel(); } catch (err) { }
+      s.panelId = '';
+    }
+    /* 基线单选态 state.selId 一律不碰（c126 契约锁死：补丁层写它会压掉 paintSelection 与连线流光）。被删节点若正是基线单选，selId 会指向已删 id，但基线读点都有守卫（renderWires 只做字符串比对、paintSelection 逐节点比对、方向键与「存资产」先判空、Ctrl+C 的 copyNode 拿不到就 return），撤销时 undoApply 还会自愈 —— 交回基线。 */
+    if (s.wireSel && !(s.connections || []).some(function (c) { return c.id === s.wireSel; })) {
+      s.wireSel = '';
+    }
+    /* 正在生成的节点：运行态条目一并清掉，免得角标定时器对着不存在的节点空转 */
+    if (s.running) ids.forEach(function (id) { delete s.running[id]; });
+    try { if (h && h.render) h.render(); } catch (err) { }
+    try { if (h && h.scheduleSave) h.scheduleSave(); } catch (err) { }
+    return before - s.nodes.length;
+  }
+
+  function removeSelected() {
+    var ids = new Set(selected);
+    selected.clear();
+    var gone = removeIds(ids);
+    paint();
+    return gone;
+  }
+
+  /* 基线单选（state.selId）指向的节点 id；多选集非空时一律不认（批量删优先） */
+  function singleId() {
+    var s = st();
+    if (!s || !s.selId) return '';
+    var hit = (s.nodes || []).filter(function (n) { return n.id === s.selId; })[0];
+    return hit ? hit.id : '';
+  }
+
+  /* 确认框里的节点标题：与上游 deleteNode 同口径（__h3.nodeTitle），拿不到就退回「节点」 */
+  function titleOf(id) {
+    var s = st();
+    var n = (s && (s.nodes || []).filter(function (x) { return x.id === id; })[0]) || null;
+    var h = window.__h3;
+    try {
+      return (n && h && h.nodeTitle) ? (h.nodeTitle(n) || '节点') : '节点';
+    } catch (err) { return '节点'; }
+  }
+
+  /* ids：这次要删的集合；fromMulti=true 表示它来自多选选中集（删完要清框）。
+     单个节点时确认文案带标题，多个时报数量；正在生成的节点要如实提醒。 */
+  function askDeleteIds(ids, fromMulti) {
+    var s = st();
+    if (!s || !ids || !ids.size || deleting) return;
+    var one = '';
+    if (ids.size === 1) ids.forEach(function (id) { one = id; });
+    var running = 0;
+    if (s.running) ids.forEach(function (id) { if (s.running[id]) running += 1; });
+    var message = one
+      ? '删除节点「' + titleOf(one) + '」？相关连线会一起移除。'
+      : '删除选中的 ' + ids.size + ' 个节点？相关连线会一起移除。';
+    var note = running
+      ? '其中 ' + running + ' 个节点正在生成：删掉后任务仍会在后台跑完，结果不会回到画布。'
+      : '删除后可用 Ctrl+Z 撤销。';
+    deleting = true;
+    var ask = window.siteConfirm
+      ? window.siteConfirm({ title: '删除节点', message: message, note: note,
+                            okText: '确定删除', danger: true })
+      : Promise.resolve(confirm(message));
+    Promise.resolve(ask).then(function (ok) {
+      deleting = false;
+      if (!ok) return;
+      var gone = fromMulti ? removeSelected() : removeIds(ids);
+      if (gone > 0) {
+        try {
+          if (window.__h3 && window.__h3.toast) window.__h3.toast('已删除 ' + gone + ' 个节点');
+        } catch (err) { }
+      }
+    }).catch(function () { deleting = false; });
+  }
+
+  /* 返回 true = 这条按键被本脚本吃掉了（已 preventDefault + stopPropagation） */
+  function onDeleteKey(e) {
+    if (marquee || batch) return false;
+    if (deleting || inField() || dialogOpen() || overlayOpen()) return false;
+    var s = st();
+    if (!s) return false;
+    if (selected.size) {
+      e.preventDefault();
+      e.stopPropagation();   /* 挡掉基线「删选中连线」：一次按键只做一件事 */
+      askDeleteIds(new Set(selected), true);
+      return true;
+    }
+    /* 这一下手势点的是连线：交回基线（它只删 wireSel 那条），别把节点顺手删了。
+       基线点线不清 selId，所以不能只看「有没有选中节点」。 */
+    if (lastPick.kind === 'wire') return false;
+    var id = singleId();
+    if (!id) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    askDeleteIds(new Set([id]), false);
+    return true;
+  }
+
   function onKey(e) {
     if (e.key === 'Escape' || e.key === 'Esc') {
       multiGesture = false;
       if (marquee) { cancelMarquee(); return; }
       clearSelection();
+      return;
+    }
+    /* Delete / Del / Backspace（主键盘与小键盘）：多选集非空 → 批量删；否则删这一下
+       手势选中的节点；两者都没有就原样放行，基线照旧删它选中的那条连线。
+       输入框里的 Backspace 是删字（inField 早退），浮层开着时归浮层（overlayOpen）。 */
+    if ((e.key === 'Delete' || e.key === 'Del' || e.key === 'Backspace')
+      && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      onDeleteKey(e);
       return;
     }
     if (!(e.ctrlKey || e.metaKey) || (e.key !== 'a' && e.key !== 'A')) return;
@@ -357,6 +533,8 @@
         paint();
         return Array.from(selected);
       },
+      /* Del 批量删除：自动化验收直接调（跳过确认框）；真按键走 onKey → askDelete */
+      deleteSelected: removeSelected,
       marqueeRect: function () {
         return marquee && marquee.moved
           ? normRect(marquee.x0, marquee.y0, marquee.x, marquee.y) : null;

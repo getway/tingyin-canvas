@@ -128,6 +128,9 @@ TOOL_GROUPS: dict[str, str] = {
     "pipeline.start": "write",
     "pipeline.status": "read",
     "pipeline.confirm": "write",
+    # 技能包：只读包内的文本文件，不改画布也不花钱，归 read。
+    "skill.files": "read",
+    "skill.read": "read",
 }
 
 # 协议里有、但**没有前端执行分支**的工具。目前只有确认卡：它不是动作，
@@ -371,6 +374,21 @@ def sanitize(payload: dict[str, Any], existing: dict[str, Any] | None = None) ->
             0, 4000000, 0)),
         "enabled": bool(payload.get("enabled", src.get("enabled", True))),
         "type": str(payload.get("type") or src.get("type") or "openai-http").strip()[:32],
+        # 网页版助手（type=deepseek-web）：用哪个站点、哪个本机账号。
+        # 只存 id，登录态在浏览器目录里，绝不复制到这里。
+        "site": str(payload.get("site") if payload.get("site") is not None
+                    else src.get("site") or "").strip()[:32],
+        "account": str(payload.get("account") if payload.get("account") is not None
+                       else src.get("account") or "").strip()[:32],
+        # 厂商卡上的那一家（`vendors.json` 的 id，或 custom）。
+        # 只为了「编辑时高亮回原来那张卡」与列表徽标，运行时不用它——地址、Key、
+        # 站点仍按各自字段取。老配置没有这一项时前端按 type / base_url 反推。
+        "vendor": str(payload.get("vendor") if payload.get("vendor") is not None
+                      else src.get("vendor") or "").strip()[:32],
+        # 网页版是否复用同一个网页会话（省 token，默认开）。只有网页版会用，
+        # 但字段放这里让「保存助手」表单不用为它开单独的路由；老配置缺省即开。
+        "web_session_reuse": bool(payload.get(
+            "web_session_reuse", src.get("web_session_reuse", True))),
         "transport": str(payload.get("transport") or src.get("transport") or "http").strip()[:16],
         "exec": str(payload.get("exec") if payload.get("exec") is not None
                     else src.get("exec") or "").strip()[:255],
@@ -383,6 +401,12 @@ def sanitize(payload: dict[str, Any], existing: dict[str, Any] | None = None) ->
                             else src.get("provider_ref") or "").strip()[:64],
         "model_ref": str(payload.get("model_ref") if payload.get("model_ref") is not None
                          else src.get("model_ref") or "").strip()[:120],
+        # 连接测试状态只由 /api/agents/{id}/test 写入；表单保存沿用原值，
+        # 前端不能自己声称“已测试”。对话下拉只列 tested_at 且最近一次成功的助手。
+        "tested_at": src.get("tested_at") or 0,
+        "last_test_at": src.get("last_test_at") or 0,
+        "last_test_ok": bool(src.get("last_test_ok", False)),
+        "last_test_model": str(src.get("last_test_model") or "")[:120],
         # 看图能力：auto（默认，按模型名猜）/ on（强制发图）/ off（从不发图）。
         # 名字里看不出会不会看图的模型（自建网关、改名发布的视觉模型）用这个后门。
         "vision": vision_mode(payload.get("vision") if "vision" in payload else src.get("vision")),
@@ -450,6 +474,27 @@ def upsert(payload: dict[str, Any], agent_id: str = "") -> dict[str, Any]:
     data["agents"] = agents
     write(data)
     return public(record)
+
+
+def mark_tested(agent_id: str, ok: bool, model: str = "") -> dict[str, Any]:
+    """记录一次真实测试结果；未测过的助手不会进入对话侧的下拉。
+
+    tested_at 只在成功时首次/刷新，失败只翻 last_test_ok——之前测通的连接
+    不该因为一次网络抖动就从界面消失，但要能标出“最近失败”。
+    """
+    data = read()
+    agents = [a for a in data.get("agents", []) if isinstance(a, dict)]
+    hit = next((a for a in agents if a.get("id") == agent_id), None)
+    if hit is None:
+        raise KeyError(agent_id)
+    now = int(time.time() * 1000)
+    hit["last_test_at"] = now
+    hit["last_test_ok"] = bool(ok)
+    hit["last_test_model"] = str(model or "")[:120]
+    if ok:
+        hit["tested_at"] = now
+    write(data)
+    return public(hit)
 
 
 def soft_delete(agent_id: str) -> dict[str, Any]:

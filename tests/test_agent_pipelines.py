@@ -22,8 +22,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-if not os.environ.get("SIMPLE_HOME"):
-    os.environ["SIMPLE_HOME"] = tempfile.mkdtemp(prefix="libtvs-pipelines-")
+# 测试绝不碰用户数据：用户机器上 SIMPLE_HOME 通常指向真实数据根，「没设才设」在那台机器上
+# 等于没有隔离（2026-12-12 事故：夹具端点写进了用户的执行端池子）。无条件换临时根。
+os.environ["SIMPLE_HOME"] = tempfile.mkdtemp(prefix="libtvs-pipelines-")
+os.environ["SIMPLE_DATA_DIR"] = str(Path(os.environ["SIMPLE_HOME"]) / "data")
 
 from app import agent_pipelines as ap  # noqa: E402
 from app import agent_protocol as proto  # noqa: E402
@@ -148,15 +150,27 @@ class PipelineConfigTests(unittest.TestCase):
         self.assertLess(ids.index("p-a"), ids.index("p-b"), "改流程把它的位置挪了")
         self.assertEqual([r for r in rows if r["id"] == "p-a"][0]["name"], "改过的名字")
 
-    def test_context_doc_lists_unattached_skills_by_name_only(self):
-        """没挂到步骤的技能也要让助手知道存在，但不整段塞正文。"""
+    def test_context_doc_carries_unattached_skill_recipe(self):
+        """没挂到步骤的技能也要让助手能按配方做：名字 + 正文一起给。
+
+        2026-12-06 起实现刻意改成带正文（见 context_doc 里的注释）：只报名字
+        等于让助手凭自己的印象写，用户在设置里配的规则一个字都用不上。
+        """
         ap.upsert_skill({"id": "spare-one", "name": "备用技能",
                          "prompt": "只在用户点名时照这个写"})
         doc = ap.context_doc()
-        self.assertIn("还没挂到步骤", doc)
+        self.assertIn("【可点名的技能", doc)
         self.assertIn("备用技能", doc)
-        self.assertNotIn("只在用户点名时照这个写", doc,
-                         "未挂载技能的正文不该进系统提示，否则上下文越滚越大")
+        self.assertIn("只在用户点名时照这个写", doc)
+
+    def test_context_doc_truncates_long_skill_recipe(self):
+        """正文再长也只进 SKILL_IN_CONTEXT：配方是纪律不是论文，上下文不能滚大。"""
+        ap.upsert_skill({"id": "spare-long", "name": "长配方",
+                         "prompt": "纪" * (ap.SKILL_IN_CONTEXT * 2)})
+        doc = ap.context_doc()
+        self.assertIn("长配方", doc)
+        self.assertNotIn("纪" * (ap.SKILL_IN_CONTEXT + 1), doc,
+                         "超长配方必须截断，不能整段塞进系统提示")
 
     def test_public_exposes_text_limits(self):
         """页面要提示「助手只读前 N 字」，N 只有后端一份，不能前端另写。"""

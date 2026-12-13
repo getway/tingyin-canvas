@@ -20,6 +20,16 @@
   function h3() { return window.__h3 || null; }
   function ab() { return window.__ab || null; }
   function state() { var h = h3(); return (h && h.state) || null; }
+  /* snapshot 带画布号：插帧任务也进统一账本，按 canvas_id 查（刷新回写/任务中心过滤）。
+     基线没把 CANVAS_ID 出到 __h3，补丁层自己解析（同 canvas-task-recover.js）。 */
+  function canvasId() {
+    try {
+      var q = new URLSearchParams(location.search).get('id');
+      if (q) return q;
+      var m = location.pathname.match(/^\/h3\/([^/?#]+)/);
+      return m ? decodeURIComponent(m[1]) : '';
+    } catch (e) { return ''; }
+  }
 
   function nodeOf(ref) {
     if (!ref) return null;
@@ -109,10 +119,19 @@
   /* 派生卡的尺寸不再自己拍：一律读 canvas-media-fit.js 的尺寸规范（window.__nodeSpec），
      否则同一张画布上「拖出来的派生卡」和「普通素材卡」又会长得不一样。 */
 
+  /* 卡片整框（宽 × 整框高）：绘制只认 cardW/cardH，竖版卡是 249×356 / 187×356，
+     而 n.w/n.h 常停在 332×220（排版模板写的）。占位与避让读 n.h 就会把新卡压在
+     竖版邻居上 —— 尺寸口径只有一份：media-fit 的 __mf.cardBox。 */
+  function boxOf(n) {
+    var mf = window.__mf;
+    if (mf && mf.cardBox) return mf.cardBox(n);
+    return { w: Number(n.w) || 332, h: Number(n.h) || 244 };
+  }
+
   function spotTaken(others, x, y, w, h) {
     return others.some(function (n) {
       var nx = Number(n.x || 0), ny = Number(n.y || 0);
-      var nw = Number(n.w || 332), nh = Number(n.h || 244);
+      var b = boxOf(n), nw = b.w, nh = b.h;
       return x < nx + nw + SPOT_GAP && nx < x + w + SPOT_GAP &&
         y < ny + nh + SPOT_GAP && ny < y + h + SPOT_GAP;
     });
@@ -153,33 +172,67 @@
   }
 
   /* 2026-11-15：旧避让只会一路向下推，遇到模板排好的整列节点（x 相交）时把新
-     派生卡顶到画布最底下（d95feb08 实测裁剪节点 y=1886）。与 layoutDerivedColumn
-     同口径：本列向下试 SPOT_ROWS 行仍挤，就整列右移再从头试，不再无限下沉。
-     最终位置仍由生成后的 placeDerived() 按排版模板统一收拢，这里只保证兜底不荒谬。 */
-  var SPOT_ROWS = 8;
+     派生卡顶到画布最底下（d95feb08 实测裁剪节点 y=1886）。本列向下试若干格仍挤，
+     就右移一列再从头试，不再无限下沉。
 
-  function deriveSpot(s, live, w, h) {
-    var root = deriveRoot(s, live) || live;
+     `anchor`：贴在谁右边。不传就是整条链的根（derive 的默认口径）；整理派生时
+     传「直接上游」，深度 2 的节点才会贴在父节点旁边而不是顶到链尾。
+     `pending`：这一轮还要摆、但还没落到新位置的节点 id 集合。它们此刻的坐标是
+     旧值，既不该当成「同列兄弟」累加下缘，也不该参与避让——否则整理一条链时
+     第一张会被后面的兄弟顶下去，越排越远。 */
+  var DERIVE_COLS = 3;          /* 派生列最多往右试几列 */
+  var SPOT_WINDOW_ROWS = 4;     /* 允许的竖直漂移：源图行上下各 4 格 */
+
+  function deriveSpot(s, live, w, h, anchor, pending) {
+    var skip = function (n) { return !!(pending && pending[n.id]); };
+    var root = anchor || deriveRoot(s, live) || live;
     var rx = Number(root.x || 0), ry = Number(root.y || 0);
     var colX = Math.round(rx + Number(root.w || 332) + DERIVE_GAP_X);
-    /* 同列兄弟（x 与列对齐）的最大下缘；用户手动拖走的不再算同列 */
-    var bottom = ry;
-    (s.nodes || []).forEach(function (n) {
-      if (!n || n.id === live.id) return;
-      var nx = Number(n.x || 0);
-      if (Math.abs(nx - colX) < 40) {
-        bottom = Math.max(bottom, Number(n.y || 0) + Number(n.h || 0));
-      }
+    var others = (s.nodes || []).filter(function (n) {
+      return n.id !== live.id && !skip(n);
     });
-    var y = Math.round(bottom > ry ? bottom + SPOT_GAP : ry);
-    var others = (s.nodes || []).filter(function (n) { return n.id !== live.id; });
-    var x = colX, row = 0, cols = 0;
-    while (spotTaken(others, x, y, w, h) && cols < Math.ceil(SPOT_TRIES / SPOT_ROWS)) {
-      row++;
-      if (row >= SPOT_ROWS) { row = 0; cols++; x += w + DERIVE_GAP_X; y = ry; }
-      else y += h + SPOT_GAP;
+    /* 2026-12-12（用户：「图片节点 15 怎么和原图离这么远，其他图片也都类似」）：
+       旧实现「撞了就取撞车卡的下缘」，在繁忙画布上会连锁跳远——目标列被一张
+       无关的横版卡压住 127px，就落到它下缘，那张下面又是一张竖卡……实测同一
+       张源图的派生结果落到 1082/1462/1842/2222/2602，最远 2602px，用户得滚
+       半屏才找得到刚点出来的那张。
+       现在把落点锁在**源图这一排**附近：候选只有「源图行」+「本列挡路卡的下缘
+       （且落在上下 4 格窗口内）」，按离源图行由近到远试；这一列排不下就右移
+       一列重来，最多 3 列；三列都满才退回旧的一路向下兜底（宁可远，也不叠）。 */
+    var pitch = h + SPOT_GAP;
+    var lo = ry - pitch * SPOT_WINDOW_ROWS;
+    var hi = ry + pitch * SPOT_WINDOW_ROWS;
+    for (var col = 0; col < DERIVE_COLS; col++) {
+      var cx = Math.round(colX + col * (w + DERIVE_GAP_X));
+      var cand = [ry];
+      others.forEach(function (n) {
+        var b = boxOf(n), ny = Number(n.y || 0), nx = Number(n.x || 0);
+        if (nx + b.w + SPOT_GAP <= cx || nx >= cx + w + SPOT_GAP) return;   /* 不在这一列 */
+        var bottomY = Math.round(ny + b.h + SPOT_GAP);
+        if (bottomY >= lo && bottomY <= hi) cand.push(bottomY);
+      });
+      cand.sort(function (a, c) {
+        return Math.abs(a - ry) - Math.abs(c - ry) || a - c;
+      });
+      for (var i = 0; i < cand.length; i++) {
+        if (!spotTaken(others, cx, cand[i], w, h)) {
+          return { x: Math.round(cx + w / 2), y: Math.round(cand[i] + h / 2) };
+        }
+      }
     }
-    return { x: Math.round(x + w / 2), y: Math.round(y + h / 2) };
+    /* 兜底：三列都塞满（一行派生十几张），退回「一路贴着挡路卡下缘往下」，
+       保证一定给出落点，宁可排远也不压卡。 */
+    var bx = Math.round(colX), by = ry;
+    for (var g2 = 0; g2 < SPOT_TRIES; g2++) {
+      if (!spotTaken(others, bx, by, w, h)) break;
+      var floorY = by + SPOT_GAP;
+      others.forEach(function (n) {
+        if (!spotTaken([n], bx, by, w, h)) return;
+        floorY = Math.max(floorY, Math.round(Number(n.y || 0) + boxOf(n).h + SPOT_GAP));
+      });
+      by = floorY;
+    }
+    return { x: Math.round(bx + w / 2), y: Math.round(by + h / 2) };
   }
 
   /* 一张图派生出的全部图片节点（沿连线向下收集，含链式；防环） */
@@ -205,52 +258,58 @@
     return out;
   }
 
-  /* 整理派生（2026-11-12 用户口径「几个排版都全乱了」）：存量画布上的派生节点是
-     旧落点拖出来的，歪斜叠压不会自己变整齐。把一张图派生出的全部节点重排成
-     根右侧整齐一列——保持上下相对顺序、左缘对齐、间距一致；整列先横向找到
-     一块不压无关节点的空地再落，用户手动拖过的卡片尺寸仍然保留。
+  /* 整理派生（2026-12-10 用户口径「每张派生卡贴自己的直接上游」）。
+     旧实现把一根下的全部后代不分深度排成一列：直连根的「AI 超分」被排到
+     「高清修复」下面，离它真正的上游隔了半屏（0559926d 实测 y 差 506）。
+     现在逐张落位，锚点是**直接上游**——父先子后遍历，深度 2 的节点自然贴在
+     它父节点右边，不会顶到链尾；被用户拖走的兄弟不占位、不参与累加，
+     「拖走的不算同列」这条判据与 deriveSpot 共用一份实现。
+     用户手动拖过的卡片尺寸（cardW / cardH）保留。
      入口在顶栏「排版模板」面板（canvas-layout-tidy.js 注入），不放图片菜单。 */
-  function layoutDerivedColumn(s, root, rows) {
+  function layoutDerivedTree(s, root, rows) {
     if (!rows || !rows.length) return [];
-    var sorted = rows.slice().sort(function (a, c) {
-      return (Number(a.y) || 0) - (Number(c.y) || 0) ||
-        String(a.id).localeCompare(String(c.id));
+    var byId = {};
+    (s.nodes || []).forEach(function (n) { byId[n.id] = n; });
+    /* 分组口径只有一份：upstreamImage 认「第一条图片/输出上游」。
+       派生节点没有图片上游时挂到 root 组，仍然有地方落。 */
+    var kids = {};
+    rows.forEach(function (r) {
+      var up = upstreamImage(s, r.id);
+      var p = (up && up.id) || root.id;
+      (kids[p] = kids[p] || []).push(r);
     });
-    var frames = sorted.map(function (r) {
-      var cw = Number(r.cardW) > 0 ? Number(r.cardW) : Number(r.w) || 332;
-      var ch = Number(r.cardH) > 0 ? Number(r.cardH) : (Number(r.h) || 244) - 24;
-      cw = Math.max(160, Math.min(900, Math.round(cw)));
-      ch = Math.max(100, Math.min(900, Math.round(ch)));
-      return { node: r, w: cw, h: ch + 24 };
-    });
-    var colW = Math.max.apply(null, frames.map(function (f) { return f.w; }));
-    var colH = frames.reduce(function (acc, f) { return acc + f.h + SPOT_GAP; }, 0) - SPOT_GAP;
-    var rootY = Math.round(Number(root.y || 0));
-    var x0 = Math.round(Number(root.x || 0) + Number(root.w || 332) + DERIVE_GAP_X);
-    var others = (s.nodes || []).filter(function (o) {
-      return o.id !== root.id && !frames.some(function (f) { return f.node.id === o.id; });
-    });
-    for (var t = 0; t < 40; t++) {
-      var clash = others.some(function (o) {
-        var ox = Number(o.x || 0), oy = Number(o.y || 0);
-        var ow = Number(o.w || 332), oh = Number(o.h || 244);
-        return x0 < ox + ow + SPOT_GAP && ox < x0 + colW + SPOT_GAP &&
-          rootY < oy + oh + SPOT_GAP && oy < rootY + colH + SPOT_GAP;
+    var touched = [], queue = [root.id], guard = 0;
+    /* 待摆集合：每摆完一张就移出。留在里面的节点坐标还是旧值，
+       既不算同列兄弟也不参与避让（见 deriveSpot 的 pending 说明）。 */
+    var pending = {};
+    rows.forEach(function (r) { pending[r.id] = 1; });
+    while (queue.length && guard < 400) {
+      guard += 1;
+      var pid = queue.shift();
+      var group = kids[pid];
+      if (!group) continue;
+      var parent = byId[pid] || root;
+      /* 组内按原来的上下顺序摆，谁在上谁先占第一格 */
+      group.sort(function (a, c) {
+        return (Number(a.y) || 0) - (Number(c.y) || 0) ||
+          String(a.id).localeCompare(String(c.id));
       });
-      if (!clash) break;
-      x0 += colW + DERIVE_GAP_X;
+      group.forEach(function (r) {
+        var b = boxOf(r);
+        var w = Math.max(160, Math.min(900, Math.round(b.w)));
+        var h = Math.max(124, Math.min(924, Math.round(b.h)));
+        var ch = h - 24;
+        delete pending[r.id];
+        var at = deriveSpot(s, r, w, h, parent, pending);
+        r.x = Math.round(at.x - w / 2);
+        r.y = Math.round(at.y - h / 2);
+        r.w = w; r.h = h;
+        r.cardW = w; r.cardH = ch;
+        if (touched.indexOf(r) < 0) touched.push(r);
+        queue.push(r.id);
+      });
     }
-    var y = rootY;
-    frames.forEach(function (f) {
-      f.node.x = x0;
-      f.node.y = y;
-      f.node.w = f.w;
-      f.node.h = f.h;
-      f.node.cardW = f.w;
-      f.node.cardH = f.h - 24;
-      y += f.h + SPOT_GAP;
-    });
-    return frames.map(function (f) { return f.node; });
+    return touched;
   }
 
   function renderTouched(s, touched) {
@@ -269,16 +328,21 @@
     var quiet = !!(opts && opts.silent);
     var s = state(), n = nodeOf(ref);
     if (!s || !n) { if (!quiet) toast('画布还没准备好，稍后再试', true); return null; }
-    var root = deriveRoot(s, n) || n;
-    var touched = layoutDerivedColumn(s, root, descendantsOf(s, root));
+    /* 2026-12-10：生成后**只摆这一张**，锚点是它的直接上游，其它兄弟一并不动。
+       旧口径是整链重排，deriveSpot 刚算好的落点会被覆盖，直连上游的卡被排到
+       链尾（0559926d 实测「AI 超分」比参考图低 506px）。整链整理仍走
+       tidyAllDerived（排版模板面板手动触发），两条路都得用户点头才搬别人的卡。 */
+    var anchor = upstreamImage(s, n.id);
+    if (!anchor) { if (!quiet) toast('这张图没有上游，没地方贴'); return null; }
+    var touched = layoutDerivedTree(s, anchor, [n]);
     if (!touched.length) { if (!quiet) toast('这张图还没有派生节点'); return null; }
     renderTouched(s, touched);
-    if (!quiet) toast('已整理 ' + touched.length + ' 个派生节点');
+    if (!quiet) toast('已归位到上游右侧');
     return touched;
   }
 
   /* 全画布自动整理：排版模板面板的「整理派生排列」。找出每条派生链的根
-     （无上游图片的图片节点），逐根把它的派生排成右侧整齐一列；
+     （无上游图片的图片节点），逐根把它的派生按「各自直接上游」分组落位；
      先落位的列会被后处理的列自动避让，源图与无关节点一律不动。 */
   function tidyAllDerived(opts) {
     var quiet = !!(opts && opts.silent);
@@ -290,7 +354,7 @@
     var touched = [];
     roots.forEach(function (root) {
       touched = touched.concat(
-        layoutDerivedColumn(s, root, descendantsOf(s, root)));
+        layoutDerivedTree(s, root, descendantsOf(s, root)));
     });
     if (!touched.length) { if (!quiet) toast('没有需要整理的派生节点'); return null; }
     renderTouched(s, touched);
@@ -304,6 +368,17 @@
      `opts.pending`：占位节点。file.url 可以是空的，卡片先显示「待生成视频」，
      真正的进度由 canvas-gen-preview.js 那层盖上去（__cgp.watch）。插帧这种要等
      GPU 的操作必须这样：先让节点出现在画布上，用户才看得到「它在跑」。 */
+  /* 卡头标题的字数上限：基线 `nodeTitle()` 只认 `n.title` 的前 24 个字，`name` 超过
+     24 就退化成「图片节点 7」—— 超分卡上只剩一个序号，看不出放大了几倍、用了什么
+     技术（2026-12-13 用户截图里那张 4096 的卡就是这样）。派生时把长名字顺手收进
+     `title`（截断后去掉尾巴上的分隔符，卡片自己还有省略号）。 */
+  var TITLE_MAX = 24;
+  function shortLabel(label) {
+    var t = String(label || '').trim();
+    if (t.length <= TITLE_MAX) return '';
+    return t.slice(0, TITLE_MAX).replace(/[\s·\-–—:：,，/|、]+$/, '');
+  }
+
   function derive(host, file, label, px, opts) {
     var b = ab(), h = h3(), s = state();
     var live = nodeOf(host);
@@ -311,7 +386,9 @@
     if (!file.url && !(opts && opts.pending)) { toast('画布还没准备好，稍后再试', true); return null; }
     var size = cardSizeFor(px && px.w, px && px.h);
     var frameH = size.h + 24;   /* 整框含标题栏（基线 n.h = cardH + 24） */
-    var at = deriveSpot(s, live, size.w, frameH);
+    /* 贴**直接上游**（host 就是产生这张卡的节点），不贴链根：
+       否则从 A 派生的 B 会飞到链首参考图旁边，看着像掉队。 */
+    var at = deriveSpot(s, live, size.w, frameH, live);
     var node = b.addAssetNode(s, {
       url: file.url || '', kind: file.kind || 'image', name: label
     }, at);
@@ -331,7 +408,18 @@
       /* 占位标记：告诉刷新后的页面「这个节点还在跑」，resumePending 靠它续上轮询 */
       if (opts && opts.pending) {
         node.pending = { label: label, t0: Date.now() };
+        /* 占位卡代表「一次生成正在跑」，不是「手动收录的素材」：addAssetNode 给的
+           nodeKind='asset' 会挂上「素材」角标，把卡头标题挤成「扩图画板 · …」。 */
+        node.nodeKind = 'gen';
       }
+      /* 不吃提示词的工具产物（超分 / 放大这类纯图像处理）：节点上打一个标记，
+         坞与完整面板都不给它提示词框（2026-12-13 用户：「通过超分的节点就不用提示词框了」）。
+         标记随画布落盘，刷新后仍然成立。 */
+      if (opts && opts.promptless) node.promptless = true;
+      /* 长名字（「放大到 4K · VOSR2 + SeedVR2 · 极速高清修复」）顺手收进 title，
+         否则卡头只剩「图片节点 N」—— 看不出这张是放大出来的哪一档、哪套技术。 */
+      var shortTitle = shortLabel(label);
+      if (shortTitle && !node.title) node.title = shortTitle;
     }
     b.commit(s, node, live.id);
     /* 2026-11-15 用户口径「裁剪的没有按照之前排版的模板来，搞到最底下了，
@@ -533,19 +621,30 @@
 
   /* 产物落地：把占位节点换成真视频。不新建第二个节点——用户看到的就是他刚才
      点出来那个，进度和结果长在同一张卡上。 */
-  function commitDerived(n, url, label) {
+  /* 收尾填产物：kind 默认 video（插帧那条先占的坑），放大 / 超分这类传 'image'；
+     px 是产物真实像素，给了就按它重算卡片尺寸 —— 占位卡用的是横版默认档，
+     竖图直接填进去会两侧留黑。 */
+  function commitDerived(n, url, label, kind, px) {
     var s = state(), b = ab(), h = h3();
     if (!s || !n) return;
+    var k = kind === 'image' ? 'image' : 'video';
     n.images = n.images || [];
-    if (!n.images[0]) n.images[0] = { kind: 'video', name: label };
+    if (!n.images[0]) n.images[0] = { kind: k, name: label };
     n.images[0].url = url;
-    n.images[0].kind = 'video';
+    n.images[0].kind = k;
     n.images[0].name = label;
     n.images[0].ts = Date.now();
+    if (px && Number(px.w) > 0 && Number(px.h) > 0) {
+      var size = cardSizeFor(px.w, px.h);
+      n.cardW = size.w;
+      n.cardH = size.h;
+      n.w = size.w;
+      n.h = size.h + 24;
+    }
     delete n.pending;
     var cgp = window.__cgp;
     if (cgp && cgp.done) { try { cgp.done(n.id); } catch (e) { } }
-    if (b && b.refreshOne) { try { b.refreshOne(n.id); } catch (e) { } }
+    if (b && b.refreshOne && k === 'video') { try { b.refreshOne(n.id); } catch (e) { } }
     /* refreshOne 只改已有 <video> 的 src；占位卡里没有播放器，就只能整页重画一次 */
     var el = document.getElementById('n_' + n.id);
     var v = el && el.querySelector('.h3-media video');
@@ -555,7 +654,9 @@
     toast('已生成新节点：' + label);
   }
 
-  /* 失败就把占位节点撤掉：留一个空壳在画布上只会让人以为还有戏 */
+  /* 失败就把占位节点撤掉：留一个空壳在画布上只会让人以为还有戏。
+     注意这**不是**失败的默认归宿：任务本身失败走 `markFailed`（卡留着标红），
+     这条只给「用户明确不要这张卡了」的场合（取消、重开一份）。 */
   function dropDerived(n) {
     var s = state(), h = h3();
     if (!s || !n) return;
@@ -570,37 +671,84 @@
     if (h && h.scheduleSave) { try { h.scheduleSave(); } catch (e) { } }
   }
 
+  /* 任务失败：卡**留在画布上**，标红并写明原因（原因悬停看全文）。
+     以前是撤卡 + 一条 toast：toast 三秒就没、卡也没了，画布上看不出刚才点的那次
+     怎么了，用户只能去任务中心翻（2026-12-13 现场反问「报错了不在执行单显示了吗」）。
+     `n.pending.failed` 写进节点数据，刷新后 resumePending 会把红条重放回来。
+     `extra` 是这次失败的现场（模型 / 参数 / 任务号），一条落进节点数据给红条重放用，
+     一条直接交给预览层 —— 卡片上的「AI 诊断」靠它把问题问准（2026-12-13 用户：
+     「这个报错怎么没有 copy 以及 ai 诊断，最好都打通」）。 */
+  function markFailed(n, label, message, extra) {
+    if (!n) return;
+    var h = h3(), b = ab();
+    var msg = String(message == null ? '' : message).replace(/\s+/g, ' ').trim() || '任务失败';
+    var prev = n.pending || {};
+    var detail = extra || prev.detail || null;
+    n.pending = {
+      label: label || prev.label || '任务',
+      t0: prev.t0 || Date.now(),
+      failed: msg,
+      detail: detail
+    };
+    delete n.pending.taskId;
+    var cgp = window.__cgp;
+    /* 先重画卡片（标题、空壳样式回到正常态），再把红条贴上去：顺序反过来会被重建冲掉 */
+    if (b && b.renderNodeLocal) { try { b.renderNodeLocal(n.id); } catch (e) { } }
+    if (cgp && cgp.error) { try { cgp.error(n.id, msg, { detail: detail }); } catch (e) { } }
+    if (h && h.scheduleSave) { try { h.scheduleSave(); } catch (e) { } }
+    toast((label || '任务') + ' 失败：' + msg, true);
+  }
+
   /* 一个占位节点正在跟着一个任务跑：进度铺在它自己身上，成功后回写产物。
-     tracking 是内存里的去重表（不写进节点数据，免得跟着存盘）。 */
+     tracking 是内存里的去重表（不写进节点数据，免得跟着存盘）。
+     kind 默认 video（插帧）；放大 / 超分传 'image'，产物从 result.images 取。 */
   var tracking = Object.create(null);
 
-  function trackPending(n, taskId, label) {
+  function trackPending(n, taskId, label, kind) {
     if (!n || !taskId || tracking[n.id]) return;
+    var k = kind === 'image' ? 'image' : 'video';
     tracking[n.id] = label || n.pending && n.pending.label || '插帧';
     var cgp = window.__cgp;
-    if (cgp && cgp.watch) { try { cgp.watch(n.id, tracking[n.id]); } catch (e) { } }
+    /* taskId 一起登记：卡片右上角的「取消」靠它发 /cancel（没有任务号就只显示进度） */
+    if (cgp && cgp.watch) { try { cgp.watch(n.id, tracking[n.id], taskId); } catch (e) { } }
     waitTask(taskId).then(function (result) {
-      var out = (result && result.videos && result.videos[0]) || '';
-      if (!out) throw new Error('插帧没有返回视频');
-      commitDerived(n, out, tracking[n.id]);
+      var out = k === 'image'
+        ? ((result && result.images && result.images[0]) || '')
+        : ((result && result.videos && result.videos[0]) || '');
+      if (!out) throw new Error(k === 'image' ? '任务没有返回图片' : '插帧没有返回视频');
+      commitDerived(n, out, tracking[n.id], k);
     }).catch(function (err) {
-      dropDerived(n);
-      toast(tracking[n.id] + ' 失败：' + (err && err.message ? err.message : err), true);
+      markFailed(n, tracking[n.id], err && err.message ? err.message : err);
     }).then(function () {
       delete tracking[n.id];
     });
   }
 
   /* 刷新后把还在跑的占位节点接回来：任务号写在 node.pending.taskId 里，
-     半小时以内还算有效（再久的话 ComfyUI 那边早就没了，直接清标记）。 */
+     半小时以内还算有效（再久的话 ComfyUI 那边早就没了，直接清标记）。
+     没有任务号的占位卡（蒙版工作室「先落卡、后提交」那一瞬被刷新撞上）
+     等不到任务号了：超过 2 分钟就撤掉，别留一张永远空着的壳。 */
   function resumePending() {
     var s = state();
     if (!s) return;
     (s.nodes || []).slice().forEach(function (n) {
       var p = n.pending;
-      if (!p || !p.taskId) return;
+      if (!p) return;
+      if (p.failed) {
+        /* 上一轮就失败了：任务已经没了，但红条要重放回来（卡本来就留在画布上）。
+           失败现场（detail）一起带上，「AI 诊断」刷新后仍然问得准。 */
+        var cgp = window.__cgp;
+        if (cgp && cgp.error) {
+          try { cgp.error(n.id, p.failed, { detail: p.detail || null }); } catch (e) { }
+        }
+        return;
+      }
+      if (!p.taskId) {
+        if (Date.now() - Number(p.t0 || 0) > 2 * 60 * 1000) dropDerived(n);
+        return;
+      }
       if (Date.now() - Number(p.t0 || 0) > 30 * 60 * 1000) { delete n.pending; return; }
-      trackPending(n, p.taskId, p.label);
+      trackPending(n, p.taskId, p.label, p.kind);
     });
   }
 
@@ -618,7 +766,7 @@
     return jsonFetch('/api/canvas/tools/interpolate', {
       video: url,
       multiplier: mult,
-      snapshot: { node_id: ph.id }
+      snapshot: { node_id: ph.id, canvas_id: canvasId() }
     }).then(function (info) {
       if (!info || !info.task_id) throw new Error('插帧任务没起来');
       ph.pending = { label: label, taskId: info.task_id, t0: Date.now() };
@@ -628,8 +776,7 @@
       trackPending(ph, info.task_id, label);
       return ph;
     }).catch(function (err) {
-      dropDerived(ph);
-      toast('插帧失败：' + (err && err.message ? err.message : err), true);
+      markFailed(ph, label, err && err.message ? err.message : err);
       return null;
     });
   }
@@ -688,40 +835,38 @@
       else toast('截帧组件还没加载，刷新后再试', true);
     } else if (item.k === 'first' || item.k === 'last') {
       quickFrame(n, item.k);
-    } else if (item.k === 'upscale') {
-      runVideoUpscale(n);
+    } else if (item.k === 'tool') {
+      runTool(n, item.slot);
     } else {
       runImageOp(n, item.k);
     }
   }
 
-  /* 视频高清放大：出厂不带实现（仓库里没有视频放大模板），用户在
-     「设置 → 画布工具」给「视频高清放大」绑了自己的应用之后才出现这条。
-     没绑就不出现 —— 不给假入口（2026-11-25 的教训：菜单里有、点下去报错）。
-     标签直接写现在指向哪个应用，用户不必点开才知道跑的是哪条工作流。 */
-  function videoUpscaleItem() {
+  /* 「设置 → 画布工具」里绑好的工具入口：视频走 video.tools 分组，图片走 image.tools。
+     出厂不带实现的入口（视频高清）没绑就不出现 —— 不给假入口（2026-11-25 的教训：
+     菜单里有、点下去报错）。标签直接写现在指向哪个应用，用户不必点开才知道跑的是哪条。 */
+  function toolItems(kind) {
     var links = window.__toolLinks;
-    if (!links || typeof links.sync !== 'function') return null;
-    var b = links.sync('video.upscale');
-    if (!b || !b.bound || b.missing || !b.app || !b.app.id) return null;
-    var name = String(b.app.label || b.app.id).replace(/^.*[｜|]\s*/, '');
-    return {
-      k: 'upscale',
-      label: '高清放大…（' + name + '）',
-      tip: '用「设置 → 画布工具」里给「视频高清放大」关联的应用跑一遍；产物落新节点，原片不动'
-    };
+    if (!links || typeof links.byGroup !== 'function') return [];
+    var rows = kind === 'video' ? links.byGroup('video.tools') : links.byGroup('image.tools');
+    return rows.map(function (b) {
+      return {
+        k: 'tool',
+        slot: b.id,
+        label: b.label + '…（' + links.appName(b) + '）',
+        tip: b.tip || '用「设置 → 画布工具」里关联的应用跑一遍；产物落新节点，原片不动'
+      };
+    });
   }
 
-  function runVideoUpscale(n) {
+  function runTool(n, slotId) {
     var links = window.__toolLinks;
-    if (!links || typeof links.run !== 'function') {
+    if (!links || typeof links.pickAndRun !== 'function') {
       toast('工具配置还没加载，刷新后再试', true);
       return;
     }
-    var b = links.sync('video.upscale');
-    var name = b && b.app ? String(b.app.label || b.app.id).replace(/^.*[｜|]\s*/, '') : '视频高清';
-    links.run('video.upscale', n && n.id, { resultLabel: '高清放大 · ' + name })
-      .catch(function (err) { toast((err && err.message) || '视频放大提交失败', true); });
+    links.pickAndRun(slotId, n && n.id)
+      .catch(function (err) { toast((err && err.message) || '提交失败', true); });
   }
 
   function openMenu(anchor, ref) {
@@ -730,12 +875,10 @@
     if (!n || !kind) return;
     if (!finalUrl(n)) { toast('这个节点还没有可处理的' + (kind === 'video' ? '视频' : '图片'), true); return; }
     closeMenu();
-    var items = kind === 'video' ? VIDEO_ITEMS.slice() : IMAGE_ITEMS;
-    /* 视频菜单末尾按绑定追加「高清放大」：没绑就没有这条（不是灰着，是不出现） */
-    if (kind === 'video') {
-      var upItem = videoUpscaleItem();
-      if (upItem) items = items.concat([{ sep: true }, upItem]);
-    }
+    var items = kind === 'video' ? VIDEO_ITEMS.slice() : IMAGE_ITEMS.slice();
+    /* 菜单末尾按绑定追加工具入口：没绑就没有这条（不是灰着，是不出现） */
+    var extra = toolItems(kind);
+    if (extra.length) items = items.concat([{ sep: true }], extra);
     menu = document.createElement('div');
     menu.className = 'mt-menu';
     menu.innerHTML = '<div class="mt-menu-head">' + (kind === 'video' ? '视频工具' : '图片工具') + '</div>';
@@ -796,8 +939,17 @@
       derive: derive,
       commitDerived: commitDerived,
       dropDerived: dropDerived,
+      /* 「先落占位卡、关掉面板、后台跑完自己填产物」的唯一实现。
+         蒙版工作室 / 扩图画板点生成后立刻建节点并关弹窗，就靠它续命（含刷新恢复）。 */
+      trackPending: trackPending,
+      /* 任务失败：卡留在画布上标红（唯一实现，别在调用方各写一套「删卡 + toast」） */
+      markFailed: markFailed,
+      resizeDerived: resizeDerived,
       resumePending: resumePending,
       deriveSpot: deriveSpot,
+      /* 卡头标题截断：唯一实现在这里（TITLE_MAX 与基线 nodeTitle 的 slice(0,24) 同源），
+         存量节点补写 `canvas-tool-flags.js` 也走它，别再各写一套截断。 */
+      shortLabel: shortLabel,
       deriveRoot: deriveRoot,
       cardSizeFor: cardSizeFor,
       tidyDerived: tidyDerived,

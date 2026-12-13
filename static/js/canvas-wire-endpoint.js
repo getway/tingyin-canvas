@@ -95,13 +95,11 @@
     var focus = s ? (s.selId || '') : '';
     var conns = s && s.connections ? s.connections : null;
     var k = 1 / Math.max((s && s.view ? s.view.s : 1) || 1, 0.01);
-    var lines = layer.querySelectorAll('.h3-wire');
+    var lines = focus && conns ? layer.querySelectorAll('.h3-wire.lit') : [];
     var used = 0;
     var connMap = null;
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
-      if (!line.classList.contains('lit')) continue;
-      if (!focus || !conns) continue;
       if (!connMap) {
         connMap = new Map();
         for (var j = 0; j < conns.length; j++) connMap.set(conns[j].id, conns[j]);

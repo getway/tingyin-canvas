@@ -13,16 +13,9 @@ ComfyUI 协议插件不走这里：它由 ``channel_plugins.resolve()`` 直接�
 from __future__ import annotations
 
 from . import channel_plugins, diag, plugin_spec
-
-DRIVERS = {
-    "comfyui": "comfy.py",
-    "rest": "external_api.py",
-}
-
-
-def driver_for(protocol: str) -> str:
-    """给详情面板展示「这个插件由哪个适配器执行」。"""
-    return DRIVERS.get(str(protocol or ""), "")
+# 协议 → 适配器这张小表归通道层（channel_plugins.driver_for）；这里沿用同名导出，
+# 老调用方不用改。通道层不再回头 import 本模块，所以这条边是单向的。
+from .channel_plugins import DRIVERS, driver_for  # noqa: F401 - 对外沿用
 
 
 def _clear_plugin_rows() -> None:
@@ -75,3 +68,9 @@ def sync_rest_models() -> dict:
         _register(row)
         count += 1
     return {"ok": True, "plugins": count}
+
+
+# 把自己登记给通道层（见 channel_plugins.bind_protocol_sync）：通道层写完注册表后
+# 调 sync_protocols()，由这里登记的函数执行。通道层不 import 本模块，所以不成环；
+# 谁需要这条同步（routes_plugins）就由谁 import 本模块。
+channel_plugins.bind_protocol_sync(lambda: sync_rest_models())   # 晚绑定：patch 照样生效

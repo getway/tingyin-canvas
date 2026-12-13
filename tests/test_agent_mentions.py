@@ -18,8 +18,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-if not os.environ.get("SIMPLE_HOME"):
-    os.environ["SIMPLE_HOME"] = tempfile.mkdtemp(prefix="libtvs-mentions-")
+# 测试绝不碰用户数据：用户机器上 SIMPLE_HOME 通常指向真实数据根，「没设才设」在那台机器上
+# 等于没有隔离（2026-12-12 事故：夹具端点写进了用户的执行端池子）。无条件换临时根。
+os.environ["SIMPLE_HOME"] = tempfile.mkdtemp(prefix="libtvs-mentions-")
+os.environ["SIMPLE_DATA_DIR"] = str(Path(os.environ["SIMPLE_HOME"]) / "data")
 
 from app import agent_mentions as am  # noqa: E402
 

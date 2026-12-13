@@ -42,7 +42,8 @@
     'video|reference': '提示词 + 分辨率 + 时长 + 参考图 / 视频 / 音频槽。',
     'audio': '提示词 + 时长 + 参考音频，其余保持工作流原值。'
   };
-  var state = { kind: 'image', subtype: 'text', doc: null, fileName: '', busy: false };
+  var state = { kind: 'image', subtype: 'text', doc: null, fileName: '', fileSize: 0,
+    nodes: 0, nameTouched: false, busy: false };
   var modal = null;
 
   var TEMPLATE = ''
@@ -68,11 +69,20 @@
     + '        </div>'
     + '        <label class="im-field"><span>工作流名称（可留空，用文件名）</span>'
     + '          <input id="simpleName" type="text" maxlength="60" placeholder="为你的工作流命名"></label>'
-    + '        <div class="im-drop" id="simpleDrop">'
+    + '        <div class="im-drop" id="simpleDrop" role="button" tabindex="0">'
     + '          <input type="file" id="simpleFile" accept=".json,application/json" hidden>'
-    + '          <div class="im-drop-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 15v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg></div>'
-    + '          <strong>把工作流文件拖到这里，或 <button class="link" id="simplePick" type="button">点这里选择</button></strong>'
-    + '          <p>支持 ComfyUI 导出的 json 工作流文件 · 不超过 8 MB</p>'
+    + '          <div class="im-drop-empty" id="simpleDropEmpty">'
+    + '            <div class="im-drop-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 15v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg></div>'
+    + '            <strong>把工作流文件拖到这里，或 <span class="link" id="simplePick">点这里选择</span></strong>'
+    + '            <p>支持 ComfyUI 导出的 json 工作流文件 · 不超过 8 MB</p>'
+    + '          </div>'
+    + '          <div class="im-file" id="simpleFileRow" hidden>'
+    + '            <i class="im-file-ok">✓</i>'
+    + '            <span class="im-file-main">'
+    + '              <b id="simpleFileName"></b><em id="simpleFileMeta"></em></span>'
+    + '            <button class="im-file-act" id="simpleReplace" data-act="replace" type="button">换一份</button>'
+    + '            <button class="im-file-act" id="simpleClear" data-act="clear" type="button">移除</button>'
+    + '          </div>'
     + '        </div>'
     + '        <div class="we-simple-note" id="simpleNote"></div>'
     + '        <div class="im-foot">'
@@ -156,6 +166,19 @@
       .replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
     return base || ('wf-' + uuid4());
   }
+  /* 节点数 = 「这份 json 真的解析出来了」的唯一显式证据（读文件成功但内容是空对象时，
+     只有文件名好看，用户看不出区别）。API 格式是 id → 节点，UI 格式是 nodes[]。 */
+  function nodeCount(doc) {
+    if (!doc || typeof doc !== 'object') return 0;
+    if (Array.isArray(doc.nodes)) return doc.nodes.length;
+    return Object.keys(doc).filter(function (k) { return /^\d+$/.test(k); }).length;
+  }
+  function sizeText(n) {
+    if (!n) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
 
   function paint() {
     $$('#simpleKinds button', modal).forEach(function (btn) {
@@ -170,11 +193,35 @@
     var face = FACES[isVideo ? 'video|' + state.subtype : state.kind];
     $('#simpleNote', modal).textContent =
       '默认开放：' + face + ' 要逐参数定制，导入后到「参数面板」勾。';
-    $('#simpleConfirm', modal).disabled = !state.doc || state.busy;
-    $('#simpleTip', modal).textContent = state.doc
-      ? '已读取 ' + state.fileName + ' · 点「添加工作流」接入'
+    /* 选中文件后，拖拽区就地变成文件卡：文件名 / 节点数 / 大小都在这儿，
+       底部只留一句「下一步做什么」，不让两处各说一遍。 */
+    var has = !!state.doc;
+    $('#simpleDropEmpty', modal).hidden = has;
+    $('#simpleFileRow', modal).hidden = !has;
+    $('#simpleDrop', modal).classList.toggle('has-file', has);
+    $('#simpleDrop', modal).tabIndex = has ? -1 : 0;   /* 已选之后它不再是按钮 */
+    if (has) {
+      var nameEl = $('#simpleFileName', modal);
+      nameEl.textContent = state.fileName;
+      nameEl.title = state.fileName;
+      $('#simpleFileMeta', modal).textContent = [
+        state.nodes ? state.nodes + ' 个节点' : '', sizeText(state.fileSize)
+      ].filter(Boolean).join(' · ');
+    }
+    $('#simpleConfirm', modal).disabled = !has || state.busy;
+    $('#simpleTip', modal).textContent = has
+      ? '已选好 · 点「添加工作流」接入'
       : '一次一份；接完画布与 AI 应用库同时出现';
     $('#simpleConfirm', modal).textContent = state.busy ? '接入中…' : '＋ 添加工作流';
+  }
+
+  /* 丢弃已选文件：名称是自动填的也一起清掉，否则会留一个对不上文件的名字。
+     用户自己敲过的名字保留（他可能就是想先定名再选文件）。 */
+  function clearFile() {
+    state.doc = null; state.fileName = ''; state.fileSize = 0; state.nodes = 0;
+    $('#simpleFile', modal).value = '';
+    if (!state.nameTouched) $('#simpleName', modal).value = '';
+    paint();
   }
 
   function readFile(file) {
@@ -182,12 +229,19 @@
     if (file.size > MAX_BYTES) { toast('文件超过 8 MB，换一份小一点的', true); return; }
     var reader = new FileReader();
     reader.onload = function () {
+      var text = String(reader.result || '');
       try {
-        var data = JSON.parse(String(reader.result || ''));
+        var data = JSON.parse(text);
         if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('不是工作流对象');
+        var nodes = nodeCount(data);
+        if (!nodes) throw new Error('里面没有节点，不像是导出的工作流');
         state.doc = data;
         state.fileName = file.name || 'workflow.json';
-        $('#simpleDrop .im-drop-icon', modal).style.opacity = '.45';
+        state.fileSize = file.size || text.length;
+        state.nodes = nodes;
+        /* 名称留空时后端本来也拿文件名兜底，这里把隐式变显式：用户看得见将要叫什么，
+           想改直接改；自己敲过名字的（nameTouched）换文件不覆盖。 */
+        if (!state.nameTouched) $('#simpleName', modal).value = defaultTitle(state.fileName);
         paint();
       } catch (e) {
         state.doc = null;
@@ -269,10 +323,10 @@
   }
 
   function reset() {
-    state.doc = null; state.fileName = ''; state.busy = false;
+    state.doc = null; state.fileName = ''; state.fileSize = 0; state.nodes = 0;
+    state.busy = false; state.nameTouched = false;
     $('#simpleName', modal).value = '';
     $('#simpleFile', modal).value = '';
-    $('#simpleDrop .im-drop-icon', modal).style.opacity = '';
     $('#simpleCard', modal).hidden = false;
     $('#imDone', modal).hidden = true;
     $('#imToast', modal).hidden = true;
@@ -309,8 +363,36 @@
       state.subtype = btn.dataset.sub;
       paint();
     });
-    $('#simplePick', modal).addEventListener('click', function () {
-      $('#simpleFile', modal).click();
+    /* 整块拖拽区都可点：那么大一块只有中间几个字能点，是最典型的「交互差」。
+       已选文件后点卡片不再重选（误触会白丢一次选择），换文件走卡里的「换一份」。 */
+    var drop = $('#simpleDrop', modal);
+    var pick = function () { $('#simpleFile', modal).click(); };
+    drop.addEventListener('click', function (ev) {
+      if (ev.target.closest('[data-act]')) return;
+      if (state.doc) return;
+      pick();
+    });
+    drop.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      if (state.doc) return;
+      ev.preventDefault();
+      pick();
+    });
+    $('#simplePick', modal).addEventListener('click', function (ev) {
+      ev.stopPropagation();       /* 别让 drop 的委托再点一次文件框 */
+      pick();
+    });
+    $('#simpleReplace', modal).addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      pick();
+    });
+    $('#simpleClear', modal).addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      clearFile();
+    });
+    /* 用户自己敲过名字就不再被文件名覆盖（清空视为没敲过，下次选文件重新填） */
+    $('#simpleName', modal).addEventListener('input', function (ev) {
+      state.nameTouched = !!String(ev.target.value || '').trim();
     });
     $('#simpleFile', modal).addEventListener('change', function (ev) {
       readFile(ev.target.files && ev.target.files[0]);

@@ -53,6 +53,21 @@
         </div>
       </div>
 
+      <section class="cs-cloud" id="csCloud">
+        <div class="cs-cloud-main">
+          <h3>云端 GPU</h3>
+          <p>不需要本地算力，适合本地电脑配置不高的场景。租一台云端 ComfyUI，
+            把它的地址填进下面的「执行端」即可，画布这边的用法完全不变。</p>
+        </div>
+        <div class="cs-cloud-act">
+          <a class="btn primary" id="csCloudGo" href="https://www.xiangongyun.com/register/F5ITKQ"
+             target="_blank" rel="noopener">去开通云端 GPU</a>
+          <a class="cs-cloud-doc" id="csCloudDoc"
+             href="https://my.feishu.cn/docx/TuRhd0Afkoq9FZxLbhWcx0dRnkf?from=from_copylink"
+             target="_blank" rel="noopener">云端部署文档</a>
+        </div>
+      </section>
+
       <section class="cs-sec" id="csServer">
         <div class="cs-sec-head">
           <div><h3>执行端</h3><p>任务往哪台机器发 · 一组 ComfyUI 节点自动分发到最闲的一台</p></div>
@@ -79,9 +94,15 @@
           <p class="cs-ncp-hint" id="ncpHint">读取渠道中…</p>
         </div><!-- /csNewNodeChannel -->
 
-        <!-- 执行端管理（列表 / 新建 / 编辑 / 测试 / 释放显存 / 设默认 / 生成并发）
+        <!-- 执行端管理（列表 / 新建 / 编辑 / 测试 / 释放显存 / 设默认）
              与 /channels 是同一个组件，这里只给一个挂载点（AGENTS 9.5）。 -->
         <div class="cs-pool" id="csPool"></div>
+
+        <!-- 本地 LoRA（2026-12-09 用户「lora要放到comfyui里面」）：扫哪些目录、
+             有多少能被 ComfyUI 加载。LoRA 的可用性取决于 ComfyUI 挂没挂目录，
+             跟「外部 API」页的厂商连接无关，所以从那边搬进这一栏。
+             渲染脚本共用 model-providers-lora.js（一份实现，认 #mpLora 挂载点）。 -->
+        <div class="mp-lora" id="mpLora"></div>
       </section>
 
       <section class="cs-sec" id="csWorkflows">
@@ -120,7 +141,10 @@
 
 <div class="cs-toast" id="csToast" hidden></div>
 <script src="/static/js/app-nav.js"></script>
+<script src="/static/js/canvas-dialog.js"></script>
 <script src="/static/js/exec-pool.js"></script>
+<!-- 本地 LoRA：目录配置 + 可用性统计（挂在执行端段内 #mpLora；画布节点 / 应用页的下拉共用这份清单） -->
+<script src="/static/js/model-providers-lora.js"></script>
 <script src="/static/js/comfy-simple.js"></script>
 <!-- 全局导入弹窗：本页常被设置弹窗以 iframe ?embed=1 嵌入，组件会挂到顶层窗口 -->
 <script src="/static/js/import-simple.js"></script>

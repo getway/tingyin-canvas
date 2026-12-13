@@ -33,6 +33,9 @@
 from __future__ import annotations
 
 import json
+import re
+
+from . import agent_conduct
 from typing import Any
 
 FENCE = "```"
@@ -42,6 +45,38 @@ TOOL_INFO = "agent-tool"
 # 工具一次都没执行——所以这三种围栏都先按「工具候选」扣下来，闭合后再判定。
 JSON_INFO = "json"
 TOOL_FENCE_INFOS = frozenset({TOOL_INFO, JSON_INFO, ""})
+
+# 模型自带的文本工具格式（2026-12-05 实测 DeepSeek 网页版）：正文里写成
+#   <tool_call>node.create<tool_sep>{"node_type": "image", ...}</tool_call>
+# 这是它自家页面的工具语法，跟我们教的 ```agent-tool 围栏不是一回事。不认它，
+# 页面上只会出现一段 XML 和花括号，工具一步都不执行（用户看到的「助手光说不做」）。
+# 这里按**文本工具格式**兜底解析，不绑定厂商：任何模型这样写都能被接住。
+TAG_OPEN = "<tool_call>"
+TAG_CLOSE = "</tool_call>"
+TAG_SEP = "<tool_sep>"
+
+_TAG_RE = re.compile(re.escape(TAG_OPEN) + r"(.*?)(?:" + re.escape(TAG_CLOSE)
+                     + r"|(?=" + re.escape(TAG_OPEN) + r")|$)", re.DOTALL)
+
+# 第三个文本工具格式（2026-12-09 实测「DeepSeek 接口 / deepseek-flash」）：tools 参数
+# 我们有下发，它却不用 tool_calls 字段，而是把调用写成这种标签流进正文（分隔符是
+# `<` + 两个全角竖线 U+FF5C + `DSML` + 两个全角竖线，下面用 _DSML_BAR 拼，不写字面量）：
+#   <　DSML　 calls>
+#   <　DSML　 invoke name="canvas.stats">
+#   <　DSML　 parameter name="node_id">a-xxx</　DSML　 parameter>
+#   </　DSML　 invoke>
+#   </　DSML　 calls>
+# 不认它，界面上就是一屏尖括号、工具一步不执行 —— 和 12-05 的 <tool_call> 是同一类
+# 事故，所以同样按「文本工具格式」兜底，不绑定厂商。
+_DSML_BAR = "\uff5c\uff5c"
+DSML_OPEN = "<" + _DSML_BAR + "DSML" + _DSML_BAR
+DSML_CALLS = DSML_OPEN + " calls>"
+DSML_CALLS_END = "</" + _DSML_BAR + "DSML" + _DSML_BAR + " calls>"
+_DSML_INVOKE_RE = re.compile(
+    r"invoke\s+name=\"([^\"]+)\"\s*>(.*?)"
+    r"(?=</[^>\n]{0,24}?invoke\s*>|</[^>\n]{0,24}?calls\s*>|\Z)", re.DOTALL)
+_DSML_PARAM_RE = re.compile(
+    r"parameter\s+name=\"([^\"]+)\"\s*>(.*?)</[^>\n]{0,24}?parameter\s*>", re.DOTALL)
 ASK_TOOL = "ui.ask"      # 确认卡：不是动作，是「先把规格问清」的一步
 MAX_RAW = 400          # 坏块的原文回显上限，避免一条脏数据把界面撑爆
 MAX_ASK_GROUPS = 4
@@ -57,6 +92,39 @@ EMBED_CLOSE = "\uE001"
 def embed_event(event: dict[str, Any]) -> str:
     """把一条结构化事件打包成可走文本流的信封（provider 用，前端无感）。"""
     return EMBED_OPEN + json.dumps(event, ensure_ascii=False) + EMBED_CLOSE
+
+
+_EMBED_RX = re.compile(re.escape(EMBED_OPEN) + r"(.*?)" + re.escape(EMBED_CLOSE), re.DOTALL)
+
+
+def plain_text(raw: str) -> str:
+    """把「正文 + 信封」的混合流还原成正文：只留 ``type=text`` 的增量。
+
+    信封是给流式聊天界面用的（思考过程 / 步骤卡 / 审批卡）。只想要一句话结果
+    的调用方——画布节点提示词框的扩写 / 润色 / 翻译——把 provider 的增量直接
+    拼起来，信封就成了正文：2026-12-10 现场，推理模型的思考增量被写进提示词框，
+    8000 字全是 ``{"type": "thinking", "delta": …}``，真正的改写结果被挤出了上限。
+    思考/步骤事件一律丢弃；未闭合的信封（脏数据）从出现处到结尾整段截掉，
+    不能留半条 JSON 让用户看到花括号。
+    """
+    text = str(raw or "")
+    out: list[str] = []
+    pos = 0
+    for hit in _EMBED_RX.finditer(text):
+        out.append(text[pos:hit.start()])
+        pos = hit.end()
+        try:
+            event = json.loads(hit.group(1))
+        except ValueError:
+            continue        # 坏信封：内容不可信，直接丢，别当正文
+        if isinstance(event, dict) and event.get("type") == "text":
+            out.append(str(event.get("delta") or ""))
+    out.append(text[pos:])
+    merged = "".join(out)
+    cut = merged.find(EMBED_OPEN)
+    if cut >= 0:
+        merged = merged[:cut]
+    return merged.replace(EMBED_CLOSE, "")
 
 
 # 常见模型会按自然语言造工具名。归一放在服务端，前端拿到的永远是协议名。
@@ -89,6 +157,8 @@ LABELS = {
     "pipeline.start": "开跑流水线",
     "pipeline.status": "查流水线进度",
     "pipeline.confirm": "确认这一步",
+    # 技能包：正文不进上下文，只有索引；读原文是分页的，所以是两个只读工具。
+    "skill.files": "列技能包文件", "skill.read": "读技能包原文",
     # 服务端工具（agent_server_tools，原生 function calling）——标签与前端 TOOL_LABEL 对齐
     "listening_status": "执行端体检",
     "models_list": "列模型目录",
@@ -109,6 +179,7 @@ CANVAS_TOOLS = frozenset({
     "node.generate_many", "node.group", "flow.batch", "assets.save",
     "media.op", "media.crop", "media.frame", "media.interpolate", "media.upscale",
     "h3.lint", "pipeline.start", "pipeline.status", "pipeline.confirm",
+    "skill.files", "skill.read",
 })
 
 # function calling 下模型可能用下划线名（live_spec 口径，如 node_create），
@@ -166,11 +237,79 @@ def tool_call_of(raw: str) -> tuple[str, dict[str, Any]] | None:
     return name, (args if isinstance(args, dict) else {})
 
 
+def tagged_call_of(body: str) -> tuple[str, dict[str, Any]] | None:
+    """解析 `<tool_call>名字<tool_sep>{...}</tool_call>` 的**内部**。
+
+    两种写法都收：
+      * `名字<tool_sep>{参数}` —— 网页版模型的默认写法，参数就是 args 本体；
+      * `{"tool": "名字", "args": {...}}` —— 有的模型会在标签里再包一层 JSON。
+
+    名字走 `normalize_tool_name`（点号 / 下划线 / 自然语言别名都归一），
+    但**不校验是否在工具清单里**：清单外的名字交给前端报「未知工具」，
+    这一步只负责把「模型说了要调什么」原样翻译出来。
+    """
+    raw = str(body or "").strip()
+    if not raw:
+        return None
+    if TAG_SEP in raw:
+        name, _, rest = raw.partition(TAG_SEP)
+        name = normalize_tool_name(name.strip().strip('"').strip("'"))
+        if not name or len(name) > 64:
+            return None
+        try:
+            obj = json.loads(rest.strip())
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(obj, dict):
+            return None
+        args = obj.get("args") if isinstance(obj.get("args"), dict) else obj
+        return name, args
+    parsed = tool_call_of(raw)
+    if parsed:
+        return parsed
+    try:
+        obj = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    name = normalize_tool_name(str(obj.get("name") or ""))
+    if not name:
+        return None
+    args = obj.get("args")
+    return name, (args if isinstance(args, dict) else {})
+
+
+def dsml_calls(block: str) -> list[tuple[str, dict[str, Any]]]:
+    """把一段 DSML 调用翻成 `[(工具名, args)]`。
+
+    只做「模型说了要调什么」的翻译：名字走 `normalize_tool_name`，参数值能当 JSON
+    解析就转成数字/布尔，否则保持字符串。呼叫块外层有没有 `calls` 包裹都能收，
+    因为实测有的模型会省掉外层、只发 `invoke`。
+    """
+    out: list[tuple[str, dict[str, Any]]] = []
+    for hit in _DSML_INVOKE_RE.finditer(str(block or "")):
+        name = normalize_tool_name(hit.group(1).strip())
+        if not name or len(name) > 64:
+            continue
+        args: dict[str, Any] = {}
+        for p in _DSML_PARAM_RE.finditer(hit.group(2) or ""):
+            key = p.group(1).strip()
+            if not key:
+                continue
+            raw = (p.group(2) or "").strip()
+            try:
+                args[key] = json.loads(raw)
+            except (TypeError, ValueError):
+                args[key] = raw
+        out.append((name, args))
+    return out
+
+
 KIND_TEXT = {
     "prompt": "提示词", "image": "图片", "video": "视频片段", "audio": "音色",
     "asset": "素材",
 }
-
 
 def _short(value: Any, limit: int = 32) -> str:
     flat = " ".join(str(value or "").split())
@@ -300,6 +439,8 @@ TOOL_ARGS = {
     "pipeline.start": "pipeline_id!, canvas_id!, source?, only_step?, stop_after?",
     "pipeline.status": "run_id?, canvas_id?, limit?",
     "pipeline.confirm": "run_id!, step_id!, action?, edits?",
+    "skill.files": "pack!",
+    "skill.read": "pack!, path!, cursor?, limit?",
 }
 
 # 已知工具名 = 标签表 ∪ 参数表 ∪ 所有别名。只在**候选围栏**里认这些名字：
@@ -357,6 +498,12 @@ TOOL_USAGE = {
     "pipeline.confirm": "在停在确认点的那一步表态。approve 放行并继续；"
                         "keep 沿用旧产物（上游变了但这次不重做）；rerun 重跑这一步"
                         "并把下游标过期。edits 可带 {params:{...}} 或 {artifacts:{...}}",
+    "skill.files": "列一个技能包里的全部文件（相对路径 + 字节数）。"
+                   "上下文里只有索引，正文要靠它找到路径再读",
+    "skill.read": "分页读技能包里的原文（.md / .txt / .json），一字不改。"
+                  "返回 next_cursor 就带着它接着读，直到 complete=true；"
+                  "文件被改过旧游标会失效，从头再读一遍。写产物前必须先读到该读的原文，"
+                  "禁止凭印象复述规则",
 }
 
 
@@ -437,6 +584,11 @@ def protocol_doc(groups: dict[str, str] | None = None, *, native: bool = False,
             "5. 开跑前要用户拍板（勾哪些资产、什么风格/画幅、用哪个厂商/模型）时，"
             "调 ui.ask 出一张确认卡（无 tools 时用 agent-tool 围栏），"
             "等收到「【已确认的选择】」再动手；不要边做边回头问。",
+            "6. 生成会花钱：第一次调 node.generate / node.generate_many /"
+            " flow.batch(auto_run) / generation_submit / pipeline.start 之前，必须先用"
+            " ui.ask 让用户确认「模型 + 画幅/时长」。模型选项写节点当前模型"
+            "（node.get 返回的 model）与上下文里的「可用图片模型」，文生图节点只列"
+            "不带 [编辑] 的模型；用户在本轮已明确指定模型和画幅时才可直接开跑。",
             "备用协议示例（仅本轮没有 tools 时用）：",
             '```agent-tool\n{"tool": "node.get", "args": {"node_id": "img_xxxx"}}\n```',
             "可用工具：",
@@ -454,6 +606,11 @@ def protocol_doc(groups: dict[str, str] | None = None, *, native: bool = False,
             "（省略时默认作用于当前选中节点）。",
             "5. 开跑前要用户拍板（勾哪些资产、什么风格/画幅、用哪个厂商/模型）时，"
             "调 ui.ask 出一张确认卡，等收到「【已确认的选择】」再动手；不要边做边回头问。",
+            "6. 生成会花钱：第一次调 node.generate / node.generate_many /"
+            " flow.batch(auto_run) / generation_submit / pipeline.start 之前，必须先用"
+            " ui.ask 让用户确认「模型 + 画幅/时长」。模型选项写节点当前模型"
+            "（node.get 返回的 model）与上下文里的「可用图片模型」，文生图节点只列"
+            "不带 [编辑] 的模型；用户在本轮已明确指定模型和画幅时才可直接开跑。",
             "可用工具：",
         ]
     else:
@@ -468,6 +625,11 @@ def protocol_doc(groups: dict[str, str] | None = None, *, native: bool = False,
             "（省略时默认作用于当前选中节点）。",
             "5. 开跑前要用户拍板（勾哪些资产、什么风格/画幅、用哪个厂商/模型）时，"
             "先发 ui.ask 出一张确认卡，等收到「【已确认的选择】」再动手；不要边做边回头问。",
+            "6. 生成会花钱：第一次调 node.generate / node.generate_many /"
+            " flow.batch(auto_run) / generation_submit / pipeline.start 之前，必须先用"
+            " ui.ask 让用户确认「模型 + 画幅/时长」。模型选项写节点当前模型"
+            "（node.get 返回的 model）与上下文里的「可用图片模型」，文生图节点只列"
+            "不带 [编辑] 的模型；用户在本轮已明确指定模型和画幅时才可直接开跑。",
             "   ui.ask 示例：",
             '```agent-tool\n{"tool": "ui.ask", "args": {"title": "开始生成前确认", '
             '"note": "已从剧本提取到 6 项资产", "submit": "确认，开始生成", "groups": ['
@@ -611,17 +773,23 @@ class ToolStreamParser:
 
     def _step_text(self, out: list[dict[str, Any]], final: bool) -> bool:
         """文本态：返回 False 表示数据不够、等下一个 chunk。"""
-        idx = self._buf.find(FENCE)
-        if idx < 0:
+        fence = self._buf.find(FENCE)
+        tag = self._buf.find(TAG_OPEN)
+        dsml = self._buf.find(DSML_OPEN)
+        if dsml >= 0 and (fence < 0 or dsml < fence) and (tag < 0 or dsml < tag):
+            return self._step_dsml(out, final, dsml)
+        if tag >= 0 and (fence < 0 or tag < fence):
+            return self._step_tag(out, final, tag)
+        if fence < 0:
             hold = _hold_len(self._buf)
             body = self._buf[:-hold] if hold else self._buf
             self._buf = self._buf[len(body):]
             if body:
                 out.append(text_event(body))
             return False
-        if idx > 0:
-            out.append(text_event(self._buf[:idx]))
-            self._buf = self._buf[idx:]
+        if fence > 0:
+            out.append(text_event(self._buf[:fence]))
+            self._buf = self._buf[fence:]
             return True
         nl = self._buf.find("\n")
         if nl < 0:
@@ -643,6 +811,91 @@ class ToolStreamParser:
         out.append(text_event(head))     # 普通代码块原样透传，摘要里的 ```python 不算工具
         return True
 
+    def _step_tag(self, out: list[dict[str, Any]], final: bool, start: int) -> bool:
+        """`<tool_call>` 标签态：闭合后才产出 step，标签前的正文先放出去。
+
+        标签也可能被切在 chunk 之间。文本态那边靠 `_hold_len` 把结尾可能长成
+        `<tool_call` 的前缀留在缓冲区，所以进到这里时 `start` 一般都是 0；
+        非 0 说明前面还有正文，先吐出去，下一轮再处理标签本身。
+        """
+        if start > 0:
+            out.append(text_event(self._buf[:start]))
+            self._buf = self._buf[start:]
+            return True
+        end = self._buf.find(TAG_CLOSE)
+        if end < 0:
+            if not final:
+                return False
+            # 没闭合：网页版经常整轮都不写 `</tool_call>`（实测 2026-12-05），
+            # 而且一轮里可能连着两个未闭合标签。按标签切开逐段解析，能救回
+            # 就执行；解析不了的段原样还给正文（可能只是模型在正文里提到它）。
+            return self._flush_tags(out)
+        body = self._buf[len(TAG_OPEN):end]
+        self._buf = self._buf[end + len(TAG_CLOSE):]
+        parsed = tagged_call_of(body)
+        if parsed is None:
+            out.append(text_event(TAG_OPEN + body + TAG_CLOSE))
+        else:
+            self._emit_call(out, parsed[0], parsed[1])
+        return True
+
+    def _step_dsml(self, out: list[dict[str, Any]], final: bool, start: int) -> bool:
+        """DSML 标签态：等 `calls` 收尾标签出现才结算；在此之前一字不发。
+
+        和 `<tool_call>` 一样，收尾标签常被切在 chunk 之间，所以没等到就继续攒。
+        到 `final` 还没收尾的，按「已经写出来的 invoke」尽量救 —— 12-05 的教训是
+        「没闭合就整段丢」会让模型白想一轮。
+        """
+        if start > 0:
+            out.append(text_event(self._buf[:start]))
+            self._buf = self._buf[start:]
+            return True
+        end = self._buf.find(DSML_CALLS_END)
+        if end >= 0:
+            stop = end + len(DSML_CALLS_END)
+            block = self._buf[:stop]
+            self._buf = self._buf[stop:]
+            self._emit_dsml(out, block)
+            return True
+        if not final:
+            return False
+        block, self._buf = self._buf, ""
+        self._emit_dsml(out, block)
+        return False
+
+    def _emit_dsml(self, out: list[dict[str, Any]], block: str) -> None:
+        """一条都翻不出来就原样还给正文：可能只是模型在正文里提到这种写法。"""
+        calls = dsml_calls(block)
+        if not calls:
+            out.append(text_event(block))
+            return
+        for name, args in calls:
+            self._emit_call(out, name, args)
+
+    def _flush_tags(self, out: list[dict[str, Any]]) -> bool:
+        """收尾时统一处理没闭合的 `<tool_call>`（可能多条）。
+
+        正则按「到 `</tool_call>` 或到结尾」匹配，标签之间的正文原样保留：
+        模型经常写成 `<tool_call>A<tool_sep>{...}` 换行再接 `<tool_call>B...`，
+        整段当一条 JSON 解析必然失败，于是一个动作都不执行。
+        """
+        text = self._buf
+        self._buf = ""
+        pos = 0
+        for hit in _TAG_RE.finditer(text):
+            if hit.start() > pos:
+                out.append(text_event(text[pos:hit.start()]))
+            body = hit.group(1)
+            parsed = tagged_call_of(body)
+            if parsed is None:
+                out.append(text_event(text[hit.start():hit.end()]))
+            else:
+                self._emit_call(out, parsed[0], parsed[1])
+            pos = hit.end()
+        if pos < len(text):
+            out.append(text_event(text[pos:]))
+        return False
+
     def _emit_step(self, out: list[dict[str, Any]], body: str) -> None:
         raw = str(body or "").strip()
         try:
@@ -657,11 +910,16 @@ class ToolStreamParser:
         args = obj.get("args")
         if not isinstance(args, dict):
             args = {}
+        self._emit_call(out, name, args)
+
+    def _emit_call(self, out: list[dict[str, Any]], name: str, args: dict[str, Any]) -> None:
+        """两条路（围栏 / `<tool_call>` 标签）共用的一步：产出 step 事件。"""
         if name == ASK_TOOL:
             # 确认卡不是动作：不进步骤列表，也不占 step 序号
-            out.append(self._ask_event(args))
+            out.append(self._ask_event(args if isinstance(args, dict) else {}))
             return
         self._index += 1
+        args = args if isinstance(args, dict) else {}
         out.append({"type": "step", "index": self._index, "tool": name,
                     "label": label_of(name), "brief": brief_of(name, args), "args": args})
 
@@ -676,17 +934,26 @@ class ToolStreamParser:
 
 
 def _hold_len(buf: str) -> int:
-    """结尾有几个反引号（0–2）需要留给下一个 chunk 判定。"""
+    """结尾有多少字符必须留给下一个 chunk 判定。
+
+    两类回溯：反引号（0–2 个，围栏可能被切开）与文本工具格式的开头
+    （`<tool_call>` / DSML —— 模型逐字吐标签时，`<tool_c`、`<` 加一个全角竖线
+    这种半截不能先当正文发出去，否则拼回来就不是标签了，工具又变成「光说不动」）。
+    """
     count = 0
     for ch in reversed(buf):
         if ch != "`" or count >= 2:
             break
         count += 1
+    for opener in (TAG_OPEN, DSML_OPEN):
+        for n in range(min(len(opener) - 1, len(buf)), count, -1):
+            if buf.endswith(opener[:n]):
+                return n
     return count
 
 
-def result_digest(results: list[dict[str, Any]], data_budget: int = 4000,
-                  step_budget: int = 700) -> str:
+def result_digest(results: list[dict[str, Any]], data_budget: int = 8000,
+                  step_budget: int = 1600) -> str:
     """把这一轮的工具结果拼成给模型看的一段话。
 
     两段式（学 dsh/DSH 的 MCP 工具循环：结果数据模型全量可见）：
@@ -716,9 +983,11 @@ def result_digest(results: list[dict[str, Any]], data_budget: int = 4000,
             blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
         except (TypeError, ValueError):
             blob = str(payload)
-        blob = blob[:step_budget]
+        blob = agent_conduct.clip_middle(blob, step_budget)
         if used + len(blob) > data_budget:
-            data_lines.append(f"{i}. {label}：数据过长已省略，需要细节请重新查询（缩小 limit）")
+            data_lines.append(f"{i}. {label}：这一步的数据整体省略了。"
+                              "要细节就缩小范围重取（node.list 少取几条、skill.read 用 next_cursor 续读），"
+                              "不要原样重试同一个调用")
             continue
         used += len(blob)
         data_lines.append(f"{i}. {label}：{blob}")
@@ -727,4 +996,5 @@ def result_digest(results: list[dict[str, Any]], data_budget: int = 4000,
     out = "【上一轮工具执行结果】\n" + "\n".join(lines)
     if data_lines:
         out += "\n【返回数据（JSON，供你引用其中的 id / 地址 / 数值）】\n" + "\n".join(data_lines)
-    return out + "\n以上是已经发生的事实。成功的步骤不要重复执行；只处理失败或还没做的部分。"
+    return out + ("\n以上是已经发生的事实：成功的步骤不要重复执行，只处理失败或还没做的部分；"
+                 "写着「已省略 / 已截断」的是节选，别当全文引用。")

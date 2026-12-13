@@ -1,0 +1,25 @@
+/* edition-badge.css —— 版本类型徽标（内部版 / 开源版）
+ *
+ * 两种包共用同一批页面文件（开源树是内部树的剔除产物），所以「这是哪一种包」不能
+ * 靠页面自己写死，只能由出口按 `html[data-edition]` 现填：标记与文案在
+ * `app/edition_mark.py`，颜色只在这里这一份，页面 CSS 不再各写一句。
+ *
+ * 挂在哪：品牌名后面（自建页 `.brand-name`、画布页 `.h3-side-name`）——跟品牌图形
+ * 一起常驻侧栏，翻到任何一页都在同一个位置。**不要**挂到顶栏：画布页右上角那些
+ * 低频按钮会被 topbar-tools 收进隐藏容器（`editionTag` 就在里面），挂上去等于没有。
+ *
+ * 两种观感刻意拉开：内部版＝暖色实描边（带内部能力，别外传），开源版＝中性灰
+ * 且降透明度（公开分发包，没什么好强调）。颜色只引主题令牌，换主题自动跟。
+ */
+.ed-badge{
+  display:inline-flex;align-items:center;gap:4px;
+  margin-left:6px;padding:0 6px;border:1px solid currentColor;border-radius:999px;
+  font-size:10px;line-height:15px;font-weight:600;font-style:normal;letter-spacing:.02em;
+  vertical-align:middle;white-space:nowrap;cursor:default;user-select:none;
+}
+.ed-badge::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+/* 内部版：暖色 + 实心圆点，一眼认得出「这台装的是内部包」 */
+.ed-badge.ed-internal{color:var(--tone-warn,#f5c97b)}
+/* 开源版：中性灰、降透明度；圆点留空心，跟内部版不是同一个符号 */
+.ed-badge.ed-open{color:var(--text2,#a7a7b0);opacity:.8}
+.ed-badge.ed-open::before{background:transparent;border:1px solid currentColor}

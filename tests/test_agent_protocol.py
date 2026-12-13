@@ -153,6 +153,81 @@ class AgentProtocolTest(unittest.TestCase):
         self.assertNotIn("{", text)
         self.assertEqual(result_digest([]), "")
 
+    def test_long_data_keeps_head_and_tail(self):
+        """长数据留头留尾并写清省略了多少字：只留头会把结尾的游标 / 结论切掉。"""
+        text = result_digest(
+            [{"tool": "node.get", "ok": True, "summary": "读到 C01",
+              "data": {"prompt": "头" * 400 + "尾" * 400}}], step_budget=200)
+        self.assertIn("已省略", text)
+        self.assertIn("头", text)
+        self.assertIn("尾", text)
+        self.assertIn("节选", text)
+
+
+# 全角竖线包裹的那套文本工具格式（实测「DeepSeek 接口 / deepseek-flash」）。
+# 字面量里一个全角竖线容易看成两个，所以用常量拼，测试和实现同源。
+BAR = "\uff5c\uff5c"
+DSML = "<" + BAR + "DSML" + BAR
+CLOSE = "</" + BAR + "DSML" + BAR
+DSML_SAMPLE = (
+    "好的，我先查一下。\n"
+    + DSML + " calls>\n"
+    + DSML + ' invoke name="node.get">\n'
+    + DSML + ' parameter name="node_id">a-1' + CLOSE + " parameter>\n"
+    + DSML + ' parameter name="limit">3' + CLOSE + " parameter>\n"
+    + CLOSE + " invoke>\n"
+    + CLOSE + " calls>\n"
+    + "拿到了。"
+)
+
+
+class DsmlToolFormatTest(unittest.TestCase):
+    """模型不回 tool_calls、把调用写成尖括号标签流进正文时的兜底。
+
+    线上表现：界面上出现一屏 `<｜｜DSML｜｜invoke ...>`，工具一步没执行，
+    模型下一轮还说「没拿到结果」——用户看到的是「助手光说不动」。
+    """
+
+    def test_parses_one_call_with_typed_args(self):
+        text, steps, _ = run([DSML_SAMPLE])
+        self.assertEqual([s["tool"] for s in steps], ["node.get"])
+        self.assertEqual(steps[0]["args"], {"node_id": "a-1", "limit": 3})
+        # 标记不许漏进正文
+        self.assertNotIn("DSML", text)
+        self.assertIn("我先查一下", text)
+        self.assertIn("拿到了", text)
+
+    def test_char_by_char_matches_whole(self):
+        """逐字符喂和整段喂必须一模一样：这是这一层唯一的难点。"""
+        whole = run([DSML_SAMPLE])
+        drip = run(list(DSML_SAMPLE))
+        self.assertEqual(whole[0].replace("\n", ""), drip[0].replace("\n", ""))
+        self.assertEqual([s["tool"] for s in whole[1]], [s["tool"] for s in drip[1]])
+        self.assertEqual(whole[1][0]["args"], drip[1][0]["args"])
+
+    def test_two_calls_in_one_block(self):
+        src = (DSML + " calls>\n"
+               + DSML + ' invoke name="node.get">\n' + CLOSE + " invoke>\n"
+               + DSML + ' invoke name="canvas.stats">\n' + CLOSE + " invoke>\n"
+               + CLOSE + " calls>")
+        _, steps, _ = run([src])
+        self.assertEqual([s["tool"] for s in steps], ["node.get", "canvas.stats"])
+        self.assertEqual([s["index"] for s in steps], [1, 2])
+
+    def test_invoke_without_outer_calls_is_accepted(self):
+        """实测有的模型省掉外层 calls，只发一条 invoke。"""
+        src = DSML + ' invoke name="canvas.stats">\n' + CLOSE + " invoke>"
+        _, steps, _ = run([src])
+        self.assertEqual([s["tool"] for s in steps], ["canvas.stats"])
+
+    def test_text_mentioning_the_format_is_left_alone(self):
+        """正文里只是「提到」这种写法，不该变成一步工具。"""
+        src = "这种写法是 " + DSML + " 分隔的，不是围栏。"
+        text, steps, events = run([src])
+        self.assertEqual(steps, [])
+        self.assertFalse([e for e in events if e.get("type") == "error"])
+        self.assertIn("分隔的", text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -222,7 +222,8 @@
       "scale": {
         "kind": "identity"
       },
-      "kind": "slot"
+      "kind": "slot",
+      "required": true
     },
     {
       "var": "ref_image_2",

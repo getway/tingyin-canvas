@@ -55,6 +55,18 @@ PROJECT_MODES = {"keep", "target", "clear"}
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0", "[::1]"}
 
 
+class ImportCancelled(Exception):
+    """用户点了取消：已落盘的画布与素材保留，任务按「已取消」收尾。
+
+    单独一个类型而不是 `Exception("已取消")`：上层要能区分「取消」与「真失败」，
+    失败要红条＋原因，取消只该安静地停。
+    """
+
+
+class ExportCancelled(Exception):
+    """导出被取消：半成品 zip 已经删掉，不返回任何路径（没有「导了一半的包」）。"""
+
+
 def _iter_strings(value: Any) -> Iterable[str]:
     if isinstance(value, str):
         yield value
@@ -144,8 +156,75 @@ def collect_canvases(kind: str = "h3", include_deleted: bool = False,
     return result
 
 
+def _export_files(canvases: list[dict]) -> tuple[dict[str, Path], list[str]]:
+    """先扫一遍：去重后的素材清单（包内相对路径 → 磁盘文件）＋ 找不到源文件的 URL。
+
+    为什么先扫再写：进度分母必须是「这次要写多少字节」。边写边发现新素材的话，
+    百分比只能跳着涨（导入那边踩过一次，见 `app/imports.py` 的字节口径）。
+    """
+    files: dict[str, Path] = {}
+    missing: list[str] = []
+    for canvas in canvases:
+        for url in asset_urls(canvas):
+            source, rel = _source_for_url(url)
+            if not rel or rel in files:
+                continue
+            if not source or not source.is_file():
+                missing.append(url)
+                continue
+            files[rel] = source
+    return files, missing
+
+
+def _write_asset(archive: zipfile.ZipFile, rel: str, source: Path,
+                 report, done: int) -> int:
+    """单个素材：R8 逐块流式写进 zip，写一块报一次进度（媒体不整读入内存）。"""
+    info = zipfile.ZipInfo(f"assets/{rel}")
+    info.compress_type = zipfile.ZIP_STORED       # 图片/视频已压缩，再 deflate 只浪费 CPU
+    with open(source, "rb") as handle, archive.open(info, "w") as sink:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            sink.write(chunk)
+            done += len(chunk)
+            report(done, rel)
+    return done
+
+
+def _export_manifest(kind: str, scope: str, wanted_project: str, canvases: list[dict],
+                     copied: dict[str, int], missing: list[str]) -> dict:
+    manifest = {
+        "format": PACKAGE_FORMAT,
+        "version": PACKAGE_VERSION,
+        "kind": canvas_store.normalize_kind(kind) if kind else "h3",
+        "scope": scope,
+        # 单画布包不写 project：导入时别把一台未分组画布硬挂到某个项目
+        "project": wanted_project if scope == "project" else "",
+        # 包内出现过的项目名：旧画布可能没写 project，导入时用它兜底恢复分组
+        "projects": sorted({str(item.get("project") or "").strip()
+                            for item in canvases if str(item.get("project") or "").strip()}),
+        "exported_at": canvas_store.now_ms(),
+        "canvases": [{"id": item["id"], "title": item.get("title") or ""} for item in canvases],
+        "assets": [{"path": rel, "size": size} for rel, size in sorted(copied.items())],
+        "missing": missing,
+    }
+    if scope == "canvas":
+        manifest["canvas"] = {
+            "id": canvases[0]["id"],
+            "title": canvases[0].get("title") or "",
+            "assets": len(copied),
+        }
+    return manifest
+
+
 def build_export_zip(kind: str = "h3", project: str | None = None,
-                     canvas_ids: list[str] | None = None) -> tuple[Path, dict]:
+                     canvas_ids: list[str] | None = None,
+                     on_progress=None, should_stop=None) -> tuple[Path, dict]:
+    """打包画布 + 引用素材，返回 (临时 zip, 统计)。
+
+    `on_progress(done_bytes, total_bytes, state)` 供导出任务上报进度：分母是**素材总字节**
+    （先扫一遍见 `_export_files`，条目数/画布数只作副标题）；`state` 含
+    `scope / assets / canvases / current / total_bytes`。
+    `should_stop()` 每块问一次，返回真就抛 `ExportCancelled`（半成品当场删掉）。
+    """
     wanted_project = str(project or "").strip()
     wanted_ids = [str(item).strip() for item in (canvas_ids or []) if str(item).strip()]
     scope = "canvas" if wanted_ids else ("project" if wanted_project else "all")
@@ -160,56 +239,51 @@ def build_export_zip(kind: str = "h3", project: str | None = None,
                                 detail=f"项目「{wanted_project}」没有可导出的画布")
         raise HTTPException(status_code=404, detail="没有可导出的画布")
 
+    state = {"scope": scope, "phase": "collect", "assets": 0, "total_bytes": 0,
+             "canvases": [item["id"] for item in canvases], "current": "收集素材"}
+
+    def report(done: int, current: str = "") -> None:
+        if not on_progress:
+            return
+        state["current"] = current
+        try:
+            on_progress(int(done), int(state["total_bytes"] or 0), state)
+        except Exception:            # noqa: BLE001 - 进度上报坏掉不许拦住宿主打包
+            pass
+
+    # 收集阶段也要有一条进度：几百台画布、上万个素材的包，光 stat 就要几秒，
+    # 这段没消息的话卡片上的百分比是假的「0% 不动」。
+    report(0, f"收集素材（{len(canvases)} 台画布）")
+    files, missing = _export_files(canvases)
+    state["total_bytes"] = sum(item.stat().st_size for item in files.values())
+    state["phase"] = "pack"
+    total_bytes = int(state["total_bytes"])
+
     config.ensure_dirs()
     fd, temp_name = tempfile.mkstemp(prefix="storyboard_export_", suffix=".zip")
     os.close(fd)
     target = Path(temp_name)
 
     copied: dict[str, int] = {}
-    missing: list[str] = []
     try:
         with zipfile.ZipFile(target, "w", allowZip64=True) as archive:
+            report(0, "写入画布")
             for canvas in canvases:
-                name = f"canvases/{canvas['id']}.json"
                 # 与单画布导出用同一份 v2 信封：包里也带 nodeTypes，别处才认得出扩展类型
-                archive.writestr(name, json.dumps(canvas_store.export_document(canvas),
-                                                 ensure_ascii=False, indent=2))
-                for url in asset_urls(canvas):
-                    source, rel = _source_for_url(url)
-                    if not rel or rel in copied:
-                        continue
-                    if not source or not source.is_file():
-                        missing.append(url)
-                        continue
-                    info = zipfile.ZipInfo(f"assets/{rel}")
-                    info.compress_type = zipfile.ZIP_STORED
-                    # R8：媒体不整读入内存，逐块流式写进 zip
-                    with open(source, "rb") as handle, archive.open(info, "w") as sink:
-                        shutil.copyfileobj(handle, sink)
-                    copied[rel] = source.stat().st_size
-
-            manifest = {
-                "format": PACKAGE_FORMAT,
-                "version": PACKAGE_VERSION,
-                "kind": canvas_store.normalize_kind(kind) if kind else "h3",
-                "scope": scope,
-                # 单画布包不写 project：导入时别把一台未分组画布硬挂到某个项目
-                "project": wanted_project if scope == "project" else "",
-                # 包内出现过的项目名：旧画布可能没写 project，导入时用它兜底恢复分组
-                "projects": sorted({str(item.get("project") or "").strip()
-                                    for item in canvases if str(item.get("project") or "").strip()}),
-                "exported_at": canvas_store.now_ms(),
-                "canvases": [{"id": item["id"], "title": item.get("title") or ""} for item in canvases],
-                "assets": [{"path": rel, "size": size} for rel, size in sorted(copied.items())],
-                "missing": missing,
-            }
-            if scope == "canvas":
-                manifest["canvas"] = {
-                    "id": canvases[0]["id"],
-                    "title": canvases[0].get("title") or "",
-                    "assets": len(copied),
-                }
-            archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
+                archive.writestr(f"canvases/{canvas['id']}.json",
+                                 json.dumps(canvas_store.export_document(canvas),
+                                            ensure_ascii=False, indent=2))
+            done = 0
+            for rel, source in files.items():
+                if should_stop and should_stop():
+                    raise ExportCancelled("导出已取消")
+                done = _write_asset(archive, rel, source, report, done)
+                copied[rel] = source.stat().st_size
+                state["assets"] = len(copied)
+            report(total_bytes, "写入清单")
+            archive.writestr(MANIFEST_NAME, json.dumps(
+                _export_manifest(kind, scope, wanted_project, canvases, copied, missing),
+                ensure_ascii=False, indent=2))
     except Exception:
         target.unlink(missing_ok=True)
         raise
@@ -286,11 +360,15 @@ def _read_manifest(archive: zipfile.ZipFile) -> dict:
 
 
 def import_package(path: Path, overwrite: bool = False, on_progress=None,
-                   project_mode: str = "keep", project: str = "") -> dict:
+                   project_mode: str = "keep", project: str = "",
+                   should_stop=None) -> dict:
     """导入 zip 包：素材落 assets/，画布生成新 id 后入库。
 
     on_progress(processed, total, state) 用于导入任务上报进度；
-    state 含 assets / canvases / current。
+    state 含 assets / canvases / current / done_bytes / total_bytes
+    （字节进度由这里记账，任务层直接拿去当分母——按条目数算会撒谎：
+    一条 2GB 素材在 639 条目里只占 0.16%）。
+    should_stop() 每条目问一次，返回真就抛 ImportCancelled（不影响已落盘的部分）。
     project_mode / project 控制导入后的项目归属，见 project_for_canvas。
     """
     if not zipfile.is_zipfile(path):
@@ -302,7 +380,7 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
     total_uncompressed = 0
     # 进度状态：三种包布局共用一份，谁解包谁往里加（libtv 包由 transfer_libtv 加）
     state: dict = {"assets": 0, "assets_skipped": 0, "processed": 0,
-                   "canvases": [], "current": ""}
+                   "canvases": [], "current": "", "done_bytes": 0, "total_bytes": 0}
 
     def report(total: int, current: str = "") -> None:
         if not on_progress:
@@ -360,6 +438,7 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
             if total_uncompressed > MAX_UNCOMPRESSED:
                 raise HTTPException(status_code=413, detail="包解压后体积超过限制")
             total_entries = max(1, len(infos))
+            state["total_bytes"] = total_uncompressed
             report(total_entries, "开始解包")
 
             manifest = _read_manifest(archive)
@@ -367,10 +446,15 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
 
             if transfer_libtv.looks_like([info.filename for info in infos]):
                 # libtv 网页版「本地复刻」包：资源按包内清单定位，画布仍走 absorb
-                transfer_libtv.import_archive(archive, infos, state, report, absorb)
+                transfer_libtv.import_archive(archive, infos, state, report, absorb,
+                                              should_stop=should_stop)
+                if state.get("cancelled"):
+                    raise ImportCancelled("导入已取消")
                 state["processed"] = total_entries
             else:
                 for info in infos:
+                    if should_stop and should_stop():
+                        raise ImportCancelled("导入已取消")
                     state["processed"] += 1
                     name = _safe_member(info.filename)
                     if name:
@@ -397,6 +481,7 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
                                 skipped_canvases.append(name)
                             else:
                                 absorb(payload, name)
+                    state["done_bytes"] += int(info.file_size or 0)
                     report(total_entries, os.path.basename(name or info.filename))
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=400, detail=f"zip 解析失败：{exc}") from exc

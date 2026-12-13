@@ -180,6 +180,9 @@ html[data-h3-theme="paper"] .cgp-bar{
   font-weight:500;
   background:linear-gradient(to top, rgba(238,241,246,.96), rgba(238,241,246,0));
 }
+/* 空卡的状态行搬到了环下方（居中整块，见 canvas-gen-preview.css）：
+   那一层的底色是「底边渐变」，跟着铺满整卡就成一层灰纱——空卡里把它交还给卡底。 */
+html[data-h3-theme="paper"] .cgp-bare .cgp-bar{background:none}
 /* 运行中把角标抬到遮罩之上：默认它们在深色遮罩下靠白字辨识，纸白遮罩下
    会整片泛灰；白底深字压在最上层，尺寸/版本信息才读得到。 */
 html[data-h3-theme="paper"] .h3-node.running .h3-tag{
@@ -191,6 +194,16 @@ html[data-h3-theme="paper"] .h3-node.running .h3-tag{
 }
 html[data-h3-theme="paper"] .cgp-bar i{background:var(--h3-accent)}
 html[data-h3-theme="paper"] .cgp-bare::after{color:rgba(25,28,36,.55)}
+/* 卡上取消：纸白底的进度层上不能还是那块深色圆片（像贴了张黑胶带） */
+html[data-h3-theme="paper"] .cgp-cancel{
+  background:rgba(255,255,255,.88);
+  border-color:rgba(20,24,32,.22);
+  color:rgba(20,24,32,.78);
+}
+html[data-h3-theme="paper"] .cgp-cancel:hover{
+  background:rgba(214,58,58,.16);
+  border-color:rgba(214,58,58,.5);
+}
 html[data-h3-theme="paper"] .h3-panel{
   box-shadow:0 24px 60px -18px rgba(16,20,32,.3),0 1px 0 rgba(255,255,255,.9) inset;
 }

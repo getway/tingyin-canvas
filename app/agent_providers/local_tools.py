@@ -1,49 +1,26 @@
 # -*- coding: utf-8 -*-
-"""本地工具型 AI 助手 provider：Codex CLI 与 WorkBuddy OpenAPI。
+"""本地工具型 AI 助手 provider：本机 Codex CLI。
 
 设计取舍：
-- Codex 不走 npm 依赖，只发现本机已安装的 CLI；当前助手会话仍由本项目落盘。
-- WorkBuddy 走官方 localassistant OpenAPI；Access Token 复用现有 Key 存储，不回显。
-- 两个 provider 都收敛为 ``chat_stream`` 的文本增量，上层 SSE / 前端不用分叉。
+- 不走 npm 依赖，只发现本机已安装的 CLI；助手会话仍由本项目落盘。
+- 收敛为 ``chat_stream`` 的文本增量，上层 SSE / 前端不用分叉。
+
+画布自己的「内置本地代理」不走这里：它要能在浏览器里执行工具，
+由 ``openai_http``（模型 + 原生 function calling + 画布 / 服务端工具）承载。
 """
 from __future__ import annotations
 
 import asyncio
 import json
-import re
 import shutil
 import time
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-import httpx
-
 from .. import agent_store, config
 from .openai_http import ProviderError
 
-CONNECT_TIMEOUT = 10.0
-WORKBUDDY_READ_TIMEOUT = 8.0
-WORKBUDDY_MAX_WAIT = 180.0
 CODEX_TIMEOUT = 240.0
-_SAFE_URL = re.compile(r"^https?://", re.I)
-
-
-def kind_of(agent: dict[str, Any]) -> str:
-    return str(agent.get("type") or "").strip().lower()
-
-
-def _base_url(agent: dict[str, Any], default: str = "") -> str:
-    url = str(agent.get("base_url") or default).strip().rstrip("/")
-    if url and not _SAFE_URL.match(url):
-        raise ProviderError("服务地址要以 http:// 或 https:// 开头")
-    return url
-
-
-def _token(agent: dict[str, Any]) -> str:
-    token = str(agent.get("_key") or "").strip()
-    if not token:
-        raise ProviderError("还没有设置 Access Token（在管理界面填，Token 只存服务端）")
-    return token
 
 
 def _text(value: Any) -> str:
@@ -65,72 +42,6 @@ def _prompt(agent: dict[str, Any], message: str,
             chunks.append(("用户" if role_name == "user" else "助手") + "：" + content)
     chunks.append("用户：" + str(message).strip())
     return "\n\n".join(chunks)
-
-
-def _headers(agent: dict[str, Any]) -> dict[str, str]:
-    return {"Authorization": "Bearer " + _token(agent), "Accept": "application/json"}
-
-
-async def _workbuddy_request(agent: dict[str, Any], method: str, path: str,
-                             payload: Any = None) -> dict[str, Any]:
-    url = _base_url(agent, "https://www.workbuddy.cn") + path
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(
-                CONNECT_TIMEOUT, read=WORKBUDDY_READ_TIMEOUT), trust_env=True) as client:
-            if method.upper() == "POST":
-                response = await client.post(url, json=payload, headers={
-                    **_headers(agent), "Content-Type": "application/json"})
-            else:
-                response = await client.get(url, headers=_headers(agent))
-    except httpx.TimeoutException:
-        raise ProviderError("WorkBuddy 连接超时，请确认桌面端在线") from None
-    except httpx.HTTPError as exc:
-        raise ProviderError(f"WorkBuddy 请求失败：{type(exc).__name__}") from None
-    if response.status_code >= 400:
-        raise ProviderError(f"WorkBuddy 返回 HTTP {response.status_code}：{response.text[:180]}")
-    try:
-        body = response.json()
-    except ValueError:
-        raise ProviderError("WorkBuddy 返回的不是 JSON") from None
-    if not isinstance(body, dict):
-        raise ProviderError("WorkBuddy 返回格式不正确")
-    if body.get("code") not in (0, "0"):
-        raise ProviderError(str(body.get("msg") or "WorkBuddy 返回失败"))
-    return body
-
-
-async def workbuddy_status(agent: dict[str, Any]) -> dict[str, Any]:
-    body = await _workbuddy_request(agent, "GET", "/openapi/v2/localassistant")
-    data = body.get("data") if isinstance(body.get("data"), dict) else {}
-    return {"ok": True, "online": bool(data.get("online"))}
-
-
-async def workbuddy_stream(agent: dict[str, Any], message: str,
-                           history: list[dict[str, Any]] | None = None,
-                           model: str = "", context: str = "") -> AsyncIterator[str]:
-    body = await _workbuddy_request(agent, "POST", "/openapi/v2/localassistant/message", {
-        "content": _prompt(agent, message, history, context), "msg_type": "text",
-    })
-    data = body.get("data") if isinstance(body.get("data"), dict) else {}
-    message_id = str(data.get("message_id") or "").strip()
-    if not message_id:
-        raise ProviderError("WorkBuddy 没有返回 message_id")
-
-    deadline = time.monotonic() + WORKBUDDY_MAX_WAIT
-    while time.monotonic() < deadline:
-        await asyncio.sleep(1.5)
-        poll = await _workbuddy_request(
-            agent, "GET", "/openapi/v2/localassistant/message?message_id=" + message_id)
-        rows = (poll.get("data") or {}).get("messages") if isinstance(poll.get("data"), dict) else []
-        replies = [row for row in (rows or []) if isinstance(row, dict)
-                   and row.get("role") == "assistant"]
-        if not replies:
-            continue
-        text = "\n".join(filter(None, (_text(row.get("content")) for row in replies)))
-        if text:
-            yield text
-            return
-    raise ProviderError("WorkBuddy 回复等待超时（180 秒），请到桌面端确认任务状态")
 
 
 def _codex_exe() -> str:
@@ -237,12 +148,7 @@ async def codex_stream(agent: dict[str, Any], message: str,
 
 async def probe(agent: dict[str, Any], model: str = "") -> dict[str, Any]:
     started = time.time()
-    kind = kind_of(agent)
     try:
-        if kind == "workbuddy":
-            result = await workbuddy_status(agent)
-            return {"ok": True, "latency_": int((time.time() - started) * 1000),
-                    "model": "", "preview": "桌面端在线" if result.get("online") else "桌面端离线"}
         chunks = []
         async for chunk in codex_stream(agent, "请只回复两个字：正常", [], model, ""):
             chunks.append(chunk)
@@ -252,4 +158,4 @@ async def probe(agent: dict[str, Any], model: str = "") -> dict[str, Any]:
         return {"ok": False, "reason": str(exc), "latency_": int((time.time() - started) * 1000)}
 
 
-__all__ = ["probe", "workbuddy_status", "workbuddy_stream", "codex_command", "codex_stream"]
+__all__ = ["probe", "codex_command", "codex_stream"]

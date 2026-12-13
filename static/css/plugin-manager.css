@@ -339,3 +339,57 @@ html[data-embed="1"] .pm-content { padding: 14px 14px 30px; flex: none; overflow
   font-size: 12.5px; line-height: 1.6; box-shadow: 0 14px 38px rgba(0,0,0,.4);
 }
 .pm-toast.error { border-color: var(--danger); color: var(--tone-danger); }
+
+/* ------------------------- 插件界面抽屉 -------------------------
+   插件自带的界面不再各占一条侧栏（2026-12-09 用户口径「都集成在插件管理里面」）：
+   从插件详情点「打开插件界面」，在本页右侧滑出一块整高面板，里面就是宿主页
+   /plugin/<appid>/（宿主页自己再套 sandbox iframe，两层都同源，X-Frame 放行）。
+   关掉就把 iframe 的 src 清空——插件界面会自己轮询，留着白烧请求。 */
+.pm-ui {
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 300;
+  width: min(1180px, calc(100vw - 64px)); max-width: 100vw;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg); border-left: 1px solid var(--line2);
+  box-shadow: -24px 0 70px rgba(0, 0, 0, .5);
+  animation: pm-ui-in .18s ease-out;
+}
+@keyframes pm-ui-in {
+  from { opacity: .4; transform: translateX(18px); }
+  to { opacity: 1; transform: none; }
+}
+@media (max-width: 760px) { .pm-ui { width: 100vw; } }
+.pm-ui-head {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 11px 16px; border-bottom: 1px solid var(--line); background: var(--card);
+}
+.pm-ui-head strong { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.pm-ui-hint { font-size: 11.5px; color: var(--text3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-ui-head .btn { padding: 5px 11px; font-size: 11.5px; }
+.pm-ui iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg); display: block; }
+
+/* ---------------------------------------------------------------- 品牌区
+   插件详情顶端：图标 + 厂商名 + 三个入口。全部来自插件包的 vendor_preset，
+   主程序不按厂商名分支；非厂商插件没有 brand，这整块不出现。 */
+.pm-brand { display: flex; align-items: flex-start; gap: 12px; margin: 0 0 11px; }
+.pm-brand-logo {
+  width: 44px; height: 44px; flex-shrink: 0; border-radius: 11px; overflow: hidden;
+  display: grid; place-items: center; font-size: 13px; font-weight: 600;
+  background: var(--pill, rgba(255, 255, 255, .07)); color: var(--tone-info, #cfe0ff);
+  border: 1px solid var(--line, rgba(255, 255, 255, .08));
+}
+.pm-brand-logo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pm-brand-logo.is-empty img { display: none; }
+.pm-brand-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.pm-brand-main b { font-size: 14px; color: var(--text, #ececef); }
+.pm-brand-main small { font-size: 11.5px; color: var(--text2, #a7a7b0); line-height: 1.5; }
+/* 厂商角标（低价渠道 / 首发…）：插件声明什么就画什么，主程序只按 tone 上色 */
+.pm-brand-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.pm-brand-badge { padding: 1px 8px; }
+.pm-brand-badge[data-tone="deal"] {
+  color: #bdf0dd; border-color: rgba(64, 190, 160, .55); background: rgba(64, 190, 160, .16);
+}
+.pm-brand-badge[data-tone="hot"] {
+  color: var(--tone-warn, #ffd48a); border-color: rgba(255, 190, 90, .5);
+}
+.pm-brand-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; }
+.pm-brand-links .btn { padding: 3px 10px; font-size: 11.5px; }

@@ -19,10 +19,7 @@
   var API = '/api';
   var state = { data: null, draftSkill: null, busy: false, open: {}, orig: {} };
 
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
   function $(id) { return document.getElementById(id); }
   function flash(text, bad) {
     var el = $('plSaved');

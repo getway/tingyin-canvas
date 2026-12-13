@@ -8,7 +8,7 @@
 的剧本，明明还剩十几万 token 的余量，助手却只读到前 14000 字，还在正文里写
 「后面的没进上下文」——用户能看到的只有「它读一半就开始排分镜」。
 
-CodeBuddy / WorkBuddy 这类工具的做法是：窗口来自**模型元数据**（上游目录里
+主流桌面助手的做法是：窗口来自**模型元数据**（上游目录里
 的 context_length，或内置模型表），预算 = 窗口 − 输出预留，历史与附件按这个
 预算裁剪。这里照同一条口径：
 
@@ -16,8 +16,16 @@ CodeBuddy / WorkBuddy 这类工具的做法是：窗口来自**模型元数据**
      ``max_model_len``、Mistral 的 ``max_context_length``……）就用它；
   2. 用户在这个模型上填了 ``context_window`` 就用用户的（自建网关、改名发布的
      模型只能靠人填）；
-  3. 都没有才按模型名查内置表（``WINDOWS``，数字对的是各家官方文档）；
-  4. 连名字都认不出，才用 ``DEFAULT_WINDOW`` —— 并且如实告诉用户「这是估的」。
+  3. 都没有才查内置窗口表（``workflows/_spec/model_windows.json``，数字对的是
+     各家官方文档）——**型号名只在这份数据里**，本模块不含任何厂商/型号名字面量；
+  4. 连名字都认不出，才用表里的 ``default`` —— 并且如实告诉用户「这是估的」。
+
+为什么表在数据里
+----------------
+用户口径（2026-12-11）：核心代码只做通用需求，不写死；厂商差异写在插件/数据里。
+这张表原来是一串 ``(("gpt-4.1", ...), 1047576, ...)`` 硬编码在本模块，加一家厂商
+就要改主代码，与「分类不许认型号名」同一条规矩冲突。挪到 spec 后，加模型 = 编辑
+一行 JSON；插件包也可以在 ``models[].context_window`` 里按文档写明（随采纳落库）。
 
 单位换算
 --------
@@ -29,10 +37,15 @@ CodeBuddy / WorkBuddy 这类工具的做法是：窗口来自**模型元数据**
 """
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 from typing import Any
 
-from . import provider_store
+from . import config, provider_store
+
+SCHEMA = "model-windows/v1"
+_CACHE: dict[str, dict] = {}
 
 # 上游没给、名字也认不出时的窗口。32000 是自建网关（vLLM / Ollama / one-api）
 # 最常见的默认值；比它更保守会让「明明能读 128K 的模型只读 3 万字」重现一遍。
@@ -56,34 +69,59 @@ MAX_RATIO = 4.0
 DOC_SHARE = 0.55
 MIN_DOC_CHARS = 6_000
 
-# 内置窗口表：**上游元数据与用户填写都不存在时**才查它。
-# 格式 (模型名片段, 窗口 token, 官方口径说明)。顺序即优先级，长片段排前面，
-# 否则 ``gpt-4`` 会先把 ``gpt-4.1`` 吃掉。数字只允许来自厂商文档。
-# 加模型照这个格式加一行即可，不必改任何逻辑。
-WINDOWS = (
-    (("gpt-4.1", "gpt4.1"), 1_047_576, "GPT-4.1 官方 1M"),
-    (("gpt-4o", "gpt4o"), 128_000, "GPT-4o 官方 128K"),
-    (("gpt-4-turbo", "gpt-4-1106", "gpt-4-0125", "gpt-4-0613"), 128_000, "GPT-4 Turbo 官方 128K"),
-    (("o4-mini", "o4-", "o3-", "o1-", "o3", "o4"), 200_000, "o 系列官方 200K"),
-    (("gpt-3.5",), 16_385, "GPT-3.5 官方 16K"),
-    (("gpt-4",), 8_192, "GPT-4 官方 8K"),
-    (("claude",), 200_000, "Claude 官方 200K"),
-    (("gemini-2", "gemini-1.5", "gemini-exp", "gemini"), 1_048_576, "Gemini 官方 1M"),
-    (("deepseek",), 128_000, "DeepSeek 官方 128K"),
-    (("qwen3", "qwen2.5", "qwen-max", "qwen-plus", "qwen-turbo", "qwen-long", "qwq", "qvq"),
-     131_072, "Qwen 官方 128K"),
-    (("glm-4.6", "glm-4.5", "glm-4-plus", "glm-4-air", "glm-4-flash", "glm-z1", "glm-4"),
-     128_000, "GLM 官方 128K"),
-    (("kimi", "moonshot"), 256_000, "Kimi 官方 256K"),
-    (("doubao-seed", "doubao-1.6", "doubao-1-6"), 262_144, "豆包 1.6 官方 256K"),
-    (("doubao",), 128_000, "豆包官方 128K"),
-    (("hunyuan-t1", "hunyuan-turbos"), 128_000, "混元官方 128K"),
-    (("grok",), 131_072, "Grok 官方 128K"),
-    (("llama-4", "llama4", "llama-3", "llama3"), 128_000, "Llama 3/4 官方 128K"),
-    (("llama-2", "llama2"), 4_096, "Llama 2 官方 4K"),
-    (("mistral-large", "mistral-medium", "magistral"), 128_000, "Mistral 官方 128K"),
-    (("mixtral", "mistral-7b"), 32_768, "Mistral 开源 32K"),
-)
+# 内置窗口表：**上游元数据与用户填写都不存在时**才查它（`workflows/_spec/model_windows.json`）。
+# 型号名只在那份数据里；本模块不含任何厂商/型号名字面量（AGENTS §22）。
+def windows_path() -> Path:
+    return Path(config.WORKFLOW_DIR) / "_spec" / "model_windows.json"
+
+
+def windows_spec() -> dict:
+    """窗口表（按 mtime 失效缓存）；文件缺失/写坏时返回空表，只留 `default` 兜底。
+
+    与 `gen_standard.spec()` 同一套写法：数据坏了不该让助手整条链路抛异常——
+    最差退回一个保守的默认窗口，界面上标明「这是估的」。
+    """
+    path = windows_path()
+    try:
+        stamp = f"{path}:{path.stat().st_mtime_ns}"
+    except OSError:
+        return {"schema": SCHEMA, "families": []}
+    if stamp not in _CACHE:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            data = {}
+        _CACHE.clear()
+        _CACHE[stamp] = data if isinstance(data, dict) else {}
+    return _CACHE[stamp]
+
+
+def families() -> list[dict]:
+    """登记过的窗口族，**顺序即优先级**（数据里长片段已经排前面）。"""
+    out: list[dict] = []
+    for raw in windows_spec().get("families") or []:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            tokens = int(raw.get("tokens") or 0)
+        except (TypeError, ValueError):
+            continue
+        match = [str(item).strip().lower() for item in (raw.get("match") or []) if str(item).strip()]
+        if tokens > 0 and match:
+            out.append({"match": match, "tokens": tokens,
+                        "label": str(raw.get("label") or "%d token" % tokens)})
+    return out
+
+
+def default_window() -> int:
+    """表里的 `default`；读不到就用模块常量。"""
+    try:
+        value = int(windows_spec().get("default") or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else DEFAULT_WINDOW
+
 
 # 中日韩统一表意文字 + 假名 + 谚文：按 1 字 1 token 算（真实约 0.6–1，偏保守）。
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
@@ -144,13 +182,13 @@ def _row_of(agent: dict[str, Any], model: str = "") -> tuple[dict[str, Any] | No
 
 
 def _family_of(name: str) -> tuple[int, str] | None:
-    """按模型名查内置窗口表。"""
+    """按型号名查窗口表（表在数据里，顺序即优先级）。"""
     text = str(name or "").strip().lower()
     if not text:
         return None
-    for patterns, tokens, label in WINDOWS:
-        if any(item in text for item in patterns):
-            return tokens, label
+    for row in families():
+        if any(item in text for item in row["match"]):
+            return int(row["tokens"]), str(row["label"])
     return None
 
 
@@ -158,9 +196,9 @@ def window_of(agent: dict[str, Any], model: str = "") -> dict[str, Any]:
     """这个模型能装多少 token。返回 ``{tokens, source, label}``。
 
     source 是给界面看的「这个数字从哪来」，不许含糊：
-      * ``model``   用户/目录在模型接入里填的（最可信）；
-      * ``family``  内置表按模型名认出来的（对的是官方文档）；
-      * ``default`` 认不出，用 DEFAULT_WINDOW 估的（界面必须提示可覆盖）。
+      * ``model``   用户/目录/插件在模型接入里声明的（最可信）；
+      * ``family``  窗口表按型号名认出来的（表在数据里，对的是官方文档）；
+      * ``default`` 认不出，用表里的 ``default`` 估的（界面必须提示可覆盖）。
     """
     row, name = _row_of(agent, model)
     if row:
@@ -173,8 +211,9 @@ def window_of(agent: dict[str, Any], model: str = "") -> dict[str, Any]:
     hit = _family_of(name)
     if hit:
         return {"tokens": int(hit[0]), "source": "family", "label": hit[1]}
-    return {"tokens": DEFAULT_WINDOW, "source": "default",
-            "label": "认不出这个模型的窗口，按 %d token 估" % DEFAULT_WINDOW}
+    fallback = default_window()
+    return {"tokens": fallback, "source": "default",
+            "label": "认不出这个模型的窗口，按 %d token 估" % fallback}
 
 
 def reserve_of(agent: dict[str, Any], row: dict[str, Any] | None,

@@ -2,15 +2,16 @@
 """资产查询：组合筛选、分面（facets）、详情与「被哪张画布用到」。
 
 库是人工维护的，量小，所以「引用关系」不做索引表、也不在保存画布时后台同步
-（那属于自动同步，本版本刻意不做）。要显示引用时现扫画布 JSON：
-几十张画布的量级，一次几十毫秒，换来没有第二份需要保持一致的数据。
+（那属于自动同步，本版本刻意不做）。引用统计走 `canvas_index.media_index`：
+按 size + mtime 增量刷新、不落盘——画布没动就不重新解析，引用角标与「被谁用到」
+不再每次请求都把全部画布读一遍。
 """
 from __future__ import annotations
 
 import re
 from typing import Any, Iterator, Optional
 
-from . import asset_db, asset_taxonomy, canvas_store, config
+from . import asset_db, asset_taxonomy, canvas_index, canvas_store, config
 
 MAX_PROMPT_PREVIEW = 240
 SORTS = {
@@ -57,16 +58,36 @@ def collect_urls(value: Any) -> list[str]:
     return found
 
 
-def iter_canvas_media(canvas_id: str = "") -> Iterator[tuple[dict, dict, str]]:
-    """遍历画布里的素材引用：产出 (画布, 节点, url)。"""
-    for canvas in canvas_store.iter_canvases(False):
-        if canvas_id and str(canvas.get("id") or "") != canvas_id:
+def _media_of(canvas: dict) -> Optional[dict]:
+    """给 `canvas_index.media_index` 的采集器：只留有素材引用的节点，回收站里的返回 None。"""
+    if canvas.get("deleted_at"):
+        return None
+    nodes = []
+    for node in canvas.get("nodes") or []:
+        if not isinstance(node, dict):
             continue
-        for node in canvas.get("nodes") or []:
-            if not isinstance(node, dict):
-                continue
-            for url in collect_urls(node):
-                yield canvas, node, url
+        urls = collect_urls(node)
+        if not urls:
+            continue
+        nodes.append({"id": str(node.get("id") or ""), "type": str(node.get("type") or ""),
+                      "title": str(node.get("title") or node.get("name") or ""),
+                      "urls": urls})
+    return {"id": str(canvas.get("id") or ""),
+            "title": canvas.get("title") or "未命名画布", "nodes": nodes}
+
+
+def _media_rows(canvas_id: str = "") -> Iterator[tuple[dict, dict, str]]:
+    """(画布摘要, 节点摘要, url) —— 走增量索引，不再每次全量解析画布。"""
+    index = canvas_index.media_index(_media_of)
+    for name in sorted(index):
+        media = index[name].get("media")
+        if not media:
+            continue
+        if canvas_id and media["id"] != canvas_id:
+            continue
+        for node in media["nodes"]:
+            for url in node["urls"]:
+                yield media, node, url
 
 
 def _urls_of(asset: dict) -> set[str]:
@@ -80,8 +101,9 @@ def _urls_of(asset: dict) -> set[str]:
 
 def ref_counts() -> dict[str, int]:
     """url → 被几个画布节点引用。列表卡片上的角标用。"""
+    canvas_store.cleanup_trash()        # 保持原副作用：列表请求顺手清过期回收站
     counts: dict[str, int] = {}
-    for _canvas, _node, url in iter_canvas_media():
+    for _canvas, _node, url in _media_rows():
         counts[url] = counts.get(url, 0) + 1
     return counts
 
@@ -92,15 +114,15 @@ def usage(asset: dict) -> list[dict]:
     if not urls:
         return []
     rows: list[dict] = []
-    for canvas, node, url in iter_canvas_media():
+    for canvas, node, url in _media_rows():
         if url not in urls:
             continue
         rows.append({
-            "canvas_id": str(canvas.get("id") or ""),
-            "canvas_title": canvas.get("title") or "未命名画布",
-            "node_id": str(node.get("id") or ""),
-            "node_type": str(node.get("type") or ""),
-            "node_title": str(node.get("title") or node.get("name") or ""),
+            "canvas_id": canvas["id"],
+            "canvas_title": canvas["title"],
+            "node_id": node["id"],
+            "node_type": node["type"],
+            "node_title": node["title"],
         })
     return rows
 

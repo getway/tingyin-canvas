@@ -26,11 +26,7 @@
   function h3() { return window.__h3 || null; }
   function state() { var h = h3(); return (h && h.state) || null; }
 
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.escNoQuote(s); }
 
   /* ------------------------------- toast ------------------------------- */
   var toastEl = null, toastTimer = 0;

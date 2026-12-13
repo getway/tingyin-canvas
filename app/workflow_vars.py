@@ -55,6 +55,7 @@ def _doc() -> dict:
         _VARS_CACHE[stamp] = {
             "vars": {item["id"]: item for item in data.get("vars") or []},
             "profiles": data.get("profiles") or {},
+            "rules": data.get("rules") or {},
         }
     return _VARS_CACHE[stamp]
 
@@ -62,6 +63,20 @@ def _doc() -> dict:
 def workflow_vars() -> dict:
     """标准变量字典，按 id 索引。"""
     return _doc()["vars"]
+
+
+def slot_reads(kind: str, defn: Optional[dict] = None) -> tuple:
+    """这个素材槽读得动哪些类别的文件（按落点加载节点，不按名字想象）。
+
+    判据只住在字典的 `rules.slot_reads`；变量自己换了别的加载节点时用 `reads` 覆盖。
+    audio 那一项包含 video 是有事实依据的：`LoadAudio` 走 av 解码，带音轨的 mp4 能读，
+    项目里「拿上一段成片当驱动音频」就是这条路（`live_all_check` 的 `@DRV` 就是 mp4）。
+    """
+    own = (defn or {}).get("reads")
+    if isinstance(own, list) and own:
+        return tuple(str(item) for item in own)
+    table = (_doc().get("rules") or {}).get("slot_reads") or {}
+    return tuple(str(item) for item in (table.get(str(kind)) or (kind,)))
 
 
 def profiles() -> dict:
@@ -170,6 +185,9 @@ def match_var(node: dict, node_input: str, label: str = "") -> Optional[str]:
 
 _RATIO_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[:：]\s*(\d+(?:\.\d+)?)")
 _SIZE_RE = re.compile(r"(\d+)\s*[x×*]\s*(\d+)", re.IGNORECASE)
+# 倍数的四种写法：2 / x2 / ×2 / 2x / 2 倍。整串只允许「一个数字 + 可选前后缀」，
+# 所以 1024x576 这种尺寸不会被误读成倍数。
+_FACTOR_RE = re.compile(r"^(?:x|×|\*)?\s*(\d+(?:\.\d+)?)\s*(?:x|×|倍)?$", re.IGNORECASE)
 
 
 def _enum_value(item: Any) -> Any:
@@ -212,6 +230,17 @@ def loosen_enum(value: Any, options: list) -> Any:
         for candidate in values:
             hit = _SIZE_RE.search(str(candidate))
             if hit and (int(hit.group(1)), int(hit.group(2))) == wanted:
+                return candidate
+    # 倍数：'x2' / '×2' / '2x' / '2 倍' 与 '2' 是同一个意思。
+    # 为什么加这一档：清单里曾把倍数抄成 'x2'，而应用契约只认 '2' —— 差一个前缀
+    # 就整单 bad_enum（2026-12-13 现场）。数字相同、只是写法不同，不该让用户猜。
+    # 只在这一个数字上比对，不跨语义（'2x' 不会被当成 '2.25x'）。
+    factor = _FACTOR_RE.match(text)
+    if factor:
+        wanted = float(factor.group(1))
+        for candidate in values:
+            hit = _FACTOR_RE.match(str(candidate).strip().lower())
+            if hit and float(hit.group(1)) == wanted:
                 return candidate
     return None
 
@@ -279,6 +308,16 @@ def scale_value(scale: dict, value: Any) -> Any:
         return max(1, int(round(float(value) * float(scale.get("fps") or 24))))
     if kind == "percent":
         return max(0.0, min(1.0, float(value) / 100.0))
+    if kind in ("vsr_target", "vsr_scale"):
+        # 视频超分的「放大倍数」一参双落点。两张表都必须与节点校验的枚举逐字一致，
+        # 差一个字符就 bad_enum；查表 miss（比如对外层拦不住的 8 倍）要显式报错，
+        # 静默把 None 写进节点只会换来一句难懂的 ComfyUI 报错。
+        table = ({"2": "2x", "4": "4x"} if kind == "vsr_target"
+                 else {"2": "2.25x", "4": "4x"})
+        mapped = table.get(str(value))
+        if mapped is None:
+            raise SpecError("bad_value", f"放大倍数只能取 {sorted(table)}，收到 {value!r}")
+        return mapped
     raise SpecError("bad_scale", f"未知的换算器：{kind}")
 
 

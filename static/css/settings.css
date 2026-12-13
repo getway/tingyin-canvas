@@ -347,6 +347,9 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
   border: 1px solid var(--line2); color: var(--text3); white-space: nowrap;
 }
 .sm-ag-badge.link { color: var(--accent); border-color: var(--accent); }
+.sm-ag-badge.ok { color: #2f9e6b; border-color: #2f9e6b; }
+.sm-ag-badge.bad { color: var(--danger, #d9534f); border-color: var(--danger, #d9534f); }
+.sm-ag-badge.wait { color: #b07d18; border-color: #b07d18; }
 .sm-ag-main code {
   display: block; margin-top: 5px; word-break: break-all;
   font-family: ui-monospace, Menlo, Consolas, monospace;
@@ -355,6 +358,11 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 .sm-ag-acts { display: flex; gap: 6px; flex: none; }
 
 .sm-ag-form { display: grid; gap: 10px; max-width: 580px; margin-top: 4px; }
+/* 接法（OpenAI 接口 / 网页版 / 本机 CLI）各占一段，靠 [hidden] 切显隐。但这些段
+   自己声明了 display:grid / inline-flex，作者样式会盖掉 UA 的 [hidden]{display:none}——
+   结果「API 地址 / Key / 模型」和「本机账号 / 复用网页会话」同时露在屏幕上，用户
+   没法判断到底按哪条接法保存（2026-12-08 反馈）。一条兜底，以后加接法不用逐个补。 */
+.sm-ag-form [hidden] { display: none !important; }
 .sm-ag-field {
   display: grid; grid-template-columns: 84px minmax(0, 1fr);
   align-items: center; gap: 10px;
@@ -365,7 +373,94 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
   border: 1px solid var(--line2); background: var(--card2); color: var(--text);
   font: inherit; font-size: 12px;
 }
-.sm-ag-field input:focus { outline: none; border-color: var(--accent); }
+.sm-ag-field input:focus, .sm-ag-field select:focus { outline: none; border-color: var(--accent); }
+.sm-ag-field select {
+  width: 100%; height: 32px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--line2); background: var(--card2); color: var(--text);
+  font: inherit; font-size: 12px;
+}
+/* LLM 厂商卡片：与「模型接入」向导同一套观感（卡片 + 控制台/文档链接），
+   变量取设置弹窗自己的色板，不依赖向导的 --pwc-* 前缀。 */
+.sm-ag-vgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+/* 厂商一多，整张表单会被卡片顶到屏幕外——「接入方式 / 地址 / 保存」就看不见了。
+   网格自己滚（只滚这一块），下面的接法与字段仍在首屏。 */
+.sm-ag-vgrid {
+  /* 190px ≈ 两张半卡片：够看出「还有更多，可以滚」，又不把「接入方式 / 地址 /
+     保存」挤出首屏——264px 时刚好把 API Key 和保存按钮顶到折叠线以下。 */
+  max-height: 190px; overflow-y: auto; overscroll-behavior: contain;
+  padding: 1px 4px 1px 1px; scrollbar-width: thin;
+}
+.sm-ag-vcard {
+  display: flex; align-items: center; gap: 9px; text-align: left;
+  padding: 10px 11px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--line2); background: var(--card2);
+  color: inherit; font: inherit; transition: border-color .14s, background .14s;
+}
+.sm-ag-vcard:hover { border-color: var(--accent); }
+.sm-ag-vcard.on { border-color: var(--accent); background: var(--card); }
+.sm-ag-vcard.is-custom { border-style: dashed; }
+.sm-ag-vav {
+  width: 30px; height: 30px; flex-shrink: 0; border-radius: 8px;
+  display: grid; place-items: center;
+  font-size: 11px; font-weight: 600; letter-spacing: .02em;
+  background: var(--pill, #212126); color: var(--text2);
+}
+.sm-ag-vav[data-tone="accent"] { color: #8fb6ff; }
+.sm-ag-vav[data-tone="violet"] { color: #dcc9ff; }
+.sm-ag-vav[data-tone="ok"] { color: #a7f0d2; }
+.sm-ag-vav[data-tone="warn"] { color: #f5c97b; }
+.sm-ag-vav[data-tone="danger"] { color: #ffb3b3; }
+.sm-ag-vmain { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.sm-ag-vmain b { font-size: 12px; font-weight: 600; color: var(--text); }
+.sm-ag-vmain small {
+  font-size: 10.5px; color: var(--text3); line-height: 1.5;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.sm-ag-vlinks {
+  font-size: 10.5px; color: var(--text3); font-style: normal;
+  display: flex; gap: 5px; align-items: center; flex-wrap: wrap;
+}
+.sm-ag-vlinks a { color: var(--accent); text-decoration: none; }
+.sm-ag-vlinks a:hover { text-decoration: underline; }
+.sm-ag-vlinks b { font-weight: 500; }
+@media (max-width: 560px) {
+  .sm-ag-vgrid { grid-template-columns: 1fr; }
+}
+/* 「厂商 / 接入方式」这类整行块：标题在上、内容占满宽度（卡片网格放不进
+   84px 的字段标签那一列）。 */
+.sm-ag-block { display: grid; gap: 6px; }
+.sm-ag-block > span { font-size: 12px; color: var(--text3); }
+/* 卡片上的「免积分 / 需积分」：同一个 i 元素用在卡片和接法按钮里，
+   颜色只按计费口径分两种——绿=不花钱，黄=按量扣费。 */
+.sm-ag-vmain b { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.sm-ag-tag {
+  font-style: normal; font-weight: 500; font-size: 10px; line-height: 1.6;
+  padding: 0 6px; border-radius: 999px; white-space: nowrap;
+  border: 1px solid var(--line2); color: var(--text3);
+}
+.sm-ag-tag.free { color: #6fd7ab; border-color: rgba(90, 200, 155, .42); background: rgba(90, 200, 155, .10); }
+.sm-ag-tag.pay { color: #e8b567; border-color: rgba(226, 168, 76, .42); background: rgba(226, 168, 76, .10); }
+/* 「当前」：接法只能选一种，选中那张卡片自己说出来，别让人从字段显隐反推 */
+.sm-ag-tag.cur { color: var(--accent); border-color: currentColor; background: transparent; }
+/* 接入方式：一家有两种接法时并排两张；只有一种也画出来（别让用户以为还有别的）。 */
+.sm-ag-modes { display: flex; gap: 8px; flex-wrap: wrap; }
+.sm-ag-mode {
+  flex: 1 1 220px; min-width: 0; text-align: left; cursor: pointer;
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 8px 11px; border-radius: 10px;
+  border: 1px solid var(--line2); background: var(--card2);
+  color: inherit; font: inherit; transition: border-color .14s, background .14s;
+}
+.sm-ag-mode:hover { border-color: var(--accent); }
+.sm-ag-mode.on { border-color: var(--accent); background: var(--card); }
+.sm-ag-mode > b {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: 12px; font-weight: 600; color: var(--text);
+}
+.sm-ag-mode > small { font-size: 10.5px; line-height: 1.55; color: var(--text3); }
+/* OpenAI 接口那一块：地址 / Key / 型号三行照旧用字段栅格，整块跟着接法显隐 */
+.sm-ag-api { display: grid; gap: 10px; }
+.sm-ag-api[hidden] { display: none; }
 .sm-ag-caps {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   padding: 4px 0 2px 94px;
@@ -387,6 +482,30 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 .sm-ag-note { margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--text3); }
 .sm-ag-note:empty { display: none; }
 .sm-ag-note.bad { color: var(--danger, #d9534f); }
+/* 本机 CLI 的首次使用指引：独立一块（不是 .sm-ag-note 那种一行小字），因为里面
+   有编号步骤、要执行的命令和一个可复制的可执行文件路径。文案由后端下发，这里只管
+   排版；颜色全用主题变量，深色底上也读得清。 */
+.sm-ag-guide {
+  display: grid; gap: 6px;
+  padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line2); background: var(--card2);
+}
+.sm-ag-guide[hidden] { display: none; }
+.sm-ag-guide > b { font-size: 11.5px; font-weight: 600; color: var(--text2); }
+.sm-ag-guide ol { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.sm-ag-guide li { font-size: 11.5px; line-height: 1.6; color: var(--text3); }
+.sm-ag-guide p { margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--text3); }
+.sm-ag-guide code {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px; padding: 0 3px; border-radius: 4px;
+  background: var(--card); color: var(--text2);
+  /* 长路径（npm 的 node 版本目录那条）必须能折行，否则整块被撑出横向滚动；
+     但只在必要处折（overflow-wrap），别用 break-all 把 codebuddy.cmd 切成 c|md。 */
+  overflow-wrap: anywhere; word-break: normal;
+}
+.sm-ag-guide .sm-ag-guide-path { border-top: 1px dashed var(--line2); padding-top: 6px; }
+.sm-ag-guide .sm-ag-guide-path.bad { color: var(--danger, #d9534f); }
+.sm-ag-guide .sm-ag-guide-path.bad code { color: var(--danger, #d9534f); }
 .sm-ag-models {
   border: 1px solid var(--line2); border-radius: 9px; background: var(--card2);
   padding: 8px 10px; max-height: 232px; overflow: auto;
@@ -445,12 +564,24 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 
 /* iframe 分类：右栏整块交给页面。刷新 / 新标签打开在弹窗头部右侧
    （.smodal-acts），所以这里不画第二条工具条——页面自己的顶栏就是工具栏。 */
-.smodal-pane.has-frame { padding: 0; overflow: hidden; }
-/* 一栏多子页（ComfyUI = 执行端 + 工作流互通）：纵向弹性布局，段切换条固定高度，
+.smodal-pane.has-frame { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+/* 一栏多子页（算力与渠道 = 执行端 + 工作流互通）：纵向弹性布局，段切换条固定高度，
    下面的 iframe 吃掉余下全部高度。段条不复用 .smodal-acts——后者在弹窗头部，
-   是「这一栏的操作」，这里是「这一栏内部的页签」。 */
-.smodal-pane.has-frame > .sm-tab { height: 100%; display: flex; flex-direction: column; }
-.sm-frame { width: 100%; flex: 1 1 auto; min-height: 0; border: 0; background: var(--bg); display: block; }
+   是「这一栏的操作」，这里是「这一栏内部的页签」。
+
+   高度靠 flex 撑，不靠 `height: 100%`：百分比要父级高度是 definite 才算得出来，
+   一旦某条链路（弹窗铺满屏 / 外层 max-height / 首帧还没算完）断掉，iframe 就退回
+   默认 150px，右栏看着「只显示一半内容」。flex: 1 1 auto + min-height: 0 不需要
+   父级高度已知，撑满与否只取决于同一行 flex 容器，链路更短。height: 100% 留着当
+   兜底（老浏览器 / 父级 display 被改回 block 时还有效），两者不冲突。 */
+.smodal-pane.has-frame > .sm-tab { flex: 1 1 auto; min-height: 0;
+  display: flex; flex-direction: column; }
+.sm-frame { width: 100%; flex: 1 1 auto; min-height: 0;
+  border: 0; background: var(--bg); display: block; }
+/* 上面那句 display:block 会把 `hidden` 属性盖掉（作者样式优先于 UA 的
+   `[hidden]{display:none}`），一栏两个 iframe 就都参与弹性布局、各分一半高，
+   未载入的那个是白页——看着就是「只显示一半内容，下半空白」。显式还回去。 */
+.sm-frame[hidden] { display: none; }
 .sm-seg { display: flex; align-items: center; gap: 5px; flex: none;
   padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--card); }
 .sm-seg button {
@@ -498,6 +629,30 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 .sm-wratio button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .sm-wsize { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+
+/* 参数卡档位形态（外观）：一行一类，右侧三格单选。清单来自画布 dock，
+   这里只管排版，不写死有哪些类、有哪几种形态。 */
+.sm-params { display: grid; gap: 8px; }
+.sm-param-row {
+  display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 12px; align-items: center;
+}
+.sm-param-k { font-size: 12px; color: var(--text2); }
+.sm-param-opts {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px;
+  padding: 4px; border-radius: 10px;
+  background: var(--card2); border: 1px solid var(--line);
+}
+.sm-param-opts button {
+  height: 28px; border: 0; border-radius: 7px; background: none; cursor: pointer;
+  font: inherit; font-size: 11.5px; color: var(--text2);
+  transition: background .15s, color .15s;
+}
+.sm-param-opts button:hover { background: var(--st-wash); color: var(--text); }
+.sm-param-opts button.on { background: var(--accent-soft); color: var(--st-on-accent); }
+.sm-param-opts button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-width: 560px) {
+  .sm-param-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+}
 .sm-wstep {
   display: flex; flex-direction: column; align-items: center; gap: 3px;
   padding: 11px 6px; border-radius: 10px; cursor: pointer;
@@ -534,15 +689,53 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 }
 .sm-mini:hover { background: var(--pill); color: var(--text); }
 .sm-mini:disabled { opacity: .5; cursor: default; }
-/* 关于栏的「在线体验」链接：.btn 样式只有带 shell.css 的页才有，
-   设置弹窗在画布页也会打开，这里自带一份最小样式。 */
-.sm-rows > a.btn {
+/* 版本能力（这一版没有集成的那几项）：一行一项，右侧给「怎么拿」。
+   只在有缺项时才由 settings-modal.js 画出来，内部版上整块不存在。 */
+.sm-edition {
+  margin: 12px 0 0; padding: 10px 12px; text-align: left;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card2);
+}
+.sm-edition-head { font-size: 11px; color: var(--text3); margin-bottom: 4px; }
+.sm-edition-row {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--text2); padding: 3px 0; line-height: 1.5;
+}
+.sm-edition-row b { font-weight: 500; color: var(--text); }
+.sm-edition-row span { font-size: 11px; color: var(--text3); }
+.sm-edition-row a {
+  margin-left: auto; flex-shrink: 0; font-size: 11.5px;
+  color: var(--accent); text-decoration: none;
+}
+.sm-edition-row a:hover { text-decoration: underline; }
+.sm-edition-note { margin: 6px 0 0; font-size: 11px; line-height: 1.7; color: var(--text3); }
+.sm-edition-note code { font-size: 11px; }
+/* 关于栏的仓库链接：.btn 样式只有带 shell.css 的页才有，
+   设置弹窗在画布页也会打开，这里自带一份最小样式。
+   直接子选择器之外，赞赏区下方的 .sm-reward-links 行也包一份 ——
+   链接套在容器里，不吃上面的 `>` 选择器。 */
+.sm-rows > a.btn,
+.sm-reward-links > a.btn {
   display: inline-flex; align-items: center;
   margin-top: 10px; padding: 6px 14px; border-radius: 8px;
   border: 1px solid var(--line2); background: var(--card); color: var(--text2);
   font-size: 12px; line-height: 1.4; text-decoration: none;
 }
-.sm-rows > a.btn:hover { background: var(--pill); color: var(--text); }
+.sm-rows > a.btn:hover,
+.sm-reward-links > a.btn:hover { background: var(--pill); color: var(--text); }
+
+/* 关于栏的赞赏区：说明文案 + 码 + 微信号。图片自带一句文案，note 只写项目层面
+   的说明；加载失败只摘图（JS onerror），文案与微信号保留。 */
+.sm-reward { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 12px; }
+.sm-reward-note { margin: 0; font-size: 11.8px; line-height: 1.7; color: var(--text2); }
+.sm-reward-img {
+  width: 180px; height: auto; display: block;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+}
+.sm-reward-wechat { margin: 0; font-size: 11.8px; line-height: 1.7; color: var(--text2); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sm-reward-wechat code { font-size: 11.5px; }
+/* 赞赏区下方的链接行（开源仓库）：横排居中，窄弹窗自动换行 */
+.sm-reward-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 2px; }
+.sm-reward-links > a.btn { margin-top: 0; }
 
 /* 弹窗内提示：贴弹窗底部，不遮内容 */
 .sm-toast {
@@ -609,6 +802,66 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 .sm-tl-note { margin: 8px 0 0; font-size: 11.5px; line-height: 1.65; color: var(--text3); }
 .sm-tl-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .sm-tl-top h3 { margin: 0; }
+/* 顶栏里的按钮组不带上边距（那是给表单底部用的） */
+.sm-tl-top .sm-acts { margin-top: 0; }
+
+/* v2：每条工具两行控件（关联应用 / 跑在哪个渠道）+ 体检结论块 + 自定义工具表单 */
+.sm-tl-tag {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+  background: var(--pill); color: var(--text2);
+}
+.sm-tl-ch { flex: 1 1 220px; }
+.sm-tl-row .btn.danger { color: var(--danger); }
+
+/* ---------- 技能包（AGENTS 27） ---------- */
+.sm-sk-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.sm-sk { border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; background: var(--card); }
+.sm-sk-head { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; }
+.sm-sk-head b { font-size: 13px; color: var(--text); }
+.sm-sk-meta { font-size: 11.5px; color: var(--text3); }
+.sm-sk-head .btn { margin-left: auto; }
+.sm-sk-head .btn.danger { color: var(--danger); }
+.sm-sk-entry, .sm-sk-desc { margin: 7px 0 0; font-size: 11.5px; line-height: 1.65; color: var(--text3); }
+.sm-sk-form { display: grid; gap: 10px; max-width: 560px; margin-top: 10px; }
+.sm-sk-msg { font-size: 11.5px; color: var(--text3); }
+.sm-sk-msg.bad { color: var(--danger); }
+.sm-tl-health { margin-top: 9px; display: flex; flex-direction: column; gap: 8px; }
+.sm-tl-health.pending { font-size: 11.5px; color: var(--text3); }
+.sm-tl-machine {
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+  background: var(--card);
+}
+.sm-tl-mhead { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.sm-tl-mhead b { color: var(--text); }
+.sm-tl-mhead span { color: var(--text3); font-size: 11px; }
+.sm-tl-mhead em { margin-left: auto; font-style: normal; font-size: 11.5px; }
+.sm-tl-mhead em.ok { color: var(--ok, #3fb37f); }
+.sm-tl-mhead em.bad { color: var(--danger); }
+.sm-tl-hitem { margin-top: 6px; font-size: 11.5px; line-height: 1.6; color: var(--text2); }
+.sm-tl-hitem b { color: var(--text); }
+.sm-tl-hitem span { display: block; white-space: pre-wrap; color: var(--text3); }
+.sm-tl-hitem ol { margin: 4px 0 0; padding-left: 18px; color: var(--text3); }
+.sm-tl-hitem.error b { color: var(--danger); }
+.sm-tl-form {
+  margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line2);
+  border-radius: 10px; background: var(--card);
+}
+.sm-tl-formhead {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; margin-bottom: 10px;
+}
+.sm-tl-formhead b { font-size: 13px; color: var(--text); }
+.sm-tl-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;
+}
+.sm-tl-grid label {
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 11.5px; color: var(--text3);
+}
+.sm-tl-grid input, .sm-tl-grid select {
+  height: 32px; padding: 0 9px; border: 1px solid var(--line2); border-radius: 8px;
+  background: var(--card2); color: var(--text); font-size: 12.5px;
+}
 
 /* 背景图一行：两个按钮 + 状态。文件名可能很长，整行允许换行，
    状态文字自带的 10px 上边距在这里会顶歪基线，覆盖掉。 */

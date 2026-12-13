@@ -128,6 +128,12 @@
     std.unknown = Object.keys(missing);
   }
 
+  /* 幂等写 class：值没变就一个字节都不写，避免检测每轮把整张画布的样式标脏。 */
+  function setClass(el, name, on) {
+    on = !!on;
+    if (el.classList.contains(name) !== on) el.classList.toggle(name, on);
+  }
+
   /* 模式角标只在「输入改变了行为」或「有冲突」时出现：
      文生图/文生视频这类默认态不标，否则满屏都是标签，谁也不看。
      角标文本 = 模式 · 工具 · 参考数：工具是「这个节点拿什么跑」，
@@ -159,9 +165,12 @@
       el.removeAttribute('data-res-tool');
       el.removeAttribute('data-res-tool-ok');
     }
-    el.classList.toggle('h3-res-flag', true);
-    el.classList.toggle('h3-res-error', problems.some(function (c) { return c.level === 'error'; }));
-    el.classList.toggle('h3-res-warn', problems.some(function (c) { return c.level !== 'error'; }));
+    /* 只在该变的时候写：toggle(name, force) 结果没变时也会重写 class 属性，
+       而 paint() 由 MutationObserver 驱动、一张画布上会跑很多轮 —— 空写会把
+       「角标状态没变」变成持续样式重算。 */
+    setClass(el, 'h3-res-flag', true);
+    setClass(el, 'h3-res-error', problems.some(function (c) { return c.level === 'error'; }));
+    setClass(el, 'h3-res-warn', problems.some(function (c) { return c.level !== 'error'; }));
     var hint = (res.label || '') + ' · 参考 ' + (refs.total || 0) + ' 个';
     if (tool.binding) hint += '\n工具：' + (tool.found
       ? (tool.name || tool.binding) + (tool.id && tool.id !== tool.binding ? '（' + tool.id + '）' : '')
@@ -176,8 +185,7 @@
     }
   }
 
-  function clearMode(el) {
-    el.removeAttribute('data-res-mode');
+  function clearMode(el) {    el.removeAttribute('data-res-mode');
     el.removeAttribute('data-res-label');
     el.removeAttribute('data-res-hint');
     el.removeAttribute('data-res-tool');

@@ -39,11 +39,7 @@
     toast._t = setTimeout(() => el.classList.remove('show'), 2200);
   }
 
-  async function api(path, options) {
-    const res = await fetch(path, options);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    return res.json();
-  }
+  async function api(path, options) { return window.TingyinAPI.strict(path, options); }
 
   /* 本地素材走缩略图接口；远端封面本身已经是代理地址，只补宽度。
      两路分开是因为 /api/media-preview 只认本地文件（远端会 404 成破图）。 */
@@ -139,11 +135,11 @@
     const cards = list.slice(0, 8).map(c => {
       const cover = thumb(c.cover, 560);
       const coverHtml = cover
-        ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.parentNode.classList.add('is-empty');this.remove()">`
+        ? `<img src="${esc(cover)}" alt="" loading="lazy" data-cover>`
         : ICON_FRAME;
       const kindLabel = c.shots ? `${c.shots} 段` : (c.kind === 'h3' ? '分镜' : '画布');
       return `<a class="rv-card" href="/h3/${esc(c.id)}" title="${esc(c.title)}">
-        <div class="rv-cover${cover ? '' : ' is-empty'}">${coverHtml}
+        <div class="rv-cover${cover ? '' : ' is-empty'}" data-cid="${esc(c.id)}">${coverHtml}
           <span class="rv-play">${esc(kindLabel)}</span>
         </div>
         <div class="rv-body">
@@ -163,6 +159,9 @@
       </button>`;
     const btn = $('#recentNew');
     if (btn) btn.onclick = createCanvas;
+
+    wireCovers(row);
+    syncRecentPaging();
   }
 
   /* --------------------------- 画布 × 灵感 --------------------------- */
@@ -171,6 +170,7 @@
   function fuseItems(canvases, market) {
     const cItems = canvases.map(c => ({
       type: 'canvas',
+      id: c.id,
       title: c.title,
       cover: thumb(c.cover, 480),
       meta: `${c.node_count || 0} 节点 · ${ago(c.updated_at)}`,
@@ -219,9 +219,9 @@
       ? '<span class="fz-badge is-canvas">画布</span>'
       : '<span class="fz-badge is-insp">灵感</span>';
     const img = it.cover
-      ? `<img src="${esc(it.cover)}" alt="" loading="lazy" onerror="this.parentNode.classList.add('is-empty');this.remove()">`
+      ? `<img src="${esc(it.cover)}" alt="" loading="lazy" data-cover>`
       : ICON_FRAME;
-    return `<a class="fz-tile${it.cover ? '' : ' is-empty'}" data-f="${it.type}"
+    return `<a class="fz-tile${it.cover ? '' : ' is-empty'}" data-f="${it.type}"${it.id ? ` data-cid="${esc(it.id)}"` : ''}
       href="${esc(it.href)}" title="${esc(it.title)}">
       ${img}${badge}
       <div class="fz-cap">
@@ -255,6 +255,7 @@
     }
 
     grid.innerHTML = pool.slice(0, fuseTake(pool.length, cols)).map(tileHtml).join('');
+    wireCovers(grid);
   }
 
   /* 骨架也按列数铺两行：占位高度接近终态，数据回来时下方内容不会跳。 */
@@ -324,15 +325,206 @@
     }
   }
 
+  /* --------------------------- 封面兜底：节点图片拼贴 --------------------------- */
+
+  /* 列表接口只给一张 cover。封面缺失或加载失败（远端死链、视频抽帧失败）时，
+     用这台画布自己的节点图片拼一张，免得卡片只剩一个空占位图标。
+     详情按需取一次，结果连同「一张都没有」一起缓存 —— 重排网格不会再取第二遍。 */
+  const mediaCache = new Map();
+  const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif)(\?|$)/i;
+  const VIDEO_EXT = /\.(mp4|webm|mov|mkv|avi)(\?|$)/i;
+
+  function mediaUrl(item) {
+    if (typeof item === 'string') return item;
+    if (item && typeof item === 'object') return String(item.url || item.path || item.src || '');
+    return '';
+  }
+
+  async function canvasMedia(id) {
+    if (mediaCache.has(id)) return mediaCache.get(id);
+    let urls = [];
+    try {
+      const data = await api('/api/canvases/' + encodeURIComponent(id));
+      const seen = new Set();
+      const push = u => { if (u && !seen.has(u)) { seen.add(u); urls.push(u); } };
+      for (const node of (data.canvas && data.canvas.nodes) || []) {
+        if (!node || typeof node !== 'object') continue;
+        for (const seg of node.segments || []) {
+          if (!seg || typeof seg !== 'object') continue;
+          push(mediaUrl(seg.result));
+          for (const it of seg.results || []) push(mediaUrl(it));
+        }
+        for (const it of node.images || []) {
+          if (it && typeof it === 'object' && it.kind === 'audio') continue;
+          push(mediaUrl(it));
+        }
+      }
+      /* 图片先出：视频要服务端抽帧，慢的那几张排后面 */
+      const stills = urls.filter(u => IMAGE_EXT.test(u.split('#')[0]));
+      const clips = urls.filter(u => !IMAGE_EXT.test(u.split('#')[0]) && VIDEO_EXT.test(u.split('#')[0]));
+      urls = stills.concat(clips).slice(0, 4);
+    } catch (err) {
+      urls = [];
+    }
+    mediaCache.set(id, urls);
+    return urls;
+  }
+
+  function mosaicHtml(urls) {
+    const n = Math.min(4, urls.length);
+    if (!n) return '';
+    const imgs = urls.slice(0, n)
+      .map(u => `<img src="${esc(thumb(u, 360))}" alt="" loading="lazy" data-mosaic>`).join('');
+    return `<div class="rv-mosaic n${n}">${imgs}</div>`;
+  }
+
+  /* 把拼贴塞进一个封面盒；一张都没有就退回占位图标 */
+  async function fillMosaic(box) {
+    const id = box.dataset.cid;
+    if (!id || box.dataset.mosaic) return;
+    box.dataset.mosaic = '1';
+    const urls = await canvasMedia(id);
+    box.querySelectorAll('img[data-cover], .rv-mosaic, :scope > svg').forEach(el => el.remove());
+    if (!urls.length) {
+      box.classList.add('is-empty');
+      box.insertAdjacentHTML('afterbegin', ICON_FRAME);
+      return;
+    }
+    box.classList.remove('is-empty');
+    box.insertAdjacentHTML('afterbegin', mosaicHtml(urls));
+    /* 拼贴里某张也坏了：直接摘掉；全摘光就退回图标 */
+    box.querySelectorAll('img[data-mosaic]').forEach(img => img.addEventListener('error', () => {
+      img.remove();
+      if (!box.querySelector('img')) {
+        box.classList.add('is-empty');
+        box.insertAdjacentHTML('afterbegin', ICON_FRAME);
+      }
+    }));
+  }
+
+  function wireCovers(root) {
+    root.querySelectorAll('[data-cid]').forEach(box => {
+      const img = box.querySelector('img[data-cover]');
+      if (!img) { fillMosaic(box); return; }
+      img.addEventListener('error', () => fillMosaic(box), { once: true });
+    });
+  }
+
+  /* ------------------------------ 搜索下拉 ------------------------------ */
+
+  /* 输入即筛：画布按标题、灵感按标题/分类/风格，各取前 5 条。
+     回车仍然直达市集（?q=）—— 首页只负责「一眼找到」，翻全量是市集页的事。 */
+  let matchItems = [];
+  let matchIndex = -1;
+
+  function searchMatches(q) {
+    const key = q.toLowerCase();
+    const hit = s => String(s || '').toLowerCase().includes(key);
+    const canvases = state.canvases.filter(c => hit(c.title)).slice(0, 5).map(c => ({
+      type: 'canvas', kind: '画布', title: c.title,
+      meta: `${c.node_count || 0} 节点 · ${ago(c.updated_at)}`,
+      href: '/h3/' + c.id,
+    }));
+    const market = state.market
+      .filter(m => hit(m.title) || hit(m.category) || hit(m.style)).slice(0, 5).map(m => ({
+        type: 'insp', kind: '灵感', title: m.title,
+        meta: [m.category, m.style].filter(Boolean).join(' · ') || '提示词配方',
+        href: '/asset-manager.html?tab=market&item=' + encodeURIComponent(m.id),
+      }));
+    return canvases.concat(market);
+  }
+
+  function closeMatches() {
+    const box = $('#homeMatches');
+    const input = $('#heroQ');
+    if (box) box.hidden = true;
+    if (input) {
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+    }
+    matchItems = [];
+    matchIndex = -1;
+  }
+
+  function paintMatchIndex() {
+    const box = $('#homeMatches');
+    if (!box) return;
+    box.querySelectorAll('.hm-item').forEach((el, i) => {
+      const on = i === matchIndex;
+      el.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) {
+        $('#heroQ').setAttribute('aria-activedescendant', el.id);
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  }
+
+  function renderMatches(q) {
+    const box = $('#homeMatches');
+    const input = $('#heroQ');
+    if (!box || !input) return;
+    if (!q) { closeMatches(); return; }
+    input.removeAttribute('aria-activedescendant');
+    matchItems = searchMatches(q);
+    matchIndex = -1;
+    const rows = matchItems.map((m, i) => `<a class="hm-item" id="hm-result-${i}" role="option" aria-selected="false" data-i="${i}" href="${esc(m.href)}">
+        <span class="hm-kind ${m.type === 'canvas' ? 'is-canvas' : 'is-insp'}">${m.kind}</span>
+        <span class="hm-txt"><b>${esc(m.title)}</b><small>${esc(m.meta)}</small></span>
+      </a>`).join('');
+    box.innerHTML = rows +
+      `<a class="hm-all" href="/asset-manager.html?tab=market&q=${encodeURIComponent(q)}">在灵感市集里搜「${esc(q)}」 →</a>`;
+    box.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  }
+
+  /* --------------------------- 最近项目翻页 --------------------------- */
+
+  let recentPager = null;
+
+  function syncRecentPaging() { if (recentPager) recentPager(); }
+
+  function bindRecentPaging() {
+    const row = $('#recentRow');
+    const box = $('#recentControls');
+    const prev = $('#recentPrev');
+    const next = $('#recentNext');
+    if (!row || !box || !prev || !next) return;
+    recentPager = () => {
+      box.hidden = row.scrollWidth - row.clientWidth <= 8;
+      prev.disabled = row.scrollLeft <= 4;
+      next.disabled = row.scrollLeft + row.clientWidth >= row.scrollWidth - 4;
+    };
+    const page = dir => row.scrollBy({ left: dir * Math.max(280, row.clientWidth * 0.8), behavior: 'smooth' });
+    prev.onclick = () => page(-1);
+    next.onclick = () => page(1);
+    row.addEventListener('scroll', recentPager, { passive: true });
+    window.addEventListener('resize', recentPager);
+  }
+
   /* ------------------------------- 启动 ------------------------------- */
+
+  async function loadCanvases() {
+    try {
+      const data = await api('/api/canvases');
+      state.canvases = (data.canvases || []).filter(c => !c.deleted_at);
+      setStat('stCanvas', num(state.canvases.length));
+    } catch {
+      toast('暂时无法读取最近画布', true);
+    }
+    renderRecent(state.canvases);
+  }
+
+  function showTotal() {
+    setStat('stInsp', num(state.totalInsp));
+  }
 
   async function boot() {
     // 骨架先占位，数据回来再换掉：三段同时请求，谁先回谁先画
     $('#recentRow').innerHTML = '<div class="sk sk-card"></div><div class="sk sk-card"></div><div class="sk sk-card"></div>';
     skeletonFuse();
 
-    const [canvases, market, sources, stats, edition, facets] = await Promise.allSettled([
-      api('/api/canvases'),
+    const [, market, sources, stats, edition, facets] = await Promise.allSettled([
+      loadCanvases(),
       api('/api/inspirations?source=all&limit=18'),
       api('/api/inspirations/sources'),
       api('/api/assets/stats'),
@@ -340,10 +532,6 @@
       api('/api/inspirations/facets?source=local'),
     ]);
 
-    /* 画布 */
-    if (canvases.status === 'fulfilled') {
-      state.canvases = (canvases.value.canvases || []).filter(c => !c.deleted_at);
-    }
     /* 市集 */
     if (market.status === 'fulfilled') {
       const items = market.value.items || [];
@@ -370,14 +558,17 @@
       renderSources([], 0);
     }
 
-    renderRecent(state.canvases);
     state.fuseAll = fuseItems(state.canvases, state.market);
     renderFuse();
-    buildWall(state.canvases, state.market);
+    function syncWall() {
+      if ($('.home-hero').dataset.style === 'wall') buildWall(state.canvases, state.market);
+      else document.querySelectorAll('#heroWall .wall-track').forEach(track => track.replaceChildren());
+    }
+    syncWall();
+    document.addEventListener('home:banner', syncWall);
 
     /* 数字 */
-    setStat('stCanvas', num(state.canvases.length));
-    setStat('stInsp', num(state.totalInsp));
+    showTotal();
     if (stats.status === 'fulfilled') {
       const by = stats.value.by_kind || {};
       const total = Object.values(by).reduce((a, b) => a + (Number(b) || 0), 0);
@@ -419,15 +610,48 @@
       }).observe($('#fuseGrid'));
     }
 
-    /* 搜索：市集自己认 ?q=（见 inspiration-market.js 的深链），这里只负责跳过去 */
+    /* 搜索：输入即筛（画布 + 灵感），回车直达市集（?q=）；选中某条就直奔那条。 */
+    const input = $('#heroQ');
     $('#heroSearch').addEventListener('submit', e => {
       e.preventDefault();
-      const q = $('#heroQ').value.trim();
+      const picked = matchIndex >= 0 ? matchItems[matchIndex] : null;
+      const q = input.value.trim();
+      if (picked) { location.href = picked.href; return; }
       location.href = '/asset-manager.html?tab=market' + (q ? '&q=' + encodeURIComponent(q) : '');
     });
+    input.addEventListener('input', () => renderMatches(input.value.trim()));
+    input.addEventListener('focus', () => { if (input.value.trim()) renderMatches(input.value.trim()); });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { closeMatches(); return; }
+      if (!matchItems.length) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        matchIndex = (matchIndex + step + matchItems.length) % matchItems.length;
+        paintMatchIndex();
+      }
+    });
+    document.addEventListener('click', e => {
+      if (!e.target.closest('#heroSearch')) closeMatches();
+    });
+
+    bindRecentPaging();
+
+    /* 侧栏收起：只在桌面上给一颗按钮（窄屏 shell.css 自己收成图标条）。 */
+    const shell = $('.home-shell');
+    const toggle = $('#navToggle');
+    if (shell && toggle) {
+      toggle.onclick = () => {
+        const open = shell.classList.toggle('nav-compact') === false;
+        toggle.setAttribute('aria-expanded', String(open));
+        toggle.title = open ? '收起菜单' : '展开菜单';
+        toggle.setAttribute('aria-label', toggle.title);
+      };
+    }
 
     /* Ctrl/⌘ + K 聚焦搜索；`/` 也行，但输入框里不抢 */
     document.addEventListener('keydown', e => {
+      if (e.isComposing || e.target.closest?.('[role="dialog"]')) return;
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target.tagName || '').toUpperCase())
         || e.target.isContentEditable;
       if ((e.key === 'k' || e.key === 'K') && (e.ctrlKey || e.metaKey)) {
@@ -442,6 +666,24 @@
     scroll.addEventListener('scroll', () => {
       $('.home-topbar').classList.toggle('stuck', scroll.scrollTop > 6);
     }, { passive: true });
+
+    /* 「网页打开」：只在桌面壳里出现 —— 浏览器里本来就是网页版，摆一个再打开
+       自己的按钮没有意义。地址取 location.origin，端口跟着后端实际监听走
+       （桌面壳按端口探测挑的，不是写死的 3200），所以随时切换都对得上。 */
+    const webBtn = $('#webOpenBtn');
+    const bridge = window.__TINGYIN_CANVAS_DESKTOP__;
+    if (webBtn && bridge && typeof bridge.openExternal === 'function') {
+      const url = location.origin;
+      const text = $('#webOpenText');
+      if (text) text.textContent = url.replace(/^https?:\/\//, '');
+      webBtn.hidden = false;
+      webBtn.title = '在系统浏览器打开 ' + url + '，方便桌面 / 网页随时切换';
+      webBtn.addEventListener('click', () => {
+        bridge.openExternal(url).catch(() => {
+          toast('打不开系统浏览器，可手动复制：' + url, true);
+        });
+      });
+    }
   }
 
   bind();

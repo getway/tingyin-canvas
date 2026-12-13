@@ -163,6 +163,27 @@ def _external_model(model_id: str) -> Optional[dict]:
         return None
 
 
+def _browser_channel(model_id: str) -> Optional[dict]:
+    """浏览器渠道（豆包这类）：模型跑在用户自己电脑上已登录的浏览器里。
+
+    判定只看渠道清单里 ``protocol == "browser"`` 那一行自带的 ``models``，
+    不认具体是哪一家。它的「执行端」不是机器而是账号，所以既不能选渠道、
+    也不进 ComfyUI 的 endpoints 展开 —— 拿一条渠道行回去，前端据此显示
+    账号状态和入口（``status_api`` / ``manage_url`` 由该渠道的后端提供）。
+    """
+    try:
+        rows = channels.load().get("channels") or []
+    except Exception:  # noqa: BLE001 - 渠道清单坏了按普通应用处理
+        return None
+    for row in rows:
+        if str(row.get("protocol") or "") != "browser":
+            continue
+        for model in row.get("models") or []:
+            if str((model or {}).get("id") or "") == model_id:
+                return row
+    return None
+
+
 def _provider_face(pid: str) -> tuple[str, str]:
     """外部模型所属厂商的展示名与地址（渠道表里没有这条厂商时兜底用）。
 
@@ -211,6 +232,20 @@ def targets_of(model_id: str, probe: bool = False) -> dict:
                 "default_channel": str(listing.get("default") or ""),
                 "default_channel_name": str(listing.get("default_name") or ""),
                 "default_key": default_key(), "options": options()}
+    browser = _browser_channel(model_id)
+    if browser is not None:
+        # 浏览器渠道没有机器可选：「执行端」就是浏览器里的账号，状态由它自己
+        # 的状态接口给，应用页只负责显示和给入口。
+        return {"model_id": model_id, "kind": "browser",
+                "channel_id": str(browser.get("id") or ""),
+                "channel_name": str(browser.get("name") or ""),
+                "status_api": str(browser.get("status_api") or ""),
+                "manage_url": str(browser.get("manage_url") or ""),
+                "using": "browser", "auto": True, "fixed": True,
+                "targets": [], "channels": [browser],
+                "default_channel": "", "default_channel_name": "",
+                "default_key": default_key(),
+                "options": {"plugins": [], "default_key": "", "total": 0}}
     data = plugin_apps._read()
     row = _lookup(data, model_id)
     if row is None:
@@ -252,9 +287,12 @@ def targets_of(model_id: str, probe: bool = False) -> dict:
 
 
 def save_targets(model_id: str, keys: Any) -> dict:
-    """保存勾选；空数组 / 只留 auto = 恢复默认（只勾本机）。"""
+    """保存勾选；空数组 / 只留 auto = 恢复默认（跟随执行端配置，池子挑一台）。"""
     if keys is None:
         keys = []
+    if _browser_channel(model_id) is not None:
+        raise AppExecError("这个模型跑在本机浏览器里，没有可勾选的执行端；"
+                          "去「设置 → 本机浏览器」开窗口或换号")
     if not isinstance(keys, list) or len(keys) > MAX_TARGETS:
         raise AppExecError(f"执行端选择必须是数组，最多 {MAX_TARGETS} 个")
     valid = valid_keys()
@@ -298,6 +336,9 @@ def save_channel(model_id: str, channel_id: str) -> dict:
         cid = ""
     if _external_model(model_id) is not None:
         raise AppExecError("外部 API 模型固定在它自己的渠道上，不能改执行渠道")
+    if _browser_channel(model_id) is not None:
+        raise AppExecError("这个模型跑在本机浏览器里：执行端就是浏览器里的账号，"
+                          "不能换成 ComfyUI 渠道；去「设置 → 本机浏览器」开窗口或换号")
     data = plugin_apps._read()
     row = _find(data, model_id)
     if row is None and _catalog_row(model_id) is None:
@@ -332,7 +373,7 @@ def resolve(model: dict) -> list[str]:
     渠道优先、旧逐台勾选次之、最后跟随全局默认；读失败交回落逻辑。
     """
     mid = str((model or {}).get("id") or "")
-    if not mid or _external_model(mid) is not None:
+    if not mid or _external_model(mid) is not None or _browser_channel(mid) is not None:
         return []
     try:
         return targets_of(mid)["targets"]

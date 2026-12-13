@@ -247,6 +247,26 @@
 .ab-star.on { color: #ffcf3f; }
 .ab-star:hover { background: rgba(0, 0, 0, .7); }
 
+/* 删除紧挨收藏：都是「这张卡」的操作，悬停才出现，避免小卡片上常驻两个角标。 */
+.ab-del {
+  position: absolute;
+  top: 3px;
+  right: 28px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, .45);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .12s, background .12s;
+}
+.ab-card:hover .ab-del { opacity: 1; }
+.ab-del svg { display: block; width: 13px; height: 13px; margin: auto; }
+.ab-del:hover { background: #d04444; }
+
 .ab-meta { padding: 4px 7px 5px; display: flex; flex-direction: column; gap: 1px; }
 .ab-name {
   font-size: 10.5px;
@@ -539,10 +559,21 @@
   line-height: 1;
   pointer-events: none;          /* 事件由 .ab-plus-zone 统一接 */
   box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
-  /* 磁吸位移、缩放、入场滑动各占一条通道：rAF 只写 left/top，互不覆盖 */
-  transform: translate(var(--ab-mx, 0px), var(--ab-my, 0px)) scale(var(--ab-scale, 1));
-  transition: transform .14s cubic-bezier(.2, .8, .2, 1), background .16s ease, color .16s ease, box-shadow .16s ease;
-  animation: ab-plus-in .2s cubic-bezier(.2, .8, .3, 1.15) both;
+  /* 三条通道各管一件事，互不覆盖（2026-12-03 用户「拖节点时 + 有残影延迟」）：
+       · 定位 → transform 的 translate3d：跟节点同走合成层，拖节点时同一帧上屏；
+         早期用 left/top 定位，节点走 transform 走 GPU、+ 号走布局重绘，
+         快速拖动时慢 1~2 帧，肉眼就是一条拖尾。
+       · 磁吸 → 独立 translate 属性：只有它吃 .14s 过渡，位移平滑；定位不能带过渡，
+         否则连拖动都变成「橡皮筋追节点」。
+       · 缩放 → scale 变量，跟磁吸一起过渡。 */
+  left: 0;
+  top: 0;
+  translate: var(--ab-mx, 0px) var(--ab-my, 0px);
+  transform: translate3d(var(--ab-x, -999px), var(--ab-y, -999px), 0) scale(var(--ab-scale, 1));
+  transition: translate .14s cubic-bezier(.2, .8, .2, 1), background .16s ease, color .16s ease, box-shadow .16s ease;
+  /* backwards 而非 both：入场动画也用 translate 这条通道，填到最终值会把磁吸永久按住 */
+  animation: ab-plus-in .2s cubic-bezier(.2, .8, .3, 1.15) backwards;
+  will-change: transform;
 }
 /* 从节点边缘「吸」出来：左侧向右滑入、右侧向左滑入 */
 .ab-plus-l { animation-name: ab-plus-in-l; }
@@ -566,6 +597,11 @@
   cursor: crosshair;
   touch-action: none;
   user-select: none;
+  /* 与圆钮同一套定位通道（rAF 写 --ab-x/--ab-y），热区才不会和圆钮错位 */
+  left: 0;
+  top: 0;
+  transform: translate3d(var(--ab-x, -999px), var(--ab-y, -999px), 0);
+  will-change: transform;
 }
 .ab-plus[hidden], .ab-plus-zone[hidden] { display: none; }
 

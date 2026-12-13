@@ -21,11 +21,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-# 导入 app.config 会建 data/assets 目录：指向临时目录，别在仓库里留东西。
-if not os.environ.get("SIMPLE_HOME"):
-    _HOME = tempfile.mkdtemp(prefix="libtvs-vision-")
-    os.environ["SIMPLE_HOME"] = _HOME
-    atexit.register(shutil.rmtree, _HOME, True)
+# 导入 app.config 会建 data/assets 目录：指向临时目录，别在仓库里留东西，更别写用户的数据根
+# （用户机器上 SIMPLE_HOME 通常已指向真实目录，所以这里**无条件**换临时根）。
+_HOME = tempfile.mkdtemp(prefix="libtvs-vision-")
+os.environ["SIMPLE_HOME"] = _HOME
+os.environ["SIMPLE_DATA_DIR"] = str(Path(_HOME) / "data")
+atexit.register(shutil.rmtree, _HOME, True)
 
 from PIL import Image  # noqa: E402
 
@@ -229,6 +230,45 @@ class MentionVisionTest(_ImageFiles):
         self.assertEqual(len(av.build_ref_images(refs, limit=3)), 3)
 
 
+class InlineShotTest(unittest.TestCase):
+    """画布概览走的是「内联 data URL」这条腿，没有磁盘文件。
+
+    这一层的风险不在解码（图是浏览器压好的），而在**收得太宽**：把 `data:text/`
+    或非 base64 的东西放进去，上游会 400，而界面上只会显示「请求失败」。所以
+    每种不该收的形状都要有一个用例。
+    """
+
+    @staticmethod
+    def jpeg_url(size: tuple[int, int] = (32, 24)) -> str:
+        buf = io.BytesIO()
+        Image.new("RGB", size, (20, 90, 140)).save(buf, format="JPEG")
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    def test_accepts_jpeg_and_png_data_urls(self):
+        for mime in ("jpeg", "png", "webp"):
+            url = "data:image/%s;base64,AAAA" % mime
+            self.assertEqual(av.inline_image(url), url, mime)
+
+    def test_rejects_non_image_and_non_base64(self):
+        bad = [
+            "",
+            None,
+            "/assets/input/a.png",                    # 本地路径不是这条腿的事
+            "https://example.com/a.png",
+            "data:text/plain;base64,AAAA",            # 不是图
+            "data:image/jpeg,AAAA",                   # 不是 base64
+            "data:image/jpeg;base64,",                # 空正文
+        ]
+        for raw in bad:
+            self.assertEqual(av.inline_image(raw), "", repr(raw))
+
+    def test_rejects_oversized_inline(self):
+        big = "data:image/jpeg;base64," + "A" * 64
+        self.assertEqual(av.inline_image(big), big)
+        self.assertEqual(av.inline_image(big, max_chars=32), "",
+                         "超过闸门就不发：一张糊掉的图只会换来一段胡说八道")
+
+
 class VisionRoundTest(_ImageFiles):
     """_vision_round：切换模型 / 文案 / 图片预算，三件事必须同源。"""
 
@@ -270,6 +310,35 @@ class VisionRoundTest(_ImageFiles):
         self.assertEqual(len(out["images"]), av.MAX_IMAGES, "总数不能超上限")
         self.assertIn("图1 → 节点 node_ab12", out["image_note"],
                       "用户亲手 @ 的那张必须留下，被截的应该是附件")
+
+    def test_canvas_shot_rides_along_and_is_labelled(self):
+        """画布概览：算「要看图」、排最后、标签写清只覆盖视口。"""
+        from app.routes_agent import _vision_round
+        shot = InlineShotTest.jpeg_url()
+        out = _vision_round({"models": ["deepseek-chat", "deepseek-flash"]}, "",
+                            [], [], shot)
+        self.assertEqual(out["model"], "deepseek-flash", "有概览也要切视觉模型")
+        self.assertEqual(out["images"], [shot])
+        self.assertIn("画布概览", out["image_note"])
+        self.assertIn("视口", out["image_note"],
+                      "必须说清只截了一屏，否则它会断定「画布上没有那个节点」")
+
+    def test_canvas_shot_reserves_a_slot(self):
+        """4 张 @ 图 + 概览：概览不能被挤掉，否则界面那个开关看起来是坏的。"""
+        from app.routes_agent import _vision_round
+        refs = [self.node_ref("node_%d" % i, "图%d" % i) for i in range(4)]
+        shot = InlineShotTest.jpeg_url()
+        out = _vision_round({"models": ["deepseek-flash"]}, "", [], refs, shot)
+        self.assertEqual(len(out["images"]), av.MAX_IMAGES)
+        self.assertEqual(out["images"][-1], shot, "概览排最后，且必须真的在")
+        self.assertIn("画布概览", out["image_note"])
+
+    def test_canvas_shot_dropped_for_text_only_model(self):
+        from app.routes_agent import _vision_round
+        out = _vision_round({"models": ["deepseek-chat"]}, "", [], [],
+                            InlineShotTest.jpeg_url())
+        self.assertEqual(out["images"], [])
+        self.assertIn("deepseek-flash", out["vision_note"])
 
 
 

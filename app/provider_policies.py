@@ -57,6 +57,21 @@ POLICIES: dict[str, dict[str, Any]] = {
         "chat": {"supported": False, "stream_format": ""},
         "protocol": {"default": "rest-async"},
     },
+    # OpenAI 风格的视频任务（/v1/videos）：提交回任务号 → 轮询 → 内容单独下载。
+    # 目录接口是 OpenAI 的 /models，但那里只有对话模型，视频型号要手填——所以
+    # catalog.source 是 static，「拉取」不会假装列出了视频目录（红线条：不许把
+    # 静态候选当成目录已验证）。
+    "openai-video": {
+        "label": "OpenAI 视频（/v1/videos 异步任务）",
+        "catalog": {"source": "static", "initial": "empty", "refresh_merge": "merge",
+                    "on_failure": "static_unverified"},
+        "menu": {"group": "生成"},
+        "upload": {"impl": "multipart"},
+        "key_change": {"invalidate": True},
+        "probe": {"method": "GET", "path": "/models", "body": {}},
+        "chat": {"supported": False, "stream_format": ""},
+        "protocol": {"default": "openai-videos"},
+    },
     # 只做同步返回的轻量接口：图省事接一下，仍然走同一条执行器
     "media-sync": {
         "label": "通用 REST 同步返回",
@@ -112,6 +127,25 @@ def get(policy_id: str) -> dict[str, Any]:
 
 def catalog_rule(policy_id: str) -> dict[str, Any]:
     return dict(get(policy_id).get("catalog") or {})
+
+
+def probe_path(policy_id: str, override: str = "") -> str:
+    """「测试连接 / 拉目录」打哪个只读端点。
+
+    优先级：连接上声明的（厂商预设带的 `probe`）→ 策略里的 GET 探测 → `/models`。
+
+    写死 `/models` 是个坑：有的站 `/models` 是官网首页，返回 200 HTML，探测显示
+    「连接可用」却根本没验到 Key；有的站目录在 `/v1/models`。所以让最了解自己的
+    那一层说话（策略表 / 厂商预设），都没说才回落到 OpenAI 惯例。
+    """
+    given = str(override or "").strip()
+    if given:
+        return given
+    rule = get(policy_id).get("probe") or {}
+    # 带 body 的探测是 POST ping（对话模型），拉目录借用它会把 GET 打到 POST 端点上
+    if str(rule.get("method") or "GET").upper() == "GET" and str(rule.get("path") or "").strip():
+        return str(rule["path"]).strip()
+    return "/models"
 
 
 def chat_allowed(policy_id: str) -> bool:

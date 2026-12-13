@@ -107,3 +107,30 @@
 .cpa-bar.cpa-dock .cpa-model { max-width: 122px; font-size: 10px; }
 .cpa-bar.cpa-dock .cpa-skill { max-width: 92px; font-size: 10px; }
 .cpa-bar.cpa-dock .cpa-tip { display: none; }
+
+/* 原稿条：每次 AI 改写前的全文留在这里，点一下回到那一份。
+   dock 宽度有限，单行横滚，不换行（换行会把输入框挤下去）。 */
+.cpa-hist {
+  display: flex; align-items: center; gap: 4px;
+  flex: 0 0 auto; padding: 0 10px 4px;
+  overflow-x: auto; overflow-y: hidden;
+  font-size: 10.5px; line-height: 1.6;
+  scrollbar-width: thin;
+}
+.cpa-hist[hidden] { display: none !important; }
+.cpa-hist-label {
+  flex: 0 0 auto; color: var(--h3-text3, var(--text3, #8b8f9c)); opacity: .8;
+}
+.cpa-hist-chip {
+  flex: 0 0 auto; white-space: nowrap; cursor: pointer;
+  border: 1px solid var(--h3-line, var(--line, rgba(255, 255, 255, .14)));
+  background: transparent; color: var(--h3-text2, var(--text2, #b9bdc9));
+  border-radius: 999px; font: inherit; font-size: 10.5px; padding: 2px 8px;
+}
+.cpa-hist-chip:hover {
+  border-color: var(--h3-accent, var(--accent, #7c9cff));
+  color: var(--h3-accent, var(--accent, #7c9cff));
+  background: var(--h3-accent-soft, var(--accent-soft, rgba(124, 156, 255, .16)));
+}
+.cpa-hist-more { flex: 0 0 auto; color: var(--h3-text3, var(--text3, #8b8f9c)); opacity: .7; }
+.cpa-hist-dock { padding: 0 0 6px; }

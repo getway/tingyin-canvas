@@ -6,7 +6,20 @@
     "standard_quota": 24,
     "id_pattern": "^[a-z][a-z0-9_]{1,31}$",
     "locked_reason_required": true,
-    "kinds_note": "kinds = 这个变量对哪些产物才有意义（image / video / audio）。出图片的工作流不会出现「时长」，出视频的不会出现「批量」；没写 kinds 的变量不按产物限制（跨模态通用项）。"
+    "kinds_note": "kinds = 这个变量对哪些产物才有意义（image / video / audio）。出图片的工作流不会出现「时长」，出视频的不会出现「批量」；没写 kinds 的变量不按产物限制（跨模态通用项）。",
+    "slot_reads": {
+      "image": [
+        "image"
+      ],
+      "video": [
+        "video"
+      ],
+      "audio": [
+        "audio",
+        "video"
+      ]
+    },
+    "slot_reads_note": "素材槽能读哪些容器，看的是「落点加载节点读得动什么」，不是「名字听起来属于哪类」：LoadImage 只认位图；LoadVideo 只认视频容器；LoadAudio 走 av 解码，音频文件与带音轨的视频都能读 —— 后者就是「拿上一段成片当驱动音频」的实现路径（live_all_check 的 @DRV 就是 mp4）。某个变量换了别的加载节点，就在变量上写 reads 覆盖。"
   },
   "groups": {
     "text": "文本",
@@ -944,8 +957,8 @@
   ],
   "profiles": {
     "libtv": {
-      "title": "H3 默认开放面（对齐 LibTV 视频节点）",
-      "note": "LibTV 视频节点上能点的只有：提示词、时长、画幅、清晰度、参考素材顺序、接续源。采样步数/CFG/denoise/参考精度档/总帧数/输出设置一律固定，要放开必须显式登记例外。",
+      "title": "H3 默认开放面（视频节点的默认参数面）",
+      "note": "这个参数面上能点的只有：提示词、时长、画幅、清晰度、参考素材顺序、接续源。采样步数/CFG/denoise/参考精度档/总帧数/输出设置一律固定，要放开必须显式登记例外。",
       "custom_quota": 2,
       "expose": [
         "prompt",

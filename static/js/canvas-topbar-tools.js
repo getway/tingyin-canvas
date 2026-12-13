@@ -39,6 +39,8 @@
     btn = document.createElement('button');
     btn.type = 'button';
     btn.id = 'topToolsBtn';
+    /* 新手引导的动态目标锚点：按钮由脚本创建，不能写进 h3.html（AGENTS 7.6） */
+    btn.setAttribute('data-guide', 'topTools');
     btn.className = 'h3-chip tbt-btn tbt-settings';
     btn.title = '设置（Ctrl+,）';
     btn.setAttribute('aria-label', '设置');

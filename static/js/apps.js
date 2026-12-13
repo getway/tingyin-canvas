@@ -39,7 +39,7 @@
   };
   var CAT_NAME = { image: '图片', video: '视频', audio: '音频', text: '文本', multimodal: '多模态' };
   var SOURCE_LABEL = { builtin: '内置', local: '本地', imported: '已接入',
-                       cloud: '云端', external: '外部 API' };
+                       cloud: '云端', browser: '本机浏览器', external: '外部 API' };
   var RUN_LABEL = { success: '成功', succeeded: '成功', done: '完成', failed: '失败', running: '进行中',
                     queued: '排队中', cancelled: '已取消', canceled: '已取消' };
   /* 插件应用在目录里通常仍带 imported 来源；列表筛选要用稳定的派生 key，
@@ -85,35 +85,9 @@
     return bill ? bill.text : '';
   }
 
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
 
-  async function api(path, method, body, isForm) {
-    var opt = { method: method || 'GET', cache: 'no-store' };
-    if (body) {
-      if (isForm) { opt.body = body; }
-      else { opt.headers = { 'Content-Type': 'application/json' }; opt.body = JSON.stringify(body); }
-    }
-    var res = await fetch(path, opt);
-    var text = await res.text();
-    var data;
-    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
-    if (!res.ok) {
-      /* detail 可能是 {code, message}（应用包导入用它区分「同名已存在」）：
-         统一取 message，同时把 code 与 HTTP 状态挂在异常上给调用方判断。 */
-      var detail = data.detail;
-      var msg = detail && typeof detail === 'object'
-        ? (detail.message || detail.code || ('HTTP ' + res.status))
-        : (detail || ('HTTP ' + res.status));
-      var err = new Error(msg);
-      err.status = res.status;
-      err.code = (detail && typeof detail === 'object' && detail.code) || '';
-      throw err;
-    }
-    return data;
-  }
+  async function api(path, method, body, isForm) { return window.TingyinAPI.jsonForm(path, method, body, isForm); }
 
   function toast(msg, bad) {
     var box = $('#toast');
@@ -424,6 +398,11 @@
     if (app.packable) {
       acts.push('<button class="ap-btn" data-act="deps" data-id="' + esc(app.id) +
         '" title="检查所需模型与节点：跨目录已有的会自动跳过，给出缺失清单与放置路径">依赖</button>');
+    }
+    /* 本地 H3 模板：走三步引导（选用途 → 确认清单 → 安装），权重与节点一屏说清 */
+    if (/^builtin\/h3-/.test(String(app.id || ''))) {
+      acts.push('<button class="ap-btn" data-act="setup" data-id="' + esc(app.id) +
+        '" title="本地 H3 准备：先核对权重与自定义节点，缺的一键下载，并给出该放的目录">准备</button>');
     }
     /* 导出：打包带走的是「配好的一套」——参数、工作流、契约、封面。别人导入后
        直接能用，不必再按 ComfyUI 节点一格格重配。外部 API 应没有本地工作流，不给。 */
@@ -1476,6 +1455,10 @@
     else if (act === 'del') askDelete(app).then(function (ok) { if (ok) doDelete(app); });
     else if (act === 'export') exportApp(app);
     else if (act === 'deps' && window.__depsFromApp) window.__depsFromApp(app.id, app.label || app.id);
+    else if (act === 'setup') {
+      if (window.__h3Setup) window.__h3Setup.open({ app: app.id });
+      else toast('准备向导没加载（刷新页面再试）', true);
+    }
     else if (act === 'health') {
       if (window.__wfHealth) {
         window.__wfHealth.open(app.id, {

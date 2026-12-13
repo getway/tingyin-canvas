@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/static/css/model-app.css">
 <link rel="stylesheet" href="/static/css/gen-pills.css">
 <link rel="stylesheet" href="/static/css/app-exec.css">
+<link rel="stylesheet" href="/static/css/model-picker.css">
 <script src="/static/js/theme-registry.js"></script>
 <script src="/static/js/site-theme.js"></script>
 </head>
@@ -42,6 +43,17 @@
     <header class="topbar">
       <h1 id="modelName">加载中…</h1>
       <span class="kind-badge" id="modelKind" hidden></span>
+      <span class="kind-badge mode-badge" id="modelMode" hidden></span>
+      <!-- 本次模式：上面那枚徽章说「这个模型会什么」，这行说「这一次在做什么」。
+           两栖型号（文生 + 编辑）靠它把「放图算不算编辑」讲明白，不让用户猜。 -->
+      <span class="run-mode" id="modelRunMode" hidden></span>
+      <!-- 换模型：这一页是「一个模型一个页面」，换模型就是换一页，所以这里只负责
+           把用户送到选择弹窗，选中后按 id 跳转，不在本页做第二套表单。 -->
+      <button class="model-chip" id="modelChip" type="button" hidden
+              title="换一个同类模型（同产物类型）">
+        <span id="modelChipText">换模型</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
       <div class="spacer"></div>
       <button class="btn ghost" id="editBtn" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20h4L19 9l-4-4L4 16v4zM13 6l4 4"/></svg>编辑模型
@@ -68,12 +80,22 @@
           </div>
           <div class="form-block" id="slotBlocks"></div>
           <div class="form-block" id="promptBlock" hidden>
-            <div class="fb-head"><strong>提示词</strong><small>描述你要生成的内容</small></div>
+            <div class="fb-head"><strong>提示词</strong><small>描述你要生成的内容</small>
+              <button type="button" class="btn ghost" id="promptLibBtn" title="从灵感市集挑一条现成的提示词填进来">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5z"/></svg>提示词库
+              </button>
+            </div>
             <textarea id="promptInput" rows="4" placeholder="比如：时尚杂志海报，冷色调，专业布光"></textarea>
+            <div id="promptLibPanel" class="prompt-lib" hidden>
+              <div class="plib-head"><span id="plibTitle">灵感市集</span>
+                <button type="button" class="btn ghost" id="plibClose">收起</button></div>
+              <div class="plib-list" id="plibList"><p class="plib-empty">读取中…</p></div>
+            </div>
           </div>
           <div class="form-block" id="paramBlocks"></div>
           <div class="run-bar">
             <span class="run-hint" id="runHint">填好左边，点「立即运行」</span>
+            <span class="run-estimate" id="runEstimate" title="厂商报价（免费问价接口）或离线规则试算；不建任务、不扣费" hidden></span>
             <!-- 任务在跑时可停手：后端 /api/gen/tasks/<id>/cancel 取消 ComfyUI 的队列项并打断执行，
                  云端任务只停本地等待（平台侧照样计费，提示里要说清）。 -->
             <button class="btn ghost danger run-cancel" id="runCancel" hidden
@@ -111,10 +133,25 @@
           <div class="show-stage" id="showStage">
             <img id="coverImg" hidden alt="效果示例">
             <span class="show-dim" id="showDim" hidden></span>
+            <button type="button" class="stage-zoom" id="stageZoom" hidden
+                    title="放大查看（Esc 关闭）">⤢</button>
             <div class="show-empty" id="showEmpty">
               <b>还没有效果示例</b>
               <small>去「模型接入」页的编辑里传一张，或直接跑一次</small>
             </div>
+          </div>
+          <!-- 原始提示词：跑完一次（或点历史任务回放）就固定成快照贴在这里，
+               左边表单随后怎么改都不影响这张卡——用户要对的是「这张图是用哪段话出的」，
+               不是「现在输入框里是什么」。放在图下面：上面那条「效果示例」只管图。 -->
+          <div class="show-prompt" id="showPrompt" hidden>
+            <div class="sp-head">
+              <b>本次提示词</b>
+              <span class="sp-count" id="spCount"></span>
+              <button type="button" class="sp-btn" id="spFold" hidden>展开</button>
+              <button type="button" class="sp-btn" id="spCopy" title="复制提示词">复制</button>
+            </div>
+            <div class="sp-text" id="spText"></div>
+            <div class="sp-chips" id="spChips"></div>
           </div>
           <div class="show-result" id="showResult" hidden>
             <div class="show-head"><strong>本次运行结果</strong><small id="resultMeta"></small></div>
@@ -134,8 +171,10 @@
 
 <div class="toast" id="toast"></div>
 <script src="/static/js/app-nav.js"></script>
+<script src="/static/js/canvas-dialog.js"></script>
   <!-- 渠道可执行状态（在线/闲置/离线）在这一份里判，应用页与调试页共用 -->
   <script src="/static/js/channel-health.js"></script>
+  <script src="/static/js/model-picker.js"></script>
   <script src="/static/js/model-app.js"></script>
   <!-- 侧栏版本行的版本号与「网盘下载」都由它填（各页同一份实现） -->
   <script src="/static/js/side-dist.js"></script>

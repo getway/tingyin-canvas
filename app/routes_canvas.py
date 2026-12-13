@@ -26,13 +26,27 @@ router = APIRouter()
 
 @router.get("/api/canvases")
 @router.get("/api/canvases/")
-async def list_canvases(kind: str = "", project: str = ""):
-    return {"canvases": canvas_store.list_canvases(kind, project)}
+def list_canvases(kind: str = "", project: str = ""):
+    # 同步 def：要读盘（R7）。`corrupt` 是读不出 JSON 的画布文件 —— 列表里看不到它们，
+    # 但文件还在盘上，交给界面说一句，别让一台坏画布静默消失。
+    return {"canvases": canvas_store.list_canvases(kind, project),
+            "corrupt": canvas_store.corrupt_canvases()}
 
 
 @router.get("/api/canvases/trash")
-async def trash(kind: str = ""):
+def trash(kind: str = ""):
     return {"canvases": canvas_store.list_deleted(kind), "retention_days": 30}
+
+
+@router.delete("/api/canvases/trash")
+def empty_trash(kind: str = ""):
+    """一键清理回收站，`kind` 为空就是全库口径（与 `GET .../trash` 一致）。
+
+    必须注册在任何 `/api/canvases/{canvas_id}` **之前**：路由按登记顺序匹配，
+    晚注册的话 `trash` 会被当成 canvas_id 落到单台删除/彻底删除上
+    （单台 purge 对不存在的 id 是静默成功，界面上表现为「点了没反应」）。
+    """
+    return canvas_store.purge_deleted(kind)
 
 
 @router.post("/api/canvases")
@@ -105,8 +119,14 @@ async def purge_canvas(canvas_id: str):
     return {"ok": True}
 
 
+@router.post("/api/canvases/{canvas_id}/repair")
+def repair_canvas(canvas_id: str):
+    """从最近一份自动备份恢复一台**已损坏**的画布。文件是好的就 409，不碰。"""
+    return {"canvas": canvas_store.repair_canvas(canvas_id)}
+
+
 @router.get("/api/projects")
-async def projects():
+def projects():
     return {"projects": canvas_store.list_projects()}
 
 

@@ -38,11 +38,7 @@
     }
     return null;
   }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.esc(s); }
   function toast(msg, bad) {
     var x = h3();
     if (x && x.toast) x.toast(msg, bad);
@@ -187,7 +183,9 @@
                         origin: 'gen', model: decl.label, prompt: n.prompt || '' });
         n.history.push({ url: url, prompt: n.prompt || '', model: decl.label, ts: stamp });
       });
-      if (!n.finalPicked) n.finalUrl = images[images.length - 1];
+      /* 出新图就切到最新一版（手动采纳过的旧版留在版本池，随时能再采纳） */
+      n.finalUrl = images[images.length - 1];
+      n.finalPicked = false;
       delete n.url;
     }
     var videos = kinds.indexOf('video') >= 0 ? H.pickOutputs(result, 'video') : [];

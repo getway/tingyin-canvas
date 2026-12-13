@@ -53,7 +53,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 10px;
+  position: relative;
+  /* 顶部多留一条：提示条占自己的位置，别压在画布顶边的百分比读数上 */
+  padding: 26px 10px 10px;
   overflow: hidden;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, .07);
@@ -72,8 +74,12 @@
   cursor: crosshair;
   box-shadow: 0 10px 40px rgba(0, 0, 0, .45);
 }
+/* 抠图和拖拽的光标：扩图画板按命中逐帧改 inline cursor（边 = ew/ns-resize，
+   角 = nwse/nesw，图片 = move），这里只留涂抹与拖拽进行中的兜底 */
 .mks-stage.panning { cursor: grabbing; }
-.mks-stage.mks-drag-image { cursor: move; }
+/* 拖拽中把画布钉在当时的屏幕位置：flex 居中会在画布变宽时把整块往左挪，
+   图片看起来就「追不上手」（12-12 用户：「很卡，一次只能一点点」） */
+.mks-stagewrap.mks-live { justify-content: flex-start; align-items: flex-start; }
 .mks-stage canvas {
   position: absolute;
   left: 0;
@@ -83,9 +89,12 @@
 .mks-stage canvas.mks-mask { pointer-events: none; }
 .mks-note {
   position: absolute;
-  left: 8px;
-  top: 8px;
-  max-width: 70%;
+  left: 10px;
+  top: 5px;
+  max-width: calc(100% - 20px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 3px 8px;
   border-radius: 6px;
   font-size: 11px;
@@ -156,13 +165,22 @@
 .mks-row > span:first-child { width: 56px; flex: none; }
 .mks-row input[type="range"] { flex: 1 1 auto; min-width: 0; accent-color: #3d6ce0; }
 .mks-row em {
-  width: 34px;
+  width: 46px;
   flex: none;
   text-align: right;
   font-style: normal;
   color: #d8d8de;
   font-variant-numeric: tabular-nums;
 }
+/* 采样长边偏小（低于画布长边一半）：读数变暖色，不拦用户，只说明会糊 */
+.mks-row em.low { color: #ffb040; }
+.mks-hint {
+  margin: -2px 0 2px 64px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #7f7f89;
+}
+.mks-hint.warn { color: #ffb040; }
 
 .mks-field { display: flex; flex-direction: column; gap: 4px; }
 .mks-field > span { font-size: 11px; color: #8f8f98; }
@@ -216,6 +234,8 @@
   background: rgba(0, 0, 0, .26);
 }
 .mks-padinfo > div { display: flex; justify-content: space-between; align-items: baseline; }
+.mks-padinfo > div.warn b { color: #ffb040; }
+.mks-padinfo > div.warn span { color: #d59a4a; }
 .mks-padinfo span { font-size: 10.5px; color: #8b8b94; }
 .mks-padinfo b {
   font-size: 11.5px;

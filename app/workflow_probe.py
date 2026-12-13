@@ -11,7 +11,7 @@ locked / standard / custom / pool 四个桶。判定顺序是——素材节点�
 """
 from __future__ import annotations
 
-from . import gen_semantic, workflow_custom, workflow_spec, workflow_vars
+from . import gen_semantic, node_meta, workflow_custom, workflow_spec, workflow_vars
 
 MODEL_EXT = (".safetensors", ".pth", ".ckpt", ".pt", ".bin", ".gguf", ".onnx")
 LOADER_HINTS = ("Loader", "LoadImage", "LoadAudio", "LoadVideo", "LoadText", "LoadDiffusion")
@@ -27,27 +27,25 @@ LOCKED_INPUTS = {
     "end_percent", "selection", "dense_blocks", "sink_conditioning", "grounding_px",
     "expression", "control",
 }
-MEDIA_LOADERS = ("LoadImage", "LoadVideo", "LoadAudio", "VHS_LoadVideo")
 # 素材节点的兜底语义：下游没有更具体的语义（首帧/参考图 N）时，它就是「输入图/源素材」。
 # 没有这条兜底，单图编辑模板（LoadImage → VAEEncode）会被整条锁死，导入后换不了底图。
+# 按**素材种类**而不是按节点类：VHS_LoadAudio / 任何包自带的音频加载器都自动适用
+# （哪些类算加载器由 `node_meta` 从 object_info 认，这里只写「同类里优先叫哪个变量」）。
 FALLBACK_SLOTS = {
-    "LoadImage": ["input_image"] + [f"ref_image_{index}" for index in range(1, 10)],
-    "LoadAudio": ["source_audio"] + [f"ref_audio_{index}" for index in range(1, 4)],
-    "LoadVideo": ["source_video"] + [f"ref_video_{index}" for index in range(1, 4)],
-    "VHS_LoadVideo": ["source_video"] + [f"ref_video_{index}" for index in range(1, 4)],
+    "image": ["input_image"] + [f"ref_image_{index}" for index in range(1, 10)],
+    "audio": ["source_audio"] + [f"ref_audio_{index}" for index in range(1, 4)],
+    "video": ["source_video"] + [f"ref_video_{index}" for index in range(1, 4)],
 }
 # 采样基线三件套：调了会同时要求改 scheduler / LoRA，属画质基线而非创作参数。
 NOT_AUTO_STANDARD = {"steps", "denoise", "cfg", "fps"}
-# 支持 ComfyUI autogrow 动态槽的节点类：上限由类决定（ComfyUI 的 object_info 里
-# `min:0 / max:9`），但**声明几个槽以工作流 JSON 自己写的为准**：
+# 支持 ComfyUI autogrow 动态槽的节点类：上限由**节点类自己的声明**决定
+# （object_info 里的 AUTOGROW `max`，见 node_meta.autogrow_caps）。以前这里是一张
+# 只有 `MiniMaxH3ReferenceToVideo` 的表，同一份声明 4 个图槽的图换到
+# `MiniMaxH3UnifiedToVideo` 就只开 2 个槽 —— 加了表没加类，用户看到的槽位就少一半。
+# 声明几个槽仍以工作流 JSON 自己写的为准：
 #   1. `_meta.libtv_slots` 显式声明（API 格式导出会丢掉没接线的槽，只能这样带）；
 #   2. 节点 inputs 里已有的 `ref_images.ref_image_N` 键（UI 格式转换会数进来）；
-#   3. 两处都没有才退到这里的类上限。
-# 历史上这里是「一律补满 9」，导致一张只按 6 张图设计的模板导入后显示 9 个图位。
-AUTOGROW_SLOTS = {
-    "MiniMaxH3ReferenceToVideo": {"ref_images": 9, "ref_videos": 3, "ref_audios": 3},
-}
-# 节点 `_meta` 里声明素材槽数量的键：`{"ref_images": 6, "ref_videos": 3}`
+#   3. 两处都没有才退到节点类的上限。
 SLOT_DECL_KEY = "libtv_slots"
 SLOT_VAR = {
     "ref_images": ("ref_image_", "image"),
@@ -426,6 +424,78 @@ def importance_of(name: str) -> int:
     return IMPORTANCE.get(name) or IMPORTANCE.get(str(name).rsplit(".", 1)[-1]) or DEFAULT_IMPORTANCE
 
 
+# 「这次申请几秒 / 用什么种子」在没有契约时怎么找：按**语义字段名**，不按节点号。
+# 以前快照与锚点补偿各自写死 H3 模板的 132 / 129 / 136，换一颗旋钮就读到 None，
+# 表现是时长补偿静默跳过、快照里记下别人的种子 —— 都不报错。
+DURATION_FIELDS = ("duration_seconds", "duration", "seconds", "length",
+                   "total_frames", "num_frames", "frames")
+SEED_FIELDS = ("noise_seed", "seed")
+# 字面量旋钮可能叫这些名字（PrimitiveInt / PrimitiveFloat / INTConstant 都是 `value`）
+SCALAR_FIELDS = ("value", "float", "number", "seconds", "int", "noise_seed", "seed")
+
+
+def scalar_upstream(workflow: dict, link, depth: int = 4):
+    """顺着一根连线找到真正存字面量的那个输入：`(节点号, 输入名, 值)`。
+
+    模板很少把秒数直接写在采样器上，而是放一个 PrimitiveInt / PrimitiveFloat 再由
+    采样器引用它。只读落点本身的字面量，遇到连线就什么都读不到。
+    只沿「第一条连线」往下走：旋钮节点只有一个上游，多上游的是汇聚点，不该猜。
+    """
+    current = link
+    for _ in range(max(1, int(depth))):
+        if not (isinstance(current, list) and len(current) == 2):
+            return None
+        node = workflow.get(str(current[0]))
+        if not isinstance(node, dict):
+            return None
+        inputs = node.get("inputs") or {}
+        for field in SCALAR_FIELDS:
+            value = inputs.get(field)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return str(current[0]), field, value
+        nxt = next((item for item in inputs.values()
+                    if isinstance(item, list) and len(item) == 2), None)
+        if nxt is None:
+            return None
+        current = nxt
+    return None
+
+
+def field_target(workflow: dict, names, depth: int = 4):
+    """工作流里「这个语义的字面量」落在哪：`(节点号, 输入名, 值)`，没有就 None。
+
+    排序：接在链路上的节点优先（孤立的备份旋钮不算），其次按节点图顺序。
+    这样同一份图两次调用得到同一个落点，不会因为 dict 顺序换了就指向别处。
+    """
+    workflow = workflow if isinstance(workflow, dict) else {}
+    names = tuple(names or ())
+    if not names:
+        return None
+    wired = {str(value[0]) for node in workflow.values() if isinstance(node, dict)
+             for value in (node.get("inputs") or {}).values()
+             if isinstance(value, list) and len(value) == 2 and str(value[0]) in workflow}
+    best = None
+    for node_id, node in workflow.items():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs") or {}
+        for field in names:
+            if field not in inputs:
+                continue
+            value = inputs[field]
+            hit = None
+            if isinstance(value, list) and len(value) == 2:
+                hit = scalar_upstream(workflow, value, depth)
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                hit = (str(node_id), str(field), value)
+            if hit is None:
+                continue
+            rank = 0 if str(node_id) in wired else 1
+            if best is None or rank < best[0]:
+                best = (rank, hit)
+    return best[1] if best else None
+
+
 def declared_slot_count(node: dict, group: str) -> int:
     """工作流 JSON 自己声明了几个素材槽（0 = 没声明，交给节点类上限）。
 
@@ -469,21 +539,28 @@ def autogrow_entries(workflow: dict, taken: set, used=None) -> list:
     同名变量不能声明两遍，否则契约按名字索引时后者会把前者顶掉。
 
     **数量以 JSON 声明为准**（见 `declared_slot_count`）：模板写了 6 个图槽就只声明
-    6 个，不再一律补到节点类上限 9；没写才退回上限。
+    6 个，不再一律补到节点类上限 9；没写才退回上限。上限本身来自节点类的声明
+    （`node_meta.autogrow_caps`），不属于我们这三组素材槽（`SLOT_VAR`）的 autogrow
+    组一律不碰 —— `BatchImagesNode.images` 之类是算子输入，不是参考素材。
     """
     used = used or set()
     out = []
     for node_id, node in workflow.items():
-        caps = AUTOGROW_SLOTS.get(str(node.get("class_type") or ""))
-        if not caps:
+        class_type = str((node or {}).get("class_type") or "")
+        caps = {group: cap for group, cap in node_meta.autogrow_caps(class_type).items()
+                if group in SLOT_VAR}
+        declared = {group: declared_slot_count(node, group) for group in SLOT_VAR}
+        if not caps and not any(declared.values()):
             continue
-        for prefix, count in caps.items():
-            var_prefix = SLOT_VAR[prefix][0]
-            want = declared_slot_count(node, prefix) or int(count)
-            want = min(int(want), int(count))
-            for index in range(want):
+        for group, (var_prefix, _kind) in SLOT_VAR.items():
+            want = declared.get(group) or int(caps.get(group) or 0)
+            if not want:
+                continue
+            cap = int(caps.get(group) or want)
+            leaf = node_meta.autogrow_prefix(class_type, group) or var_prefix
+            for index in range(min(int(want), cap)):
                 var_id = f"{var_prefix}{index + 1}"
-                key = f"{prefix}.{var_prefix}{index}"
+                key = f"{group}.{leaf}{index}"
                 if (str(node_id), key) in taken or var_id in used:
                     continue
                 out.append({"var": var_id, "node": str(node_id), "input": key,
@@ -550,9 +627,14 @@ def _standard_entry(workflow: dict, var_id: str, item: dict) -> dict:
     return entry
 
 
-def _fallback_slot(klass: str, allowed: set, used: set):
-    """素材节点的兜底槽位：input_image 先占，多图依次 ref_image_1..N。"""
-    for name in FALLBACK_SLOTS.get(klass, []):
+def _fallback_slot(kind: str, allowed: set, used: set):
+    """素材节点的兜底槽位：input_image 先占，多图依次 ref_image_1..N。
+
+    按**素材种类**查表（`FALLBACK_SLOTS`），不看类名：第三方音频加载器
+    （`VHS_LoadAudio`，字段 `audio_file`）以前因为不在类名白名单里被判成
+    「标准变量表达不了」，用户看到的是「音频不能传」。
+    """
+    for name in FALLBACK_SLOTS.get(str(kind or ""), []):
         if name in allowed and name not in used:
             return name
     return None
@@ -681,8 +763,11 @@ def decide_fields(workflow: dict, profile_name: str = "libtv") -> dict:
             fields[key] = dict(item, mode="fixed",
                                reason="同一个提示词还有接在采样器上的那个节点；这个没接线，保持原值")
             continue
-        if field["class_type"] in MEDIA_LOADERS:
-            if field["input"] not in ("image", "audio", "file", "video"):
+        if node_meta.is_loader(field["class_type"]):
+            # 字段是不是「这个类的文件名控件」按机器声明判：`LoadAudio.audio`、
+            # `VHS_LoadAudio.audio_file`、`LoadVideo.file` 各自不同，写死在代码里的
+            # 那四个名字会让第三方加载器的文件名输入被当成「UI 辅助字段」锁掉。
+            if field["input"] not in node_meta.fields_of(field["class_type"]):
                 fields[key] = dict(item, mode="fixed",
                                    reason="素材节点的 UI 辅助字段，不参与生成")
                 continue
@@ -703,7 +788,7 @@ def decide_fields(workflow: dict, profile_name: str = "libtv") -> dict:
                                    node=cnode, input=cinput)
                 used.add(var_id)
                 continue
-            slot = _fallback_slot(field["class_type"], allowed, used)
+            slot = _fallback_slot(node_meta.kind_of(field["class_type"]), allowed, used)
             if slot:
                 fields[key] = dict(item, mode="open", var=slot, slot=True)
                 used.add(slot)

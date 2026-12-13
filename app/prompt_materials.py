@@ -21,11 +21,10 @@
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import agent_vision, diag, media, media_tools
+from . import agent_vision, diag, media, media_tools, prompt_refs
 
 PICTURE_KINDS = {"picture", "pictures", "image", "images", "img", "photo"}
 VIDEO_KINDS = {"video", "videos", "clip", "movie"}
@@ -35,9 +34,12 @@ MAX_PICTURES = 4          # 与聊天附件同一个预算：再多既贵也看�
 MAX_VIDEO_FRAMES = 2      # 视频只抽一帧，够判断场景、人物与画幅
 MAX_IMAGE_BYTES = 24 * 1024 * 1024   # 参考图可能是相机直出 / 4K 截帧
 
-REF_RX = re.compile(r"<\s*(picture|image|video|audio)s?\s+(\d+)\s*>", re.I)
+# 引用写法的唯一实现在 prompt_refs：<Picture N> 与旧画布的 {{Mixed N}} / {{Audio N}}
+# 是同一个引用。这里不再自己写一条「只认尖括号」的正则 —— 两份词表必然走样，
+# 而走样的代价是「明明用了 A1 却判成漏用」，白多跑一次模型请求。
 KIND_LABEL = {"picture": "图", "video": "视频", "audio": "音频"}
 KIND_TAG = {"picture": "P", "video": "V", "audio": "A"}
+BUCKET_OF = {"picture": "images", "video": "videos", "audio": "audios"}
 
 
 @dataclass
@@ -217,6 +219,10 @@ def brief(facts: Facts | None) -> str:
         return ""
     lines = ["节点实际接入的素材（%d 张图 / %d 段视频 / %d 段音频）：" % (
         facts.count("picture"), facts.count("video"), facts.count("audio"))]
+    # 清单用 P1 / A1 是为了说起来短，但正文里必须写成尖括号标记：模型照抄
+    # 「口型跟 A1」进提示词，上游 H3 认不出来，音频等于没接（口型对不上）。
+    lines.append("清单里的 P1 / V1 / A1 只是简称：写进提示词正文时一律用 "
+                 "<Picture N> / <Video N> / <Audio N>，不要只写 P1 / A1。")
     shown = [m for m in facts.materials if m.seen]
     for i, mat in enumerate(shown, 1):
         lines.append("- %s%d（附图 %d）%s %s —— 画面已附上，以此为准" % (
@@ -242,15 +248,12 @@ def coverage(text: str, facts: Facts | None) -> list[str]:
     """
     if not facts or not facts.materials:
         return []
-    hit: dict[str, set[int]] = {"picture": set(), "video": set(), "audio": set()}
-    for kind, num in REF_RX.findall(str(text or "")):
-        key = kind.lower()
-        key = "picture" if key == "image" else key
-        if key in hit:
-            hit[key].add(int(num))
+    # prompt_refs.usage 会先把旧写法归一，所以 `参考音频： {{Audio 1}}` 也算用上了 A1。
+    used = prompt_refs.usage(text)
     missing: list[str] = []
     for kind in ("picture", "video", "audio"):
+        hit = set(used.get(BUCKET_OF[kind]) or [])
         have = {m.index for m in facts.materials if m.kind == kind}
-        for index in sorted(have - hit[kind]):
+        for index in sorted(have - hit):
             missing.append("%s%d" % (KIND_TAG[kind], index))
     return missing

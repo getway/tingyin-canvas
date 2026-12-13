@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import capability as capability_mod
-from . import config, diag, domains as domains_mod, provider_policies, secrets_store
+from . import config, diag, domains as domains_mod, param_std, provider_policies, secrets_store
 
 VERSION = 2
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
@@ -77,6 +77,24 @@ def _now() -> int:
     return int(time.time() * 1000)
 
 
+def _safe_cost(raw: Any) -> dict[str, Any] | None:
+    """把估价收敛成 `http_guard.normalize_cost` 那张小字典；坏结构落成 None。
+
+    为什么不抛异常：这条路径是**保存模型**，估价只是门面信息。用户从老版本带进来一条
+    结构残缺的估价，不该让他连参数都存不下（`StoreError` 会让整个 PUT 400）。
+    但也不静默变「免费」——不可解析就返回 None，界面照旧显示「未提供预估」。
+    """
+    if raw is None or raw == "":
+        return None
+    try:
+        from . import http_guard
+        return http_guard.normalize_cost(raw)
+    except (ValueError, TypeError) as exc:
+        diag.note("provider_store.cost_estimate", exc)
+        return None
+
+
+
 def _clean_id(value: Any, what: str = "id") -> str:
     text = str(value or "").strip().lower()
     if not text:
@@ -96,15 +114,24 @@ def clean_id(value: Any, what: str = "id") -> str:
 
 
 def _load() -> dict[str, Any]:
+    """读整份配置。**读不出来 ≠ 没有数据。**
+
+    以前 OSError / JSON 坏 / 不是对象时一律静默返回空骨架，于是任何一次写操作
+    （加模型、改 Key、删连接）都会把空骨架落盘覆盖真实文件——表现就是「连接
+    一夜之间全没了」，而且日志里看不出一句错话。文件损坏是异常状态，宁可让这次
+    调用明确报错，也不能把「读失败」翻译成「用户把数据清空了」（AGENTS R2）。
+    文件**不存在**仍是合法首启，照旧返回空骨架。
+    """
     file = path()
     if not file.is_file():
         return copy.deepcopy(EMPTY)
     try:
         data = json.loads(file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return copy.deepcopy(EMPTY)
+    except (OSError, ValueError) as exc:
+        raise StoreError(f"读取 {file.name} 失败（{exc}）；文件可能正被占用或已损坏，"
+                         "为免覆盖不写回空配置") from exc
     if not isinstance(data, dict):
-        return copy.deepcopy(EMPTY)
+        raise StoreError(f"{file.name} 不是合法对象；为免覆盖不写回空配置")
     out = copy.deepcopy(EMPTY)
     for key in ("providers", "models"):
         rows = data.get(key)
@@ -113,8 +140,33 @@ def _load() -> dict[str, Any]:
     return out
 
 
-def _atomic(data: dict[str, Any]) -> None:
+def _would_wipe(file, data: dict[str, Any]) -> bool:
+    """这次写入会不会把「本来有东西」变成「一张空表」。
+
+    为什么要这一道：`_load()` 已经保证了「读失败 ≠ 空数据」，但那只挡住读不出来
+    的那一条路。真正被撞见过三次的现场是——某个调用方拿到一份空骨架（无论是
+    新起进程、还是自己拼的局部对象），照样调写盘，于是 4 家连接 / 110 个模型
+    在一次「装插件 / 跑测试」之后变成 57 字节的空文件，日志里一句错话都没有。
+    写盘是最后一道闸：**旧文件能读出非空、新数据两表全空**就拒绝，让调用方明确
+    说明「我这次就是要清空」（`remove_provider` / `remove_model` 才这样声明）。
+    """
+    if data.get("providers") or data.get("models"):
+        return False
+    try:
+        old = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(old, dict):
+        return False
+    return bool(old.get("providers") or old.get("models"))
+
+
+def _atomic(data: dict[str, Any], allow_empty: bool = False) -> None:
     file = path()
+    if not allow_empty and _would_wipe(file, data):
+        raise StoreError(
+            f"拒绝把 {file.name} 写成空表：磁盘上还有连接与模型，"
+            "这次写入把它们全清掉了。若是正常删除，请用 allow_empty=True 明确声明")
     file.parent.mkdir(parents=True, exist_ok=True)
     data["version"] = VERSION
     payload = json.dumps(data, ensure_ascii=False, indent=2)
@@ -219,12 +271,18 @@ def gen_models() -> list[dict[str, Any]]:
         kind = mkind.get(kinds[0], "image") if len(kinds) == 1 else "multimodal"
         out.append({
             "id": mid,
+            # 提交给厂商的模型名：本地 id 是 `<provider>/<名字>`，直接发 id 上游不认。
+            # 用户填的 id 与 name 不同（名字里带斜杠的厂商）时，name 才是上游真名。
+            "model": str(item.get("name") or mid.split("/", 1)[-1]),
             "provider": str(item.get("provider") or ""),
             "provider_label": str(provider.get("label") or item.get("provider") or ""),
             "kind": kind,
             "kinds": kinds,
             "label": str(item.get("label") or mid),
             "note": str(item.get("notes") or "模型接入登记的模型"),
+            # 说明与 `note` 分开：`note` 是「这条记录哪来的」，说明是「这个型号能干什么」。
+            # 以前两者混用，外部型号的说明永远只有那句来源占位文案。
+            "description": str(item.get("description") or ""),
             # 效果示例图（setCover 写入）：登记的模型也是一等公民，目录要能读回 cover，
             # 否则应用页点了结果图设封面，刷新后又变回「还没有效果示例」。
             "cover": str(item.get("cover") or ""),
@@ -238,7 +296,13 @@ def gen_models() -> list[dict[str, Any]]:
             "uses": uses_of(item),
             "source_kind": "external",
             "billing": str(item.get("billing") or "unknown"),
+            # 离线估价：`upsert_model` 已落库的分档牌价 / 固定金额。目录行不带上它，
+            # `/api/gen/estimate` 就永远拿到 None（`enrich` 只 setdefault），界面只剩
+            # 「厂商未提供预估」——`external_api.models()` 同一处漏过（2026-12-11）。
+            "cost_estimate": item.get("cost_estimate"),
             "credit_hint": str(item.get("credit_hint") or ""),
+            # 用途分组（t2v / i2v / …）：没声明就留空，由 gen_catalog 按名字推。
+            "purpose": str(item.get("purpose") or ""),
             "tags": item.get("tags") or [],
             "enabled": True,
             # 执行侧认这个字段：有它就走 model_protocol，而不是 external_api
@@ -310,6 +374,23 @@ def public_provider(row: dict[str, Any]) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- 写
 
+def _clean_protocols(raw: Any) -> dict[str, str]:
+    """`protocols` 归一：能力 → 协议草稿名（`"*"` 为兜底）。
+
+    这里只管存，不做白名单校验——草稿表在 `model_protocol.presets()` 里，而
+    provider_store 引它会绕成循环导入。不认识的草稿名由取用方（starter_contract）
+    如实退回策略默认，不会造出跑不起来的模型。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in list(raw.items())[:12]:
+        name = str(value or "").strip()[:40]
+        if name:
+            out[str(key or "*").strip().lower()[:24] or "*"] = name
+    return out
+
+
 def _normalize_auth(payload: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
     src = dict(existing or {})
     given = payload.get("auth") if isinstance(payload.get("auth"), dict) else {}
@@ -365,6 +446,15 @@ def upsert_provider(payload: dict[str, Any], provider_id: str = "") -> dict[str,
         "domains": domains_mod.normalize(
             payload.get("domains") if payload.get("domains") is not None
             else (existing or {}).get("domains") or []),
+        # 接线偏好，来自厂商预设（见 vendor_catalog）：
+        #   protocols   按能力声明该套哪份协议草稿，`"*"` 是兜底，空表 = 跟策略默认；
+        #   probe_path  「测试连接 / 拉目录」打哪个只读端点。
+        # 存成数据而不是写死在某家的分支里：同一家常有多种形状的端点，加一家只加数据。
+        "protocols": _clean_protocols(
+            payload.get("protocols") if payload.get("protocols") is not None
+            else (existing or {}).get("protocols")),
+        "probe_path": str(payload.get("probe_path") if payload.get("probe_path") is not None
+                          else (existing or {}).get("probe_path") or "").strip()[:200],
         "created_at": (existing or {}).get("created_at") or _now(),
         "updated_at": _now(),
     }
@@ -445,11 +535,22 @@ def upsert_model(payload: dict[str, Any], model_id: str = "") -> dict[str, Any]:
         # 用在哪些入口（对话 / 生成，多选）。留空按主领域 + 动作推，见 uses_of()。
         "uses": uses,
         "billing": billing,
+        # 视频选择器的分组（t2v / i2v / r2v / lipsync / anchor）。`gen_catalog._video_purpose`
+        # 早就写着「外部模型可显式声明 purpose 覆盖」，但字段没进这张白名单——于是名字里
+        # 不带 t2v/i2v 的型号（比如按 duration 计价的 gk 系）只能掉进 general，
+        # 用户在「视频生成」分组里怎么也找不到它。空值照旧交给名字规则推。
+        "purpose": str(payload.get("purpose") if payload.get("purpose") is not None
+                       else (existing or {}).get("purpose") or "").strip().lower()[:20],
         "enabled": bool(payload.get("enabled", (existing or {}).get("enabled", True))),
         "protocol": copy.deepcopy(payload.get("protocol") if payload.get("protocol") is not None
                                   else (existing or {}).get("protocol") or {}),
-        "params": copy.deepcopy(payload.get("params") if payload.get("params") is not None
-                                else (existing or {}).get("params") or {}),
+        # 参数在写盘这一处统一过标准面（`param_std.normalize`）：界面手填、向导、
+        # 目录采纳、插件安装四条路都汇到这里，只在校验装包那一条卡是不够的——
+        # 目录采纳补出来的 params 中文名就是键名（2026-12-09 实测），面板上就是英文。
+        "params": param_std.normalize(
+            str((kinds or [capability or ""])[0]),
+            copy.deepcopy(payload.get("params") if payload.get("params") is not None
+                          else (existing or {}).get("params") or {})),
         # 能力声明与素材槽：以前这个白名单里没有它们，前端填了也存不下来，
         # 于是「模型能干什么」只能靠 capability 一个词概括（2026-11-16 补）。
         "capabilities": copy.deepcopy(caps),
@@ -457,6 +558,21 @@ def upsert_model(payload: dict[str, Any], model_id: str = "") -> dict[str, Any]:
                                 else (existing or {}).get("inputs") or {}),
         "credit_hint": str(payload.get("credit_hint") if payload.get("credit_hint") is not None
                            else (existing or {}).get("credit_hint") or "").strip()[:120],
+        # 一句话说明（能干什么 + 参数 / 起价）：应用页与画布菜单直接显示这句。
+        # 以前这张白名单里没有它，说明只能靠 `note` 兜底成「模型接入登记的模型」——
+        # 一百多个外部型号在界面上长得一模一样，用户没法选型（2026-12-11）。
+        # 插件声明的说明在采纳时带过来；用户改写过的以用户为准（existing 优先兜底）。
+        "description": str(payload.get("description")
+                           if payload.get("description") is not None
+                           else (existing or {}).get("description") or "").strip()[:240],
+        # 离线估价（分档牌价 / 固定金额）。以前这张白名单里没有它 —— 插件包明明声明了
+        # 每秒牌价，采纳时整段落库为无，只能靠 `gen_catalog._apply_plugin_facade` 事后
+        # 按 id **精确**匹配插件声明补回来；id 一旦被截断（`capability.slug` 40 字上限，
+        # 如 `…-layer-decomposition-lowprice`）就补不上，界面上只剩「厂商未提供预估」。
+        # 用户在接入页手填的估价同样存不下来。落库才是唯一来源，补门面只当兜底。
+        "cost_estimate": _safe_cost(payload.get("cost_estimate")
+                                    if payload.get("cost_estimate") is not None
+                                    else (existing or {}).get("cost_estimate")),
         # 上下文窗口 / 单次输出上限（token）。0 = 没声明，交由 `agent_context`
         # 按上游目录或内置表推。为什么必须能填：自建网关与改名发布的模型，
         # 名字里认不出窗口，助手就会按 32K 保守估算——用户填一次就对齐官方值。
@@ -469,6 +585,12 @@ def upsert_model(payload: dict[str, Any], model_id: str = "") -> dict[str, Any]:
         "created_at": (existing or {}).get("created_at") or _now(),
         "updated_at": _now(),
     }
+    # 参数名与请求体引用**成对**改到标准名（`param_std.align`）。四条写入口
+    # （界面手填 / 向导 / 目录采纳 / 插件安装）都会带进老字段名，`normalize()` 只补
+    # 中文名与档位、不改键名（改了 `{{params.ratio}}` 就静默变空）。这里连引用一起改，
+    # 存进去的就是「控件键 == 模板引用」的状态。
+    record["params"], record["protocol"], _renamed = param_std.align(
+        record["params"], record["protocol"])
     if existing is None:
         data["models"].append(record)
     else:
@@ -504,23 +626,36 @@ def update_model_facade(model_id: str, payload: dict[str, Any]) -> dict[str, Any
     return {"id": mid, "cover": hit.get("cover") or ""}
 
 
-def remove_provider(provider_id: str) -> dict[str, Any]:
-    """删连接前必须先清空它下面的模型：否则任务表里会留下一堆指向空气的 model_id。"""
+def remove_provider(provider_id: str, cascade: bool = False) -> dict[str, Any]:
+    """删连接。两种口径：
+
+    - 默认（`cascade=False`）仍先拦：连接下还有模型就报错，让用户自己先摘模型。
+      任务表与画布上可能还引用着这些 model_id，静默连坐会让人回头找不到「模型去哪了」。
+    - `cascade=True` 是「删连接时一起清空它下面的模型」：界面的确认框会把台数写明，
+      一条请求删完，不用逐个点。被摘掉的 model_id 原样回给调用方，界面据此提示。
+
+    两种口径都在**同一次落盘**里同时删掉 providers 与 models——分两次写会在中途失败时
+    留下「连接没了、模型还挂在空气上」的半截状态（与下面的凭据顺序同一考虑）。
+    """
     data = _load()
     pid = str(provider_id or "").strip()
     if not any(p.get("id") == pid for p in data["providers"]):
         raise StoreError(f"找不到 provider {pid}")
     left = [m for m in data["models"] if m.get("provider") == pid]
-    if left:
+    if left and not cascade:
         raise StoreError(f"这个连接下还有 {len(left)} 个模型，先删模型再删连接")
     hit = next(p for p in data["providers"] if p.get("id") == pid)
     had_key = bool((hit.get("auth") or {}).get("secret_ref"))
+    dropped = [str(m.get("id") or "") for m in left]
     data["providers"] = [p for p in data["providers"] if p.get("id") != pid]
-    _atomic(data)
+    if cascade:
+        data["models"] = [m for m in data["models"] if m.get("provider") != pid]
+    _atomic(data, allow_empty=True)
     # 凭据最后删：配置先落盘，凭据再清。两个存储介质不假装是一个事务，
     # 顺序反过来（先删 Key）时若中途失败，用户会看到「连接在、Key 没了」的空壳。
     secrets_store.remove(_secret_ref(pid))
-    return {"ok": True, "id": pid, "removed": True, "had_key": had_key}
+    return {"ok": True, "id": pid, "removed": True, "had_key": had_key,
+            "removed_models": len(dropped), "models": dropped}
 
 
 def remove_model(model_id: str) -> dict[str, Any]:
@@ -530,7 +665,7 @@ def remove_model(model_id: str) -> dict[str, Any]:
     if hit is None:
         raise StoreError(f"找不到模型 {mid}")
     data["models"] = [m for m in data["models"] if m.get("id") != mid]
-    _atomic(data)
+    _atomic(data, allow_empty=True)
     return {"ok": True, "id": mid}
 
 
@@ -614,13 +749,18 @@ def catalog_of(provider_id: str) -> dict[str, Any]:
 
 
 def catalog_result(provider_id: str, *, fetched: list[str] | None,
-                   error: str = "", meta: dict[str, Any] | None = None) -> dict[str, Any]:
+                   error: str = "", meta: dict[str, Any] | None = None,
+                   note: str = "") -> dict[str, Any]:
     """把「拉目录」的结局翻译成策略允许的落盘结果。
 
     `fetched is None` 表示这次没拉成。按 policy.catalog.on_failure 决定：
       keep_last          保留上次成功的清单，warning 说明这次没拉到
       static_unverified  列出已有的静态候选，明确标未验证
       deny_all           一个都不列
+
+    `note` 是**拉成功时**也要说的那句话（例如「这家没有官方目录接口，清单不一定
+    覆盖全部产物」）：来源标记仍是 `remote`（确实是问厂商要来的），但不能让人以为
+    这就是全集。
     """
     row = provider_of(provider_id)
     if row is None:
@@ -628,7 +768,8 @@ def catalog_result(provider_id: str, *, fetched: list[str] | None,
     rule = provider_policies.catalog_rule(str(row.get("policy_id") or ""))
     fallback = str(rule.get("on_failure") or "keep_last")
     if fetched is not None:
-        return record_catalog(provider_id, fetched, source="remote", meta=meta)
+        return record_catalog(provider_id, fetched, source="remote", meta=meta,
+                              warning=str(note or "")[:300])
     last = catalog_of(provider_id)
     cause = str(error or "拉取目录失败").strip()
     if fallback == "deny_all":

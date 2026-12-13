@@ -20,6 +20,11 @@
    「这个应用找不到了，请重选」，不静默换回默认值（换了就等于悄悄跑另一条链路）。
 2. **参数只递声明过的**。槽位问「目标长边」时，只有应用的目录行里真声明了那个
    参数才把它带进请求；没声明就不问、也不传（执行器对未知参数是 400，不是忽略）。
+
+三样东西也归这条链路管：档位有两种（长边像素 / 倍数枚举，倍数档原样递给应用，
+不做数字转换）；每条槽位可以钉执行渠道（远程 GPU 也是渠道里的一个执行端）；
+用户能自己加槽位。校验与增删改在 `tool_links_custom`，按渠道体检在
+`tool_links_health`，档位与分组的派生在 `tool_links_tiers`。
 """
 from __future__ import annotations
 
@@ -76,21 +81,19 @@ def spec() -> dict:
     return raw
 
 
-def overrides() -> dict:
-    """用户改动：`{"slots": {"image.upscale": "custom/my-upscaler"}}`。
+def user_doc() -> dict:
+    """用户文件整份（三个小节：`slots` 绑定 / `channels` 渠道 / `custom` 自定义槽位）。
 
-    空字符串是**有意义的**：它表示用户主动把这条入口关掉（例如不想让画布上出现
-    「视频高清」），与「没改过、跟随出厂默认」区分开。所以这里不删键。
+    整份读写而不是只换 `slots`：改一条绑定时另两个小节必须原样留着 —— 用户的自定义
+    工具与渠道钉选不能因为改了一条绑定就消失。
     """
-    raw = _read(user_path())
-    rows = raw.get("slots") if isinstance(raw.get("slots"), dict) else {}
-    return {str(k): str(v or "") for k, v in rows.items()}
+    return _read(user_path())
 
 
-def _save(rows: dict) -> None:
+def save_doc(doc: dict) -> None:
     path = user_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"schema": SCHEMA, "slots": rows, "updated_at": int(time.time())}
+    payload = {**doc, "schema": SCHEMA, "updated_at": int(time.time())}
     fd, tmp = tempfile.mkstemp(prefix=".tool_links-", suffix=".json", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -104,20 +107,59 @@ def _save(rows: dict) -> None:
         raise
 
 
+def update_doc(mutate) -> dict:
+    """锁内读出用户文件 → 交给 mutate 改 → 原子写回，返回最新 payload。
+
+    绑定 / 渠道 / 自定义槽位三处共用这一个入口：谁都不自己开锁、不自己写文件，
+    也就不会互相把对方的小节覆盖掉。
+    """
+    with _LOCK:
+        doc = user_doc()
+        mutate(doc)
+        save_doc(doc)
+    return payload()
+
+
+def _section(name: str) -> dict:
+    rows = user_doc().get(name)
+    return {str(k): str(v or "") for k, v in rows.items()} if isinstance(rows, dict) else {}
+
+
+def overrides() -> dict:
+    """用户改动：`{"slots": {"image.upscale": "custom/my-upscaler"}}`。
+
+    空字符串是**有意义的**：它表示用户主动把这条入口关掉（例如不想让画布上出现
+    「视频高清」），与「没改过、跟随出厂默认」区分开。所以这里不删键。
+    """
+    return _section("slots")
+
+
+def channel_overrides() -> dict:
+    """每条槽位钉的执行渠道：`{"image.upscale": "ch-remote"}`；空串 / 没有 = 跟随画布。"""
+    return _section("channels")
+
+
+def custom_slots() -> list[dict]:
+    """用户自己加的槽位（校验与清洗在 `tool_links_custom`）。"""
+    from . import tool_links_slots
+
+    return tool_links_slots.clean(user_doc().get("custom"))
+
+
 # ------------------------------------------------------------------ 目录
 
 def slots() -> list[dict]:
+    """全部槽位：出厂清单在前，用户自定义的在后（`custom` 标记区分）。"""
     rows = spec().get("slots")
-    if not isinstance(rows, list):
-        return []
     out = []
-    for row in rows:
+    for row in (rows if isinstance(rows, list) else []):
         if not isinstance(row, dict):
             continue
         slot_id = str(row.get("id") or "").strip()
         if not slot_id:
             continue
-        out.append({**row, "id": slot_id})
+        out.append({**row, "id": slot_id, "custom": False})
+    out.extend({**row, "custom": True} for row in custom_slots())
     return out
 
 
@@ -219,6 +261,8 @@ def options(slot_row: dict) -> list[dict]:
             "label": str(row.get("label") or row.get("id") or ""),
             "kind": str(row.get("kind") or ""),
             "provider": str(row.get("provider") or ""),
+            # 显示名走厂商口径：界面要回答「这是谁家的应用」，不是「执行端 id 叫什么」
+            "provider_label": gen_catalog.vendor_label(str(row.get("provider") or "")),
             "source_kind": str(row.get("source_kind") or ""),
         })
     return out
@@ -226,10 +270,12 @@ def options(slot_row: dict) -> list[dict]:
 
 # ------------------------------------------------------------------ 解析
 
-def resolve(slot_row: dict, user_rows: Optional[dict] = None) -> dict:
+def resolve(slot_row: dict, user_rows: Optional[dict] = None,
+            user_channels: Optional[dict] = None) -> dict:
     """某个槽位现在的绑定，连同「跑起来需要的配方」一起给前端。"""
     slot_id = str(slot_row.get("id") or "")
     user = overrides() if user_rows is None else user_rows
+    pinned = channel_overrides() if user_channels is None else user_channels
     default = str(slot_row.get("default") or "")
     if slot_id in user:
         app_id, source = user[slot_id], "user"
@@ -238,13 +284,17 @@ def resolve(slot_row: dict, user_rows: Optional[dict] = None) -> dict:
     row = _app_row(app_id)
     accept = "video" if slot_row.get("accept") == "video" else "image"
     params = row.get("params") if isinstance((row or {}).get("params"), dict) else {}
-    tiers = slot_row.get("tiers") if isinstance(slot_row.get("tiers"), dict) else {}
-    tier_param = str(tiers.get("param") or "")
-    sides = [int(x) for x in (tiers.get("sides") or []) if str(x).isdigit()]
+    from . import gen_catalog
+    from .tool_links_tiers import candidates, default_group, tiers_of
+
+    kind, tier_param, values, tier_labels = tiers_of(slot_row, params)
     return {
         "id": slot_id,
         "label": str(slot_row.get("label") or slot_id),
         "entry": str(slot_row.get("entry") or ""),
+        "group": str(slot_row.get("group") or default_group(slot_row)),
+        "tip": str(slot_row.get("tip") or ""),
+        "custom": bool(slot_row.get("custom")),
         "accept": accept,
         "default": default,
         "source": source,
@@ -253,15 +303,28 @@ def resolve(slot_row: dict, user_rows: Optional[dict] = None) -> dict:
             "label": str((row or {}).get("label") or app_id),
             "kind": str((row or {}).get("kind") or ""),
             "provider": str((row or {}).get("provider") or ""),
+            "provider_label": gen_catalog.vendor_label(str((row or {}).get("provider") or "")),
             "source_kind": str((row or {}).get("source_kind") or ""),
+            # 一句「这条工作流干什么」：菜单先按工作流选，用户要知道它们差在哪
+            "note": str((row or {}).get("note") or ""),
+            # 工作流文件：失败卡「AI 诊断」要把它一起说出来
+            "workflow": str((row or {}).get("workflow") or ""),
         } if app_id else None,
         # 未绑定 = 这条入口出厂就没有实现（视频高清）；missing = 绑过但应用没了
         "bound": bool(app_id),
         "missing": bool(app_id) and row is None,
         "ref_slot": _ref_slot(row or {}, accept),
         # 只有应用真声明了这个参数才问档位、才把值带进请求
-        "tiers": sides if (tier_param and tier_param in params) else [],
-        "tiers_param": tier_param if (tier_param and tier_param in params) else "",
+        "tiers": values,
+        "tiers_kind": kind if values else "",
+        "tiers_param": tier_param,
+        # 值→中文名：菜单直接写应用声明里的「2 倍」，不再由前端按 '×'+数字 拼
+        "tier_labels": tier_labels if values else {},
+        # 这条入口**现在能用**的全部工作流（菜单一级按它摊开）：绑定只决定谁排最前。
+        # 未绑定的入口不给候选 —— 那是「出厂就没有实现」，列出来等于假入口。
+        "candidates": candidates(slot_row, app_id) if app_id else [],
+        # 空串 = 跟随画布节点钉的那台；`any` = 随机可用；其它 = 指定渠道 id
+        "channel": str(pinned.get(slot_id) or ""),
         "needs_prompt": "prompt" in params,
     }
 
@@ -270,13 +333,14 @@ def payload() -> dict:
     from . import workflow_registry
 
     user = overrides()
+    pinned = channel_overrides()
     try:
         hidden = workflow_registry.hidden_ids()
     except Exception:  # noqa: BLE001 - 隐藏清单读不到不该让设置页打不开
         hidden = set()
     rows = []
     for slot_row in slots():
-        item = resolve(slot_row, user)
+        item = resolve(slot_row, user, pinned)
         opts = options(slot_row)
         app = item.get("app") or {}
         issue = ""
@@ -288,6 +352,7 @@ def payload() -> dict:
                 opts.insert(0, {
                     "id": app["id"], "label": app.get("label") or app["id"],
                     "kind": app.get("kind") or "", "provider": app.get("provider") or "",
+                    "provider_label": app.get("provider_label") or "",
                     "source_kind": app.get("source_kind") or "",
                     "unavailable": issue,
                 })
@@ -311,15 +376,17 @@ def set_binding(slot_id: str, app_id: str) -> dict:
         if not ok:
             raise HTTPException(status_code=400,
                                 detail=f"「{row.get('label') or wanted}」不能当「{slot_row.get('label')}」用：{why}")
-    with _LOCK:
-        rows = overrides()
+    def mutate(doc: dict) -> None:
+        block = doc.get("slots") if isinstance(doc.get("slots"), dict) else {}
+        rows = {str(k): str(v or "") for k, v in block.items()}
         if wanted == str(slot_row.get("default") or ""):
             # 选回出厂那条（包括「出厂本来就不绑定」的槽位）＝ 不留覆盖，跟随清单
             rows.pop(slot_id, None)
         else:
             rows[slot_id] = wanted
-        _save(rows)
-    return payload()
+        doc["slots"] = rows
+
+    return update_doc(mutate)
 
 
 # ------------------------------------------------------------------ 接口

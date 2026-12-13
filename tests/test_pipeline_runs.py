@@ -22,8 +22,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-if not os.environ.get("SIMPLE_HOME"):
-    os.environ["SIMPLE_HOME"] = tempfile.mkdtemp(prefix="libtvs-runs-")
+# 测试绝不碰用户数据：用户机器上 SIMPLE_HOME 通常指向真实数据根，「没设才设」等于没隔离。
+os.environ["SIMPLE_HOME"] = tempfile.mkdtemp(prefix="libtvs-runs-")
+os.environ["SIMPLE_DATA_DIR"] = str(Path(os.environ["SIMPLE_HOME"]) / "data")
 
 from app import agent_pipelines as ap  # noqa: E402
 from app import pipeline_runs as pr  # noqa: E402

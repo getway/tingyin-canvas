@@ -42,7 +42,38 @@
      不读当前表单（用户可能已经改了提示词，存进去的就对不上这张图）。
      taskId：本次提交的任务号，取消要认它（超时后页面不再等，任务还在后台跑，这时也得能停）。 */
   var state = { model: null, slots: {}, running: false, lastRun: null, runChannel: '',
-    taskId: '', cancelBusy: false, recentTasks: [] };
+    taskId: '', cancelBusy: false, recentTasks: [], estimateSeq: 0, estimateTimer: null,
+    stageUrl: '' };
+
+  /* LoRA 清单：服务端扫目录 + 与 ComfyUI 枚举对齐后的分组结果，只拉一次。
+     `null` = 还没拉，`{items:[]}` = 拉过但本机一个都没有。 */
+  var loraOptions = null;
+  var loraLoading = null;
+  var LORA_MAX = 3;
+
+  function loadLoraOptions() {
+    if (loraOptions) return Promise.resolve(loraOptions);
+    if (loraLoading) return loraLoading;
+    loraLoading = fetch('/api/lora/options').then(function (res) { return res.json(); })
+      .then(function (data) {
+        loraOptions = data && data.items ? data : { groups: [], items: [], total: 0 };
+        return loraOptions;
+      })
+      .catch(function () {
+        loraOptions = { groups: [], items: [], total: 0, error: '拿不到 LoRA 清单' };
+        return loraOptions;
+      })
+      .finally(function () { loraLoading = null; });
+    return loraLoading;
+  }
+
+  /* 本地 ComfyUI 跑的模型才挂得了 LoRA（云端 / 外部厂商那边没有本地权重）。
+     目录里没声明 lora 参数的模板也给它一行：LoRA 是执行期的事，不该要求
+     作者先把参数面板设计一遍。 */
+  function supportsLora(model) {
+    var provider = String((model && model.provider) || '');
+    return provider.indexOf('comfy') >= 0 || provider === 'h3';
+  }
 
   function toast(msg, isErr) {
     var el = $('#toast');
@@ -53,22 +84,9 @@
     toast._t = setTimeout(function () { el.classList.remove('show'); }, isErr ? 5200 : 2400);
   }
 
-  async function api(url, opt) {
-    var res = await fetch(url, opt || {});
-    var data = null;
-    try { data = await res.json(); } catch (e) { /* 空响应 */ }
-    if (!res.ok) {
-      var detail = data && data.detail;
-      throw new Error(typeof detail === 'string' ? detail : '请求失败（' + res.status + '）');
-    }
-    return data || {};
-  }
+  async function api(url, opt) { return window.TingyinAPI.get(url, opt); }
 
-  function esc(text) {
-    return String(text == null ? '' : text).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
+  function esc(text) { return window.TingyinDOM.esc(text); }
 
   /* 槽位副标题：云端工作流的槽是「58.image」这种节点键，直接摆出来像报错，
      统一写成「节点 58」；其余契约名（start_image 之类）原样显示。 */
@@ -330,7 +348,7 @@
             return String(x.task_id) === row.dataset.tid;
           })[0];
           var note = '历史任务结果' + (t && t.prompt ? ' · ' + t.prompt.slice(0, 40) : '');
-          replayResult(result, note);
+          replayResult(result, note, { prompt: (t && t.prompt) || '', model: state.model, params: {} });
           list.querySelectorAll('.recent-row').forEach(function (r) { r.classList.remove('is-replaying'); });
           row.classList.add('is-replaying');
         } catch (e) { /* 数据坏了只影响回放，别把详情展开也带崩 */ }
@@ -365,6 +383,125 @@
       }).join('');
   }
 
+  /* 生效动作优先（顶层 `ops` 是过滤过词表的结果）：`capabilities.ops` 里可能留着
+     词表外的写法（`image.i2i`），拿它标徽章会把一条实际只能文生图的型号说成能编辑。 */
+  function opsOf(model) {
+    var top = ((model || {}).ops) || [];
+    var raw = (((model || {}).capabilities || {}).ops) || [];
+    return (top.length ? top : raw).map(String);
+  }
+
+  /* 生成模式徽章：按目录声明的动作标注，不按名字猜——`-i2i` 只是上游命名习惯。
+     文案直接用动作词表的中文名（文生图 / 图生图 / 参考生图），与接入页、画布
+     说同一套词；「参考图编辑」这类自造词会变成第三种说法。 */
+  function modeBadgeOf(model) {
+    var ops = opsOf(model);
+    var has = function (name) { return ops.indexOf(name) >= 0; };
+    var canT2i = has('image.t2i');
+    var canEdit = has('image.edit');
+    var canR2i = has('image.r2i');
+    if (canT2i || canEdit || canR2i) {
+      var imageParts = [];
+      if (canT2i) imageParts.push('文生图');
+      if (canEdit) imageParts.push('图生图');
+      if (canR2i) imageParts.push('参考生图');
+      var one = imageParts.length === 1;
+      return { text: imageParts.join(' · '),
+               cls: one ? (canT2i ? 'mode-t2i' : 'mode-ref') : 'mode-both' };
+    }
+    /* 视频：把声明的动作连成一段「文生 / 图生 / 首尾帧 / 参考」 */
+    var parts = [];
+    if (has('video.t2v')) parts.push('文生');
+    if (has('video.i2v')) parts.push('图生');
+    if (has('video.flf2v')) parts.push('首尾帧');
+    if (has('video.r2v')) parts.push('参考');
+    if (parts.length) return { text: '视频 · ' + parts.join('·'), cls: parts.length > 1 ? 'mode-both' : 'mode-t2i' };
+    return null;
+  }
+
+  /* 图片第一槽的角色：只有「没有文生图退路」的型号才改叫「待编辑原图 / 参考主体」。
+     两栖型号（文生 + 编辑）第一槽仍叫参考图——没放图时它就是文生图，叫原图会让人
+     以为必须给图；放图后由顶部那行说明「已转成图生图」。 */
+  function imageSlotRole(model, index) {
+    if (index !== 0) return '';
+    var ops = opsOf(model);
+    if (ops.indexOf('image.t2i') >= 0) return '';
+    if (ops.indexOf('image.edit') >= 0) return 'source';
+    if (ops.indexOf('image.r2i') >= 0) return 'subject';
+    return '';
+  }
+
+  function roleLabelOf(model, role) {
+    if (!role) return '';
+    return (((model || {}).role_labels || {})[role]) || '';
+  }
+
+  /* 必填只在「没有文生图这条退路」时成立：纯编辑 / 纯参考生图，缺图根本提交不了。
+     两栖型号（文生 + 编辑）不标——不放图就是文生图，标成必填反而骗人。 */
+  function imageSlotRequired(model, role) {
+    if (!role) return false;
+    if (opsOf(model).indexOf('image.t2i') >= 0) return false;
+    var spec = ((model || {}).role_specs || {})[role] || {};
+    var op = role === 'source' ? 'image.edit' : 'image.r2i';
+    return (spec.required_by || []).indexOf(op) >= 0;
+  }
+
+  function imageSlotCount() {
+    return Object.keys(state.slots).filter(function (key) {
+      return state.slots[key] && state.slots[key].kind === 'image';
+    }).length;
+  }
+
+  /* 两栖型号放图前后，第一槽的名字跟着场景走：没图是「参考图」，放了图就是这次要改的
+     「待编辑原图」。只改标题文字，不重渲染槽位——重渲染会把已传的预览丢掉。
+     纯编辑型号两边同名，这里什么也不做。 */
+  function relabelSlotHead(zone) {
+    var block = zone.closest ? zone.closest('.form-block') : null;
+    var head = block && block.querySelector('.fb-head strong');
+    var base = zone.dataset.label || '';
+    if (!head || !base) return;
+    var key = String(zone.dataset.key || '');
+    var index = key.indexOf('#') >= 0 ? Number(key.slice(key.indexOf('#') + 1)) - 1 : 0;
+    /* 放图之后这一槽扮演什么：两栖型号第一槽没图时是「参考图」，放了图就是这次要改的
+       「待编辑原图」。只用于改标题，不参与必填判定（两栖永远不必填）。 */
+    var role = zone.dataset.bucket === 'images' ? imageFileRole(state.model, index) : '';
+    var label = zone.classList.contains('has-file') && role
+      ? (roleLabelOf(state.model, role) || base) : base;
+    var seq = key.indexOf('#') >= 0 ? key.slice(key.indexOf('#') + 1) : '';
+    head.textContent = label + (zone.dataset.single === '1' || !seq ? '' : ' ' + seq);
+  }
+
+  /* 图上这一槽的角色（放图后）：声明了编辑就是原图，只有参考生图就是参考主体。 */
+  function imageFileRole(model, index) {
+    if (index !== 0) return '';
+    var ops = opsOf(model);
+    if (ops.indexOf('image.edit') >= 0) return 'source';
+    if (ops.indexOf('image.r2i') >= 0) return 'subject';
+    return '';
+  }
+
+  /* 「这一次在做什么」：模型声明 + 此刻放了几张图。徽章说能力，这行说当下，
+     两栖型号才能说清「放图 = 转成编辑」，而不是让用户自己猜。 */
+  function paintRunMode() {
+    var el = $('#modelRunMode');
+    if (!el) return;
+    var ops = opsOf(state.model);
+    var images = imageSlotCount();
+    var canT2i = ops.indexOf('image.t2i') >= 0;
+    var canEdit = ops.indexOf('image.edit') >= 0;
+    var canRef = ops.indexOf('image.r2i') >= 0;
+    var text = '';
+    if (canEdit && (images || !canT2i)) {
+      text = images ? '图生图 · 已放 ' + images + ' 张原图' : '图生图 · 需要待编辑原图';
+    } else if (canRef && (images || !canT2i)) {
+      text = images ? '参考生图 · 已放 ' + images + ' 张参考' : '参考生图 · 需要参考主体';
+    } else if (canT2i) {
+      text = (canEdit || canRef) ? '文生图 · 放图后转编辑' : '文生图';
+    }
+    el.hidden = !text;
+    el.textContent = text ? '当前：' + text : '';
+  }
+
   function renderModel() {
     var model = state.model;
     var kind = model.output_kind || model.mode || 'image';
@@ -374,6 +511,17 @@
     badge.hidden = false;
     badge.className = 'kind-badge ' + kind;
     badge.textContent = KIND_LABEL[kind] || kind;
+    /* 模式徽章：紧跟在类型徽章后面，点不到、只说明这个模型能怎么用 */
+    var modeBadge = $('#modelMode');
+    if (modeBadge) {
+      var mode = modeBadgeOf(model);
+      modeBadge.hidden = !mode;
+      if (mode) {
+        modeBadge.className = 'kind-badge mode-badge ' + mode.cls;
+        modeBadge.textContent = mode.text;
+        modeBadge.title = '按模型声明的生成动作标注';
+      }
+    }
     document.title = (model.label || model.id) + ' · 模型应用';
     $('#promptInput').placeholder = text.prompt;
     $('#runHint').textContent = text.hint;
@@ -382,10 +530,133 @@
 
     renderQwenModes(model);
     renderSlots(model.inputs || {});
+    paintRunMode();
     renderPrompt(model.params || {});
     renderParams(model.params || {});
     renderShow(model);
+    paintModelChip(model);
     $('#pageBody').hidden = false;
+    refreshEstimate();
+  }
+
+  /* 顶部「换模型」胶囊：这一页管一个模型，换模型 = 换一页，所以只负责打开选择弹窗，
+     选中后按 id 跳转。参数（prompt/宽高）不跟过去——不同模型的参数面不一样，
+     硬塞过去往往是错的；真要带，走模板跳转那条既有的 query 预填路径。 */
+  function paintModelChip(model) {
+    var chip = $('#modelChip');
+    if (!chip || !model) return;
+    chip.hidden = false;
+    var kind = String(model.capability || model.output_kind || model.mode || 'image');
+    var text = $('#modelChipText');
+    if (text) text.textContent = '换' + (KIND_LABEL[kind] || '') + '模型';
+    chip.onclick = function () {
+      if (!window.ModelPicker) { toast('选择弹窗没有加载，刷新页面再试', true); return; }
+      window.ModelPicker.open({
+        kind: kind === 'text' || kind === 'multimodal' ? '' : kind,
+        currentId: model.id,
+        onPick: function (row) {
+          if (!row || row.id === model.id) return;
+          location.href = '/model-app?id=' + encodeURIComponent(row.id);
+        }
+      });
+    };
+  }
+
+  /* 大图放大：舞台上的效果示例与生成结果共用同一个灯箱（openLightbox）。
+     点图与右上角 ⤢ 都走这里，视频也能看大图；没有可放的媒体就把按钮收起来。 */
+  function setStageZoom(url, kind) {
+    var btn = $('#stageZoom');
+    var img = $('#coverImg');
+    var can = !!url && (kind === 'image' || kind === 'video');
+    state.stageUrl = can ? url : '';
+    if (btn) btn.hidden = !can;
+    if (img) img.classList.toggle('can-zoom', can && kind === 'image');
+  }
+
+  /* 右侧「本次提示词」卡：只认提交那一刻的快照（state.lastRun）或历史任务带回的
+     prompt，不读当前输入框——用户改了提示词之后，右边这张图对的是旧那段话。
+     长提示词默认折三行，给「展开 / 收起」；字数按去空白后的字符数算，和上游计费
+     口径里的「字数」不是一回事，这里只是让人知道这段话多长。 */
+  function renderPromptCard(run) {
+    var box = $('#showPrompt');
+    if (!box) return;
+    var text = String((run && run.prompt) || '').trim();
+    if (!text) { box.hidden = true; return; }
+    box.hidden = false;
+    var body = $('#spText');
+    body.textContent = text;
+    body.classList.remove('open');
+    $('#spCount').textContent = text.replace(/\s/g, '').length + ' 字';
+    var chips = [];
+    var model = (run && run.model) || state.model || {};
+    if (model.label || model.id) chips.push(['模型', model.label || model.id]);
+    var p = (run && run.params) || {};
+    if (p.aspect_ratio) chips.push(['比例', p.aspect_ratio]);
+    if (p.resolution) chips.push(['档位', p.resolution]);
+    if (p.width && p.height) chips.push(['尺寸', p.width + '×' + p.height]);
+    var count = p.count || p.n || p.max_images;
+    if (count) chips.push(['张数', count]);
+    if (p.seconds) chips.push(['时长', p.seconds + 's']);
+    $('#spChips').innerHTML = chips.map(function (row) {
+      return '<span class="sp-chip"><i>' + esc(row[0]) + '</i>' + esc(row[1]) + '</span>';
+    }).join('');
+    /* 折行判定要等排版完成：同步读 scrollHeight 在 display:none 刚转显示时会拿到 0 */
+    requestAnimationFrame(function () {
+      var fold = $('#spFold');
+      if (!fold) return;
+      var over = body.scrollHeight - body.clientHeight > 4;
+      fold.hidden = !over;
+      fold.textContent = '展开';
+      body.classList.remove('open');
+    });
+  }
+
+  function bindShowTools() {
+    var zoom = $('#stageZoom');
+    var img = $('#coverImg');
+    function openStage(ev) {
+      if (ev) ev.stopPropagation();
+      if (state.stageUrl) openLightbox(state.stageUrl);
+    }
+    if (zoom) zoom.addEventListener('click', openStage);
+    if (img) img.addEventListener('click', function () {
+      if (state.stageUrl && mediaKind(state.stageUrl) === 'image') openStage();
+    });
+    var fold = $('#spFold');
+    var body = $('#spText');
+    if (fold && body) {
+      fold.addEventListener('click', function () {
+        var open = body.classList.toggle('open');
+        fold.textContent = open ? '收起' : '展开';
+      });
+    }
+    var copy = $('#spCopy');
+    if (copy && body) {
+      copy.addEventListener('click', function () {
+        var text = body.textContent || '';
+        function done() {
+          copy.textContent = '已复制';
+          setTimeout(function () { copy.textContent = '复制'; }, 1200);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done).catch(function () { fallbackCopy(text, done); });
+        } else {
+          fallbackCopy(text, done);
+        }
+      });
+    }
+  }
+
+  /* 剪贴板兜底：http 下（非 localhost）navigator.clipboard 不可用，老办法还能用 */
+  function fallbackCopy(text, done) {
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    try { document.execCommand('copy'); done(); } catch (e) { toast('复制失败，请手动选中文案', true); }
+    area.remove();
   }
 
   /* 目录声明的上传区顺序：三个批量桶在前（用户熟悉的位置），其余按声明顺序跟在后面。
@@ -416,10 +687,14 @@
          提交时走顶层同名键（refs.context_video = {url}），不是数组。 */
       var single = !!decl.single;
       var kind = acceptOf(bucket, decl);
-      /* 目录带 slots 就用真实槽名；空数组 = 模板没有契约，不能让用户白传；
-         没带 slots（引擎/云端）则按 max 渲染，提交时不带 slot，由执行端按契约顺序接入。 */
-      var declared = Array.isArray(decl.slots) ? decl.slots : null;
-      if (declared && !declared.length) {
+      /* 目录带 slots 就用真实槽名；空数组只有配「云端也没参考图通道」时才拦：
+         云端契约（protocol_v2）的 body 里有 {{refs.images}} 这类键，上传的文件
+         执行端会按契约顺序塞进去，slots 只是本地工作流的概念——按 slots=[]
+         拦掉云端型号，用户就永远看不到上传入口（zzai 编辑系实测）。
+         判据：本模型走云端契约（external/cloud）时，空 slots 等价「按 max 渲染」。 */
+      var cloud = isCloudModel();
+      var declared = Array.isArray(decl.slots) && decl.slots.length ? decl.slots : null;
+      if (declared === null && Array.isArray(decl.slots) && !decl.slots.length && !cloud) {
         notes.push((decl.label || SLOT_LABEL[bucket] || bucket) +
           '：模板未声明素材槽，上传不会生效，请到「模型接入」补契约');
         return;
@@ -433,15 +708,22 @@
       var label = decl.label || SLOT_LABEL[bucket] || bucket;
       list.forEach(function (item, index) {
         var key = bucket + '#' + (index + 1);
+        /* 图片第一槽按声明换成角色名：「待编辑原图 / 参考主体」。显式写了 label 的条目优先，
+           那是模板作者自己起的名字，比我们推的更准。 */
+        var role = bucket === 'images' ? imageSlotRole(state.model, index) : '';
+        var slotLabel = decl.label || roleLabelOf(state.model, role) || label;
+        var required = bucket === 'images' && imageSlotRequired(state.model, role);
         html += '<div class="form-block' + (item.off ? ' is-bypassed' : '') + '"><div class="fb-head">' +
-          '<strong>' + esc(label) + (single ? '' : ' ' + (index + 1)) + '</strong>' +
+          '<strong>' + esc(slotLabel) + (single ? '' : ' ' + (index + 1)) + '</strong>' +
           '<small>' + esc(slotText(item.slot)) +
-          (item.off ? '（离线节点，本次不生效）' : '') + '</small></div>' +
+          (item.off ? '（离线节点，本次不生效）' : '') +
+          (required ? '<span class="slot-req">必填</span>' : '') + '</small></div>' +
           '<div class="slot-row"><div class="slot-up" data-key="' + esc(key) + '"' +
           ' data-slot="' + esc(item.slot) + '" data-bucket="' + esc(bucket) + '"' +
-          ' data-label="' + esc(label) + '"' + ' data-kind="' + esc(kind) + '"' +
+          ' data-label="' + esc(slotLabel) + '"' + ' data-kind="' + esc(kind) + '"' +
+          ' data-req="' + (required ? '1' : '0') + '"' +
           ' data-single="' + (single ? '1' : '0') + '">' +
-          esc(slotPlaceholder(label, single)) + '</div></div></div>';
+          esc(slotPlaceholder(slotLabel, single, required)) + '</div></div></div>';
       });
     });
     if (notes.length) {
@@ -453,9 +735,11 @@
   }
 
   /* 槽位占位文案：首次渲染 / 移除后 / 上传失败回退三处共用，
-     否则失败一次就退成「点击或拖入素材」，参考图/参考视频的字样丢了。 */
-  function slotPlaceholder(label, single) {
-    return '点击或拖入' + (label || '素材') + (single ? '' : '（可选）');
+     否则失败一次就退成「点击或拖入素材」，参考图/参考视频的字样丢了。
+     required 只在模型没有文生图退路时给（见 imageSlotRequired）。 */
+  function slotPlaceholder(label, single, required) {
+    return '点击或拖入' + (label || '素材') +
+      (required ? '（必填）' : (single ? '' : '（可选）'));
   }
 
   function implicitSlots(bucket, decl, single) {
@@ -505,6 +789,8 @@
         single: zone.dataset.single === '1', slot: zone.dataset.slot || ''
       };
       zone.classList.add('has-file');
+      relabelSlotHead(zone);
+      paintRunMode();
       zone.innerHTML = '';
       /* 参考素材传完就能确认内容：图片缩略，音/视频直接给播放器（别只显示文件名，
          用户得再去猜传的是哪一段）。控件点击不冒泡到槽位，否则点播放会把选文件弹窗带出来。 */
@@ -528,11 +814,15 @@
         ev.stopPropagation();
         delete state.slots[zone.dataset.key];
         zone.classList.remove('has-file');
-        zone.innerHTML = esc(slotPlaceholder(zone.dataset.label, zone.dataset.single === '1'));
+        relabelSlotHead(zone);
+        zone.innerHTML = esc(slotPlaceholder(zone.dataset.label, zone.dataset.single === '1',
+          zone.dataset.req === '1'));
+        paintRunMode();
       });
     } catch (e) {
       zone.classList.remove('has-file');
-      zone.textContent = slotPlaceholder(zone.dataset.label, zone.dataset.single === '1');
+      zone.textContent = slotPlaceholder(zone.dataset.label, zone.dataset.single === '1',
+        zone.dataset.req === '1');
       toast(e.message, true);
     }
   }
@@ -856,6 +1146,14 @@
       '</div>';
   }
 
+  /* 云端型号（外部 API / 厂商）：素材走契约的 refs 通道，没有「工作流槽位」概念。
+     空 slots 对这类模型不是「没声明」，而是「由执行端按契约接入」。 */
+  function isCloudModel() {
+    var m = state.model || {};
+    var src = String(m.source_kind || '');
+    return src === 'external' || src === 'cloud';
+  }
+
   /* 标准生图模式判定：显式契约，或「图片产物 + 有分组档位」自动适配。 */
   function isStandardImageMode() {
     var m = state.model || {};
@@ -1070,8 +1368,27 @@
   function setResolution(value) {
     var sel = document.querySelector('select[data-param="resolution"]');
     if (sel) sel.value = value || '';
+    /* 档位变化时把「画面比例」参数跟着对齐（同一件事的两个面：像素档定形状，
+       ratio 参数原样进 metadata.ratio）。只在模型声明了 ratio 参数时做，
+       且用户手改 ratio 下拉后这里会再被覆盖——以最后一次操作为准，与画布参数卡同口径。 */
+    syncRatioParam(value);
     syncFromResolution();
     paintSizePreview();
+  }
+
+  /* 把 resolution 像素档自带的 aspect_value 写进 ratio 参数（声明了才有）。
+     自定义宽高不在档位表里时不动 ratio——自由比例本来就该由用户自己挑。 */
+  function syncRatioParam(resolutionValue) {
+    var ratioSel = document.querySelector('select[data-param="ratio"]');
+    if (!ratioSel) return;
+    var decl = ((state.model || {}).params || {}).resolution || {};
+    var hit = (decl.options || []).filter(function (o) {
+      return String(o.value) === String(resolutionValue);
+    })[0];
+    var aspect = hit && String(hit.aspect_value || '');
+    if (aspect && Array.from(ratioSel.options).some(function (o) { return o.value === aspect; })) {
+      ratioSel.value = aspect;
+    }
   }
 
   /* 自定义宽高：写进隐藏 resolution，走和档位完全一样的展开/提交链路。
@@ -1171,13 +1488,45 @@
   /* 「分辨率」展开后写的就是这些变量（画幅 / 清晰度 / 宽高）：给它们挂「随分辨率」
      标记，用户才知道这两个控件是一回事，而不是两套尺寸各填各的。 */
   /* 标准变量 = 通用参数；其余是模型自己开放的自定义参数（c_* 等）。
-     两个前端同一份白名单，参数分区才不会一个页一个样。 */
+     两个前端同一份白名单，参数分区才不会一个页一个样。
+
+     2026-12-10 起这份名单只是**兜底**：服务端 `param_panel`（统一参数封装层）对
+     第三方型号给出字段、中文名与归段（`ratio` / `seconds` / `tier` 这类各家叫法都
+     归到同一颗旋钮），面板认得的名字一律听面板的；面板没表态的（本地模板的
+     `steps` / `megapixels` 之类）才落到这份表，免得把老模板熟悉的参数挤进自定义。 */
   var STANDARD_PARAMS = ['resolution', 'aspect_ratio', 'megapixels', 'width', 'height',
     'seed', 'steps', 'cfg', 'duration_seconds', 'total_frames', 'guidance_strength',
     'batch_size', 'negative_prompt', 'fps'];
 
-  function isStandardParam(name) {
+  function paramSpec() {
+    var spec = (state.model && state.model.param_panel) || null;
+    return (spec && spec.schema) ? spec : null;
+  }
+
+  /* 名字 → 归段与顺序：{ group: 'standard'|'custom', order: 数字, role }
+     归段取「面板说通用 或 老白名单说通用」——面板认得的是第三方型号的口径
+     （ratio / seconds / tier），老白名单认得的是本地模板的（megapixels / steps）；
+     两边都说不是，才进自定义。 */
+  function paramRank(name) {
+    var spec = paramSpec();
+    var list = (spec && spec.fields) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].name) === String(name)) {
+        var std = list[i].group === 'standard' || isStandardParamFallback(name);
+        return { group: std ? 'standard' : 'custom', order: i,
+                 role: String(list[i].role || '') };
+      }
+    }
+    return { group: isStandardParamFallback(name) ? 'standard' : 'custom',
+             order: 900 + STANDARD_PARAMS.indexOf(name), role: '' };
+  }
+
+  function isStandardParamFallback(name) {
     return STANDARD_PARAMS.indexOf(name) >= 0;
+  }
+
+  function isStandardParam(name) {
+    return paramRank(name).group === 'standard';
   }
 
   function isResolutionTarget(name) {
@@ -1224,12 +1573,42 @@
       var type = String((params[name] || {}).type || '').toLowerCase();
       return ['image', 'audio', 'video', 'file', 'slot'].indexOf(type) < 0;
     });
-    /* 分辨率是入口级参数，放最上面；它选完会展开成下面的画幅/清晰度或宽高 */
-    names.sort(function (a, b) {
-      if (a === 'resolution') return -1;
-      if (b === 'resolution') return 1;
-      return 0;
+    /* 本地 ComfyUI 模型：目录没声明 lora 也给它一行。LoRA 是执行期能力
+       （挂哪条权重是用户临时决定的），要求模板作者先设计进面板等于默认没有。 */
+    if (supportsLora(state.model) && names.indexOf('lora') < 0) names.push('lora');
+    /* 顺序与中文名都听统一参数面板（服务端 `param_panel`）：通用参数在前、自定义在后，
+       同一颗旋钮在应用页与画布节点卡排同一行、叫同一个名字。面板没表态的名字沿用旧
+       口径（标准变量在前）。只有「一个值装比例×清晰度」的尺寸入口（role=size）才置顶
+       —— 那一行是本页的比例/清晰度胶囊；`resolution` 只是清晰度档时（role=tier）
+       跟着面板顺序走，否则画布与这里会一个「比例在前」一个「分辨率在前」。 */
+    var rankOf = {};
+    names.forEach(function (name, index) {
+      rankOf[name] = { base: index, rank: paramRank(name) };
     });
+    var resRole = rankOf.resolution ? rankOf.resolution.rank.role : '';
+    var hoist = (resRole === 'size' || (!paramSpec() && rankOf.resolution))
+      ? 'resolution' : '';
+    names.sort(function (a, b) {
+      if (a === b) return 0;
+      if (hoist) {
+        if (a === hoist) return -1;
+        if (b === hoist) return 1;
+      }
+      var ra = rankOf[a].rank, rb = rankOf[b].rank;
+      var ga = ra.group === 'standard' ? 0 : 1;
+      var gb = rb.group === 'standard' ? 0 : 1;
+      if (ga !== gb) return ga - gb;
+      if (ra.order !== rb.order) return ra.order - rb.order;
+      return rankOf[a].base - rankOf[b].base;
+    });
+    var spec = paramSpec();
+    if (spec) {
+      (spec.fields || []).forEach(function (field) {
+        var name = String(field.name || '');
+        if (!params[name] || !field.label || params[name].label === field.label) return;
+        params[name] = Object.assign({}, params[name], { label: field.label });
+      });
+    }
     var resInfo = (state.model && state.model.resolution) || {};
     var resNote = (resInfo.mode === 'fixed' || resInfo.mode === 'none') && resInfo.note && resInfo.note.indexOf('非本地') !== 0
       ? '<div class="param-hint param-note">' + esc(resInfo.note) + '</div>' : '';
@@ -1278,12 +1657,35 @@
       }
     }
     box.innerHTML = '<div class="fb-head"><strong>参数</strong><small>已按模板默认值预填，可修改</small>' +
-      paramEditLink() + '</div>' + resNote + body;
+      paramEditLink() + '</div>' + resNote + body + builtinHtml();
     /* 刷新页面时浏览器会恢复下拉的上次选中值，但不派发 change：只靠事件联动的话，
        会出现「分辨率写着 1:1、下面还是 16:9 / 0.7」，提交时旧默认值把档位盖掉。
        参数区重画完补一次同步（提交前 collectPayload 还有一道兜底）。 */
     syncFromResolution();
     paintSizeControls();
+    paintLoraOptions();
+    bindParamCombos();
+    loadBuiltinLoras();
+  }
+
+  /* 「下拉 + 自定义…」：只有选中「自定义…」才露出那个文本框（见 paramRowHtml 的
+     suggest 分支）。切回某个档位时把文本框清空并藏起来，免得提交时两个值同时上去。 */
+  function bindParamCombos() {
+    [...document.querySelectorAll('select[data-param-pick]')].forEach(function (sel) {
+      if (sel.__comboBound) return;
+      sel.__comboBound = true;
+      var row = sel.closest('.param-row');
+      var free = row && row.querySelector('input[data-param-free]');
+      if (!free) return;
+      var sync = function (focus) {
+        var custom = sel.value === '__custom__';
+        free.hidden = !custom;
+        if (!custom) free.value = '';
+        else if (focus) free.focus();
+      };
+      sel.addEventListener('change', function () { sync(true); });
+      sync(false);
+    });
   }
 
   /* 本地工作流的参数面板由设计器决定：给一个入口，别让人去翻文档才知道能改 */
@@ -1294,17 +1696,178 @@
       encodeURIComponent('model|' + (model.id || '')) + '" title="决定哪些参数给用户调、哪些固定">调整面板</a>';
   }
 
+  /* LoRA 多路：一行 = 下拉 + 强度。留空表示这一路不挂，最多 3 路。
+     候选来自 /api/lora/options（按「动作 / 角色 / 风格 / 画质 / 编辑 / 加速」分组），
+     不按模型族过滤 —— 想给这个模板挂哪个权重是用户的事，卡死只会让人去 ComfyUI 改图。 */
+  function loraOptionHtml(selected) {
+    var picked = String(selected || '');
+    var parts = ['<option value="">不使用</option>'];
+    var found = !picked;
+    ((loraOptions && loraOptions.groups) || []).forEach(function (group) {
+      var inner = [];
+      (group.items || []).forEach(function (row) {
+        var name = String(row.name || '');
+        if (name === picked) found = true;
+        inner.push('<option value="' + esc(name) + '"' + (name === picked ? ' selected' : '') +
+          (row.loadable === false ? ' disabled' : '') + '>' +
+          esc((row.label || name) + (row.loadable === false ? '（未加载）' : '')) + '</option>');
+      });
+      if (inner.length) {
+        parts.push('<optgroup label="' + esc(group.label || '') + '">' + inner.join('') + '</optgroup>');
+      }
+    });
+    if (!found) {
+      parts.push('<optgroup label="已选（不在当前清单）"><option value="' + esc(picked) + '" selected>' +
+        esc(picked.split(/[\\/]/).pop()) + '</option></optgroup>');
+    }
+    return parts.join('');
+  }
+
+  function loraRowHtml(name, decl, current) {
+    var lines = [];
+    for (var i = 0; i < LORA_MAX; i++) {
+      var picked = i === 0 ? current : '';
+      lines.push('<div class="param-lora-line' + (i ? ' is-extra' : '') + '">' +
+        '<select data-lora-pick="' + i + '">' + loraOptionHtml(picked) + '</select>' +
+        '<input data-lora-str="' + i + '" type="number" min="0" max="2" step="0.05"' +
+        ' value="' + (picked ? 0.8 : '') + '" placeholder="强度" title="强度 0–2，常用 0.6–1">' +
+        '</div>');
+    }
+    var note = (loraOptions && !loraOptions.total)
+      ? '<div class="param-hint">本机一个 LoRA 都没有：到「设置 → ComfyUI」配 LoRA 目录</div>' : '';
+    /* 标题不用目录里的 label（有的模板写的就是裸变量名 lora），也别只写「LoRA」：
+       模板自带的那条权重强度（c_lora_strength）就在附近，两个「LoRA」挨着分不清
+       哪个是模板预置、哪个是这次追加的。 */
+    return '<div class="param-row param-row-lora">' +
+      '<label title="' + esc(name) + '：这次执行额外叠上去的权重；模板自己预置的那条' +
+      '由下面的「模板 LoRA 强度」控制">额外 LoRA</label>' +
+      '<div class="param-lora">' + lines.join('') + note + '</div></div>' +
+      '<div class="param-hint">最多 3 个串联；留空表示这一路不挂</div>';
+  }
+
+  /* 模板自带的 LoRA（`GET /api/lora/builtin?model=`）：模板作者预置的权重，
+     连名字带当前强度摆出来。为什么单独一段：用户叠自己的风格 LoRA「没效果」，
+     多半是模板里本来就有一条风格 LoRA 盖着它（KREA2 人物流的 220 风情万种 0.65）。
+     先看见它、把它调低，自己的才显出来 —— 与画布节点面板同一段口径。
+     强度改动走 payload.loras 里带 node 的行（不占额外 3 路限额）。 */
+  var builtinLoras = [];        // [{node, name, strength}]
+  var builtinTouched = {};      // node → 改后的强度（只记动过的）
+
+  function builtinRowHtml(item) {
+    var value = builtinTouched[item.node] !== undefined
+      ? builtinTouched[item.node] : item.strength;
+    var short = String(item.name).replace(/[\\/]/g, ' › ');
+    return '<div class="param-lora-line is-builtin">' +
+      '<span class="param-builtin-name" title="' + esc(item.name) + '">' + esc(short) + '</span>' +
+      '<input data-builtin-str="' + esc(item.node) + '" type="number" min="0" max="2" step="0.05"' +
+      ' value="' + value + '" title="模板自带 · 强度 0–2；调低它，你自己的 LoRA 才显出来">' +
+      '<span class="param-builtin-tag">自带</span></div>';
+  }
+
+  function builtinHtml() {
+    if (!builtinLoras.length) return '';
+    return '<div class="param-row param-row-lora" data-builtin-block>' +
+      '<label title="模板作者预置的权重，先于你追加的生效；嫌它抢风格就把强度调低">' +
+      '模板自带 LoRA</label>' +
+      '<div class="param-lora">' + builtinLoras.map(builtinRowHtml).join('') + '</div></div>' +
+      '<div class="param-hint">调低自带的，你的额外 LoRA 才显得出来；没动过的按模板原值跑</div>';
+  }
+
+  function loadBuiltinLoras() {
+    var model = state.model || {};
+    if (!model.id || !supportsLora(model)) { builtinLoras = []; return; }
+    fetch('/api/lora/builtin?model=' + encodeURIComponent(model.id))
+      .then(function (res) { return res.ok ? res.json() : { items: [] }; })
+      .then(function (data) {
+        builtinLoras = data.items || [];
+        var box = document.getElementById('paramBlocks');
+        if (!box || box.hidden) return;
+        var old = box.querySelector('[data-builtin-block]');
+        if (old) old.closest('.param-row').remove();
+        var fresh = builtinHtml();
+        if (fresh) box.insertAdjacentHTML('beforeend', fresh);
+      })
+      .catch(function () { /* 拉不到按没有处理，面板照常 */ });
+  }
+
+  /* 自带强度的改动收集进 payload.loras（带 node 的行）；没动过的不上报。 */
+  function builtinLoraRows() {
+    return builtinLoras
+      .filter(function (item) { return builtinTouched[item.node] !== undefined; })
+      .filter(function (item) {
+        return Math.abs(Number(builtinTouched[item.node]) - Number(item.strength)) > 0.001;
+      })
+      .map(function (item) {
+        return { name: item.name, strength: Number(builtinTouched[item.node]), node: item.node };
+      });
+  }
+
+  /* 清单是异步拉的：先画空壳（上面 loraRowHtml 已经把旧值填好），拿到清单再补选项。
+     补的时候要带上当前选中值，否则重填 innerHTML 会把用户刚选的清掉。 */
+  function paintLoraOptions() {
+    var selects = [].slice.call(document.querySelectorAll('[data-lora-pick]'));
+    if (!selects.length) return;
+    var fill = function () {
+      selects.forEach(function (sel) {
+        var picked = sel.value;
+        sel.innerHTML = loraOptionHtml(picked);
+      });
+    };
+    if (loraOptions) { fill(); return; }
+    loadLoraOptions().then(fill);
+  }
+
   function paramRowHtml(name, decl) {
     var current = (decl.default !== undefined && decl.default !== null) ? decl.default : '';
     var hasDefault = current !== '' && current !== null;
     var label = rowLabel(name, decl);
+    /* 模板自己预置的那条权重强度（c_lora_strength / c_lora_strength_219）：目录里
+       不少条目的 label 就是裸变量名，摆一行 `c_lora_strength` 没人知道它管什么；
+       它和上面「额外 LoRA」也不是一回事——一个是模板写死名字的权重，一个是这次
+       追加的。统一改口径，多个 LoRA 节点时把节点号带上区分。 */
+    if (/lora_?strength/i.test(name)) {
+      var loraNodeNo = (String(name).match(/_(\d+)$/) || [])[1] || '';
+      label = '<label title="' + esc(name) + '：模板里预置那条权重的强度' +
+        (loraNodeNo ? '（工作流节点 ' + esc(loraNodeNo) + '）' : '') +
+        '；上面「额外 LoRA」是这次执行追加的，两者互不影响' +
+        (decl.hint ? ' · ' + esc(decl.hint) : '') + '">模板 LoRA' +
+        (loraNodeNo ? ' ·' + esc(loraNodeNo) : ' 强度') + '</label>';
+    }
     var hint = name === 'resolution' && decl.hint
       ? '<div class="param-hint">' + esc(decl.hint) + '</div>' : '';
+    /* LoRA 是「最多 3 路串联」，不是单选：目录里那条 params.lora 只是老应用留下的
+       单选声明（选项还是写死的名字），一律改用统一的 LoRA 行。 */
+    if (name === 'lora') return loraRowHtml(name, decl, current);
     /* 比例与清晰度分成两个下拉：原来一个「16:9 横屏 · 1376×768 · 1.0MP」把形状和
        像素量绑死，想换清晰度得在六种画幅的 18 条里翻。拆开后换比例不动清晰度、
        换清晰度不动比例，选出来的组合仍合成同一个 resolution 值交给后端展开。 */
     if (name === 'resolution' && sizeGroupsOf(decl).length) {
       return sizeRowHtml(name, decl) + hint;
+    }
+    /* 白名单值写成了自由文本（目录采纳那条路：`resolution: {type:"text",
+       hint:"如 480p / 1080p"}`）：后端把 hint 里的值抠成 `suggest` 挂上来，这里摆成
+       「下拉 + 自定义…」。纯文本框等于让用户猜上游收什么，填错就是 400；但也不能
+       只给下拉——同一家中转站型号之间档位并不一样（H3 有 1440p），必须留手填口。
+       选了「自定义…」才显示那个输入框，提交时以它为准（见 collectPayload）。 */
+    var suggest = (decl.suggest || []).filter(function (v) { return String(v) !== ''; });
+    if (decl.type === 'text' && suggest.length) {
+      var pickedCustom = hasDefault && suggest.indexOf(String(current)) < 0;
+      var sHead = '<option value=""' + (hasDefault ? '' : ' selected') + '>' +
+        esc(decl.placeholder || '按模板默认') + '</option>';
+      var sOpts = suggest.map(function (v) {
+        return '<option value="' + esc(v) + '"' +
+          (hasDefault && String(v) === String(current) ? ' selected' : '') + '>' +
+          esc(v) + '</option>';
+      }).join('');
+      var freeVal = pickedCustom ? String(current) : '';
+      return '<div class="param-row param-row-combo">' + label +
+        '<select data-param="' + esc(name) + '" data-param-pick="1">' + sHead + sOpts +
+        '<option value="__custom__"' + (pickedCustom ? ' selected' : '') + '>自定义…</option>' +
+        '</select>' +
+        '<input class="param-free" type="text" data-param="' + esc(name) + '" data-param-free="1"' +
+        ' value="' + esc(freeVal) + '" placeholder="' + esc(suggest.join(' / ')) + '"' +
+        (pickedCustom ? '' : ' hidden') + '>' +
+        '</div>' + hint;
     }
     if (decl.type === 'select') {
       var head = '<option value=""' + (hasDefault ? '' : ' selected') + '>' +
@@ -1374,6 +1937,7 @@
   function renderShow(model) {
     var stage = $('#showStage');
     stage.querySelectorAll('.cover-media').forEach(function (el) { el.remove(); });
+    setStageZoom(model.cover || '', mediaKind(model.cover || ''));
     /* 换模型 / 换效果示例时清掉上一次的生成状态，别让旧耗时挂在新模型上 */
     resetLive();
     /* 效果示例下载：cover 是本站 /assets/ 地址（PATCH 已校验），同源 download 落盘。
@@ -1446,10 +2010,18 @@
      * 放进 params 会被无契约模板当成节点补丁名、被 H3 引擎直接忽略（点运行必 400）。 */
     var prompt = $('#promptInput').value.trim();
     [...document.querySelectorAll('[data-param]')].forEach(function (input) {
+      var name = input.dataset.param;
+      /* 「下拉 + 自定义…」两件套（见 paramRowHtml）：下拉停在「自定义…」时值由文本框给，
+         选了具体档位时文本框里即使留着旧值也不能提交——两个都收会变成后者覆盖前者。 */
+      if (input.dataset.paramPick === '1' && input.value === '__custom__') return;
+      if (input.dataset.paramFree === '1') {
+        var picker = document.querySelector('select[data-param-pick="1"][data-param="' + name + '"]');
+        if (!picker || picker.value !== '__custom__') return;
+      }
       var raw = input.value.trim();
       if (raw === '') return;
       var number = Number(raw);
-      params[input.dataset.param] = Number.isFinite(number) && /^-?\d/.test(raw) ? number : raw;
+      params[name] = Number.isFinite(number) && /^-?\d/.test(raw) ? number : raw;
     });
     /* 提交前归一化：分辨率档是用户这次明确选的尺寸，派生变量以它为准重写。
        只在 change 里联动是不够的（表单恢复 / 脚本回填 / 跨入口预填都不会派发
@@ -1476,11 +2048,67 @@
       (refs[bucket] = refs[bucket] || []).push(one);
     });
     var payload = { model_id: state.model.id, params: params, snapshot: { label: '模型应用' } };
+    /* LoRA 不放进 params：那里是「工作流契约变量 / 节点补丁」的地盘，塞一个 lora
+       进去会被判「不支持参数 lora」。它是执行期的第二条通道，走 payload.loras。
+       模板自带的强度改动也在这一份里（带 node 的行，排最前 —— 执行顺序：
+       先调自带强度，再追加新的）；没动过的自带不上报，按模板原值跑。 */
+    var loras = builtinLoraRows();
+    [].slice.call(document.querySelectorAll('[data-lora-pick]')).forEach(function (sel) {
+      if (!sel.value) return;
+      var index = sel.getAttribute('data-lora-pick');
+      var strength = document.querySelector('[data-lora-str="' + index + '"]');
+      var value = strength && strength.value !== '' ? Number(strength.value) : 0.8;
+      loras.push({ name: sel.value, strength: Number.isFinite(value) ? value : 0.8 });
+    });
+    if (loras.length) {
+      payload.loras = loras.slice(0, LORA_MAX + builtinLoraRows().length);
+      delete params.lora;
+    }
     // 调试页选的渠道只作用于本次提交；后端临时展开，不写应用配置
     if (state.runChannel) payload.channel_id = state.runChannel;
     if (prompt) payload.prompt = prompt;
     if (Object.keys(refs).length) payload.refs = refs;
     return payload;
+  }
+
+  /* 成本预估：参数变化后防抖试算。后端要么向厂商问价（免费接口），要么按离线
+     规则算，都不建任务、不扣费；结果只放在生成按钮旁。
+     防抖放宽到 600ms：问价那条路是真的会打上游（他们限 120 次/分钟），
+     拖滑轨不该每 260ms 打一次。 */
+  function scheduleEstimate() {
+    if (state.estimateTimer) clearTimeout(state.estimateTimer);
+    state.estimateTimer = setTimeout(refreshEstimate, 600);
+  }
+
+  async function refreshEstimate() {
+    var box = $('#runEstimate');
+    if (!box || !state.model) return;
+    var seq = ++state.estimateSeq;
+    box.hidden = false;
+    box.textContent = '预估中…';
+    box.classList.remove('is-na');
+    try {
+      var payload = collectPayload();
+      var res = await api('/api/gen/estimate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        /* prompt 一起带上：有的型号要求提示词长度 / 参考图才肯报数，
+           不带就是「参数被拒」，看着像这家没有报价能力。 */
+        body: JSON.stringify({ model_id: payload.model_id, params: payload.params,
+                               prompt: payload.prompt || '' })
+      });
+      if (seq !== state.estimateSeq) return;
+      var est = res.estimate || {};
+      box.textContent = res.text || '厂商未提供预估';
+      box.classList.toggle('is-na', !res.available);
+      var note = est.note || res.reason || '';
+      box.title = note ? (note + ' · 不建任务、不扣费') : '不建任务、不扣费';
+    } catch (e) {
+      if (seq === state.estimateSeq) {
+        box.textContent = '预估不可用';
+        box.classList.add('is-na');
+        box.title = '试算失败，不影响生成：' + (e.message || '');
+      }
+    }
   }
 
   async function run() {
@@ -1524,7 +2152,7 @@
         return;
       }
       /* 生成成功：结果图直接顶到右侧大图区，不用再手动点缩略图设置。 */
-      replayResult(done.result || {}, '本次生成 · ' + $('#modelName').textContent);
+      replayResult(done.result || {}, '本次生成 · ' + $('#modelName').textContent, state.lastRun);
       toast('完成 · 总用时 ' + fmtElapsed(Date.now() - runStart));
     } catch (e) {
       $('#runError').textContent = e.message;
@@ -1685,10 +2313,13 @@
         try {
           var cur = await api('/api/gen/tasks/' + encodeURIComponent(taskId));
           var used = fmtElapsed(Date.now() - startedAt);
-          var pct = cur.progress && cur.progress.percent;
+          var prog = cur.progress || {};
+          /* pct 是后端算好的 0–99 整数（时间口径，100 留给终态）；没有就退回 percent
+             的步进值换算。之前这里直接把 0–1 的小数当百分数用，进度条只走了 1%。 */
+          var pct = prog.pct || (prog.percent ? Math.min(99, Math.round(prog.percent * 100)) : undefined);
+          var phase = prog.phase_label || '生成中';
           if (cur.status === 'running') {
-            paintProgress('生成中…' +
-              (pct !== undefined ? ' ' + Math.round(pct) + '%' : '') + ' · 已用时 ' + used +
+            paintProgress(phase + (pct !== undefined ? ' ' + pct + '%' : '') + ' · 已用时 ' + used +
               (tries > SLOW_WAIT_TRIES ? ' · 还在跑，要停就点「取消这次生成」' : ''),
               pct, '已用时 ' + used, '');
           } else if (['succeeded', 'failed', 'canceled'].indexOf(cur.status) >= 0) {
@@ -1814,6 +2445,20 @@
     return head + body + '</div>';
   }
 
+  /* 金额一行字：货币按 2 位小数（不足 0.01 才留 4 位），与后端 `_money_text` 同口径。
+     上游的币种写法可能已是代码（CNY），也可能是符号（¥），两种都认。 */
+  var MONEY_SYM = { CNY: '¥', USD: '$', EUR: '€' };
+  function moneyText(amount, currency) {
+    var num = Number(amount);
+    if (!isFinite(num)) return String(amount);
+    var code = String(currency || '').toUpperCase().trim();
+    if (code === 'RMB' || code === '¥' || code === '￥') code = 'CNY';
+    if (code === '$') code = 'USD';
+    var sym = MONEY_SYM[code] || (code ? code + ' ' : '');
+    var fixed = Math.abs(num) >= 0.01 ? num.toFixed(2) : num.toFixed(4);
+    return sym + String(Number(fixed));
+  }
+
   function showResult(result) {
     var box = $('#showResult');
     var body = $('#resultBody');
@@ -1823,8 +2468,11 @@
     var total = filled.reduce(function (sum, g) { return sum + groups[g.key].length; }, 0);
     box.hidden = false;
     var credits = result && result.usage ? result.usage.credits : null;
+    /* 消耗带币种才写钱（`usage.currency` 是上游给的，可能是 CNY 也可能是 ¥）；
+       没有币种的老回包仍按「积分」——那时候的 credits 就是积分口径。 */
+    var cur = result && result.usage ? result.usage.currency : '';
     var usageText = (credits !== null && credits !== undefined && credits !== '')
-      ? ' · 本次消耗 ' + credits + ' 积分' : '';
+      ? ' · 本次消耗 ' + (cur ? moneyText(credits, cur) : credits + ' 积分') : '';
     $('#resultMeta').textContent = total + ' 个产物 · ' + filled.map(function (g) {
       return g.label + ' ' + groups[g.key].length;
     }).join(' · ') + ' · 已落 assets/output/' + usageText;
@@ -1883,6 +2531,7 @@
     }
     $('#showEmpty').hidden = true;
     $('#showSub').textContent = note || '本次生成的结果';
+    setStageZoom(url, kind);
     /* 下载入口跟着展示的媒体走，文件名取 URL 末段 */
     var dl = $('#showDownload');
     if (dl) {
@@ -1892,10 +2541,13 @@
     }
   }
 
-  /* 一次结果的完整回放：下方分组结果 + 右侧大图。生成成功和历史点选都走这里。 */
-  function replayResult(result, note) {
+  /* 一次结果的完整回放：下方分组结果 + 右侧大图 + 本次提示词。
+     `run` 是提交快照（state.lastRun）或历史任务带回的 prompt；不给就沿用上一次的卡，
+     免得换个模型点历史把提示词卡清空又填回来闪一下。 */
+  function replayResult(result, note, run) {
     showResult(result || {});
     showOnStage(result, note);
+    if (run) renderPromptCard(run);
   }
 
   /* 生成结果入库：来源 = 应用页，提示词与参数取提交那一刻的快照（state.lastRun）。
@@ -2060,6 +2712,22 @@
     if (name === 'resolution') { syncFromResolution(); return; }
     if (SIZE_VARS.indexOf(name) >= 0) clearResolution();
   });
+  /* 成本预估跟参数走：change 覆盖下拉/档位，input 覆盖手填文本。 */
+  $('#paramBlocks').addEventListener('change', scheduleEstimate);
+  $('#paramBlocks').addEventListener('input', scheduleEstimate);
+  /* 模板自带 LoRA 的强度滑杆：记下改过的值（node → 强度），提交时进 payload.loras。 */
+  $('#paramBlocks').addEventListener('input', function (ev) {
+    var t = ev.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute('data-builtin-str')) return;
+    var nodeNo = t.getAttribute('data-builtin-str');
+    var value = Number(t.value);
+    if (!Number.isFinite(value)) return;
+    builtinTouched[nodeNo] = value;
+  });
+  var promptEl = $('#promptInput');
+  if (promptEl && typeof promptEl.addEventListener === 'function') {
+    promptEl.addEventListener('input', scheduleEstimate);
+  }
 
   $('#runBtn').addEventListener('click', run);
   $('#runCancel').addEventListener('click', cancelRun);
@@ -2116,6 +2784,91 @@
     location.href = '/workflow-exchange?edit=' +
       encodeURIComponent(state.model ? state.model.id : '') + '#models';
   });
+
+  /* ------------------------- 提示词库快速入口（2026-12-02） -------------------------
+     应用页内直接从灵感市集挑提示词：点「提示词库」拉 /api/inspirations（本地 12 条
+     精选起底），点一条就把 prompt（有负面词一并）填进表单——不跳资产页、不离开
+     当前应用。列表按当前应用的输出类型粗筛（视频应用优先带视频词条，没有就全给）。 */
+  var PLIB = { loaded: false, items: [] };
+  function plibPaint() {
+    var list = $('#plibList');
+    if (!list) return;
+    if (!PLIB.items.length) { list.innerHTML = '<p class="plib-empty">市集里还没有条目</p>'; return; }
+    var kind = (state.model && (state.model.output_kind || state.model.mode)) || 'image';
+    var scored = PLIB.items.map(function (it) {
+      var p = String(it.prompt || '');
+      var videoHint = /镜头|运镜|画面|推近|拉远|秒|帧|视频/.test(p) || it.kind === 'video';
+      return { it: it, score: (it.kind === kind ? 2 : 0) + (kind === 'video' && videoHint ? 1 : 0) };
+    }).sort(function (a, b) { return b.score - a.score; });
+    list.innerHTML = scored.slice(0, 30).map(function (row, i) {
+      var it = row.it;
+      return '<button type="button" class="plib-item" data-plib="' + i + '">'
+        + '<img src="' + esc(thumbUrl(it.image_url || it.image || '')) + '" alt="" '
+        + 'onerror="this.style.visibility=\'hidden\'">'
+        + '<span class="pli-main"><b>' + esc(it.title || '未命名') + '</b>'
+        + '<small>' + esc(String(it.prompt || '').slice(0, 60)) + '</small></span>'
+        + '<span class="pli-use">填入 ›</span></button>';
+    }).join('');
+  }
+  function plibUse(index) {
+    var it = PLIB.items[index];
+    if (!it) return;
+    var input = $('#promptInput');
+    if (input) {
+      input.value = String(it.prompt || '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    var neg = it.negative ? document.querySelector('[data-param="negative_prompt"]') : null;
+    if (neg && !neg.value) {
+      neg.value = String(it.negative);
+      neg.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    /* 尺寸带得动就带：参数名按目录声明走（resolution / width），不存在就跳过 */
+    var dims = it.params || {};
+    Object.keys(dims).forEach(function (k) {
+      var el = document.querySelector('[data-param="' + k + '"]');
+      if (el && !el.value) { el.value = String(dims[k]); el.dispatchEvent(new Event('change', { bubbles: true })); }
+    });
+    var panel = $('#promptLibPanel');
+    if (panel) panel.hidden = true;
+    toast('已填入「' + (it.title || '提示词') + '」');
+  }
+  function thumbUrl(url, w) {
+    if (!url) return '';
+    return /^\/assets\//.test(url) || /^\/api\/view(\b|$)/.test(url)
+      ? '/api/media-preview?url=' + encodeURIComponent(url) + '&w=' + (w || 120) : url;
+  }
+  var libBtn = $('#promptLibBtn');
+  if (libBtn) {
+    libBtn.addEventListener('click', function () {
+      var panel = $('#promptLibPanel');
+      if (!panel) return;
+      panel.hidden = !panel.hidden;
+      if (panel.hidden) return;
+      if (PLIB.loaded) { plibPaint(); return; }
+      fetch('/api/inspirations?limit=60').then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); })
+        .then(function (d) {
+          PLIB.items = d.items || [];
+          PLIB.loaded = true;
+          plibPaint();
+        })
+        .catch(function (e) {
+          var list = $('#plibList');
+          if (list) list.innerHTML = '<p class="plib-empty">读取失败：' + esc(e.message) + '</p>';
+        });
+    });
+    var plibBox = $('#promptLibPanel');
+    if (plibBox) {
+      plibBox.addEventListener('click', function (ev) {
+        var item = ev.target.closest('[data-plib]');
+        if (item) plibUse(parseInt(item.getAttribute('data-plib'), 10));
+      });
+      var closeBtn = $('#plibClose');
+      if (closeBtn) closeBtn.addEventListener('click', function () { plibBox.hidden = true; });
+    }
+  }
+
+  bindShowTools();
 
   boot();
 })();

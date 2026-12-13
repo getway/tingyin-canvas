@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import os
 import re
+import threading
+import time
+from urllib.parse import urlsplit
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,35 +28,84 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __author__, __author_douyin__, __demo_url__, __version__
+from . import __author__, __author_douyin__, __demo_url__, __repo_url__, __reward_note__, __reward_qr__, __reward_wechat__, __version__
 from . import apps, asset_version, assets, auth_guard, canvas_store, clipboard_store, config, depcheck, diag
+from . import edition, edition_mark
 from . import live_bridge
-from . import imports, net_config, transfer
+from . import imports, exports, net_config, setup_guard, transfer
 from . import (routes_assets, routes_agent, routes_agent_pipelines, routes_canvas,
-               routes_gen, routes_gen_concurrency, routes_h3_lint, routes_imports,
+               routes_exports, routes_gen, routes_h3_lint, routes_imports, routes_jobs,
                routes_import_simple, routes_pipeline_runs, routes_plugins,
                routes_provider, routes_provider_wizard, routes_prompt_ai,
-               routes_prompt_skills, routes_update)
+               routes_prompt_skills, routes_skill_packs, routes_update, routes_messages)
 from . import (routes_app_exec, routes_channels, routes_mcp, routes_net,
                routes_plugin_host, routes_plugin_roots, routes_studio, routes_taskcenter)
 from . import routes_auth
+from . import routes_edition
 from . import routes_media as media_routes
 from . import routes_home
+from . import routes_setup
 from . import routes_live
 from . import routes_node_pack
 from . import routes_canvas_tools
 from . import routes_reveal
-from . import tasks, tool_links, workflow_registry
+from . import routes_longform
+from . import routes_lora
+from . import tasks, tool_links, tool_links_custom, tool_links_health, workflow_registry
 from . import pipeline_runners, pipeline_runs
+
+# 内部版专属模块：开源包在构建期把整个目录/文件剔掉，这里必须容错，
+# 否则一个缺目录的包会在 `import` 阶段就起不来（用户看到的是「服务离线」，
+# 而不是「这项功能要内部版」）。判据与 app/edition.py 是同一件事 ——
+# 模块能不能导入，不另设开关，免得两处判据打架。
+#
+# 视频生成预览**随开源版一起发**（它不是内部版能力），这里的 preview_frames
+# 只留一层防御：某个精简包（`data/edition.json` 或定制构建）真把它剔了，
+# 服务照常起，只是预览帧扫不到、也铺不出来。
+try:
+    from . import preview_frames
+except ImportError:                     # 极端精简包才可能缺
+    preview_frames = None
+try:
+    from .doubao import routes as routes_doubao
+except ImportError:                     # 开源包不含豆包渠道
+    routes_doubao = None
+try:
+    from . import routes_webchat
+except ImportError:                     # 开源包不含网页版助手
+    routes_webchat = None
 
 APP_VERSION = __version__
 APP_AUTHOR = __author__
 APP_AUTHOR_DOUYIN = __author_douyin__
+# 体验站已下线：常量现在是空串，接口照发（前端空值不画），只为旧前端兼容
 APP_DEMO_URL = __demo_url__
+APP_REPO_URL = __repo_url__
+APP_REWARD_QR = __reward_qr__
+APP_REWARD_NOTE = __reward_note__
+APP_REWARD_WECHAT = __reward_wechat__
 config.ensure_dirs()
+# 上一轮进程遗留的生成预览帧没人会再 drop（内存表只活在进程里）：按 mtime 收一次。
+# 放线程里跑，别让扫目录拖住启动。开源包没有这一层，跳过即可。
+if preview_frames is not None:
+    threading.Thread(target=preview_frames.sweep, name="preview-sweep", daemon=True).start()
 imports.init()
+# 导出任务共用同一份任务层：这里只补「清一天前的产物」，任务状态由 job_store 管
+exports.init()
 # 实时桥令牌先落地：MCP 脚本 / 连接器安装器在「还没人调过接口」时也要能读到。
 live_bridge.token()
+# SIMPLE_API_KEYS 引导导入：只在文件里没有对应记录时建一次，之后以文件为准。
+auth_guard.bootstrap_env_keys()
+
+# 随包内置的官方厂商插件：首次启动装进插件目录（幂等，装过的不动）。
+# 放启动阶段而不是打包阶段：插件目录在数据根下，用户重装/升级要保留自己的增删。
+try:
+    from . import bundled_plugins
+    _seeded = bundled_plugins.seed()
+    if _seeded.get("installed"):
+        print(f"[plugins] 随包插件已安装：{', '.join(_seeded['installed'])}", flush=True)
+except Exception as _exc:  # noqa: BLE001 - 插件是增强，失败不拦启动
+    diag.note("main.bundled_plugins", _exc)
 
 app = FastAPI(title="听音", version=APP_VERSION)
 app.add_middleware(
@@ -95,10 +147,16 @@ async def _static_cache_headers(request: Request, call_next):
 # Host 头必须是本机名，否则 421：防 DNS rebinding（恶意域名解析到 127.0.0.1 后
 # 浏览器会把它当同源，能读到本机接口的响应）。对外提供服务须显式关掉这道闸。
 #
-# 访问鉴权（设置 → 常规）是**另一件事**：默认关闭，开启后全站要 HTTP Basic。
-# 为什么用 Basic 而不是给前端发 token：页面、图片、iframe 嵌入页都在同一个源上，
-# 只有浏览器自带的凭据缓存能一次覆盖它们；自定义头覆盖不了 <img>/<iframe>。
+# 访问鉴权（设置 → 常规）是**另一件事**：默认关闭，开启后全站要凭据。通道有两条：
+# HTTP Basic（浏览器原生，覆盖页面/图片/iframe/SSE）与 API Key（脚本/CI 用，
+# `Authorization: Bearer tyk-…` 或 `X-API-Key`，见 `auth_guard.check_any`）。
+# 为什么不前端发 token：只有浏览器凭据缓存能一次覆盖 <img>/<iframe>，fetch 才加得了头。
 # `/api/mcp` 自己有一套 Bearer 令牌（外面客户端不一定能弹 Basic 框），单独放行。
+#
+# Origin 闸（防跨站写）：鉴权关闭时接口对回环全开，浏览器里任何网页都能对
+# 127.0.0.1 发 POST（fetch 不成功但**请求会发出**——简单请求没有预检）。
+# 所以对会改状态的请求验 Origin：带了 Origin 且不是本机自己的源 = 别的网站
+# 在指使浏览器打我们，403。没带 Origin 的不是浏览器（curl/SDK/健康检查），不归它管。
 def _host_name(value: str) -> str:
     raw = (value or "").strip().lower()
     if raw.startswith("["):                    # [::1]:3200
@@ -107,6 +165,48 @@ def _host_name(value: str) -> str:
 
 
 _AUTH_SKIP_PATHS = ("/api/mcp", "/mcp")
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _origin_allowed(request: Request) -> bool:
+    """跨站写防护：只看**浏览器一定带**的那个头。
+
+    - `Origin`（fetch/XHR 同源与跨源都带、表单 POST 也带）：非空就必须是
+      本机自己的源（Host 的端口回环形态或 CORS 白名单里的条目）；
+    - `Referer` 是老表单的唯一线索，Origin 缺席时才看它，同一套判定。
+    两条都没有 → 不是浏览器发起的（curl / MCP 客户端 / 桌面壳 probe），放行——
+    它们不受「别的网页指使浏览器」这条威胁模型约束。
+    """
+    if request.method in _SAFE_METHODS:
+        return True
+    host_header = request.headers.get("host", "")
+    origin = (request.headers.get("origin") or "").strip()
+    if not origin:
+        referer = (request.headers.get("referer") or "").strip()
+        if not referer:
+            return True
+        origin = referer
+    try:
+        parts = urlsplit(origin)
+        origin_host = _host_name(parts.netloc)
+    except ValueError:
+        return False
+    if not origin_host:
+        return False
+    if origin_host in config.LOOPBACK_HOSTS:
+        # 回环名 + 端口对得上才算同源：恶意页面把 Origin 写成
+        # http://127.0.0.1:别的端口 也过不了（端口错就是跨站）。
+        origin_port = parts.port or (443 if parts.scheme == "https" else 80)
+        our_port = request.url.port or (443 if request.url.scheme == "https" else 80)
+        return origin_port == our_port
+    # 非回环监听时，CORS 白名单里的源是用户显式配的，同样算自己人。
+    for allowed in config.ALLOW_ORIGINS:
+        try:
+            if _host_name(urlsplit(allowed).netloc) == origin_host:
+                return True
+        except ValueError:
+            continue
+    return False
 
 _AUTH_HTML = (
     '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">'
@@ -122,12 +222,46 @@ _AUTH_HTML = (
     '</div></body></html>'
 )
 
+# Host 闸的说明页：浏览器打开时给一张能读的页面，而不是一坨 JSON。
+# 文案里的关键字（SIMPLE_ALLOW_REMOTE / 0.0.0.0 / 访问鉴权）与 JSON 那份逐字一致——
+# 排错的人会直接搜这几个词，两处口径分叉就等于让人白搜。
+_HOST_HTML = (
+    '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">'
+    '<title>只接受本机访问 · 听音</title></head>'
+    '<body style="margin:0;display:flex;align-items:center;justify-content:center;'
+    'min-height:100vh;font:15px/1.8 system-ui,-apple-system,Segoe UI,Microsoft YaHei,sans-serif;'
+    'background:#111;color:#eee">'
+    '<div style="max-width:560px;padding:28px;border:1px solid #333;border-radius:14px">'
+    '<b style="font-size:17px">这个地址只接受本机回环访问</b>'
+    '<p style="color:#aaa;margin:10px 0 0">现在是用另一台机器 / 另一个域名打开的，'
+    '为了防「恶意域名解析到 127.0.0.1」（DNS rebinding），默认一律拒绝。</p>'
+    '<p style="color:#aaa;margin:14px 0 0"><b>要对外提供服务，按顺序做两件事：</b></p>'
+    '<p style="color:#bbb;margin:6px 0 0">1. 打开「设置 → 常规 → 访问鉴权」，设好账号密码并开启'
+    '（或用下面的环境变量一次性打开）；</p>'
+    '<p style="color:#bbb;margin:6px 0 0">2. 设 <code>SIMPLE_ALLOW_REMOTE=1</code>，'
+    '或把「服务监听」改成 <code>0.0.0.0</code>，然后重启服务。</p>'
+    '<p style="color:#888;margin:14px 0 0">重启后第一次从远程进来，会先要求完成'
+    '「首次设置」（选数据目录 + 设管理员密码），之后才放行。</p>'
+    '</div></body></html>'
+)
+
+
+def _wants_html(request: Request) -> bool:
+    """这条请求是不是浏览器在要页面。接口（/api/）一律回 JSON，别让它变成 HTML。"""
+    return ("text/html" in (request.headers.get("accept") or "")
+            and not request.url.path.startswith("/api/"))
+
 
 def _auth_needed(request: Request) -> bool:
-    """这一条请求要不要过 Basic。开关关闭时一律不拦（默认形态不变）。"""
+    """这一条请求要不要过鉴权。开关关闭时一律不拦（默认形态不变）。"""
     if request.method == "OPTIONS":        # CORS 预检不带凭据，拦了等于把跨源接口弄死
         return False
-    if request.url.path in _AUTH_SKIP_PATHS:
+    path = request.url.path
+    if path in _AUTH_SKIP_PATHS:
+        return False
+    if not setup_guard.done() and (path == "/setup" or path.startswith("/api/setup")):
+        # 首次设置：密码还没设，不可能有凭据。这几个地址必须能进；一完成设置就收口
+        # （`setup_guard.done()` 为真时走下面正常判定，重新设密码要登录）。
         return False
     return auth_guard.enabled()
 
@@ -135,11 +269,58 @@ def _auth_needed(request: Request) -> bool:
 def _unauthorized(request: Request) -> Any:
     """401 必须带 WWW-Authenticate，否则浏览器不弹框、只看到一串 JSON。"""
     headers = {"WWW-Authenticate": auth_guard.REALM}
-    wants_html = "text/html" in (request.headers.get("accept") or "")
-    if wants_html and not request.url.path.startswith("/api/"):
+    if _wants_html(request):
         return HTMLResponse(_AUTH_HTML, status_code=401, headers=headers)
     return JSONResponse({"detail": "需要登录：这台机器开启了访问鉴权"},
                         status_code=401, headers=headers)
+
+
+def _throttled(request: Request) -> JSONResponse:
+    """暴力猜密码超限：429 + 重试等待。锁的是「来源」，不锁服务。"""
+    retry = max(1, int(auth_guard.LOCK_SECONDS))
+    return JSONResponse(
+        {"detail": "鉴权失败次数过多，已暂时锁定，请稍后再试"
+                   "（或重启服务 / 换网络后自动解除）"},
+        status_code=429, headers={"Retry-After": str(retry)})
+
+
+def _setup_required(request: Request) -> Any:
+    """远程第一次进入：还没完成设置。
+
+    页面请求 302 到 `/setup`（用户看到的是向导，不是 428 的 JSON）；接口回 428 并
+    带上 `setup_url`，前端据此提示「先去完成首次设置」。用 428 而不是 403：这不是
+    「你没权限」，而是「这台部署还缺一件必须先做的事」。
+    """
+    if _wants_html(request):
+        return RedirectResponse(url="/setup", status_code=302)
+    return JSONResponse(
+        {"detail": "这台部署还没完成首次设置：先选数据目录（管理员密码可跳过后再设）",
+         "setup_url": "/setup"},
+        status_code=428)
+
+
+def _setup_exempt(request: Request) -> bool:
+    """首次设置阶段这些地址不能被自己这道闸拦住，否则是死锁：
+
+    - `/setup` 页面本身与 `/api/setup*` 接口（否则「送去向导」等于送去 428）；
+    - `/static/` 下的静态资源：向导要用的样式与公共脚本都在这里，拦了向导会裸奔。
+      静态资源是随代码发布的文件，不含任何用户数据（用户素材在 `/assets/`，照拦）。
+    """
+    path = request.url.path
+    return (path in ("/setup", "/setup.html")
+            or path.startswith("/api/setup") or path.startswith("/static/"))
+
+
+def _setup_gate(request: Request) -> bool:
+    """这一条请求要不要先去完成首次设置。
+
+    顺序是 **Host → Origin → 首次设置 → 鉴权**，不是排在鉴权后面：全新镜像/容器
+    里一个凭据都还没有，先弹登录框等于让人对着一扇没有钥匙的门——真正该看到的是
+    向导（密码那一步可以跳过，见 `app/routes_setup.py`）。设置完成后
+    `setup_guard.required()` 恒 False，这条分支再也不会命中，鉴权恢复常态。
+    整套闸默认关闭，只有部署方在 `.env` 里写 `SIMPLE_SETUP_WIZARD=1` 才会出现。
+    """
+    return bool(setup_guard.required(request)) and not _setup_exempt(request)
 
 
 @app.middleware("http")
@@ -151,15 +332,33 @@ async def _guard_and_security_headers(request: Request, call_next):
         name = _host_name(request.headers.get("host", ""))
         blocked = bool(name) and name not in config.LOOPBACK_HOSTS
     if blocked:
+        detail = {"detail": "只接受本机回环地址访问。要在局域网提供服务：先打开"
+                            "「设置 → 常规 → 访问鉴权」，再把「服务监听」改成"
+                            " 0.0.0.0（或设 SIMPLE_ALLOW_REMOTE=1）"}
+        response = (HTMLResponse(_HOST_HTML, status_code=421) if _wants_html(request)
+                    else JSONResponse(status_code=421, content=detail))
+    elif request.url.path not in _AUTH_SKIP_PATHS and not _origin_allowed(request):
+        # 跨站写闸排在鉴权前面：它防的是「浏览器替别的网站干活」，与登录无关；
+        # /api/mcp 不在此列——外部客户端可能带非本机 Origin，且自有令牌兜底。
         response = JSONResponse(
-            status_code=421,
-            content={"detail": "只接受本机回环地址访问。要在局域网提供服务：先打开"
-                               "「设置 → 常规 → 访问鉴权」，再把「服务监听」改成"
-                               " 0.0.0.0（或设 SIMPLE_ALLOW_REMOTE=1）"},
+            status_code=403,
+            content={"detail": "跨站请求已拒绝：Origin 与本服务不符。"
+                               "请从本机页面发起操作"},
         )
-    elif _auth_needed(request) and not auth_guard.check(
-            request.headers.get("authorization", "")):
-        response = _unauthorized(request)
+    elif _setup_gate(request):
+        # 排在鉴权之前（细则见 `_setup_gate`）：这台部署还没设置过，先给向导。
+        response = _setup_required(request)
+    elif _auth_needed(request):
+        # 顺序是「先校验、后看锁」：凭据对 → 放行并清掉失败记录（有效凭据永远
+        # 进得来，防爆破不做成 DoS 放大器）；凭据错 → 记一次失败，锁定期内 429。
+        if auth_guard.check_any(request.headers.get("authorization", ""),
+                                request.headers.get("x-api-key", "")):
+            auth_guard.throttle_success(request)
+            response = await call_next(request)
+        elif auth_guard.throttle_fail(request) or auth_guard.throttle_locked(request):
+            response = _throttled(request)
+        else:
+            response = _unauthorized(request)
     else:
         response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -170,9 +369,20 @@ async def _guard_and_security_headers(request: Request, call_next):
 
 @app.get("/api/edition")
 async def edition_info():
-    """前端据此显示/隐藏生成入口（SIMPLE_GENERATION_ENABLED=0 可关掉）。"""
+    """前端据此显示/隐藏生成入口（SIMPLE_GENERATION_ENABLED=0 可关掉）。
+
+    ``features`` 是**逐项能力**：开源包里没有的那几项（目前只有豆包）在这里报
+    ``available=false``，并带上「怎么拿」——界面把入口画成说明卡，而不是把入口
+    整个藏掉（用户得知道有这回事）。判据是模块在不在，见 `app/edition.py`。
+    视频生成预览不在这张表里：它开源版默认就有，列进来会让界面说谎。
+    """
     return {"edition": config.EDITION, "generation": config.GENERATION_ENABLED,
             "version": APP_VERSION,
+            # 整个包是哪一种（内部版 / 开源版）：页面徽标、设置 → 关于、前端判断都读这里，
+            # 前端不按自己的构建名猜。`edition` 那格是历史字段（两棵树都是 simple），
+            # 认版本类型只认 `pack`。
+            "pack": edition.mark(),
+            "features": edition.features(),
             # 静态资源的统一版本戳（HTML 里的 ?v= 就是它）：前端自检、排错时对一下
             "asset_version": asset_version.stamp()}
 
@@ -190,16 +400,21 @@ async def index():
     return _html("home.html")
 
 
-def _html(name: str) -> HTMLResponse:
+def _html(name: str, inject_globals: bool = True) -> HTMLResponse:
     """入口页统一出口：版本戳在这里注入，源码里不写死 ?v=（app/asset_version.py）。
 
     静态资源是一年 immutable，页面是 no-cache，所以「新 HTML 配旧 JS」只可能发生在
     版本号写死在源码里的时候。把注入收到一个函数里，全部页面必然同戳。
+
+    版本类型（内部版 / 开源版）也在这一处填：页面文件两棵树共用，徽标与 `<html>`
+    属性不能写进 HTML，否则要先手改 19 个文件、再在剔除产物里分叉
+    （`app/edition_mark.py`）。
     """
     page = config.STATIC_DIR / name
     if not page.is_file():
         raise HTTPException(status_code=500, detail=f"缺少 static/{name}")
-    return HTMLResponse(asset_version.render(page))
+    return HTMLResponse(edition_mark.decorate(
+        asset_version.render(page, inject_globals=inject_globals), edition.mark()))
 
 
 @app.get("/h3")
@@ -233,6 +448,20 @@ async def workflow_hub_page():
     导入/导出/模型管理只有一份实现，免得两页各自长一半功能。
     """
     return RedirectResponse(url="/workflow-exchange#models", status_code=302)
+
+
+@app.get("/setup")
+@app.get("/setup.html")
+async def setup_page():
+    """首次设置向导：选数据目录 + 设管理员密码。
+
+    只在「远程且还没设置过」时才会被送到这里（`app/setup_guard.py`）；本机用户
+    直接进主页。这个地址随时可以手动打开——设置完成后页面自己显示「已完成」。
+
+    不挂全局挂件（AI 助手 / 消息铃铛）：这一步的远程接口还没放行，挂了只会在控制台
+    打一串 428（`asset_version.render(inject_globals=False)`）。
+    """
+    return _html("setup.html", inject_globals=False)
 
 
 @app.get("/settings.html")
@@ -292,6 +521,30 @@ async def channels_page():
     return _html("channels.html")
 
 
+@app.get("/doubao.html")
+@app.get("/doubao")
+async def doubao_page():
+    """豆包账号：一个账号一个浏览器用户目录，登录 / 启停在这里管（AGENTS 13.8）。
+
+    这一页只做实例管理，不做生成配置 —— 生成走统一任务通道，
+    模型和参数在画布上选，不在这个页面上再摆一份。
+
+    开源包里没有豆包后端那一套，但**前端页随开源版一起发**（2026-12-13 用户拍板）：
+    两棵树都渲染 doubao.html —— 用户得看见这一项长什么样，页面顶部按版本判据
+    （/api/edition 的 features.doubao.available）显示「仅内部版」横幅并禁用操作。
+    后端 API 在开源树里整个不存在（404），功能真开不出来，改配置也开不出来。
+    不是 404，也不是一个点了没反应的灰壳。
+    """
+    return _html("doubao.html")
+
+
+@app.get("/internal.html")
+@app.get("/internal")
+async def internal_page():
+    """内部版功能说明页：`?f=doubao|preview` 指定是哪一项，缺省内的话按豆包算。"""
+    return _html("internal.html")
+
+
 @app.get("/comfy-simple.html")
 @app.get("/comfy-simple")
 async def comfy_simple_page():
@@ -338,6 +591,16 @@ async def tasks_page():
     return _html("tasks.html")
 
 
+@app.get("/messages.html")
+@app.get("/messages")
+async def messages_page():
+    """系统通知：只放系统公告（停机/更新/配额），已读状态全站共用。
+
+    任务跑完的结果不在这里 —— 画布右侧「活动栏」和 /tasks 任务账本各一处。
+    """
+    return _html("messages.html")
+
+
 @app.get("/plugin-roots.html")
 @app.get("/plugin-roots")
 async def plugin_roots_page():
@@ -362,24 +625,34 @@ app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static
 app.include_router(routes_canvas.router)
 app.include_router(media_routes.router)
 app.include_router(routes_imports.router)
+app.include_router(routes_exports.router)       # 导出：提交任务 / 查进度 / 下载产物 / 取消
+app.include_router(routes_jobs.router)          # 长任务：活动 / 状态 / 取消（进度卡只认这一套）
 app.include_router(routes_assets.router)
 app.include_router(routes_gen.router)
 app.include_router(routes_import_simple.router)  # 极简导入：选类型 + 拖文件，参数按类型自动配好
 app.include_router(workflow_registry.router)
 app.include_router(apps.router)
 app.include_router(tool_links.router)          # 画布工具联动：入口 → 应用 / 工作流的配置
+app.include_router(tool_links_custom.router)   # 画布工具：自定义槽位 + 每条工具钉执行渠道
+app.include_router(tool_links_health.router)   # 画布工具：按渠道体检（远程 GPU 认不认这条应用）
 app.include_router(routes_plugins.router)
 app.include_router(routes_plugin_host.router)
 app.include_router(routes_plugin_roots.router)  # 插件管理：执行端 / 并发 / 调度
 app.include_router(routes_app_exec.router)      # 应用管理：选渠道 / 兼容逐台勾选
 app.include_router(routes_channels.router)     # 渠道：多节点 + 全局默认
-app.include_router(routes_gen_concurrency.router)  # 生成并发：串行 / 并发 N 条（运行期生效）
+if routes_doubao is not None:
+    app.include_router(routes_doubao.router)   # 豆包渠道：本机浏览器（CDP）连接与状态
+if routes_webchat is not None:
+    app.include_router(routes_webchat.router)  # 网页版助手：DeepSeek 等账号与登录态
+app.include_router(routes_edition.router)      # 版本能力：开源包里哪几项要内部版
 app.include_router(routes_taskcenter.router)   # 任务中心：所有渠道共用的任务账
 app.include_router(routes_studio.router)
 app.include_router(routes_node_pack.router)     # 节点类型包：上传/卸载自己的节点类型
 app.include_router(routes_canvas_tools.router)  # 画布工具包：本地 ffmpeg 合成工具（不依赖 ComfyUI）
 app.include_router(routes_reveal.router)  # 画布素材「打开文件夹」：调起本机文件管理器定位文件
+app.include_router(routes_lora.router)    # LoRA 清单：目录配置 + 可选项（画布节点 / 应用页共用）
 app.include_router(routes_pipeline_runs.router)  # 流水线执行：整跑 / 跑一段 / 只跑一步 + 确认点
+app.include_router(routes_longform.router)  # 长视频编排：整曲音频自动分段 → 锚点衔接 → 合并成片
 
 # 上次进程还在跑的流水线，开机先收尾成「中断」——
 # 不收的话它们会永远显示 running，而实际上没有任何线程在动。
@@ -418,6 +691,7 @@ _NOT_IN_SIMPLE = "本版本只含画布、画布管理、手动资产库与生�
 # 放在占位接口之前注册，POST /api/prompt-tasks 才会命中真实现。
 app.include_router(routes_prompt_ai.router)
 app.include_router(routes_prompt_skills.router)  # 提示词技能：SKILL.md 导入 / 安装内置
+app.include_router(routes_skill_packs.router)   # 技能包：装 / 卸 / 列文件 / 分页读原文
 app.include_router(routes_h3_lint.router)
 
 
@@ -470,9 +744,13 @@ app.include_router(routes_live.router)
 
 # 运维小接口：版本更新检查（只查不装）、ComfyUI 显存释放。
 app.include_router(routes_update.router)
+app.include_router(routes_messages.router)   # 系统通知：公告只读物化 + 已读状态
 
 # 数据根：当前在哪、复制到新目录（桌面版「设置 → 更改数据目录」用）。
 app.include_router(routes_home.router)
+
+# 首次设置：远程第一次进入先选数据目录 + 设管理员密码（`/setup` 页面的三个接口）。
+app.include_router(routes_setup.router)
 
 # 模型资源：扫本机已装模型 + 模糊匹配复用 + HF 镜像下载（进度可轮询）
 
@@ -492,39 +770,73 @@ def env_check(deep: bool = True):
 
 # ------------------------------- 状态 -------------------------------
 
+_MEDIA_COUNT = {"at": 0.0, "value": 0}
+_MEDIA_COUNT_TTL = 10.0
+
+
+def _media_count() -> int:
+    """素材文件数。数盘要 rglob 整个 assets/（本机 6000+ 文件），而状态接口每开一页
+    都要问一次，缓存 10 秒；它只是「大概有多少」，不是对账口径。"""
+    now = time.monotonic()
+    if now - _MEDIA_COUNT["at"] < _MEDIA_COUNT_TTL:
+        return int(_MEDIA_COUNT["value"])
+    value = int(transfer.count_media_files())
+    _MEDIA_COUNT.update(at=now, value=value)
+    return value
+
+
 @app.get("/api/status")
-async def status():
+def status():
     # 前端据此判断后端是否已带项目包 / 单画布包能力：旧进程会忽略 project / canvas_ids
     # 参数，把「导出本项目 / 这台画布」悄悄变成全量导出，必须在 UI 上先拦住
+    #
+    # 同步 def：这里要读盘（画布索引、素材计数、SQLite），R7 不许放在 async def 里。
     return {
         "version": APP_VERSION,
         "asset_version": asset_version.stamp(),
-        # 作者与体验站：设置 → 关于 展示用。联系渠道（抖音）与在线体验的落点。
+        # 作者：设置 → 关于 展示用。联系渠道（抖音）与微信号是唯二联系方式；
+        # demo_url 已随体验站下线置空（前端空值不画），字段保留防旧前端 KeyError。
         "author": APP_AUTHOR,
         "author_douyin": APP_AUTHOR_DOUYIN,
         "demo_url": APP_DEMO_URL,
+        # 开源仓库地址：设置 → 关于「开源仓库」链接的落点
+        "repo_url": APP_REPO_URL,
+        # 赞赏码文件名与同块文案/微信号：前端拼 /static/images/<名>；
+        # 空值时关于页不画对应部分
+        "reward_qr": APP_REWARD_QR,
+        "reward_note": APP_REWARD_NOTE,
+        "reward_wechat": APP_REWARD_WECHAT,
         "edition": config.EDITION,
-        "features": ["project-transfer", "canvas-transfer", "workflow-registry",
+        # 版本类型（内部版 / 开源版）：设置 → 关于那一行与画布顶栏徽标读它，
+        # 判据是模块在不在（app/edition.py），不读任何配置。
+        "pack": edition.mark(),
+        "features": ["project-transfer", "canvas-transfer", "export-jobs",
+                     "workflow-registry",
                      "workflow-promote", "external-models", "channel-plugins",
                      "plugin-v2", "app-studio", "plugin-roots", "exec-pool",
                      "app-exec", "channels", "model-providers", "provider-gen",
-                     "comfy-simple", "import-simple", "mcp-tools", "mcp-server",
+                     "comfy-simple", "import-simple", "doubao", "mcp-tools", "mcp-server",
                      "agent-pipelines"],
         "generation": config.GENERATION_ENABLED,
         # 实际监听端口（设置里改过就是新值，不是环境变量那份）
         "port": net_config.running()[1],
         "canvas_count": len(canvas_store.list_canvases()),
-        "asset_count": transfer.count_media_files(),
+        # 读不出 JSON 的画布文件：列表里看不到它们，但文件还在盘上，别让它们静默消失
+        "corrupt_canvases": canvas_store.corrupt_canvases(),
+        "asset_count": _media_count(),
         "library_count": assets.count_assets(),
         "data_dir": str(config.DATA_DIR),
         "asset_dir": str(config.ASSET_DIR),
         # 数据根的上一级：data/assets/logs 都在它下面。设置页「数据目录」显示的
         # 是这一级（整个家），改成新路径也是改它 —— 只改 data/ 会导致素材留在原地。
         "home_dir": str(config.HOME_ROOT),
+        # 这一级是哪儿来的：env / dotenv / pointer / default（见 app/config.py）。
+        # 前两档界面上改不动（那就是「部署时的决定」），设置页据此把按钮切成只读。
+        "home_source": config.HOME_SOURCE,
         # 桌面壳启动后端时注入的标记：网页版没有它，「改数据目录」按钮只在桌面版出现。
         "is_desktop": os.environ.get("LIBTVS_DESKTOP") == "1",
         "degraded": diag.recent(10),
-        # 本地执行端的并发闸门现状：running=正在占显存、waiting=在自家队列里等。
-        # 显存只有 16G、H3 基线 14G，看到 waiting>0 说明有人被排队了，不是卡死。
-        "gen_queue": tasks.gate_stats(),
+        # 在途任务与执行池占用：本地不排队，排队位置在 ComfyUI 自己的队列里
+        # （任务进度里的 queue_position），这里只报「手上还有几条没落地」。
+        "gen_queue": tasks.queue_stats(),
     }

@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
-"""插件级执行池：多 URL / 多执行端进程并发、per-plugin 线程与闸门。
+"""插件级执行池：多 URL 调度、per-plugin 端点选择与计数。
 
 执行契约由 ``pool_enabled + servers[] + load_policy + 四档超时`` 组成，
 并遵守「服务单进程」约束（AGENTS 6）：这里说的「多进程」指**多个独立的
 ComfyUI 执行端进程**（每个 URL 一台），主服务本身只用一个线程集合驱动它们并行，
 不在本地 fork worker、不复制内存任务表。
+
+**池只做「挑哪台」，不做排队**（2026-12-08）：选中端点就提交，排队交给 ComfyUI
+自己的队列 —— 客户端再排一次等于把任务藏起来，服务一重启就丢。
 
 三层配置：
   - manifest.execution     包内默认执行契约（可选，安装时作初值）
@@ -22,32 +25,20 @@ import re
 import tempfile
 import threading
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 import httpx
 
-from . import config, diag, node_secrets, plugin_spec
+from . import config, diag, exec_live, node_secrets, plugin_spec
 
-VERSION = 1
-MAX_ENDPOINTS = 8
-MAX_CONCURRENCY = 32
-MAX_WORKERS = 64
-POLICIES = ("least_queue", "round_robin", "weighted", "first_available")
-MODES = ("thread", "serial")
-DEFAULT_TIMEOUTS = {"request": 30, "poll": 3600, "interval": 1, "download": 300}
-TIMEOUT_BOUNDS = {"request": (5, 600), "poll": (30, 86400),
-                  "interval": (0.2, 60), "download": (10, 3600)}
-DEFAULT_POLICY = "least_queue"
-# 探测失败的端点记这个权重，保证 least_queue 永远排在健康端点之后。
-# 记 0 会把「连不上」当成「队列最短」，实测会持续把任务派死再报 503/10061。
-DEAD_PENALTY = 10 ** 6
-
-
-class ExecPoolError(ValueError):
-    """执行契约写错了：给能照着改的中文提示，绝不静默落盘。"""
+# 契约常量、ExecPoolError 与 normalize 下沉到叶子模块 app/exec_contract.py：包规范
+# （plugin_spec）装包时就要校验同一份契约，而本模块反过来要读插件目录与内置声明。
+# 名字照旧从这里导出，老调用方一行不用改。
+from .exec_contract import (DEAD_PENALTY, DEFAULT_POLICY, DEFAULT_TIMEOUTS,  # noqa: F401
+                            MAX_CONCURRENCY, MAX_ENDPOINTS, MAX_WORKERS, MODES, POLICIES,
+                            TIMEOUT_BOUNDS, VERSION, ExecPoolError, normalize)
 
 
 class Lease:
@@ -76,109 +67,8 @@ def path_of(pid: str) -> Path:
     return config.DATA_DIR / "channel_execution" / (safe + ".json")
 
 
-def _int(value: Any, low: int, high: int, label: str, fallback: int) -> int:
-    if value in (None, ""):
-        return fallback
-    try:
-        number = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ExecPoolError(f"{label} 必须是整数") from exc
-    if not low <= number <= high:
-        raise ExecPoolError(f"{label} 必须在 {low}–{high} 之间")
-    return number
-
-
-def _float(value: Any, low: float, high: float, label: str, fallback: float) -> float:
-    if value in (None, ""):
-        return fallback
-    try:
-        number = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ExecPoolError(f"{label} 必须是数字") from exc
-    if not low <= number <= high:
-        raise ExecPoolError(f"{label} 必须在 {low}–{high} 之间")
-    return number
-
-
-def normalize(raw: Any, pid: str = "") -> dict:
-    """Fail-loud 清洗。地址只留 http(s)、不带账号密码（R14）。"""
-    if raw is None:
-        raw = {}
-    if not isinstance(raw, dict):
-        raise ExecPoolError("执行配置必须是对象")
-    rows = raw.get("endpoints")
-    if rows is None:
-        rows = []
-    if not isinstance(rows, list) or len(rows) > MAX_ENDPOINTS:
-        raise ExecPoolError(f"endpoints 必须是数组，且最多 {MAX_ENDPOINTS} 个执行端")
-    seen, endpoints = set(), []
-    for index, row in enumerate(rows):
-        if not isinstance(row, dict):
-            raise ExecPoolError(f"endpoints[{index}] 必须是对象")
-        url = str(row.get("url") or "").strip()
-        if not url:
-            continue                      # 空行直接丢，前端留白行不改配置也能保存
-        try:
-            url = plugin_spec.normalize_base(url)
-        except plugin_spec.PluginError as exc:
-            raise ExecPoolError(f"第 {index + 1} 个执行端地址不合法：{exc}") from exc
-        if url in seen:
-            raise ExecPoolError(f"执行端地址重复：{url}")
-        seen.add(url)
-        eid = str(row.get("id") or "").strip()
-        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}", eid):
-            eid = "ep-" + uuid.uuid5(uuid.NAMESPACE_URL, url).hex[:10]
-        env = str(row.get("token_env") or "").strip()
-        if env and not plugin_spec.ENV_RE.match(env):
-            raise ExecPoolError("执行端 token_env 只能是大写环境变量名")
-        key_file = str(row.get("token_file") or "").strip()
-        if key_file and not node_secrets.NAME_RE.fullmatch(key_file):
-            raise ExecPoolError("执行端 token_file 只能是 node_secrets 里的密钥文件名")
-        endpoints.append({
-            "id": eid, "url": url,
-            "label": str(row.get("label") or url)[:60],
-            "enabled": row.get("enabled") is not False,
-            "weight": _int(row.get("weight"), 1, 100, "weight", 1),
-            "concurrency": _int(row.get("concurrency"), 1, MAX_CONCURRENCY, "concurrency", 1),
-            "token_env": env,
-            "token_file": key_file,
-        })
-    policy = str(raw.get("load_policy") or DEFAULT_POLICY).strip()
-    if policy not in POLICIES:
-        raise ExecPoolError("load_policy 只能是 " + " / ".join(POLICIES))
-    mode = str(raw.get("mode") or "thread").strip()
-    if mode not in MODES:
-        raise ExecPoolError("mode 只能是 " + " / ".join(MODES))
-    times = raw.get("timeouts") if isinstance(raw.get("timeouts"), dict) else {}
-    timeouts = {}
-    for key, (low, high) in TIMEOUT_BOUNDS.items():
-        fallback = DEFAULT_TIMEOUTS[key]
-        timeouts[key] = _float(times.get(key), low, high, "timeouts." + key, fallback)
-    total = _int(raw.get("concurrency"), 1, MAX_CONCURRENCY, "concurrency", 1)
-    workers = _int(raw.get("max_workers"), 1, MAX_WORKERS, "max_workers", total * 2)
-    if workers < total:
-        raise ExecPoolError("max_workers 不能小于 concurrency（线程不够用会永远排队）")
-    return {
-        "version": VERSION,
-        "enabled": bool(raw.get("enabled")) and bool(endpoints),
-        "mode": mode,
-        "load_policy": policy,
-        "concurrency": total,
-        "per_endpoint": _int(raw.get("per_endpoint"), 0, MAX_CONCURRENCY,
-                             "per_endpoint", 0),   # 0 = 用每个端点自己的值
-        "max_workers": workers,
-        "queue_timeout": _int(raw.get("queue_timeout"), 10, 86400, "queue_timeout",
-                              config.COMFY_QUEUE_TIMEOUT),
-        "probe_remote": bool(raw.get("probe_remote", True)),
-        "poll_interval": _float(raw.get("poll_interval"), 0.2, 60, "poll_interval", 1.0),
-        "timeouts": timeouts,
-        "endpoints": endpoints,
-        "updated_at": float(raw.get("updated_at") or 0),
-    }
-
-
 def defaults(pid: str = "") -> dict:
-    """没配过就回落成「单 URL + 串行」，行为与改造前完全一致。"""
+    """没配过就回落成「单 URL」，行为与改造前一致（只是不再本地排队）。"""
     base = config.COMFY_URL
     try:
         from . import channel_plugins
@@ -276,19 +166,17 @@ def target_of(endpoint: dict, cfg: dict, pid: str = "") -> dict:
 
 
 class Pool:
-    """一个插件的执行池：端点选择 + 两层闸门 + 计数。
+    """一个插件的执行池：端点选择 + 在途计数。
 
-    外层 ``concurrency`` 管这个插件总共能同时占多少执行位，
-    内层每个端点一根信号量，管那台机器（那张卡）一次只跑几条。
+    只做「挑哪台」：按策略选出端点后立刻签发执行位，**不在本地等待**。
+    ComfyUI 自己有队列，客户端再排一次只是把任务藏起来（服务一重启就丢），
+    所以 ``concurrency`` / ``per_endpoint`` 只作展示与调度权重，不再阻塞提交。
     """
 
     def __init__(self, pid: str, cfg: dict):
         self.pid = pid
         self.cfg = cfg
         self.lock = threading.RLock()
-        self.total_gate = threading.BoundedSemaphore(cfg["concurrency"])
-        self.gates = {ep["id"]: threading.BoundedSemaphore(self._limit(ep))
-                      for ep in cfg["endpoints"] if ep["enabled"]}
         self.state = {ep["id"]: {"running": 0, "waiting": 0, "done": 0,
                                  "failed": 0, "picked": 0, "remote_queue": 0}
                       for ep in cfg["endpoints"] if ep["enabled"]}
@@ -306,30 +194,24 @@ class Pool:
                 if ep["enabled"] and ep["id"] in self.state]
 
     def _probe(self) -> dict[str, int]:
-        """least_queue 的可选远端队列探测：2 秒缓存、0.4 秒超时，探测失败按 0 处理。"""
+        """least_queue 的远端排队：2 秒缓存、并发，与界面共用一份状态缓存。"""
         if not self.cfg["probe_remote"]:
             return {}
-        now = time.time()
-        if now - self._probe_at < 2.0:
-            return dict(self._probe_cache)
-        out = {}
-        for ep in self._active():
-            try:
-                with httpx.Client(base_url=ep["url"], timeout=0.4, trust_env=False) as client:
-                    data = client.get("/queue").json()
-                out[ep["id"]] = len(data.get("queue_running") or []) + \
-                                len(data.get("queue_pending") or [])
-            except Exception:  # noqa: BLE001 - 一台掉线不该拖住调度
-                # 探不到 ≠ 空闲：记 0 会让掉线端点成为「最闲」，任务被反复派死。
-                out[ep["id"]] = DEAD_PENALTY
-        self._probe_at, self._probe_cache = now, out
-        return dict(out)
+        if time.time() - self._probe_at >= 2.0:
+            self._probe_at = time.time()
+            self._probe_cache = exec_live.loads(self.pid, self._active(), status_many)
+        return dict(self._probe_cache)
 
     def select(self, allowed: Optional[set[str]] = None) -> Optional[dict]:
-        """allowed 是应用侧勾选的端点 id 白名单；None = 这个插件的全部端点。"""
+        """allowed 是应用侧勾选的端点 id 白名单；None = 这个插件的全部端点。
+        一台都探不到就不派（None）：改由调用方按默认端提交并报「连不上本机
+        ComfyUI」，比一台停着的云实例的 503 好懂。探测在锁外做 —— 见 exec_live。"""
         rows = [ep for ep in self._active()
                 if allowed is None or ep["id"] in allowed]
         if not rows:
+            return None
+        remote = self._probe() if self.cfg["load_policy"] == "least_queue" else {}
+        if exec_live.none_alive(remote, rows):
             return None
         with self.lock:
             policy = self.cfg["load_policy"]
@@ -343,7 +225,6 @@ class Pool:
             elif policy == "first_available":
                 hit = min(rows, key=lambda ep: self.state[ep["id"]]["running"]) or rows[0]
             else:  # least_queue：本地在跑 + 远端排队
-                remote = self._probe()
                 hit = min(rows, key=lambda ep: (
                     self.state[ep["id"]]["running"] + remote.get(ep["id"], 0),
                     self.state[ep["id"]]["picked"], ep["id"]))
@@ -352,46 +233,23 @@ class Pool:
 
     def acquire(self, cancel: Optional[Callable[[], bool]] = None,
                 allowed: Optional[set[str]] = None) -> Optional[Lease]:
-        """选端点并等一个执行位；等不到（或配置无效）返回 None 交给旧全局闸门。
+        """选一台就交出去：不排队、不等执行位。
 
-        allowed 来自应用侧勾选，只在该应用允许的端点里调度。
-        取消检查每秒一次，与 tasks._acquire_gate 同一套语义。
+        等不到（或配置无效）返回 None 交给调用方；``allowed`` 来自应用侧勾选，
+        只在该应用允许的端点里调度。排队交给 ComfyUI —— 提交上去它自己会排，
+        而且排在那边用户才看得见、才取消得掉、才不怕我们这边重启。
         """
         if not self.cfg["enabled"] or self.cfg["mode"] != "thread":
+            return None
+        if cancel and cancel():
             return None
         ep = self.select(allowed)
         if ep is None:
             return None
-        eid = ep["id"]
-        gate = self.gates[eid]
-        deadline = time.time() + float(self.cfg["queue_timeout"])
         with self.lock:
-            self.waiting += 1
-            self.state[eid]["waiting"] += 1
-        got_total = got_ep = False
-        try:
-            while time.time() < deadline:
-                if cancel and cancel():
-                    return None
-                if not got_total and self.total_gate.acquire(timeout=1.0):
-                    got_total = True
-                if got_total and not got_ep and gate.acquire(timeout=1.0):
-                    got_ep = True
-                if got_total and got_ep:
-                    with self.lock:
-                        self.running += 1
-                        self.state[eid]["running"] += 1
-                    return Lease(self.pid, eid, target_of(ep, self.cfg, self.pid),
-                                 pool=self)
-            raise RuntimeError(
-                f"插件 {self.pid} 排队超时：{self.cfg['queue_timeout']}s 内没等到执行位"
-                f"（并发上限 {self.cfg['concurrency']}，端点 {ep['label']} 上限 {self._limit(ep)}）")
-        finally:
-            with self.lock:
-                self.waiting -= 1
-                self.state[eid]["waiting"] -= 1
-            if got_total and not got_ep:
-                self.total_gate.release()   # 只拿到外层就超时：别把总闸门漏掉
+            self.running += 1
+            self.state[ep["id"]]["running"] += 1
+        return Lease(self.pid, ep["id"], target_of(ep, self.cfg, self.pid), pool=self)
 
     def release(self, lease: Lease, failed: bool = False) -> None:
         eid = lease.endpoint_id
@@ -401,14 +259,6 @@ class Pool:
             if row:
                 row["running"] = max(0, row["running"] - 1)
                 row["failed" if failed else "done"] += 1
-        try:
-            self.gates[eid].release()
-        except (ValueError, KeyError):
-            pass
-        try:
-            self.total_gate.release()
-        except ValueError:
-            pass
 
     def stats(self) -> dict:
         with self.lock:
@@ -450,7 +300,7 @@ def acquire_for(request: dict, cancel: Optional[Callable[[], bool]] = None) -> O
     """任务入口：优先按应用勾选的 exec_targets 分流，其次按 root_plugin 找池。
 
     ``exec_targets`` 是 ``["<pid>:<endpoint_id>"]``；跨插件时选当前在跑最少的
-    那个池，再在池内只调度这个应用勾过的端点。没配池就返回 None（旧全局闸门）。
+    那个池，再在池内只调度这个应用勾过的端点。没配池就返回 None（按默认端提交）。
     """
     req = request or {}
     targets = req.get("exec_targets")
@@ -468,12 +318,11 @@ def acquire_for(request: dict, cancel: Optional[Callable[[], bool]] = None) -> O
             if pool:
                 candidates.append((pool, allowed))
         if candidates:
-            # 跨插件只做粗粒度选择：挑当前占用最轻的池；池内仍走完整调度策略。
+            # 跨插件只做粗粒度选择：挑占用最轻的池，池内仍走完整策略。点名了端点
+            # 就别再退回去挑别的池 —— 那等于让任务跑到用户没选的那家。
             pool, allowed = min(
                 candidates, key=lambda it: (it[0].stats()["running"], it[0].pid))
-            lease = pool.acquire(cancel, allowed)
-            if lease is not None:
-                return lease
+            return pool.acquire(cancel, allowed)
     pid = str(req.get("root_plugin") or "")
     pool = pool_for(pid)
     return pool.acquire(cancel) if pool else None
@@ -534,7 +383,8 @@ _STATUS_CACHE: dict[str, tuple[float, dict]] = {}
 
 
 def status_of(key: str, timeout: float = STATUS_TIMEOUT,
-              ttl: float = STATUS_TTL, fresh: bool = False) -> dict:
+              ttl: float = STATUS_TTL, fresh: bool = False,
+              endpoint: Optional[dict] = None) -> dict:
     """单个执行端（``"<pid>:<endpoint_id>"``）的在线状态与队列深度。
 
     ComfyUI 的 ``/queue`` 一次给全：``queue_running``（正在跑）+
@@ -556,7 +406,7 @@ def status_of(key: str, timeout: float = STATUS_TIMEOUT,
     out = {"key": key, "online": False, "running": 0, "pending": 0, "queue": 0,
            "local": 0, "ms": 0, "detail": "", "at": now}
     cfg = load(pid) if pid else None
-    ep = next((e for e in (cfg or {}).get("endpoints", []) if e.get("id") == eid), None)
+    ep = endpoint or next((e for e in (cfg or {}).get("endpoints", []) if e.get("id") == eid), None)
     if not ep or not ep.get("enabled"):
         out["detail"] = "节点未启用"
     else:
@@ -592,13 +442,19 @@ def status_of(key: str, timeout: float = STATUS_TIMEOUT,
     return out
 
 
-def status_many(keys: Iterable[str], timeout: float = STATUS_TIMEOUT) -> dict[str, dict]:
-    """并发探多个执行端，返回 ``{key: status}``。顺序与去重都在这里做。"""
+def status_many(keys: Iterable[str], timeout: float = STATUS_TIMEOUT,
+                endpoints: Optional[dict[str, dict]] = None) -> dict[str, dict]:
+    """并发探多个执行端，返回 ``{key: status}``。顺序与去重都在这里做。
+
+    ``endpoints`` 是 ``{key: 端点行}``：没落盘配置的合成池（测试、包内初值）用它递
+    端点，``status_of`` 就不用回读注册表 —— 调度那条路（``exec_live.loads``）走这里。
+    """
     uniq = [k for k in dict.fromkeys(str(k) for k in (keys or []) if k)]
     if not uniq:
         return {}
     with ThreadPoolExecutor(max_workers=min(8, len(uniq))) as pool:
-        rows = list(pool.map(lambda k: status_of(k, timeout=timeout), uniq))
+        rows = list(pool.map(lambda k: status_of(
+            k, timeout=timeout, endpoint=(endpoints or {}).get(k)), uniq))
     return {r["key"]: r for r in rows}
 
 

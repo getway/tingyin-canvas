@@ -232,6 +232,18 @@ class Browser:
         page.send("Page.enable")
         page.send("Runtime.enable")
         page.send("Log.enable")
+        # 授予剪贴板写权限：无头模式的默认权限是 prompt，页面里的
+        # navigator.clipboard.writeText 会拿 "Write permission denied"，
+        # 「复制」这类按钮就验不了。grantPermissions 必须带 contextId
+        # 指到这个 target，否则作用在浏览器默认上下文、不生效。
+        # read 仍是被拒的，探针也不该读剪贴板。
+        try:
+            self.call("Browser.grantPermissions",
+                      permissions=["clipboardReadWrite",
+                                   "clipboardSanitizedWrites"],
+                      contextId=target)
+        except Exception:                       # noqa: BLE001 - 旧内核不认就跳过
+            pass
         page.send("Emulation.setDeviceMetricsOverride", width=viewport[0],
                   height=viewport[1], deviceScaleFactor=1, mobile=False)
         return page

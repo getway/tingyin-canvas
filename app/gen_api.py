@@ -19,7 +19,8 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from . import (anchor_overlap, comfy, config, diag, gen_catalog, gen_resolutions,
-               gen_semantic, h3_engine, param_studio, prompt_refs, tasks, workflow_spec)
+               gen_semantic, h3_engine, http_guard, lora_inject, model_protocol,
+               param_std, param_studio, prompt_refs, provider_store, tasks, workflow_spec)
 from .h3_engine import refs as h3_refs
 from .h3_engine import seed as h3_seed
 
@@ -139,8 +140,36 @@ def models(kind: str = "", provider: str = "", tag: str = "", detail: bool = Fal
             except h3_engine.EngineError:
                 row["capabilities"] = row.get("capabilities") or {}
         row["promoted"] = str(row.get("id") or "") in promoted
+        _attach_param_suggest(row)
         rows.append(row)
     return {"models": rows, "total": len(rows)}
+
+
+def _attach_param_suggest(row: dict) -> None:
+    """外部 API 型号：把 hint 里写的白名单值挂成 `suggest`（只改界面，不改提交值）。
+
+    目录采纳（`/v1/models` 批量登记）那条路不经过 `param_std.apply()`，参数就是
+    `resolution: {type:"text", hint:"如 480p / 1080p；留空用型号默认"}`：应用页
+    一个空输入框、占位符「按模板默认」，画布参数卡同样只能手填。前端拿到
+    `suggest` 就摆成「下拉 + 自定义…」，选得到、也还能手填；没有 `suggest` 的老
+    数据行为完全不变。
+
+    本地模板不在这里加工：它们的参数来自契约 / 参数面板，`comfy-local` 的
+    `resolution` 由 `gen_resolutions.attach()` 另外挂真实像素档。
+    """
+    params = row.get("params")
+    if not isinstance(params, dict):
+        return
+    if row.get("provider") in gen_resolutions.LOCAL_PROVIDERS:
+        return
+    for name, decl in params.items():
+        if not isinstance(decl, dict):
+            continue
+        if decl.get("options") or decl.get("groups"):
+            continue
+        values = param_std.suggest_values(str(name), decl)
+        if values:
+            decl["suggest"] = values
 
 
 def _prune_unknown_params(row: dict, entries: Optional[dict]) -> None:
@@ -282,13 +311,19 @@ def _narrow_mode(model: dict) -> str:
     provider = str(model.get("provider") or "")
     if provider == "h3":
         return "engine"
-    if provider == "external" or str(model.get("source_kind") or "") == "external":
+    # cloud 在这里的意思是「不走本地工作流的节点补丁，走统一任务通道按 provider 分派」，
+    # 浏览器渠道（豆包）同样是这条路：它没有工作流文件，params 由执行器翻译成网页操作。
+    if provider == "external" or str(model.get("source_kind") or "") in ("external", "browser"):
         return "cloud"
     return "params"   # 本地通用工作流：窄接口里要带 params（节点补丁）或 vars
 
 
 def _provider_of(model: dict) -> dict:
     mid = str(model.get("id") or "")
+    # 豆包渠道：执行侧是本机浏览器（CDP），不是 HTTP 连接 —— 没有 Key 与地址，
+    # 可用性由渠道页的连接状态决定，这里只要给一个能过校验的 provider 面。
+    if (model.get("capabilities") or {}).get("browser"):
+        return {"id": "doubao", "label": "豆包", "enabled": True, "configured": True}
     # 模型接入表（protocol v2）里登记的模型：连接就是 provider，凭据在 secrets_store
     if model.get("protocol_v2") or (model.get("capabilities") or {}).get("protocol_v2"):
         from . import provider_store
@@ -357,11 +392,80 @@ def _adopt_refs(payload: dict) -> dict:
     return {**payload, "refs": adopted}
 
 
+def _upstream_model(model: dict) -> str:
+    """提交给厂商的模型名。
+
+    本地目录 id 是 `<provider>/<名字>`，那是本项目的键，不是上游认的名字；直接发
+    会 400「模型不存在」。优先用目录里的 `model`（provider_store 供的上游名）/
+    `name`，两个都没有才从 id 里拆——拆只拆第一个斜杠，OpenRouter 那种
+    `anthropic/claude-3` 的名字本身带斜杠，不能按最后一段取。
+    """
+    name = str(model.get("model") or model.get("name") or "").strip()
+    if name:
+        return name
+    mid = str(model.get("id") or "")
+    return mid.split("/", 1)[1] if "/" in mid else mid
+
+
 def _protocol_request(model: dict, payload: dict) -> dict:
     """模型接入（protocol v2）：请求体由协议模板渲染，执行侧交给 model_protocol.run。
 
     与 `_external_request` 的区别只在 `provider` 这个路由标记——它决定 tasks 走哪条
     执行路径。老外部适配器读 `external_models.json`，这条读 `providers.json`。
+    """
+    refs = payload.get("refs") if isinstance(payload.get("refs"), dict) else {}
+
+    def bucket_of(name: str) -> list[str]:
+        rows = []
+        for item in refs.get(name) or []:
+            if isinstance(item, str):
+                rows.append(item)
+            elif isinstance(item, dict):
+                value = item.get("url") or item.get("path") or item.get("name")
+                if value:
+                    rows.append(str(value))
+        return rows
+
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    # 这条链路的提示词以前原样透传：画布面板的 `{{Mixed 1}}` / `@image#1:image.png`
+    # 会**字面**发给上游，H3 系模型只认 `<Picture 1>`，参考图等于没接。本地工作流
+    # 那条路（compose / h3 引擎）早就在提交前改写，这里补齐同一口径。
+    # 画布的「H3 转换」开关关掉时（ref_convert=False）尊重原文，一个字都不动。
+    raw_prompt = str(payload.get("prompt") or "")
+    if payload.get("ref_convert") is False:
+        prompt = raw_prompt
+    else:
+        prompt = prompt_refs.to_style(prompt_refs.normalize(raw_prompt),
+                                      str(model.get("prompt_ref_style") or ""))
+    return {
+        "workflow_json": str(model.get("id") or ""),
+        "type": "external",
+        "provider": "protocol-v2",
+        "provider_id": str(model.get("provider") or ""),
+        "prompt": prompt,
+        # `model` 与 `upstream_model` 是两个东西，别合并：
+        #   model          → 本地登记 id（`ark/doubao-…`），执行侧靠它回查连接、
+        #                    Key 与协议；把它换成上游名就等于把行号抹了，
+        #                    `provider_store.model_of()` 查不到 → 报「模型已不在
+        #                    模型接入里」（2026-12-09 用户实测踩到）。
+        #   upstream_model → 上游认的型号名（`doubao-…`），只用于渲染 `{{params.model}}`。
+        "params": {"model": str(model.get("id") or ""), "upstream_model": _upstream_model(model),
+                   "values": params,
+                   "images": bucket_of("images"),
+                   # H3 系的 `<Audio n>` / 参考视频也走这几个桶；只带 images 会让
+                   # 「对口型」这类模型在云端静默丢掉音频，口型对着模板默认音频跑。
+                   "videos": bucket_of("videos"), "audios": bucket_of("audios")},
+        "snapshot": payload.get("snapshot") if isinstance(payload.get("snapshot"), dict) else {},
+        "client_id": str(payload.get("client_id") or ""),
+    }
+
+
+def _doubao_request(model: dict, payload: dict) -> dict:
+    """豆包渠道：请求体只带「画布选的参数 + 参考图引用」，网页操作在 doubao 包里。
+
+    参考图多数是库内 URL（``/assets/input/...``），但视频节点走 ComfyUI 那条链路时
+    给的是**裸文件名**（上传后的 ``comfy_*.png``）。两种都由 ``doubao.runtime`` 用
+    ``media.resolve_ref`` 解析成本机绝对路径再上传，提交入口不依赖执行端目录结构。
     """
     refs = payload.get("refs") if isinstance(payload.get("refs"), dict) else {}
     images = []
@@ -374,12 +478,14 @@ def _protocol_request(model: dict, payload: dict) -> dict:
                 images.append(str(value))
     params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
     return {
-        "workflow_json": str(model.get("id") or ""),
-        "type": "external",
-        "provider": "protocol-v2",
-        "provider_id": str(model.get("provider") or ""),
+        # 没有工作流文件：这里是网页操作，留空比塞个假文件名诚实
+        "workflow_json": "",
+        "type": "doubao",
+        "provider": "doubao",
+        "model_id": str(model.get("id") or ""),
         "prompt": str(payload.get("prompt") or ""),
         "params": {"model": str(model.get("id") or ""), "values": params, "images": images},
+        "refs": {"images": images},
         "snapshot": payload.get("snapshot") if isinstance(payload.get("snapshot"), dict) else {},
         "client_id": str(payload.get("client_id") or ""),
     }
@@ -712,6 +818,39 @@ def _resolve_seeds(variables: dict, node_patch: dict,
         node_patch[key] = h3_seed.resolve(value, maximum=maximum)
 
 
+def _loras_of(payload: dict, model: dict) -> list[dict]:
+    """本次要挂的自定义 LoRA（最多 3 条）。
+
+    两个来源：画布 / 应用页的新字段 `loras`（`[{name, strength}]`），以及老应用把
+    LoRA 当普通参数用的 `params.lora`（单选、无强度）。两处归一成同一份结构，
+    真正插进工作流的动作只在 `workflows.build_workflow` 里做一次 —— 落点属于
+    执行层，不该在这里再算一遍。
+    """
+    out: list[dict] = []
+    raw = payload.get("loras")
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("lora") or "").strip()
+                strength = item.get("strength")
+            else:
+                name, strength = str(item or "").strip(), None
+            if not name:
+                continue
+            row: dict = {"name": name}
+            if strength not in (None, ""):
+                row["strength"] = strength
+            out.append(row)
+    if not out:
+        params = payload.get("params")
+        picked = str((params or {}).get("lora") or "").strip() if isinstance(params, dict) else ""
+        if picked:
+            out.append({"name": picked})
+    # 不在这里截断到 MAX_LORAS：静默丢第 4、5 条会让用户以为全挂上了（渲染完才发现
+    # 打斗动作没出来）。真正的上限在 `lora_inject.collect`，那里会 400 说清超了几个。
+    return out
+
+
 def _local_request(model: dict, payload: dict) -> dict:
     """本地通用工作流：公共参数名走 vars，节点号走 params，素材走 refs。
 
@@ -722,7 +861,8 @@ def _local_request(model: dict, payload: dict) -> dict:
     raw_params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
     # 输出路数不是契约变量，不能进 params（会被当成未知参数 400）：单独走 request 字段
     route_mode = str(raw_params.get(PARAM_ROUTE) or "").strip()
-    params = {key: value for key, value in raw_params.items() if key != PARAM_ROUTE}
+    params = {key: value for key, value in raw_params.items()
+              if key not in (PARAM_ROUTE, "lora")}
     variables = dict(payload.get("vars")) if isinstance(payload.get("vars"), dict) else {}
     node_patch: dict = {}
 
@@ -767,10 +907,12 @@ def _local_request(model: dict, payload: dict) -> dict:
     if style and isinstance(variables.get("prompt"), str) and variables["prompt"]:
         variables["prompt"] = prompt_refs.to_style(variables["prompt"], style)
     _resolve_seeds(variables, node_patch, entries=entries, workflow=workflow)
+    loras = _loras_of(payload, model)
     return {
         "workflow_json": workflow,
         "params": node_patch,
         "vars": variables,
+        "loras": loras,
         "type": str(payload.get("type") or "comfy"),
         "prompt": str(payload.get("prompt") or ""),
         "model_id": str(model.get("id") or ""),
@@ -823,6 +965,121 @@ def _normalize_prompt(payload: dict) -> dict:
     return out
 
 
+PRICE_BASIS_TEXT = {"fixed": "固定价目", "rate": "按单价 × 时长",
+                    "history": "按同类已结算任务", "quote": "上游对本次请求的报价"}
+PRICE_CONF_TEXT = {"exact": "精确", "high": "高", "medium": "中", "low": "低"}
+
+
+def _money_text(amount: Any, currency: Any) -> str:
+    """金额一行字：货币按 2 位小数（小于 0.01 才留 4 位），无币种就原样保留精度。
+
+    厂商报价常见 `2.1335`、`0.105` 这种「上游的精确值」，直接打 6 位小数
+    在界面上一行挤满数字，反而看不清量级。
+    """
+    try:
+        num = float(amount)
+    except (TypeError, ValueError):
+        return ""
+    code = http_guard.currency_code(currency)
+    sym = http_guard.CURRENCY_SYMBOLS.get(code, (code + " " if code else ""))
+    if code:
+        body = f"{num:.2f}" if abs(num) >= 0.01 else f"{num:.4f}".rstrip("0").rstrip(".")
+        return sym + (body or "0")
+    return f"{num:.6f}".rstrip("0").rstrip(".") or "0"
+
+
+def _price_note(hit: dict[str, Any]) -> str:
+    """把报价的可信度翻成一句人话。区间只在厂商给了 low/high 时出现。"""
+    basis = PRICE_BASIS_TEXT.get(str(hit.get("basis") or ""), "")
+    conf = PRICE_CONF_TEXT.get(str(hit.get("confidence") or ""), "")
+    parts = ["厂商报价接口"]
+    if basis:
+        parts.append(basis)
+    if conf:
+        parts.append("置信 " + conf)
+    low, high = hit.get("low"), hit.get("high")
+    if low is not None and high is not None and high != hit.get("amount"):
+        parts.append("区间 " + _money_text(low, hit.get("currency"))
+                     + "–" + _money_text(high, hit.get("currency")))
+    return " · ".join(parts)
+
+
+def _vendor_estimate(model: dict[str, Any], model_id: str,
+                     payload: dict[str, Any], params: dict[str, Any]) -> Optional[dict]:
+    """向厂商的报价端点问一次价。返回 None 表示这条链路没有报价能力。
+
+    只有**型号协议里声明了 `price`** 才会联网：问价接口本身免费（不建任务、
+    不预扣），所以「点一下预估就扣钱」不会发生——这也是它能进预估值的前提。
+    """
+    if not model.get("protocol_v2"):
+        return None
+    row = provider_store.model_of(model_id)
+    if not row or not isinstance((row.get("protocol") or {}).get("price"), dict):
+        return None
+    provider = provider_store.provider_of(str(row.get("provider") or ""))
+    if not provider:
+        return None
+    ctx = {"prompt": str(payload.get("prompt") or ""),
+           "params": params,
+           "refs": payload.get("refs") if isinstance(payload.get("refs"), dict) else {}}
+    try:
+        hit = model_protocol.price(provider, row, ctx, provider_store.key_of(provider))
+    except model_protocol.ProtocolError as exc:
+        # 问价失败不等于不能生成：如实说原因，别把预估变成一道闸
+        return {"ok": True, "model_id": model_id, "available": False,
+                "estimate": None,
+                # 还没写提示词时被拒是最常见的一种：说「填提示词后报价」，
+                # 比甩一句「无法预报价」有用（这个型号的报价确实要 prompt）
+                "text": "填提示词后报价" if not str(payload.get("prompt") or "").strip()
+                        else "无法预报价",
+                "reason": str(exc)}
+    if not hit.get("available"):
+        return {"ok": True, "model_id": model_id, "available": False, "estimate": None,
+                "text": "完成后结算",
+                "reason": ("厂商这个型号不提供事前报价：金额要等任务跑完才结算"
+                           "（拿不到预估时上游自己不报数，不是我们没查）")}
+    est = {"amount": hit.get("amount"), "currency": hit.get("currency") or "",
+           "source": "vendor", "basis": str(hit.get("basis") or "vendor"),
+           "confidence": str(hit.get("confidence") or ""), "note": _price_note(hit)}
+    if hit.get("low") is not None or hit.get("high") is not None:
+        est["range"] = {"low": hit.get("low"), "high": hit.get("high")}
+    est["text"] = _money_text(est["amount"], est["currency"])
+    return {"ok": True, "model_id": model_id, "available": True, "estimate": est,
+            "text": "≈ " + est["text"], "reason": ""}
+
+
+def estimate(payload: Optional[dict] = None) -> dict:
+    """试算一次：厂商声明了报价接口就问一次（免费），否则按插件声明的规则离线算。
+
+    入参：`{model_id, params}`；`prompt` / `refs` 只影响厂商侧校验（有的型号
+    要求提示词长度或参考图才报价），不参与本地规则计价。
+    出参统一为 `{ok, model_id, available, estimate, text, reason}`：
+    `available=false` 时 `text` 是给人看的那句话（「完成后结算」/「无法预报价」），
+    绝不用 0 冒充免费。
+    """
+    payload = payload or {}
+    model_id = str(payload.get("model_id") or "").strip()
+    if not model_id:
+        raise GenError("缺少 model_id")
+    model = gen_catalog.model(model_id)
+    if not model:
+        raise GenError(f"未知的模型：{model_id}（见 /api/gen/models）")
+    if model.get("enabled") is False:
+        raise GenError(f"模型 {model.get('label') or model_id} 已停用，不做预估")
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    vendor = _vendor_estimate(model, model_id, payload, params)
+    if vendor is not None:
+        return vendor
+    allowed = set((model.get("params") or {}).keys())
+    hit = http_guard.evaluate_cost(model.get("cost_estimate"), params, allowed)
+    if not hit:
+        return {"ok": True, "model_id": model_id, "available": False,
+                "estimate": None, "text": "厂商未提供预估",
+                "reason": "这条模型没有声明计价规则，也没有报价接口"}
+    return {"ok": True, "model_id": model_id, "available": True, "estimate": hit,
+            "text": "≈ " + (hit.get("text") or ""), "reason": ""}
+
+
 def submit(payload: Optional[dict] = None) -> dict:
     payload = payload or {}
     if not config.GENERATION_ENABLED:
@@ -868,10 +1125,10 @@ def submit(payload: Optional[dict] = None) -> dict:
         # 云端渠道上点「口播锚点接续」会变成「往本机传音频」，本机没开 ComfyUI 时
         # 直接 500（2026-11-28 仙云宫实测：h3-lipsync-anchor 500 就是这个）。
         targets = _app_exec.target_of_keys(legacy["exec_targets"])
+        legacy_workflow = str(payload.get("workflow_json") or "")
         try:
             with comfy.target_scope(targets[0] if targets else None):
-                legacy = anchor_overlap.compensate(
-                    str(payload.get("workflow_json") or ""), legacy)
+                legacy = anchor_overlap.compensate(legacy_workflow, legacy)
         except anchor_overlap.AnchorError as exc:
             raise GenError(str(exc)) from exc
         return tasks.submit(legacy)
@@ -883,6 +1140,12 @@ def submit(payload: Optional[dict] = None) -> dict:
     if model.get("enabled") is False:
         raise GenError(f"模型 {model.get('label') or model_id} 已停用：去「模型接入」页重新开启后再用")
     provider = _provider_of(model)
+    # LoRA 是本机权重的玩法：云端 / 外部厂商那几条通道没有这个能力。静默丢掉
+    # 用户选的 LoRA 会让「我明明挂了打斗 LoRA」变成跑完才发现没挂 —— 直接说清楚。
+    if _loras_of(payload, model) and str(provider.get("id")) not in gen_resolutions.LOCAL_PROVIDERS:
+        raise GenError(
+            f"LoRA 只能用在本地 ComfyUI 跑的模型上：{_label(model)} 走的是"
+            f"「{provider.get('label') or provider.get('id')}」通道，那边没有本地权重")
 
     # 统一入口展开虚拟参数 `resolution`：展开后只剩契约里的标准变量名，
     # 模型应用页 / 画布补丁 / 外部脚本三条链路因此不需要各自知道模板形态。
@@ -903,6 +1166,8 @@ def submit(payload: Optional[dict] = None) -> dict:
             request = h3_engine.build(model_id, payload)
         except h3_engine.EngineError as exc:
             raise GenError(str(exc)) from exc
+    elif str(provider.get("id")) == "doubao":
+        request = _doubao_request(model, payload)
     elif model.get("protocol_v2") or (model.get("capabilities") or {}).get("protocol_v2"):
         request = _protocol_request(model, payload)
     elif str(model.get("source_kind") or "") == "external" or \
@@ -934,8 +1199,13 @@ def submit(payload: Optional[dict] = None) -> dict:
     # 没勾过就自动用本机默认端。调试运行页可带 channel_id 临时覆盖本次渠道（不落盘）。
     # root_plugin 只作执行池关闭时的回落目标。
     from . import app_exec, plugin_roots
-    request["exec_targets"] = app_exec.resolve_run(
-        model, payload.get("channel_id"), str(payload.get("channel_node") or ""))
+    if str(request.get("provider") or "") == "doubao":
+        # 浏览器渠道不挂在执行池上：选机 / 上传目标对它都没有意义，
+        # 留空才不会把一条豆包任务算到某台 ComfyUI 的并发里。
+        request["exec_targets"] = []
+    else:
+        request["exec_targets"] = app_exec.resolve_run(
+            model, payload.get("channel_id"), str(payload.get("channel_node") or ""))
     request["root_plugin"] = plugin_roots.pid_for(model)
 
     task = tasks.submit(request)

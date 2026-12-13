@@ -17,6 +17,10 @@
   var KEY_LANG = 'cpa.lang';
   var KEY_EXTRA = 'cpa.extra';
   var KEY_SKILL = 'cpa.skill';
+  var KEY_HIST = 'cpa.hist.';       // + canvasId：每个节点被 AI 改写前的原稿
+  var HIST_CAP = 20;                // 每节点最多留 20 份原稿（多的丢最老的）
+  var HIST_BYTES = 60000;           // 单节点原稿总量上限（约 60KB 正文）
+  var HIST_SHOW = 6;                // 动作条下最多平铺 6 个可点回的版本
   var bus = new WeakMap();          // node -> { running, act }，同一节点只跑一个任务
   var cache = null;                 // { at, agents }
   var skillCache = null;            // 提示词技能清单（/api/prompt-skills）
@@ -29,11 +33,7 @@
     var h = h3();
     return h && h.state && h.state.panelId ? h.nodeById(h.state.panelId) : null;
   }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.escNoQuote(s); }
   function notify(msg, bad) {
     var h = h3();
     if (h && h.toast) h.toast(msg, !!bad);
@@ -45,6 +45,72 @@
   }
   function saveExtra(v) {
     try { localStorage.setItem(KEY_EXTRA, v); } catch (e) { }
+  }
+
+  /* --------------------------- 原稿账本（可多级回退） ---------------------------
+     以前「撤销本次」只存在内存里的一个 n._cpaBefore：只能退一步，刷新就没，
+     而且会被整份写进画布 JSON（每个改写过的节点多背 1~2KB）。
+     现在改成按画布存 localStorage：每次 AI 改写前把当时的全文记一份，带动作名与时间，
+     动作条下面平铺出来，点哪个回到哪个。它只是「原稿」账本，不参与生成，丢了不影响产物。 */
+  function canvasId() {
+    try {
+      var q = new URLSearchParams(location.search).get('id');
+      if (q) return q;
+      var m = location.pathname.match(/^\/h3\/([^/?#]+)/);
+      return m ? decodeURIComponent(m[1]) : '';
+    } catch (e) { return ''; }
+  }
+  function histKey() { return KEY_HIST + (canvasId() || 'none'); }
+  function histAll() {
+    try { return JSON.parse(localStorage.getItem(histKey()) || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+  function histSave(map) {
+    try { localStorage.setItem(histKey(), JSON.stringify(map)); } catch (e) { }
+  }
+  function histOf(nodeId) {
+    var list = histAll()[nodeId];
+    return Array.isArray(list) ? list : [];
+  }
+  function histPut(nodeId, list) {
+    var map = histAll();
+    if (list && list.length) {
+      var out = list.slice(-HIST_CAP);
+      /* 提示词动辄 2~6KB，20 份最坏能顶穿 5MB 的 localStorage 配额；配额一满，
+         整份账本就静默写不进去（比丢几份旧稿更糟）。超总量就从最老的开始丢。 */
+      var total = 0;
+      out.forEach(function (h) { total += String((h && h.text) || '').length; });
+      while (out.length > 1 && total > HIST_BYTES) {
+        total -= String((out.shift() || {}).text || '').length;
+      }
+      map[nodeId] = out;
+    } else {
+      delete map[nodeId];
+    }
+    histSave(map);
+  }
+  /* 记一份「改之前」的原文。连续两次内容相同就不重复记（否则连点两下全是同一条）。 */
+  function histPush(n, text, label) {
+    var body = String(text == null ? '' : text);
+    if (!n || !body.trim()) return false;
+    var list = histOf(n.id);
+    if (list.length && list[list.length - 1].text === body) return false;
+    list.push({ text: body, label: label || '改写前', ts: Date.now() });
+    histPut(n.id, list);
+    return true;
+  }
+  /* 老节点上还躺着 _cpaBefore / _promptBeforeAdapt（旧版「撤销本次」的唯一来源）。
+     第一次打开这个节点时把它收进账本，标成「原文（导入时）」——它就是被 AI 改写前的原稿，
+     通常正是导入时那条提示词，也是「初版」那一版对应的文本。重复调用无副作用。 */
+  function seedLegacy(n) {
+    if (!n) return false;
+    var legacy = String(n._promptBeforeAdapt || n._cpaBefore || '');
+    if (!legacy.trim()) return false;
+    var list = histOf(n.id);
+    if (list.some(function (h) { return h && h.text === legacy; })) return false;
+    list.unshift({ text: legacy, label: '原文（导入时）', ts: 0 });
+    histPut(n.id, list);
+    return true;
   }
   function injectCss() {
     if (document.querySelector('link[data-cpa-css]')) return;
@@ -59,7 +125,10 @@
     if (cache && now - cache.at < 60000) return Promise.resolve(cache.agents);
     return fetch('/api/agents').then(function (r) { return r.json(); }).then(function (box) {
       var rows = (box.agents || []).filter(function (a) {
-        return a && a.id && a.enabled !== false && (a.models || []).length;
+        /* `supported === false` 是「接法已撤」（豆包网页版 2026-12-13）：配置还在
+           agents.json 里，但后端已经认不出这个类型，列进下拉只会换来一句后端报错。 */
+        return a && a.id && a.enabled !== false && a.supported !== false
+          && (a.models || []).length;
       });
       cache = { at: now, agents: rows };
       return rows;
@@ -128,6 +197,15 @@
     bar.id = 'cpaBar' + (scope === 'dock' ? 'Dock' : '');
     bar.innerHTML = barMarkup(scope);
     parent.insertBefore(bar, before || null);
+    /* 原稿条紧贴在动作条后面插入：dock 的动作条本来就插在输入框前面，
+       所以它正好落在「输入框上方」——这是用户点回原稿的位置。 */
+    var hist = document.createElement('div');
+    hist.className = 'cpa-hist cpa-hist-' + scope;
+    hist.id = 'cpaHist' + (scope === 'dock' ? 'Dock' : '');
+    hist.hidden = true;
+    parent.insertBefore(hist, bar.nextSibling);
+    bar._hist = hist;
+    hist.addEventListener('click', function (e) { onHistClick(bar, e); });
     bar.addEventListener('click', onClick);
     var lang = bar.querySelector('[data-cpa-role="lang"]');
     var model = bar.querySelector('[data-cpa-role="model"]');
@@ -193,8 +271,68 @@
     return false;
   }
 
+  /* ---------------------------- 原稿条（可点回） ----------------------------
+     只列「跟当前框里不一样」的原稿，越靠右越新；点一下就把框里换成那一份。
+     回退前先把当前正文也记一份（标「回退前」），所以点错了还能点回来。 */
+  function firstLine(text) {
+    var line = String(text || '').split('\n').filter(function (l) { return l.trim(); })[0] || '';
+    return line.length > 90 ? line.slice(0, 90) + '…' : line;
+  }
+  function clock(ts) {
+    var d = new Date(Number(ts) || 0);
+    if (isNaN(d.getTime())) return '';
+    return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+  function syncHist(bar) {
+    var box = bar && bar._hist;
+    if (!box || !document.body.contains(box)) return;
+    var n = barNode(bar);
+    if (!n) { box.hidden = true; return; }
+    seedLegacy(n);
+    var list = histOf(n.id);
+    var cur = textOf(n);
+    /* 与当前正文相同的条目不用列：点了也没变化，只会让人以为没生效 */
+    var picks = [];
+    for (var i = list.length - 1; i >= 0 && picks.length < HIST_SHOW; i -= 1) {
+      var h = list[i];
+      if (h && h.text && h.text !== cur) picks.push({ i: i, h: h });
+    }
+    if (!picks.length) { box.hidden = true; if (box.innerHTML) box.innerHTML = ''; return; }
+    var html = '<span class="cpa-hist-label">原稿</span>' + picks.map(function (p) {
+      return '<button type="button" class="cpa-hist-chip" data-cpa-hist-i="' + p.i + '" title="'
+        + esc(firstLine(p.h.text)) + '">' + esc(p.h.label || '改写前')
+        + (p.h.ts ? ' · ' + clock(p.h.ts) : '') + '</button>';
+    }).join('');
+    if (list.length > HIST_SHOW) {
+      html += '<span class="cpa-hist-more" title="只列最近 ' + HIST_SHOW + ' 份，更早的仍留在账本里">'
+        + '共 ' + list.length + ' 份</span>';
+    }
+    if (box.innerHTML !== html) box.innerHTML = html;
+    box.hidden = false;
+  }
+  function onHistClick(bar, e) {
+    var chip = e.target.closest && e.target.closest('[data-cpa-hist-i]');
+    if (!chip) return;
+    e.preventDefault();
+    e.stopPropagation();
+    applyHist(bar, Number(chip.getAttribute('data-cpa-hist-i')));
+  }
+  function applyHist(bar, idx) {
+    var h = h3(), n = barNode(bar);
+    if (!h || !n) return;
+    var list = histOf(n.id);
+    var hit = list[idx];
+    if (!hit) return;
+    var cur = textOf(n);
+    applyText(bar, n, hit.text);
+    histPush(n, cur, '回退前');       // 点错了能点回来
+    notify('已回退到「' + (hit.label || '上一版') + '」');
+    bars.forEach(syncBar);
+  }
+
   function syncBar(bar) {
     if (!bar || !document.body.contains(bar)) return;
+    syncHist(bar);
     /* 显隐与模型列表无关，同步判定，别等 /api/agents 回来才藏——切节点要立即可见。 */
     var adaptBtn = bar.querySelector('[data-cpa="adapt"]');
     if (adaptBtn) adaptBtn.hidden = !isH3Context(barNode(bar));
@@ -232,7 +370,8 @@
       var tip = role(bar, 'tip');
       if (tip) tip.textContent = list.length ? '选中文字只改选段，未选中改整段' : '先在 AI 助手里配置一个大模型';
       var undo = role(bar, 'undo');
-      if (undo) undo.hidden = !(n && n._cpaBefore && n._cpaBefore !== textOf(n));
+      /* 有原稿就亮着：退一步 / 退到更早，都走同一个账本（点条上的具体版本更准） */
+      if (undo) undo.hidden = !(n && histOf(n.id).length);
     });
     /* 技能按节点载体过滤：图片节点不该看到 H3 六段式配方，反之亦然。
        缓存按「一次页面会话」算；在设置页改了配方后刷新画布即可看到新版。 */
@@ -541,11 +680,9 @@
       var text = String(res.text || '').trim();
       if (!text) throw new Error('模型没有返回内容');
       var out = sel && full.indexOf(sel) >= 0 ? full.replace(sel, text) : (sel ? text : full.replace(src, text));
-      // 「撤销本次」回到这次改写之前，而不是本轮第一次改写之前。
-      n._cpaBefore = full;
-      n._cpaTask = task;
-      n._promptBeforeAdapt = full;
-      n._promptBeforeTask = task === 'expand' ? 'expand' : 'adapt';
+      /* 改写前先把原稿记进账本（动作条下面那排在点它）。顺序不能反：applyText 之后
+         textOf(n) 已经是新文本，再记就记成了改写结果。 */
+      histPush(n, full, actName + '前');
       applyText(bar, n, out);
       var warns = (res.warnings || []).filter(function (w) { return !!w; });
       if (warns.length) {
@@ -583,14 +720,17 @@
     }
   }
 
+  /* 撤销 = 退回账本里最近的一份原稿（并从账本里摘掉它，所以可以连着退很多步）。
+     这一步不写新快照：撤销本身不该再产生一条「可回退」记录把自己绕进去。 */
   function undoTask(bar) {
     var h = h3(); var n = barNode(bar);
-    if (!h || !n || !n._cpaBefore) return;
-    var prev = n._cpaBefore;
-    applyText(bar, n, prev);
-    delete n._cpaBefore; delete n._cpaTask;
-    delete n._promptBeforeAdapt; delete n._promptBeforeTask;
-    notify('已撤销本次 AI 改写');
+    if (!h || !n) return;
+    var list = histOf(n.id);
+    if (!list.length) { notify('没有可回退的原稿了', true); return; }
+    var last = list[list.length - 1];
+    histPut(n.id, list.slice(0, -1));
+    applyText(bar, n, last.text);
+    notify('已撤销本次 AI 改写 · 回到「' + (last.label || '改写前') + '」');
     bars.forEach(syncBar);
   }
 
@@ -641,6 +781,14 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
   else mount();
+
+  /* 生成历史那边要按「这一版没有提示词」兜底到节点最早的原稿（导入的那版就没存），
+     读的是同一份账本，所以只把读写口子开出来，别再各存一份。 */
+  window.__cpaHist = {
+    list: function (nodeId) { return histOf(nodeId).slice(); },
+    seed: function (n) { return seedLegacy(n); },
+    push: function (n, text, label) { return histPush(n, text, label); }
+  };
 
   window.__canvasPromptAI = {
     run: function (task) {

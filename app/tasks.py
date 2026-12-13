@@ -19,13 +19,30 @@ import time
 import uuid
 from typing import Any, Optional
 
-from . import (comfy, comfy_result, config, diag, error_hints, exec_pool,
-               gen_concurrency, preview_inject, progress_hub, snapshots, task_outputs,
+from fastapi import HTTPException
+
+from . import (channels, comfy, comfy_result, config, diag, error_hints, exec_pool,
+               health_last_run, progress_hub, snapshots, task_outputs,
                workflow_models, workflows)
+health_last_run.bind(lambda model_id, limit=1: list_recent(model_id, limit=limit))  # 给体检查最近一次执行
+
+# 采样预览的注入器。开源版**随包发**（视频预览不是内部版能力）；这里留容错是
+# 给定制精简包：没有它就不挂预览出口，退回「执行端自己推帧」——提交链路不能
+# 因为少这一个模块就起不来。
+try:
+    from . import preview_inject
+except ImportError:                    # 只有精简包才可能缺
+    preview_inject = None
 
 LOCK = threading.RLock()
+_PERSIST_LOCK = threading.Lock()
 TASKS: dict[str, dict] = {}
 MAX_PERSISTED = 400
+# 同时在跑的任务上限（每条任务一个线程）：只为兜住失控的批量提交，正常使用远够不到；
+# 真正的排队在 ComfyUI 自己的队列里，这里不做本地排队（见文件头「不设执行位闸门」）。
+MAX_ACTIVE = max(1, int(config.env("MAX_ACTIVE_TASKS", "256") or 256))
+_ACTIVE = 0
+_ACTIVE_LOCK = threading.Lock()
 
 # 任务记录（任务中心）用的两套标签：状态与来源。
 # 「所有任务都是异步任务」——提交立刻返回 task_id，下面这张表就是它们共同的账本，
@@ -41,6 +58,9 @@ SOURCE_LABEL = {
     # comfy-local 是 provider 类别（自托管 ComfyUI），同一条链路可以落本机也可以落
     # 云端执行端。按任务实际记录的 endpoint 分开，别把云端跑的显示成「本机」。
     "comfy-cloud": "云端 ComfyUI",
+    # 浏览器渠道（豆包）：跑在用户自己已登录的网页里，既不是本机 ComfyUI，
+    # 也不是外部 API —— 混进 local 会让任务详情写「来源 本机 ComfyUI」。
+    "browser": "豆包（浏览器）",
 }
 # 各家对「这次花多少」的字段名不统一，列表只认这几个
 COST_KEYS = ("credits", "consumeCoins", "coins", "cost", "amount")
@@ -59,46 +79,38 @@ LOST_CHECK_EVERY = 15.0
 # 所以把「下一次轮询再确认一次」当成第二探。
 _LOST_PROBES: dict[str, float] = {}
 
-# 本地 ComfyUI 的执行位不再是模块级信号量：容量要能在运行期改（串行 / 并发 N 条），
-# 而 BoundedSemaphore 一建出来就固定了。闸门统一交给 gen_concurrency，这里只做转发。
-# 语义仍是「挡本地执行端、不挡云端 / 外部 API」——后者走的是别人家的算力。
+# 本地提交**不设执行位闸门**（2026-12-08 拍板）：ComfyUI 自己有队列，客户端再排一次
+# 等于双队列 —— 任务在本地干等的时候，ComfyUI 队列里根本看不到它，排不到队首、
+# 也不能在 ComfyUI 那边取消；服务一重启这条请求就丢了（旧版那句「任务没跑到 ComfyUI
+# 就中断了，请重新提交」正是这么来的）。所以拿到 prompt_id 就把它交给 ComfyUI 队列，
+# 排队位置由 `progress.queue_position` 如实转述。
+# 云端 / 外部 API 走别人家的算力，本来就不在这条链路上。
 
 
-def gate_stats() -> dict:
-    """执行端现状：模式、并发上限、在跑 / 在等，外加每个插件执行池的明细。
+def queue_stats() -> dict:
+    """在途任务一览（`/api/status` 的 `gen_queue`），外加各插件执行池的占用明细。
 
-    旧键（limit/running/waiting/retry）保持不动，老前端不会读到 undefined。
+    「等待」恒为 0：本地没有自己的队列可以等，排队发生在 ComfyUI 里。
+    旧键保留，老前端不会读到 undefined。
     """
-    out = gen_concurrency.stats()
-    out["pools"] = exec_pool.all_stats()
-    return out
+    active = {"submitting": 0, "running": 0}
+    with LOCK:
+        for task in TASKS.values():
+            status = str(task.get("status") or "")
+            if status in active:
+                active[status] += 1
+    return {"mode": "direct", "mode_label": "提交即入队（ComfyUI 自己的队列）",
+            "submitting": active["submitting"], "running": active["running"],
+            "waiting": 0, "limit": 0, "pools": exec_pool.all_stats()}
 
-
-def _acquire_gate(task_id: str) -> bool:
-    """等一个执行位。排队期间每秒看一次取消标记，取消返回 False。
-
-    等太久（COMFY_QUEUE_TIMEOUT，默认 30 分钟）直接失败：
-    宁可让用户看到「排队超时」，也不要它悄无声息地排到半夜。
-    """
-    try:
-        return gen_concurrency.acquire(lambda: _cancel_requested(task_id))
-    except gen_concurrency.GateTimeout as exc:
-        cfg = gen_concurrency.load()
-        raise RuntimeError(
-            f"排队超时：{config.COMFY_QUEUE_TIMEOUT}s 内没等到执行位（并发上限 "
-            f"{cfg['limit']}，模式 {cfg['mode']}），请稍后重试或调大并发数量") from exc
-
-
-def _release_gate() -> None:
-    gen_concurrency.release()
 
 
 # 瞬时错误才重试。超时、参数错误、节点报错都不重试——重跑一小时换一个同样的错，
-# 只会让用户多等一倍时间。
+# 只会让用户多等一倍。503 /「实例正在启动」算瞬时：云端容器冷启动就是先答这个。
 TRANSIENT_HINTS = (
-    "outofmemory", "out of memory", "allocation on device",
-    "cuda error", "connection refused", "connection reset", "connection aborted",
-    "temporarily unavailable", "connectionerror", "max retries exceeded",
+    "outofmemory", "out of memory", "allocation on device", "cuda error",
+    "connection refused", "connection reset", "connection aborted", "max retries exceeded",
+    "connectionerror", "temporarily unavailable", "service unavailable", "503", "正在启动",
 )
 
 
@@ -112,15 +124,48 @@ def _task_path(task_id: str):
 
 
 def _persist(task: dict) -> None:
+    """把一条任务落盘。
+
+    临时名唯一 + 先 fsync 再换名：固定 `.tmp` 时两个线程同时写同一条任务会抢同一个
+    临时文件（canvas_store 已经踩过 WinError 5），不 fsync 则崩溃后可能留下全 0 文件。
+    换名本身也串行化：Windows 上两个线程同时替换同一个目标会互相拒绝访问，重试还会
+    留下临时文件。写不进去要留痕 —— 静默丢掉等于这条任务重启后凭空消失。
+    """
+    task_id = str(task.get("id") or "")
     try:
         config.TASK_DIR.mkdir(parents=True, exist_ok=True)
         target = _task_path(task["id"])
-        tmp = target.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(task, handle, ensure_ascii=False)
-        os.replace(tmp, target)
-    except OSError:
+    except OSError as exc:
+        diag.note("tasks.persist", exc, task_id)
         return
+    with _PERSIST_LOCK:
+        for attempt in range(3):
+            tmp = target.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                with open(tmp, "w", encoding="utf-8") as handle:
+                    json.dump(task, handle, ensure_ascii=False)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp, target)
+                return
+            except PermissionError as exc:
+                # 目标被别的进程占着（杀毒 / 编辑器）：等一下再来
+                _drop_quietly(tmp)
+                if attempt == 2:
+                    diag.note("tasks.persist", exc, task_id)
+                    return
+                time.sleep(0.05 * (attempt + 1))
+            except OSError as exc:
+                _drop_quietly(tmp)
+                diag.note("tasks.persist", exc, task_id)
+                return
+
+
+def _drop_quietly(path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def _push_event(task: dict, note: str, status: str = "", **extra) -> None:
@@ -141,6 +186,14 @@ def _push_event(task: dict, note: str, status: str = "", **extra) -> None:
 
 
 def _prune() -> None:
+    """任务文件按 mtime 轮转到 MAX_PERSISTED 条。
+
+    这里清的是**运行时账本**，不是审计载体 —— 别把两件事混在一起：
+    对外交付的核验清单（`snapshot_audit`）读的是 `data/snapshots`，那份在
+    提交时就固化了 request 全量、最终 workflow 副本与素材指纹，另有
+    「500 条/画布、有产物的优先留」的独立轮转。所以任务文件轮转掉不影响
+    核验清单的完整性。
+    """
     if not config.TASK_DIR.is_dir():
         return
     files = sorted(config.TASK_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime)
@@ -232,6 +285,61 @@ def _abandon(task: dict, reason: str) -> dict:
     return task
 
 
+def _recover_browser(task: dict) -> Optional[dict]:
+    """豆包（本机浏览器渠道）任务在服务重启后的收尾。
+
+    产物在网页里，进程没了就查不到 ComfyUI 那种历史。豆包自己的台账
+    ``data/doubao/jobs.json`` 记得「发没发出去、对话在哪」，按它说人话：
+
+      * 已发出去（``state=submitted/switching``）→ 网页可能已经出片，**不自动重发**
+        （重发会再消耗一次额度），让用户先去原对话看；
+      * 台账里没有 → 还没发出去，重新提交是安全的；
+      * 网页已生成完、只是没来得及回写任务 → 台账里有 result，直接接回成功。
+    """
+    try:
+        from .doubao import store as doubao_store   # 局部导入：任务表不必依赖浏览器包
+    except ImportError:
+        # 开源包没有豆包。走到这里说明任务记录是内部版留下的（升级前提交、
+        # 服务重启后接着查）：如实说这一版接不回来，别让 ImportError 打穿查询。
+        return _abandon(task, "豆包渠道只随内部版提供，这条旧任务在本版本无法接回；"
+                              "请到内部版查看，或在画布重新提交")
+
+    row = doubao_store.ledger(str(task.get("id") or ""))
+    result = row.get("result")
+    if row.get("state") == "completed" and isinstance(result, dict) and result.get("outputs"):
+        task.update(status="succeeded", result=result, error="", finished_at=time.time())
+        _push_event(task, "服务重启前网页已生成完成，产物已接回", "succeeded")
+        _persist(task)
+        with LOCK:
+            TASKS.setdefault(task["id"], task)
+        return task
+    if row.get("state") in ("submitted", "switching"):
+        return _abandon(
+            task,
+            "服务重启，豆包这条任务中断了；它可能已经在网页里跑完——先到豆包原对话看有没有出片，"
+            "确认没有再去画布重新生成（重发会再消耗一次额度）")
+    return _abandon(task, "服务重启，豆包这条任务还没发出去就中断了，请重新提交")
+
+
+def _workflow_of_snapshot(snapshot_id: str) -> dict:
+    """恢复路径取回提交时那份最终 workflow。
+
+    少了它，`comfy.outputs_of()` 查不到节点的 `class_type`，`_is_preview()`
+    一律判 False —— 工作流里的预览图与「对比器」输出就全被当成正式产物收进
+    版本池。多输出模板一次提交会变成七八个版本，而且最终版指针落在最浅的
+    那一层（低分辨率预览）上，卡片显示的就是「画质低劣的中间版本」。
+
+    快照缺失/损坏一律退回空 dict：宁可少过滤，也不能让任务收不了产物。
+    """
+    if not snapshot_id:
+        return {}
+    try:
+        workflow = snapshots.get_workflow(snapshot_id)
+    except Exception:  # noqa: BLE001 - 快照文件缺失不该拦住恢复
+        return {}
+    return workflow if isinstance(workflow, dict) else {}
+
+
 def _recover(task: dict) -> Optional[dict]:
     """从 ComfyUI 历史接回一个「内存已丢失」的任务。失败一律返回 None，不影响查询。
 
@@ -241,7 +349,12 @@ def _recover(task: dict) -> Optional[dict]:
       ② 有 prompt_id 但 ComfyUI 历史里没有：还在队列里就继续等，队列和历史都没有
          说明它随 ComfyUI 一起重启没了 → 判中断；
       ③ 历史里跑完了：按成功/失败收尾。
+
+    豆包（浏览器渠道）没有 ComfyUI 任务号，走 `_recover_browser`：产物在网页里，
+    口径完全不同，不能拿这段 ComfyUI 的话去判它。
     """
+    if str(task.get("provider") or "") == "doubao":
+        return _recover_browser(task)
     prompt_id = str(task.get("prompt_id") or "")
     if not prompt_id:
         if str(task.get("status") or "") == "submitting":
@@ -252,17 +365,22 @@ def _recover(task: dict) -> Optional[dict]:
                 task, "提交状态未知：请求已发出但没收到任务号。"
                       "请先到 ComfyUI 队列核对是否已在执行，确认没有在跑再重新提交")
         return _abandon(task, "任务没跑到 ComfyUI 就中断了（服务重启 / 进程退出），请重新提交")
-    try:
-        entry = comfy.history(prompt_id)
-    except Exception:  # noqa: BLE001 - ComfyUI 可能没起来：查不了 ≠ 判死
-        return None
+    # 服务重启后 comfy._PROMPT_TARGETS 这个内存映射就没了：历史、队列和产物下载
+    # 都得打回提交时那台机器。只查默认端会把云端跑着的任务判成「队列和历史都没有」。
+    target = endpoint_target(task)
+    with comfy.target_scope(target):
+        try:
+            entry = comfy.history(prompt_id)
+        except Exception:  # noqa: BLE001 - ComfyUI 可能没起来：查不了 ≠ 判死
+            return None
     if not entry:
         # 历史里没有，还得分两种：ComfyUI 里确实没这条，和我们压根问不到它。
         # 后者（连接被拒 / 读超时 / 正在重启 / 监听 socket 坏掉）一律不能判死。
         # 2026-11-29 09:21 实测：ComfyUI 的监听 socket 在采样中途坏掉（Accept failed），
         # 我们两次探测都落空，就把一条 33 秒后跑完、出了 5.8MB 成片的任务判成了
         # 「队列与历史都没有」。查不了 ≠ 没了，只有 queue_state 明确说 missing 才算数。
-        where = comfy.queue_state(prompt_id)
+        with comfy.target_scope(target):
+            where = comfy.queue_state(prompt_id)
         if where != "missing":
             if where != "unknown":
                 _LOST_PROBES.pop(prompt_id, None)
@@ -291,8 +409,11 @@ def _recover(task: dict) -> Optional[dict]:
             if not request.get("type"):
                 # 老任务文件没存 request：至少把类型补上，产物前缀才不会退化成 comfy_
                 request = dict(request, type=task.get("type") or "comfy")
-            result = task_outputs.collect({}, entry, request, snapshot_id=str(task.get("snapshot_id") or ""),
-                              task_id=str(task.get("id") or ""))
+            with comfy.target_scope(target):
+                result = task_outputs.collect(
+                    _workflow_of_snapshot(str(task.get("snapshot_id") or "")),
+                    entry, request, snapshot_id=str(task.get("snapshot_id") or ""),
+                    task_id=str(task.get("id") or ""))
         except Exception:  # noqa: BLE001 - 下载失败就保持原状，下次再试
             return None
         task.update(status="succeeded", result=result, error="", finished_at=time.time())
@@ -304,31 +425,57 @@ def _recover(task: dict) -> Optional[dict]:
 
 
 def submit(request: dict) -> dict:
-    task_id = f"task_{uuid.uuid4().hex}"
-    stamp = time.time()
-    task = {
-        "id": task_id,
-        "task_id": task_id,
-        "type": str(request.get("type") or "comfy"),
-        "provider": str(request.get("provider") or ""),
-        "model_id": str(request.get("model_id") or ""),
-        "status": "queued",
-        "created_at": stamp,
-        "updated_at": stamp,
-        "workflow_json": request.get("workflow_json") if not isinstance(request.get("workflow_json"), dict) else "(inline)",
-        "prompt_id": "",
-        "snapshot_id": "",
-        "request": _slim_request(request),
-        "result": None,
-        "error": "",
-        "events": [],
-    }
-    _push_event(task, "已提交，任务进入队列（异步执行）", "queued")
-    with LOCK:
-        TASKS[task_id] = task
-    _persist(task)
-    threading.Thread(target=_run, args=(task_id, dict(request)), daemon=True).start()
+    """提交一条任务：落账、起线程、立刻返回 task_id。
+
+    同时在跑的任务有上限（`MAX_ACTIVE`）：每条任务一个线程，失控的批量提交会把进程拖死。
+    超限回 429；正常批量远够不到，真正排队的地方是 ComfyUI 自己的队列。
+    """
+    global _ACTIVE
+    with _ACTIVE_LOCK:
+        if _ACTIVE >= MAX_ACTIVE:
+            raise HTTPException(status_code=429, detail=(
+                "同时在跑的任务已达上限 %d 条，请等几条收尾后再提交" % MAX_ACTIVE))
+        _ACTIVE += 1
+    try:
+        task_id = f"task_{uuid.uuid4().hex}"
+        stamp = time.time()
+        task = {
+            "id": task_id,
+            "task_id": task_id,
+            "type": str(request.get("type") or "comfy"),
+            "provider": str(request.get("provider") or ""),
+            "model_id": str(request.get("model_id") or ""),
+            "status": "queued",
+            "created_at": stamp,
+            "updated_at": stamp,
+            "workflow_json": request.get("workflow_json") if not isinstance(request.get("workflow_json"), dict) else "(inline)",
+            "prompt_id": "",
+            "snapshot_id": "",
+            "request": _slim_request(request),
+            "result": None,
+            "error": "",
+            "events": [],
+        }
+        _push_event(task, "已提交，任务进入队列（异步执行）", "queued")
+        with LOCK:
+            TASKS[task_id] = task
+        _persist(task)
+        threading.Thread(target=_run_guarded, args=(task_id, dict(request)), daemon=True).start()
+    except BaseException:
+        with _ACTIVE_LOCK:
+            _ACTIVE -= 1          # 没起成线程就不能占着名额
+        raise
     return {"task_id": task_id, "status": "queued"}
+
+
+def _run_guarded(task_id: str, request: dict) -> None:
+    """线程入口：跑完（无论成败）把在跑计数减一。"""
+    global _ACTIVE
+    try:
+        _run(task_id, request)
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE -= 1
 
 
 def _merged() -> dict[str, dict]:
@@ -362,7 +509,8 @@ def _merged() -> dict[str, dict]:
 
 
 def list_recent(model_id: str = "", limit: int = 20,
-                node_id: str = "", canvas_id: str = "") -> list[dict]:
+                node_id: str = "", canvas_id: str = "",
+                full_prompt: bool = False) -> list[dict]:
     """最近任务（任务审计的主动入口）：内存 + data/tasks 落盘合并，按创建时间倒序。
 
     每行自带耗时与审计（报文已脱敏截断）——排错就靠这一屏，不用再逐个任务查。
@@ -384,7 +532,7 @@ def list_recent(model_id: str = "", limit: int = 20,
             continue
         if want_canvas and str(snap.get("canvas_id") or "") != want_canvas:
             continue
-        items.append(_audit_row(task))
+        items.append(_audit_row(task, full_prompt))
     items.sort(key=lambda t: -(t.get("created_at") or 0))
     return items[: max(1, min(50, int(limit or 20)))]
 
@@ -396,11 +544,51 @@ def _row_model_id(task: dict) -> str:
     return str(((task.get("request") or {}).get("params") or {}).get("model") or "")
 
 
-def _audit_row(task: dict) -> dict:
+# 模型使用统计的缓存：选择弹窗每开一次就问一次，不能每次都把 400 个任务文件重读一遍。
+# 键里带 days，换个窗口不命中旧结果。
+_STATS_CACHE = {"at": 0.0, "days": 0, "data": None}
+
+
+def usage_stats(days: int = 7, ttl: float = 60.0) -> dict[str, dict]:
+    """近 N 天按模型聚合：`{"calls": n, "last": 时间戳}`。
+
+    口径与任务中心一致（`_row_model_id`：内置模板那种 model_id 为空、真值写在
+    `params.model` 里的老记录也算得到）。失败任务照样计入——用户问的是「用了几次」，
+    不是「成功几次」。只读 `data/tasks`，不碰 ComfyUI、不建任务。
+    """
+    window = max(1, min(30, int(days or 7)))
+    now = time.time()
+    cached = _STATS_CACHE
+    if cached["data"] is not None and cached["days"] == window and now - cached["at"] < ttl:
+        return cached["data"]
+    since = now - window * 86400
+    out: dict[str, dict] = {}
+    if config.TASK_DIR.is_dir():
+        for path in config.TASK_DIR.glob("*.json"):
+            try:
+                task = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            mid = _row_model_id(task)
+            if not mid:
+                continue
+            created = float(task.get("created_at") or 0)
+            row = out.setdefault(mid, {"calls": 0, "last": 0})
+            row["last"] = max(row["last"], created)
+            if created >= since:
+                row["calls"] += 1
+    for row in out.values():
+        row["last"] = round(row["last"], 3)
+    cached.update({"at": now, "days": window, "data": out})
+    return out
+
+
+def _audit_row(task: dict, full_prompt: bool = False) -> dict:
     started = task.get("started_at") or 0
     finished = task.get("finished_at") or 0
     created = task.get("created_at") or 0
-    return {
+    prompt = str((task.get("request") or {}).get("prompt") or "")
+    row = {
         "id": task.get("id"),
         "task_id": task.get("task_id") or task.get("id"),
         "status": task.get("status"),
@@ -412,7 +600,7 @@ def _audit_row(task: dict) -> dict:
         # 内置模板任务。列表行带出来，调一次 list 就够。
         "node_id": str(((task.get("request") or {}).get("snapshot") or {}).get("node_id") or ""),
         "canvas_id": str(((task.get("request") or {}).get("snapshot") or {}).get("canvas_id") or ""),
-        "prompt": str((task.get("request") or {}).get("prompt") or "")[:120],
+        "prompt": prompt[:120],
         "created_at": created,
         "queued_s": (max(0, round(started - created)) if started and created else None),
         # 中断任务的 finished_at 是「服务重启后我们补记的」，减出来那一段不是真的跑过：
@@ -437,6 +625,13 @@ def _audit_row(task: dict) -> dict:
         # 模型应用页「最近任务」点选后靠它把生图结果往右侧大图区回放。
         "result_preview": _result_preview(task),
     }
+    if full_prompt:
+        # 列表里的 `prompt` 只作「任务中心」的一行摘要（120 字够认人）。但画布的
+        # 结果自愈会把它当成「那一版的提示词快照」写进版本池——摘要写进去就是
+        # 永久截断（采纳旧版还会把它写回节点提示词）。所以按需再带一份原文，
+        # 只给确实要还原版本的那条路（`canvas-task-recover.js`）用。
+        row["prompt_full"] = prompt
+    return row
 
 
 def _result_preview(task: dict) -> dict:
@@ -488,7 +683,7 @@ TERMINAL = ("succeeded", "failed", "cancelled")
 # 没有任何一条路径是「同步等结果再返回」。
 
 def source_of(task: dict) -> str:
-    """执行端归类：external（第三方 REST）/ cloud（已下线的云端通道，只有旧任务）/ local（本机 ComfyUI）。
+    """执行端归类：browser（豆包网页）/ external（第三方 REST）/ cloud（已下线的云端通道，只有旧任务）/ local（本机 ComfyUI）。
 
     「模型接入」登记的模型（protocol-v2）在展示上等同 external：都是打厂商接口、
     都要等对方队列、都可能按次计费。差别只在执行器走哪条代码，不该让任务中心多一列。
@@ -511,6 +706,9 @@ def source_of(task: dict) -> str:
         return "external"
     if provider == "runninghub":
         return "cloud"
+    # 豆包是浏览器渠道：没有工作流、没有 ComfyUI 任务号，别落到下面的「本机」默认。
+    if provider == "doubao" or str(task.get("type") or "") == "doubao":
+        return "browser"
     # 剩下的都是自托管 ComfyUI（provider=comfy-local）。跑在本机还是云端执行端，
     # 看任务落下的 endpoint：它是执行池 lease.target.base。老任务没这个字段，
     # 继续算本机——不能凭空把历史记录改头换面。
@@ -526,6 +724,39 @@ def _remote_endpoint(endpoint: Any) -> bool:
         return False
     host = re.split(r"^https?://", value, maxsplit=1)[-1].split("/")[0].split(":")[0].lower()
     return host not in ("127.0.0.1", "localhost", "::1", "")
+
+
+def endpoint_target(task: dict) -> Optional[dict]:
+    """从任务落盘的 endpoint 还原这次提交的执行端路由。
+
+    `comfy._PROMPT_TARGETS` 只活在内存里：服务重启后，用户点「取消」或前端轮询
+    进度时会找不到提交时那台机器，`_prompt_scope` 直接落回默认端（本机 8188），
+    于是本地标了「已取消」、远程那条还在队列里堵着——2026-12-12 声音克隆那次
+    就是这样。任务文件里的 `endpoint` 是提交时 lease.target["base"]，重启后还在。
+
+    先按地址回执行池找端点，复用它的 token_env / token_file 和四档超时；端点
+    已经从池里删掉时也退回只带 base 的最小 target —— 老任务仍能取消/收尾，
+    不会误打到本机默认端。
+    """
+    base = str(task.get("endpoint") or "").strip().rstrip("/")
+    if not base:
+        return None
+    try:
+        nodes = channels.all_nodes()
+    except Exception:  # noqa: BLE001 - 执行池配置坏了也不能取消不了老任务
+        nodes = []
+    for row in nodes:
+        if str(row.get("url") or "").rstrip("/") != base:
+            continue
+        try:
+            cfg = exec_pool.load(row["pid"])
+            ep = next((e for e in cfg.get("endpoints") or []
+                       if str(e.get("id")) == str(row.get("endpoint_id"))), None)
+            if ep:
+                return exec_pool.target_of(ep, cfg, row["pid"])
+        except Exception:  # noqa: BLE001 - 单个端点配置坏掉就退回最小 target
+            pass
+    return {"base": base}
 
 
 def cost_of(task: dict) -> float:
@@ -572,6 +803,47 @@ def _refs_of(request: dict) -> list[dict]:
     return out[:24]
 
 
+_ADOPT_LOCK = threading.Lock()
+# prompt_id -> 上次尝试接回的时间。接不回来（快照没落盘 / 计划估不出）时按
+# ADOPT_RETRY 节流，别让列表接口每秒读一次磁盘。
+_ADOPT_TRIED: dict[str, float] = {}
+ADOPT_RETRY = 30.0
+
+
+def _adopt_running(task: dict, prompt_id: str) -> None:
+    """把一条「已经在跑但本进程不认识」的任务接回来。
+
+    步骤计划、阶段表、WS 读线程都只在提交那一刻建起来。服务重启（改代码、换端口、
+    崩了自动拉起）之后，正在跑的任务在内存里彻底失联：百分比、阶段、**采样预览帧**
+    全都没有——用户看到的就是卡片上一个转不完的圈。这里按任务自己的快照重新登记
+    一次计划，读线程随之重建，下一批事件就能接上（帧按 prompt_id 落回同一张）。
+    """
+    if progress_hub.has_plan(prompt_id):
+        return
+    now = time.time()
+    with _ADOPT_LOCK:
+        if now - float(_ADOPT_TRIED.get(prompt_id) or 0) < ADOPT_RETRY:
+            return
+        _ADOPT_TRIED[prompt_id] = now
+        if len(_ADOPT_TRIED) > 500:      # 长跑服务里别让它无限长：只留最近这批
+            for key in sorted(_ADOPT_TRIED, key=_ADOPT_TRIED.get)[:200]:
+                _ADOPT_TRIED.pop(key, None)
+    snapshot_id = str(task.get("snapshot_id") or "")
+    if not snapshot_id:
+        return
+    try:
+        workflow = snapshots.get_workflow(snapshot_id)
+    except Exception as exc:  # noqa: BLE001 - 接不回只丢进度，不影响生成
+        diag.note("progress_hub.adopt.load", exc, detail=snapshot_id)
+        return
+    if not isinstance(workflow, dict) or not workflow:
+        return
+    try:
+        progress_hub.bind_plan(prompt_id, workflow)
+    except Exception as exc:  # noqa: BLE001
+        diag.note("progress_hub.adopt.bind", exc, detail=prompt_id[:12])
+
+
 def _live_progress(task: dict) -> dict:
     """运行中的任务取一次实时进度。
 
@@ -585,10 +857,59 @@ def _live_progress(task: dict) -> dict:
     prompt_id = str(task.get("prompt_id") or "")
     if not prompt_id or task.get("remote_provider"):
         return progress
+    _adopt_running(task, prompt_id)
     try:
-        return comfy.progress(prompt_id) or progress
+        with comfy.target_scope(endpoint_target(task)):
+            live = comfy.progress(prompt_id) or progress
     except Exception:  # noqa: BLE001 - 进度查不到不该让列表 500
         return progress
+    # 计时起点也存在内存里（mark_submitted 的 _PROMPT_STARTED），重启后一样会丢。
+    # 任务自己记着 started_at，按它补一次，免得「已用 0 秒」一直不动。
+    if not live.get("elapsed") and task.get("started_at"):
+        try:
+            live["elapsed"] = max(0, int(time.time() - float(task["started_at"])))
+        except (TypeError, ValueError):
+            pass
+    return live
+
+
+def _eta_text(eta) -> str:
+    """剩余时间的人话。粗粒度报，不报秒级跳动：估得准的是量级，不是个位。
+
+    低于 5 秒按 5 秒报、超过 10 分钟按 5 分钟报——报「还剩 137 秒」既不可靠，
+    也让人以为这数很精确。
+    """
+    try:
+        seconds = float(eta)
+    except (TypeError, ValueError):
+        return ""
+    if seconds <= 0:
+        return ""
+    if seconds < 60:
+        return " · 约 %d 秒" % max(5, int(round(seconds / 5.0)) * 5)
+    minutes = seconds / 60.0
+    if minutes < 10:
+        return " · 约 %d 分" % max(1, int(round(minutes)))
+    return " · 约 %d 分钟" % max(5, int(round(minutes / 5.0)) * 5)
+
+
+def _elapsed_text(elapsed) -> str:
+    """「已用 24 秒」。没有百分比可报的阶段（加载模型、解码、编码）也得让数字在动——
+    一个不动的界面和卡死没有区别。"""
+    try:
+        seconds = float(elapsed)
+    except (TypeError, ValueError):
+        return ""
+    if seconds < 1:
+        return ""
+    if seconds < 60:
+        return " · 已用 %d 秒" % int(seconds)
+    return " · 已用 %d 分" % int(seconds // 60)
+
+
+# 阶段 → 用户看得懂的一句话。词表在 progress_hub 里（唯一一份），
+# 这里只做转发：前端也只读后端算好的 `phase_label`。
+_PHASE_LABEL = progress_hub.PHASE_LABEL
 
 
 def progress_text(task: dict, progress: dict) -> str:
@@ -608,29 +929,50 @@ def progress_text(task: dict, progress: dict) -> str:
         pos = int(progress.get("queue_position") or 0)
         if pos > 0:
             return "排队中 · 前面还有 %d 个" % pos
-        # WS 采样进度（progress_hub）：有百分比就报百分比，没有再退回笼统的「执行中」。
-        # total=0 说明这份工作流没估出步骤计划，只有最大节点百分比，报粗一点。
+        # WS 采样进度（progress_hub）：按阶段说话。百分比只认 `pct`（后端已经按
+        # 时间口径算好、且封顶 99），没有就降级成「percent 步进」——老调用方只传
+        # percent 时仍然能显示；再没有就只说阶段 + 已用多久。
+        phase = str(progress.get("phase") or "")
+        label = str(progress.get("phase_label") or _PHASE_LABEL.get(phase, ""))
         percent = progress.get("percent")
-        if percent:
-            step, total = int(progress.get("step") or 0), int(progress.get("total") or 0)
-            detail = "（第 %d/%d 步）" % (step, total) if total else ""
-            return "执行中 · %d%%%s" % (round(percent * 100), detail)
-        return "执行中"
+        pct = int(progress.get("pct") or 0)
+        if pct <= 0 and percent:
+            pct = min(99, max(1, int(round(float(percent) * 100))))
+        step, total = int(progress.get("step") or 0), int(progress.get("total") or 0)
+        # 步数明细只在真的有多步可数时报：一步采样（放大模板的精修）报「1/1 步」等于废话。
+        detail = "（采样 %d/%d 步）" % (step, total) if total >= 2 and step > 0 else ""
+        if label:
+            if pct > 0:
+                return "%s · %d%%%s%s" % (label, pct, detail,
+                                          _eta_text(progress.get("eta_s")))
+            return label + _elapsed_text(progress.get("elapsed"))
+        if pct > 0:
+            return "执行中 · %d%%%s%s" % (pct, detail, _eta_text(progress.get("eta_s")))
+        return "执行中" + _elapsed_text(progress.get("elapsed"))
     return ""
 
 
-def _preview_of(task: dict, progress: dict) -> Optional[dict]:
+def preview_of(task: dict, progress: dict) -> Optional[dict]:
     """生成过程的实时预览帧：有帧才给地址，`seq` 当缓存版本号。
 
     帧是 ComfyUI 采样途中推过来的小图（progress_hub → preview_frames 落盘），
     只有本地 ComfyUI 链路有；云端 / 第三方没有这一路，返回 None 前端就不显示。
+
+    **给地址是本函数存在的理由**：hub 与 comfy 那两层只回帧号（`{seq, ext}`），
+    因为路径约定不该散落到它们那里；少了这个 `url`，画布卡片那层 `<img>` 就没东西
+    可挂——现象是「任务在跑、百分比在跳，画面一直是黑的」。
     """
     frame = (progress or {}).get("preview")
     prompt_id = str(task.get("prompt_id") or "")
     seq = int(frame.get("seq") or 0) if isinstance(frame, dict) else 0
     if not prompt_id or seq <= 0:
         return None
-    return {"seq": seq, "url": f"/api/gen/preview/{prompt_id}?v={seq}"}
+    ext = str(frame.get("ext") or "")
+    # 卡片那层按 kind 决定挂 <img> 还是 <video>：动图预览（mp4）只有 <video> 播得动，
+    # 让前端去嗅扩展名等于把这条约定复制一份出去。
+    kind = "video" if ext in ("mp4", "webm") else "image"
+    return {"seq": seq, "ext": ext, "kind": kind,
+            "url": f"/api/gen/preview/{prompt_id}?v={seq}"}
 
 
 def row_of(task: dict, *, name: str = "") -> dict:
@@ -675,7 +1017,7 @@ def row_of(task: dict, *, name: str = "") -> dict:
         "progress": progress,
         "progress_text": progress_text(task, progress),
         # 生成过程预览帧（本地 ComfyUI 才有）；前端按 node_id 把图叠在对应节点上
-        "preview": _preview_of(task, progress),
+        "preview": preview_of(task, progress),
         "node_id": str(((task.get("request") or {}).get("snapshot") or {}).get("node_id") or ""),
         # 「重新生成」：本地靠快照原样重跑，远端靠留存的入参重发
         "can_retry": bool(task.get("snapshot_id") or source in ("external", "cloud")),
@@ -794,7 +1136,7 @@ def resubmit(task_id: str) -> dict:
     source = source_of(task)
     snapshot_id = str(task.get("snapshot_id") or "")
     if source == "local" and snapshot_id:
-        return snapshots.rerun(snapshot_id, {"label": "rerun of %s" % task_id})
+        return snapshots.rerun(snapshot_id, {"label": "rerun of %s" % task_id}, submit=submit)
     request = task.get("request") if isinstance(task.get("request"), dict) else {}
     model_id = _row_model_id(task)
     if source in ("external", "cloud") and model_id:
@@ -840,6 +1182,8 @@ def _update(task_id: str, **patch) -> None:
             _push_event(task, note or STATUS_LABEL.get(str(after), str(after)), str(after or ""))
         snapshot = dict(task)
     _persist(snapshot)
+    # 终态不再写消息收件箱（12-13）：任务结果只走活动栏 / 任务账本，邮件铃铛
+    # 只收系统通知。要加「任务完成提示」请加到 canvas-activity.js，别回到 messages。
 
 
 def _cancel_requested(task_id: str) -> bool:
@@ -879,7 +1223,9 @@ def cancel(task_id: str) -> Optional[dict]:
         task["error"] = "已取消"
         task["finished_at"] = time.time()
         task["updated_at"] = task["finished_at"]
-        _push_event(task, "用户取消（已通知执行端停止）", "failed", cancelled=True)
+        # 不能在这里就说「已通知执行端停止」：通知成败要看下面的 cancel_detail，
+        # 执行端不可达时这句话是假的（2026-12-12 那次本地写着已取消、远程还在跑）。
+        _push_event(task, "用户取消（本地已停止，执行端通知结果见详情）", "failed", cancelled=True)
         snapshot = dict(task)
     _persist(snapshot)
 
@@ -887,7 +1233,11 @@ def cancel(task_id: str) -> Optional[dict]:
     if task.get("remote_provider"):
         detail = {"remote": "云端任务无取消接口，已停止本地等待；平台侧仍会跑完并计费"}
     else:
-        detail = comfy.cancel_prompt(prompt_id)
+        # 取消来自 HTTP 线程，线程里没有任务提交时绑定的 target；重启后
+        # comfy._PROMPT_TARGETS 也是空的。按落盘 endpoint 指名原机器，
+        # 否则 _prompt_scope 会退到默认本机端，远程那条根本收不到取消。
+        with comfy.target_scope(endpoint_target(task)):
+            detail = comfy.cancel_prompt(prompt_id)
     _update(task_id, cancel_detail=detail)
     return get(task_id)
 
@@ -938,22 +1288,30 @@ def _run(task_id: str, request: dict) -> None:
             from . import tasks_provider
             tasks_provider.run(task_id, request, update=_update, cancel_requested=_cancel_requested)
             return
-        # 两层闸门，顺序不能反：
-        #   1) 全局执行位（模式 + 并发数量）——这台服务同时往所有执行端压几条；
-        #   2) 插件执行池——选哪台端点、以及每台自己接几条（多 URL / 多执行端并发）。
-        # 改造前两者是二选一：走池就不受全局闸门约束，于是「串行」在配了池以后
-        # 悄悄失效，多台机器会一起被压满。现在是总闸套分闸，串行对所有执行端都算数。
-        if not _acquire_gate(task_id):
-            return                              # 排队期间被取消：不占显存、不提交
+        if provider == "doubao":
+            # 豆包渠道：驱动本机浏览器里已登录的豆包账号。它不占执行池、不占显存，
+            # 也不该被「本机 ComfyUI」这条链路挡住 —— 两条链路互不相干。
+            _update(task_id, started_at=time.time())
+            try:
+                from . import tasks_doubao
+            except ImportError as exc:
+                # 开源包不带豆包驱动。渠道本身不存在，正常不会选到这条路；
+                # 会到这里只有一种情况——旧任务记录（升级前提交的）。抛中文原因，
+                # 让 _run 的统一兜底按「任务失败」收尾，别留一条永远 running 的僵尸。
+                raise RuntimeError("豆包渠道只随内部版提供，本版本无法执行这条任务") from exc
+            tasks_doubao.run(task_id, request, update=_update, cancel_requested=_cancel_requested)
+            return
+        # 本地 ComfyUI：**不做执行位排队**，执行池只负责「挑哪台」。
+        # ComfyUI 自己有队列，客户端再排一次就是双队列：任务在本地等的时候
+        # ComfyUI 队列里看不到它，服务一重启这条请求就丢了。
         lease = None
         failed = False
         try:
             lease = exec_pool.acquire_for(request, lambda: _cancel_requested(task_id))
             if lease is None and _cancel_requested(task_id):
-                return                          # 池里排队期间被取消
-            # 排到闸门才算「开始执行」：started_at 之前的时间（含等闸门）全算排队耗时。
-            # 放在线程启动时写的话，被闸门挡住的那条任务审计里也是 queue_s=0，
-            # 看起来像「没排队」，排障时正好把最该看的那段藏起来了。
+                return                          # 选出端点之前就被取消：不提交
+            # started_at 记「开始往回推进这条任务」的时刻；排队耗时看 ComfyUI 给的
+            # 队列位置（`progress.queue_position`），不再有本地等闸门那一段。
             _update(task_id, started_at=time.time(),
                     endpoint=(lease.target.get("base") if lease else ""))
             if lease:
@@ -967,11 +1325,8 @@ def _run(task_id: str, request: dict) -> None:
                 if lease:
                     comfy.clear_target()
         finally:
-            # 先还端点位，再还总闸：反过来的话，总闸放进来的一条可能被池挡住，
-            # 白白占着一个本该给别的任务用的执行位。
             if lease:
                 exec_pool.release(lease, failed=failed)
-            _release_gate()
     except Exception as exc:  # noqa: BLE001 - 任务失败需要原样回传前端
         # 「还没提交就失败」单独留痕：这类错误没有 ComfyUI 报文，前端只会显示
         # 「这条执行链路没有留痕报文」，用户看不出是配置问题还是服务坏了。
@@ -1082,7 +1437,10 @@ def _execute(task_id: str, request: dict, attempt: int = 1) -> None:
                        "、".join(str(name) for name in kept[:6])))
         # 视频工作流补一个预览出口（解码完就出一帧，不等编码）：见 app/preview_inject.py。
         # 任何意外都原样返回，绝不因为挂预览让生成挂掉。
-        workflow = preview_inject.attach_quietly(workflow)
+        # 开源包里没有这个注入器（edition 判据是模块在不在），跳过即可 ——
+        # 执行端自己仍会推核心预览帧，只是少了这一步的确定性。
+        if preview_inject is not None:
+            workflow = preview_inject.attach_quietly(workflow)
         # 选中的执行端可能有自己的一套模型名（本机装了 200 个、云机是官方镜像那几十个）：
         # 组完图先按端点表改名，后面的占位符检查、模型体检、快照都看改名后的这一份。
         endpoint_id = workflow_models.current_endpoint_id()
@@ -1187,6 +1545,11 @@ def _execute(task_id: str, request: dict, attempt: int = 1) -> None:
                             "通常是 ComfyUI 重启过），任务已中断，请重新提交")
                 elif where != "unknown":
                     lost_checks = 0
+                    if where == "queued":
+                        # 还在 ComfyUI 队列里排着：这段等待不算「渲染超时」。
+                        # 客户端不再自己排队之后，一次压进来十几条是常态，按提交时刻
+                        # 起算的 deadline 会把还没轮到的那几条误判成超时。
+                        deadline = time.time() + poll_timeout
                 # unknown（队列读不到）什么也不做：查不了不等于它死了，继续等。
             time.sleep(poll_interval)
         if not entry:

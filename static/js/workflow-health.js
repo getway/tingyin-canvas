@@ -14,11 +14,7 @@
   var state = { id: '', label: '', report: null, error: '', busy: false, fromCanvas: false,
                 onReport: null };
 
-  function esc(value) {
-    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
+  function esc(value) { return window.TingyinDOM.esc(value); }
 
   function pathOf(id) {
     return String(id || '').split('/').map(encodeURIComponent).join('/');
@@ -35,6 +31,16 @@
   var LEVEL_TEXT = { error: '跑不了', warn: '能跑但要注意', ok: '可以跑' };
   var RUN_TEXT = { failed: '失败', success: '成功', succeeded: '成功', done: '完成', running: '进行中',
                    queued: '排队中', cancelled: '已取消', canceled: '已取消' };
+
+  /* 候选多台时要说清「落到了哪台、为什么是它」：应用跟随全局、池里有两台以上，
+     第一台连不上就换下一台（与派单同口径）。不说这句，用户看不出体检换过机器。 */
+  function execNote(ex) {
+    var count = Number((ex || {}).count || 0);
+    var tried = Number((ex || {}).tried || 0);
+    if (count < 2) return '';
+    if (tried > 1) return '（前 ' + (tried - 1) + ' 台没连上，已落到这台）';
+    return '（共 ' + count + ' 台候选）';
+  }
 
   /* 样式按需注入：画布页不额外引一份 CSS（它整套补丁层都是这个模式），
      应用库页已经在 html 里引了同文件，这里按 href 判重不重复加载。 */
@@ -169,11 +175,23 @@
       btn.textContent = '已复制';
       setTimeout(function () { btn.textContent = old; }, 1400);
     };
+    var fail = function () {
+      if (!btn) return;
+      btn.textContent = '复制失败';
+      setTimeout(function () { btn.textContent = '复制给 AI'; }, 2000);
+    };
     if (!text) return;
+    /* WebView2 / 老 Chromium 里本机回环地址不算安全上下文，navigator.clipboard
+       是 undefined 或 writeText 直接拒。execCommand('copy') 必须**同步**发生在点击
+       手势里才生效——以前先走剪贴板 API、被拒后在回调里补 execCommand，手势已过期
+       必败，还无条件调 done() 假报「已复制」（2026-12-05 用户实测点了几次都没复制）。
+       顺序倒过来：先同步 execCommand，成了就完；失败再试剪贴板 API（新浏览器只在
+       安全上下文里提供它），都失败如实报「复制失败」。 */
+    if (fallback(text)) { done(); return; }
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done, function () { fallback(text, done); });
+      navigator.clipboard.writeText(text).then(done, fail);
     } else {
-      fallback(text, done);
+      fail();
     }
   }
 
@@ -184,9 +202,11 @@
     area.style.opacity = '0';
     document.body.appendChild(area);
     area.select();
-    try { document.execCommand('copy'); } catch (err) { /* 老浏览器没有就放弃 */ }
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
     document.body.removeChild(area);
-    done();
+    if (done && ok) done();
+    return ok;
   }
 
   function copyAi(btn) {
@@ -200,9 +220,15 @@
     var steps = (row.steps || []).map(function (step) {
       return '<li>' + esc(step) + '</li>';
     }).join('');
-    var paths = (row.paths || []).filter(Boolean).map(function (p) {
-      return '<button class="wfhealth-path" data-a="copy" data-text="' + esc(p) +
-        '" title="点击复制这个路径">' + esc(p) + '</button>';
+    /* 路径要带「在哪台机器上」：执行端可能是云上容器，只给一个相对目录或本机绝对
+       路径会被读成「就往这里放」。标签由接口给（path_tags），两个数组一一对应。 */
+    var tags = row.path_tags || [];
+    var pairs = (row.paths || []).map(function (p, i) { return [p, tags[i] || '']; });
+    var paths = pairs.filter(function (pair) { return !!pair[0]; }).map(function (pair) {
+      return '<span class="wfhealth-path-item">' +
+        (pair[1] ? '<i class="wfhealth-path-tag">' + esc(pair[1]) + '</i>' : '') +
+        '<button class="wfhealth-path" data-a="copy" data-text="' + esc(pair[0]) +
+        '" title="点击复制这个路径">' + esc(pair[0]) + '</button></span>';
     }).join('');
     var acts = [];
     if (row.ai_prompt) {
@@ -233,11 +259,14 @@
       '<div><b>' + esc(r.label || state.label || state.id) + '</b>' +
       '<span class="wfhealth-tag lv-' + esc(level) + '">' + esc(LEVEL_TEXT[level] || level) + '</span>' +
       '<span class="wfhealth-sub">' + (ex.reachable
-        ? '执行端 ' + esc(ex.base || '') + ' · ' + (ex.nodes || 0) + ' 个节点'
+        ? '执行端 ' + esc(ex.base || '') + (ex.os_label ? '（' + esc(ex.os_label) + '）' : '') +
+          ' · ' + (ex.nodes || 0) + ' 个节点' + execNote(ex)
         : '执行端没连上：' + esc(ex.error || '原因未知')) +
       (r.checked_at ? ' · 检查于 ' + esc(stamp(r.checked_at)) : '') + '</span></div>' +
       '<div class="wfhealth-head-acts">' +
       '<button class="wfhealth-btn" data-a="recheck">重新检查</button>' +
+      /* 探的是「这个应用会跑的那台」：机器不对劲要有地方去改，不能只让人回去翻设置。 */
+      '<a class="wfhealth-btn" href="/channels" target="_blank" rel="noopener">执行渠道</a>' +
       '<button class="wfhealth-btn" data-a="close">关闭</button></div></div>';
 
     var notice = state.notice

@@ -1,0 +1,27 @@
+{
+  "schema": "model-windows/v1",
+  "note": "内置窗口表：上游目录元数据与用户在「模型接入」里填的 context_window 都不存在时才查这里。型号名只允许出现在这份数据里，app/ 不认任何型号名。match 是型号名片段（小写），数组顺序即优先级——长片段必须排在短片段前面，否则 gpt-4 会先把 gpt-4.1 吃掉。数字只允许来自厂商文档。",
+  "default": 32000,
+  "families": [
+    {"match": ["gpt-4.1", "gpt4.1"], "tokens": 1047576, "label": "GPT-4.1 官方 1M"},
+    {"match": ["gpt-4o", "gpt4o"], "tokens": 128000, "label": "GPT-4o 官方 128K"},
+    {"match": ["gpt-4-turbo", "gpt-4-1106", "gpt-4-0125", "gpt-4-0613"], "tokens": 128000, "label": "GPT-4 Turbo 官方 128K"},
+    {"match": ["o4-mini", "o4-", "o3-", "o1-", "o3", "o4"], "tokens": 200000, "label": "o 系列官方 200K"},
+    {"match": ["gpt-3.5"], "tokens": 16385, "label": "GPT-3.5 官方 16K"},
+    {"match": ["gpt-4"], "tokens": 8192, "label": "GPT-4 官方 8K"},
+    {"match": ["claude"], "tokens": 200000, "label": "Claude 官方 200K"},
+    {"match": ["gemini-2", "gemini-1.5", "gemini-exp", "gemini"], "tokens": 1048576, "label": "Gemini 官方 1M"},
+    {"match": ["deepseek"], "tokens": 128000, "label": "DeepSeek 官方 128K"},
+    {"match": ["qwen3", "qwen2.5", "qwen-max", "qwen-plus", "qwen-turbo", "qwen-long", "qwq", "qvq"], "tokens": 131072, "label": "Qwen 官方 128K"},
+    {"match": ["glm-4.6", "glm-4.5", "glm-4-plus", "glm-4-air", "glm-4-flash", "glm-z1", "glm-4"], "tokens": 128000, "label": "GLM 官方 128K"},
+    {"match": ["kimi", "moonshot"], "tokens": 256000, "label": "Kimi 官方 256K"},
+    {"match": ["doubao-seed", "doubao-1.6", "doubao-1-6"], "tokens": 262144, "label": "豆包 1.6 官方 256K"},
+    {"match": ["doubao"], "tokens": 128000, "label": "豆包官方 128K"},
+    {"match": ["hunyuan-t1", "hunyuan-turbos"], "tokens": 128000, "label": "混元官方 128K"},
+    {"match": ["grok"], "tokens": 131072, "label": "Grok 官方 128K"},
+    {"match": ["llama-4", "llama4", "llama-3", "llama3"], "tokens": 128000, "label": "Llama 3/4 官方 128K"},
+    {"match": ["llama-2", "llama2"], "tokens": 4096, "label": "Llama 2 官方 4K"},
+    {"match": ["mistral-large", "mistral-medium", "magistral"], "tokens": 128000, "label": "Mistral 官方 128K"},
+    {"match": ["mixtral", "mistral-7b"], "tokens": 32768, "label": "Mistral 开源 32K"}
+  ]
+}

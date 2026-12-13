@@ -5,7 +5,7 @@
 看不见选区、改完页面也不刷新。这里补的是另一条路：外部请求进 SSE 事件队列，页面消费后执行并回传：
 
 ```
-外部 AI（WorkBuddy / MCP / 脚本）
+外部 AI（MCP 客户端 / 脚本）
    ↓ POST /api/live/tool        （带令牌，本机回环）
 本模块：选一个在线页面，把 tool_call 塞进它的 SSE 事件队列
    ↓ SSE  event: tool_call

@@ -39,8 +39,16 @@
     box: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
     swap: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
     comfy: '<rect x="3" y="3" width="18" height="18" rx="4"/><rect x="8" y="8" width="8" height="8" rx="1"/><path d="M12 3v5M12 16v5M3 12h5M16 12h5"/>',
+    /* 本机浏览器（豆包账号在这一栏管）：浏览器窗口 + 里面一个人。别用「聊天气泡」
+       ——这里管的是账号（哪个窗口登没登录），不是对话。 */
+    browser: '<rect x="3" y="4" width="18" height="16" rx="2.6"/><path d="M3 8.6h18"/>'
+      + '<circle cx="6.1" cy="6.3" r=".85"/><circle cx="8.6" cy="6.3" r=".85"/>'
+      + '<circle cx="12" cy="13.4" r="2"/><path d="M8.5 18.6a3.7 3.7 0 017 0"/>',
     flow: '<circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="18" r="2.4"/><circle cx="18" cy="12" r="2.4"/><path d="M8.2 7.2l7.6 3.6M8.2 16.8l7.6-3.6"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.6v.01"/>',
+    /* 技能包：一本翻开的册子。它是「一整套规则库」，不是单个开关。 */
+    book: '<path d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5z"/>'
+      + '<path d="M4 20.5A2.5 2.5 0 016.5 18H20v3H6.5A2.5 2.5 0 014 20.5z"/><path d="M9 7.5h6"/>',
     close: '<path d="M6 6l12 12M18 6L6 18"/>'
   };
 
@@ -75,16 +83,43 @@
        分成两个入口时，用户要知道自己去哪儿找，还得先分清这两件事。
        现在一栏两个子页（subs），左栏少一条，进来默认执行端，要导图/调参切
        「工作流互通」，都在同一个 ComfyUI 里，不用再猜是哪个入口。 */
+    /* 2026-12-01 改名：这栏本来叫「ComfyUI」。豆包接进来以后，它就同时装了
+       ComfyUI 节点（算什么）和外部 API 渠道（借谁算），再叫 ComfyUI 就成了
+       把豆包也框进 ComfyUI 里——用户点进来找豆包，找到的是另一套东西。
+       豆包不在这栏：它跑在用户自己的浏览器里，账号在下面那栏单独管。
+       id 仍是 comfy —— 深链 /settings?tab=comfy 与画布里的 open('comfy') 不改。 */
+    /* 2026-12-09 与画布执行厂商三档对齐（用户截图口径「配置最好和这个对应，
+       一类的放在一起」）：画布参数条第一层是 ComfyUI / 外部 API / 本机浏览器，
+       设置左栏就挂同样名字的三栏、彼此相邻——用户在画布看到哪一档，
+       进设置就能找到同名的那一栏。内部仍是 ComfyUI 的两半（执行端 + 互通）。 */
+    /* 2026-12-12 用户口径：「远端 GPU 涉及到外部交互，可以单独搞一个设置页，不要都搞在一起」。
+       所以 ComfyUI 一栏拆成三段：执行端（本机 / 地址 / 自建，含扫描与启停）、
+       云端 GPU（租卡、令牌、镜像、计费、开关机）、工作流互通。
+       云端不再是执行端页里的一块，租 GPU 的人点这一段，只管自己的机器的人看不到它。
+       2026-12-12 晚：云端 GPU 整套封存到私有仓库 archive/cloud-gpu-20261212，
+       设置只留「执行端 / 工作流互通」两段，恢复方式见该分支的提交说明。 */
     { id: 'comfy', label: 'ComfyUI', icon: 'comfy', count: 'navComfy', group: 'link',
       subs: [
         { id: 'server', label: '执行端', page: '/comfy-simple' },
         { id: 'interop', label: '工作流互通', page: '/workflow-exchange' }
       ] },
-    { id: 'models', label: '模型接入', icon: 'box', page: '/model-providers', count: 'navProviders', group: 'link' },
+    { id: 'models', label: '外部 API', icon: 'box', page: '/model-providers', count: 'navProviders', group: 'link' },
+    /* 2026-12-01 用户：「设置的地方需要再优化下」——豆包原来只作为一张卡片躺在
+       「执行端」页面最底下，要滚到底才看见，而且它不是 ComfyUI 节点。
+       单列一栏：账号列表、开窗口、登录检查、全部关闭都在这一屏，不用先滚。
+       页面/接口仍是 /doubao 那一套（iframe 载 ?embed=1），不写第二份实现。
+       2026-12-09 改名「本机浏览器」：画布执行厂商三档叫 ComfyUI / 外部 API /
+       本机浏览器（canvas-node-dock），设置栏跟画布同名，用户才找得到对应关系。
+       id 仍是 doubao —— 深链 /settings?tab=doubao 与 postMessage 切栏不改。 */
+    { id: 'doubao', label: '本机浏览器', icon: 'browser', page: '/doubao',
+      count: 'navDoubao', group: 'link' },
     /* 2026-11-28 用户口径「助手配置放到配置 UI 里」：这一栏从「iframe 载 /pipelines」
        改成弹窗内直接管理助手（新建 / 编辑 / 删除 / 测连接）。/pipelines 那页（步骤、
        技能、厂商）仍在，入口收在本栏底部一个链接里——两件事别混成一件。 */
     { id: 'pipelines', label: 'AI 助手', icon: 'flow', group: 'link' },
+    /* 技能包（AGENTS 27）：运行数据里的规则库。装 / 覆盖 / 卸载在这一屏，
+       源目录只给下拉 —— 路径由后端枚举，不让用户手打本机路径。 */
+    { id: 'skills', label: '技能包', icon: 'book', group: 'link' },
     { id: 'about', label: '关于', icon: 'info', group: 'other' }
   ];
 
@@ -99,17 +134,24 @@
                 agents: null, agDraft: null,
                 /* 画布工具联动：槽位清单 + 是否已挂过事件（重渲染不该重复挂） */
                 toolLinks: [], tlWired: false,
+                /* 渠道清单（/api/exec-channels）与每条工具的体检结论：只活在内存里 */
+                tlChannels: null, tlHealth: {},
                 /* 「拉取模型」拉回来的清单：只活在内存里，保存助手时不带它 */
-                agCatalog: [], agShowAll: false };
+                agCatalog: [], agShowAll: false,
+                /* 厂商卡：/api/agents/vendors 下发的整份清单（一家一条，含它支持的
+                   全部接法与计费口径）。前端不存厂商 id / 地址 / 域名。 */
+                agVendors: [], agVendorError: '',
+                /* 网页版账号：null = 还没拉过。和画布面板共用 /api/webchat，
+                   前端不存站点或选择器（那些在服务端的站点表里）。 */
+                agWc: null,
+                /* 技能包：已装清单 + 源目录候选 + 源根路径（都问后端，前端不存路径） */
+                packs: null, packSources: [], packRoot: '' };
 
   function svg(body) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
       + 'stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
   }
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
   function $(id) { return document.getElementById(id); }
 
   function toast(msg, bad) {
@@ -122,19 +164,7 @@
     toast._t = setTimeout(function () { el.hidden = true; }, bad ? 7000 : 4200);
   }
 
-  async function api(path, method, body) {
-    var res = await fetch(path, {
-      method: method || 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
-      cache: 'no-store'
-    });
-    var text = await res.text();
-    var data;
-    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
-    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-    return data;
-  }
+  async function api(path, method, body) { return window.TingyinAPI.json(path, method, body); }
 
   function copyText(text) {
     if (!text) return Promise.reject(new Error('没有可复制的内容'));
@@ -331,12 +361,17 @@
   function appearanceHtml() {
     return ''
       + '<div class="sm-tab" data-tab="appearance" hidden>'
+      + '<div id="smBannerHost" hidden></div><div id="smAppearanceBody">'
       + '  <div class="sm-sec">'
       + '    <h3>全站主题</h3>'
       + '    <p>一个页面上切换，画布与其它页面一起生效。主题只改色板与连线基调，'
       + '       不动任何数据。</p>'
       + '    <div class="sm-themes" id="smThemes"></div>'
       + '    <p class="sm-hint" id="smThemeHint"></p>'
+      + '  </div>'
+      + '  <div class="sm-sec">'
+      + '    <h3>首页横幅</h3>'
+      + '    <button class="btn" type="button" data-sm-banner>配置首页横幅</button>'
       + '  </div>'
       + '  <div class="sm-sec">'
       + '    <h3>背景图</h3>'
@@ -349,7 +384,39 @@
       + '    </div>'
       + '    <input type="file" id="smWallFile" accept="image/*" hidden>'
       + '  </div>'
+      + paramCardHtml()
       + windowSizeHtml()
+      + '</div></div>';
+  }
+
+  /* 参数卡档位形态（2026-12-10 用户：「后续可配置不同类型显示就行，反正参数就这些，
+     放到外观配置里」）。参数集合固定（比例 / 清晰度 / 数量 / 时长 / 画质 / 其它），
+     这里只配它们摊开的样子。分组与形态表由画布 dock 的 window.__ndForm 提供 ——
+     设置这边不抄第二份清单；独立设置页（没加载画布 dock）时整块不出现，不给假入口。 */
+  function paramCardHtml() {
+    var api = window.__ndForm;
+    if (!api) return '';
+    var cur = api.read();
+    return ''
+      + '<div class="sm-sec" id="smParamCard">'
+      + '  <h3>参数卡档位</h3>'
+      + '  <p>画布底栏「参数」弹层里，每一类档位怎么摊开。参数就这些，这里只换样子：'
+      + '     独立下拉（默认，每类自己一格当前值，点开一列独立选项，选完收回）/ 横排选项卡 / 常驻网格。</p>'
+      + '  <div class="sm-params">'
+      + api.GROUPS.map(function (g) {
+        return '<div class="sm-param-row"><span class="sm-param-k">' + esc(g.label) + '</span>'
+          + '<div class="sm-param-opts" role="group" aria-label="' + esc(g.label) + '">'
+          + api.FORMS.map(function (f) {
+            var on = cur[g.key] === f.v;
+            return '<button type="button" class="sm-pform' + (on ? ' on' : '') + '"'
+              + ' data-pform="' + esc(f.v) + '" data-pgroup="' + esc(g.key) + '"'
+              + ' aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(f.t) + '</button>';
+          }).join('')
+          + '</div></div>';
+      }).join('')
+      + '  </div>'
+      + '  <p class="sm-hint">改完立刻生效：回到画布重新点开「参数」就是新样子。'
+      + '     这只是显示偏好（存本机），不动画布数据，也不改参数本身。</p>'
       + '</div>';
   }
 
@@ -386,25 +453,90 @@
       + '  <div class="sm-sec">'
       + '    <div class="sm-tl-top">'
       + '      <h3>画布工具</h3>'
-      + '      <a class="btn ghost" href="/apps" target="_blank" rel="noopener">应用库</a>'
+      + '      <div class="sm-acts">'
+      + '        <button class="btn ghost" type="button" id="smTlNew">＋ 新增自定义工具</button>'
+      + '        <a class="btn ghost" href="/apps" target="_blank" rel="noopener">应用库</a>'
+      + '      </div>'
       + '    </div>'
       + '    <p class="sm-hint">右键里的「放大图片…」「局部重绘…」「视频高清…」只是入口，真正干活的'
-      + '       是一个应用 / 工作流。这里就是那条连线：每条入口现在指向谁、可以换成谁，一目了然。</p>'
+      + '       是一个应用 / 工作流。这里就是那条连线：每条入口现在指向谁、跑在哪台机器上、可以换成谁。</p>'
+      + '    <p class="sm-hint">远程 GPU 也是一条渠道里的执行端：先到「ComfyUI」把机器加进来，'
+      + '       回这里选「跑在哪个渠道」，再点「体检这些机器」看那台机器认不认这条应用'
+      + '       （缺节点包、缺权重、模型名还是占位符，都会当场说出来）。</p>'
       + '    <p class="sm-hint">想用自己的：到「应用库」把 ComfyUI 工作流导进来（它就成了一个应用），'
-      + '       回这里在下拉里选它。改完立刻生效，画布刷新即用；「恢复默认」回出厂那条。</p>'
+      + '       回这里在下拉里选它；或者点「＋ 新增自定义工具」加一条自己的图片 / 视频入口。'
+      + '       改完立刻生效，画布刷新即用；「恢复默认」回出厂那条。</p>'
+      + '    <div class="sm-tl-form" id="smTlForm" hidden></div>'
       + '    <div class="sm-tl-list" id="smToolList"><p class="sm-hint">读取中…</p></div>'
       + '  </div>'
       + '</div>';
   }
 
+  /* 技能包（AGENTS 27）：正文不进上下文，助手用 skill.read 分页读原文；
+     只装文本，包内脚本不装也不执行；覆盖与卸载都把旧版挪进回收站。 */
+  function skillsHtml() {
+    return ''
+      + '<div class="sm-tab" data-tab="skills" hidden>'
+      + '  <div class="sm-sec">'
+      + '    <div class="sm-tl-top">'
+      + '      <h3>技能包</h3>'
+      + '      <div class="sm-acts"><button class="btn ghost" type="button" id="smSkReload">刷新</button></div>'
+      + '    </div>'
+      + '    <p class="sm-hint">一套创作规则库（几十上百份 md）。装进来以后<b>正文不进上下文</b>：'
+      + '       助手只看到一行索引，要用时自己用 <code>skill.read</code> 分页读原文，不会把上下文撑爆。'
+      + '       要在某一轮指定用哪个技能，在助手输入框里打 <code>/</code> 点名它。</p>'
+      + '    <p class="sm-hint">只装文本（.md / .txt / .json），包里的脚本一律不装、不执行。'
+      + '       覆盖与卸载都是把旧版挪进回收站（<code>packs/.trash</code>），不会真删。</p>'
+      + '    <p class="sm-hint"><b>只收标准技能包</b>（Agent Skills 格式）：技能 = 一个目录，'
+      + '       目录里放 <code>SKILL.md</code>，<b>目录名必须等于</b> frontmatter 的 <code>name</code>'
+      + '       （小写字母 / 数字 / 连字符），<code>description</code> 必填且 ≤1024 字符。'
+      + '       不合规的包会被拒并列出所有问题；装进来的东西<b>不改写一个字节</b>，'
+      + '       整个目录拷到别的 agent 的技能目录照样能用。</p>'
+      + '    <p class="sm-hint">照抄的起点在仓库里：<code>examples/skill-packs/</code>'
+      + '       （<code>minimal/</code> 单技能、<code>suite/</code> 总控 + 子技能）。</p>'
+      + '    <div class="sm-sk-list" id="smSkList"><p class="sm-hint">读取中…</p></div>'
+      + '  </div>'
+      + '  <div class="sm-sec">'
+      + '    <h3>从源目录装</h3>'
+      + '    <p class="sm-hint">源目录：<code id="smSkRoot">—</code>。把规则库 clone 到那里，'
+      + '       换版就 <code>git pull</code> 之后回这里重装。</p>'
+      + '    <div class="sm-sk-form">'
+      + '      <label class="sm-ag-field"><span>源目录</span><select id="smSkSrc"></select></label>'
+      + '      <label class="sm-ag-field"><span>包 id（留空 = 用目录名）</span>'
+      + '        <input id="smSkId" placeholder="小写字母、数字、点、下划线、连字符"></label>'
+      + '      <label class="sm-ag-check"><input type="checkbox" id="smSkReplace">'
+      + '        覆盖已装的同名包（旧版进回收站）</label>'
+      + '      <div class="sm-acts"><button class="btn primary" type="button" id="smSkInstall">安装</button>'
+      + '        <span class="sm-sk-msg" id="smSkMsg"></span></div>'
+      + '    </div>'
+      + '  </div>'
+      + '  <div class="sm-sec">'
+      + '    <h3>从 zip 装</h3>'
+      + '    <p class="sm-hint">zip 里只收文本；非法路径（<code>..</code>、绝对路径、盘符、符号链接）直接拒绝；'
+      + '       目录结构照上面那条标准（技能 = 目录，目录名 = name，description 必填）。</p>'
+      + '    <div class="sm-sk-form">'
+      + '      <label class="sm-ag-field"><span>zip 文件</span>'
+      + '        <input type="file" id="smSkZip" accept=".zip,application/zip"></label>'
+      + '      <label class="sm-ag-field"><span>包 id（留空 = 用 zip 顶层目录名）</span>'
+      + '        <input id="smSkZipId"></label>'
+      + '      <label class="sm-ag-check"><input type="checkbox" id="smSkZipReplace">'
+      + '        覆盖已装的同名包（旧版进回收站）</label>'
+      + '      <div class="sm-acts"><button class="btn primary" type="button" id="smSkUpload">上传并安装</button>'
+      + '        <span class="sm-sk-msg" id="smSkZipMsg"></span></div>'
+      + '    </div>'
+      + '  </div>'
+      + '</div>';
+  }
   function agentsHtml() {
     return ''
       + '<div class="sm-tab" data-tab="pipelines" hidden>'
       + '  <div class="sm-sec">'
       + '    <div class="sm-ag-head">'
       + '      <div><h3>AI 助手</h3>'
-      + '        <p>一层助手 = 一套「API 地址 + Key + 模型 + 画布权限」。这里改完，画布面板与'
-      + '           任务台立即读到同一份配置；Key 只存服务端，不回传前端。</p></div>'
+      + '        <p>选一家厂商，走它的 OpenAI 接口：填地址与 Key，按量计费，'
+      + '           画布面板与任务台读到同一份配置；「本机 CLI」用这台机器上装的助理，'
+      + '           不按 token 扣费。提示词框的 AI 扩写 / 润色另有网页版通道，'
+      + '           由提示词框自己管理，不在这里建。</p></div>'
       + '      <div class="sm-acts sm-ag-headacts">'
       + '        <button class="btn primary" type="button" id="smAgNew">＋ 新建助手</button>'
       + '        <a class="btn ghost" href="/pipelines" target="_blank" rel="noopener">步骤 / 技能</a>'
@@ -414,21 +546,60 @@
       + '  </div>'
       + '  <div class="sm-sec" id="smAgEditSec" hidden>'
       + '    <h3 id="smAgEditTitle">新建助手</h3>'
-      + '    <p id="smAgEditSub">填完保存即可；编辑已有助手时 Key 留空表示不修改。</p>'
+      + '    <p id="smAgEditSub">选一家、选一种接法；保存后画布面板与任务台立刻可用。</p>'
       + '    <div class="sm-ag-form">'
       + '      <label class="sm-ag-field"><span>显示名</span>'
-      + '        <input id="smAgName" placeholder="例如 DS-flash"></label>'
-      + '      <label class="sm-ag-field"><span>API 地址</span>'
-      + '        <input id="smAgBase" placeholder="https://api.deepseek.com/v1"></label>'
-      + '      <label class="sm-ag-field"><span>API Key</span>'
-      + '        <input id="smAgKey" type="password" autocomplete="off" placeholder="尚未设置"></label>'
-      + '      <div class="sm-ag-field"><span>模型</span>'
-      + '        <div class="sm-ag-modelrow">'
-      + '          <input id="smAgModels" placeholder="逗号或换行分隔，第一个为默认">'
-      + '          <button class="btn ghost sm-ag-fetch" type="button" id="smAgFetch">拉取模型</button>'
+      + '        <input id="smAgName" placeholder="例如 DeepSeek 网页版"></label>'
+      /* 厂商卡：内容全由 /api/agents/vendors 下发。每张卡自己说清要不要积分。 */
+      + '      <div class="sm-ag-block"><span>厂商</span>'
+      + '        <div class="sm-ag-vgrid" id="smAgVendorGrid"></div>'
+      + '        <p class="sm-ag-note" id="smAgVendorHint"></p>'
+      + '      </div>'
+      + '      <div class="sm-ag-block"><span>接入方式</span>'
+      + '        <div class="sm-ag-modes" id="smAgModeGrid"></div>'
+      + '      </div>'
+      /* OpenAI 接口：需积分那条的字段（地址 / Key / 型号）。 */
+      + '      <div class="sm-ag-api" id="smAgApiSec" hidden>'
+      + '        <label class="sm-ag-field"><span>API 地址</span>'
+      + '          <input id="smAgBase" placeholder="https://api.example.com/v1"></label>'
+      + '        <label class="sm-ag-field"><span>API Key</span>'
+      + '          <input id="smAgKey" type="password" autocomplete="off" placeholder="尚未设置"></label>'
+      + '        <div class="sm-ag-field"><span>模型</span>'
+      + '          <div class="sm-ag-modelrow">'
+      + '            <input id="smAgModels" placeholder="逗号或换行分隔，第一个为默认">'
+      + '            <button class="btn ghost sm-ag-fetch" type="button" id="smAgFetch">拉取模型</button>'
+      + '          </div>'
+      + '          <p class="sm-ag-note" id="smAgFetchHint"></p>'
+      + '          <div class="sm-ag-models" id="smAgModelBox" hidden></div>'
       + '        </div>'
-      + '        <p class="sm-ag-note" id="smAgFetchHint"></p>'
-      + '        <div class="sm-ag-models" id="smAgModelBox" hidden></div>'
+      + '        <p class="sm-ag-note">这条路按 token 计费（需积分）；Key 只存服务端，不回传前端。</p>'
+      + '      </div>'
+      /* 本机 CLI：没有地址与 Key；模型可以留空（用 CLI 自己的默认档）。账号没开通
+         默认模型时它会报 400，那时把可用模型名填在这里，别去猜。 */
+      + '      <div class="sm-ag-field" id="smAgCliSec" hidden><span>模型</span>'
+      + '        <input id="smAgCliModel" list="smAgCliModels" placeholder="留空用 CLI 默认；账号没开通就选一个可用模型名">'
+      + '        <datalist id="smAgCliModels"></datalist>'
+      + '        <p class="sm-ag-note">清单由 CLI 自己声明（升级后自动跟着变），这里只钉「不选时用哪个」；账号没开通的模型会在「测试」时报错并列出真正可用的几个。</p>'
+      + '      </div>'
+      /* 首次使用的三步指引：文案与命令全部来自后端 mode.guide（见 cli_agent.guide）——
+         页面不写死命令名，也不写死「有哪些型号」。这块是本条接法唯一能回答
+         「为什么一直显示测试失败」的地方，所以跟模型框分开摆、默认就露。 */
+      + '      <div class="sm-ag-guide" id="smAgCliGuide" hidden></div>'
+      /* 网页版：用本机已登录的网页当模型。不填 Key、不按量计费，
+         代价是需要一个开着并登录了的窗口；账号与站点都由 /api/webchat 管。 */
+      + '      <div class="sm-ag-field" id="smAgWcSec" hidden><span>本机账号</span>'
+      + '        <div class="sm-ag-modelrow">'
+      + '          <select id="smAgWcAccount"><option value="">正在读取账号…</option></select>'
+      + '          <button class="btn ghost" type="button" id="smAgWcNew">＋ 新建账号</button>'
+      + '        </div>'
+      + '        <p class="sm-ag-note" id="smAgWcHint">用本机已登录的网页当模型：不用填 Key、不扣积分，'
+      + '           消耗的是账号自己的额度。</p>'
+      + '        <label class="sm-ag-check" id="smAgWcReuseRow"><input type="checkbox" id="smAgWcReuse" checked>'
+      + '           复用网页会话（省 token；关掉则每轮新对话）</label>'
+      + '        <div class="sm-acts">'
+      + '          <button class="btn ghost" type="button" id="smAgWcOpen">打开登录窗口</button>'
+      + '          <button class="btn ghost" type="button" id="smAgWcCheck">检查登录</button>'
+      + '        </div>'
       + '      </div>'
       + '      <div class="sm-ag-caps"><b>画布操作权限</b>'
       + '        <label class="sm-ag-check"><input type="checkbox" id="smAgRead"> 读取</label>'
@@ -477,6 +648,10 @@
       + '    <h3>本机环境</h3>'
       + '    <p>排错时对一下这几行：页面与静态资源的版本戳不一致，说明浏览器拿的是旧缓存。</p>'
       + '    <div class="sm-rows" id="smAbout"></div>'
+      /* 版本类型的说法（内部版 / 开源版）：两棵树共用同一批页面与同一个版本号，
+         光看版本号区分不开，所以这里给人话；判据在服务端（模块在不在），
+         文案来自 /api/status 的 pack，页面不写第二份。 */
+      + '    <p class="sm-hint" id="smEditionHint"></p>'
       /* 桌面版才有的说明：换目录会把 data/assets/library.db 整份复制过去，
          由后端做（SQLite 在线备份），页面只负责选目录与重启。 */
       + '    <p class="sm-hint" id="smHomeHint" hidden></p>'
@@ -532,10 +707,18 @@
       + '  <p>桌面版按整包更新：应用代码与内置模板一起换。画布、素材、导入的应用都在数据目录，'
       + '     升级不会动它们。</p>'
       + '  <div class="sm-rows">'
-      + '    <div class="sm-row"><span>桌面程序版本</span><b id="smUpdNow">—</b></div>'
+      + '    <div class="sm-row"><span>当前版本</span><b id="smUpdNow">—</b></div>'
+      + '    <div class="sm-row"><span>线上最新</span><b id="smUpdLatest">—</b></div>'
+      + '    <div class="sm-row"><span>安装包</span><b id="smUpdPkg">—</b></div>'
       + '  </div>'
-      + '  <p class="sm-hint" id="smUpdHint">下载页会列出所有版本；对照上面的版本号，选更新的安装。</p>'
-      + '  <button class="btn primary" type="button" id="smUpdBtn">前往下载页</button>'
+      + '  <p class="sm-hint" id="smUpdHint">点「检查更新」向清单服务问一次；清单只给版本号、'
+      + '     下载地址与校验值，包本身走直链或网盘。</p>'
+      + '  <div class="sm-acts">'
+      + '    <button class="btn ghost" type="button" id="smUpdCheck">检查更新</button>'
+      + '    <button class="btn primary" type="button" id="smUpdGet" hidden>下载更新包</button>'
+      + '    <button class="btn ghost" type="button" id="smUpdVerify" hidden>核对安装包</button>'
+      + '    <button class="btn ghost" type="button" id="smUpdCopy" hidden>复制校验值</button>'
+      + '  </div>'
       + '</div>';
   }
 
@@ -617,7 +800,7 @@
       });
     });
 
-    var panes = generalHtml() + appearanceHtml() + agentsHtml() + toolsHtml();
+    var panes = generalHtml() + appearanceHtml() + agentsHtml() + toolsHtml() + skillsHtml();
     /* 有 page 的载单页，有 subs 的载多子页——两种都是 iframe 栏，共用 frameHtml */
     TABS.forEach(function (t) { if (t.page || subsOf(t).length) panes += frameHtml(t); });
     panes += aboutHtml();
@@ -656,6 +839,41 @@
 
     bind();
     state.built = true;
+
+    /* iframe 高度兜底：窗口缩放、弹窗从隐藏到显示、首帧还没算完，都会让
+       「占满剩余空间」这件事在某些尺寸下算不出来（见 fitFrames 注释）。
+       pane 的盒子一变就重测，比监听 window.resize 多覆盖「弹窗内切栏」这种
+       不改窗口尺寸但改 pane 高度的情况。 */
+    var paneEl = $('smPane');
+    if (paneEl) {
+      if (window.ResizeObserver) {
+        try {
+          new ResizeObserver(function () { fitFrames(paneEl); }).observe(paneEl);
+        } catch (e) { /* 老浏览器：下面这条够了 */ }
+      }
+      window.addEventListener('resize', function () { fitFrames(paneEl); });
+    }
+  }
+
+  /* 右栏 iframe 的高度不靠百分比去猜：pane 的盒子一确定，就实测一次「段条
+     以外还剩多高」，显式写到 iframe 上。2026-12-01 用户截图「算力与渠道只
+     显示一半内容」：pane 撑满了，iframe 却退回默认高度，下半全是空白——只写
+     `height: 100%` / `flex: 1` 时，百分比要父级高度 definite 才算得出来，
+     任何一层（弹窗铺满屏、外层 max-height、首帧测量）没就位就退回 150px。
+     CSS 仍按 flex 布局，这里只做兜底测量；值没变不写，免得拖窗口时每帧改
+     内联样式打断 iframe 里的页面。 */
+  function fitFrames(pane) {
+    if (!pane || !pane.classList.contains('has-frame')) return;
+    var tab = pane.querySelector('.sm-tab:not([hidden])');
+    if (!tab) return;
+    var seg = tab.querySelector('.sm-seg');
+    var h = tab.clientHeight - (seg ? seg.offsetHeight : 0);
+    if (h <= 0) return;
+    Array.prototype.forEach.call(tab.querySelectorAll('iframe.sm-frame'), function (fr) {
+      if (fr.hidden) return;
+      var want = h + 'px';
+      if (fr.style.height !== want) fr.style.height = want;
+    });
   }
 
   /* ------------------------------------------------------------- 分类切换 */
@@ -735,6 +953,8 @@
     paintSub(tab);
     ensureFrame(tab.id);
     paintActs(tab.id);
+    /* 换段后露出来的那个 iframe 是第一次量高度，趁这一帧补上 */
+    fitFrames($('smPane'));
   }
 
   /* 「下面还有」提示：右栏内容超出一屏时，底部浮一层渐隐；滚到底自动收掉。
@@ -753,8 +973,51 @@
     fade.classList.toggle('more', more);
   }
 
+  var disposeBanner, bannerSession = 0;
+  function endBanner() {
+    bannerSession++;
+    if (disposeBanner) disposeBanner();
+    disposeBanner = null;
+    var host = $('smBannerHost');
+    if (!host) return;
+    host.replaceChildren();
+    host.hidden = true;
+    $('smAppearanceBody').hidden = false;
+  }
+
+  async function startBanner() {
+    var session = bannerSession;
+    var host = $('smBannerHost');
+    $('smAppearanceBody').hidden = true;
+    host.hidden = false;
+    host.textContent = '正在载入横幅配置…';
+    var version = '?v=' + (window.__ASSET_V__ || '');
+    if (!document.querySelector('link[href^="/static/css/home-banner.css"]')) {
+      var link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = '/static/css/home-banner.css' + version;
+      document.head.appendChild(link);
+    }
+    try {
+      var editor = await import('/static/js/home-banner.js' + version);
+      if (session !== bannerSession) return;
+      disposeBanner = editor.mountBanner(host, uploadBackground, function () {
+        showTab('appearance');
+      }, function () {
+        close();
+        toast('首页横幅已应用');
+      });
+      syncFade();
+    } catch (e) {
+      if (session === bannerSession) host.textContent = '横幅配置载入失败，请刷新重试。';
+    }
+  }
+
   function showTab(id) {
     if (!state.built) build();
+    endBanner();
+    var banner = id === 'banner';
+    if (banner) id = 'appearance';
     /* 深链可以直接给子页 id（/settings?tab=interop，合并前「工作流互通」是
        独立一栏，用户可能收藏过）：认出来就落到它所属的栏并展开那一段。
        识别走 subsOwner()，不在这里列白名单——以后再并一段不用改这里。 */
@@ -776,14 +1039,16 @@
       pane.scrollTop = 0;
       pane.classList.toggle('has-frame', !!curPage(cur));
     }
-    if (window.requestAnimationFrame) requestAnimationFrame(syncFade);
-    else syncFade();
+    if (window.requestAnimationFrame) requestAnimationFrame(function () { syncFade(); fitFrames(pane); });
+    else { syncFade(); fitFrames(pane); }
     paintSub(cur);
     paintActs(id);
     if (id === 'general') { loadNet(); loadMcp(); loadAuth(); }
+    else if (banner) startBanner();
     else if (id === 'appearance') { renderThemes(); renderWall(); loadWinSize(); }
     else if (id === 'pipelines') loadAgents();
     else if (id === 'tools') loadToolLinks();
+    else if (id === 'skills') loadPacks();
     else if (id === 'about') loadAbout();
     else ensureFrame(id);
   }
@@ -825,6 +1090,7 @@
   function close() {
     var root = $('smRoot');
     if (!root || root.hidden) return;
+    endBanner();
     root.hidden = true;
     document.documentElement.removeAttribute('data-sm-open');
     document.body.style.overflow = '';
@@ -870,12 +1136,24 @@
       setCount('navProviders', (c.providers || 0) + ' 条');
     }).catch(function () { setCount('navProviders', '—'); });
 
-    /* 执行端的人头数挂在 ComfyUI 那一栏（4.31 起它并进去了）。
-       口径与老「执行端」栏一致：/api/exec-channels 的总数，含历史外部 API 行。 */
+    /* 执行端的人头数挂在「ComfyUI」那一栏（4.31 起并进去的；2026-12-09 改名后
+       与画布执行厂商第一档同名）。
+       口径与老「执行端」栏一致：/api/exec-channels 的总数，含历史外部 API 行。
+       豆包不算在内——它在「本机浏览器」栏（2026-12-09 改名），算进来的话左栏
+       会出现「3 台」，用户点进这栏只数出两台机器，剩下那台要去上一栏找。 */
     api('/api/exec-channels').then(function (d) {
-      var n = d.total != null ? d.total : (d.channels || []).length;
-      setCount('navComfy', n + ' 台');
+      var rows = (d.channels || []).filter(function (c) { return c.protocol !== 'browser'; });
+      setCount('navComfy', rows.length + ' 台');
     }).catch(function () { setCount('navComfy', '—'); });
+
+    /* 豆包那一栏的徽标只回答「现在能不能用」：已连上报就绪数，没连上报账号数。
+       不要去数模型——用户在左栏想知道的是「号登没登上」，不是有几个模型可选。 */
+    api('/api/doubao/status').then(function (d) {
+      var rows = d.accounts || [];
+      if (!rows.length) setCount('navDoubao', '未建');
+      else if (d.connected) setCount('navDoubao', (d.ready_count || 0) + ' 就绪');
+      else setCount('navDoubao', rows.length + ' 个号');
+    }).catch(function () { setCount('navDoubao', '—'); });
   }
 
   /* ---------------------------------------------------------------- 外观 */
@@ -1110,21 +1388,26 @@
     });
   }
 
+  async function uploadBackground(file) {
+    var fd = new FormData();
+    fd.append('file', file);
+    var res = await fetch('/api/upload', { method: 'POST', body: fd, cache: 'no-store' });
+    var text = await res.text();
+    var data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
+    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+    var url = (data.files && data.files[0] && data.files[0].url) || data.url || '';
+    if (!url) throw new Error('上传没有返回地址');
+    return url;
+  }
+
   async function uploadWall(file) {
     if (!file || WALL.busy) return;
     if (!/^image\//.test(file.type || '')) { toast('只能选图片文件', true); return; }
     WALL.busy = true;
     renderWall();
     try {
-      var fd = new FormData();
-      fd.append('file', file);
-      var res = await fetch('/api/upload', { method: 'POST', body: fd, cache: 'no-store' });
-      var text = await res.text();
-      var data = {};
-      try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
-      if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-      var url = (data.files && data.files[0] && data.files[0].url) || data.url || '';
-      if (!url) throw new Error('上传没有返回地址');
+      var url = await uploadBackground(file);
       writeWall(url);
       toast('背景图已更新');
     } catch (err) {
@@ -1137,8 +1420,9 @@
 
   /* ---------------------------------------------------------------- 关于 */
 
-  /* 作者信息块：抖音号 + 体验站。数据全部来自 /api/status（后端唯一来源，
-     app/__init__.py 是那份唯一清单）；接口挂了就整块不画，不留死链接。 */
+  /* 作者信息块：抖音号 + 赞赏区 + 开源仓库 + 体验站。数据全部来自 /api/status
+     （后端唯一来源，app/__init__.py 是那份唯一清单）；接口挂了就整块不画，
+     不留死链接。 */
   function loadAuthor() {
     var host = $('smAuthor');
     if (!host) return;
@@ -1149,19 +1433,108 @@
       host.innerHTML = rows.map(function (r) {
         return '<div class="sm-row"><span>' + esc(r[0]) + '</span><b>' + esc(r[1]) + '</b></div>';
       }).join('');
-      if (s.demo_url && /^https?:\/\//.test(s.demo_url)) {
-        var a = document.createElement('a');
-        a.className = 'btn ghost';
-        a.href = s.demo_url;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        a.textContent = '在线体验 · ' + s.demo_url.replace(/^https?:\/\//, '');
-        host.appendChild(a);
+      /* 版本能力：开源包里哪几项要内部版。判据与文案都来自 /api/edition
+         （app/edition.py 的 FEATURES 是唯一来源），这里只负责排；全都在
+         （内部版）时整块不画，不给自己的安装包挂一句「什么都没缺」。
+         有几项画几行 —— 清单由后端给，前端不假设数量。 */
+      var edBox = document.createElement('div');
+      edBox.className = 'sm-edition';
+      edBox.id = 'smEdition';
+      host.appendChild(edBox);
+      fillEdition(edBox);
+      /* 赞赏区：文案 + 码 + 微信号。图片自带一句「觉得对你有帮助的话…」，
+         reward_note 是项目层面的说明（开源免费），两者不重复。地址由
+         /api/status 下发文件名，页面不存第二份；图加载失败就不画，不占位。 */
+      if (s.reward_qr || s.reward_note || s.reward_wechat) {
+        var wrap = document.createElement('div');
+        wrap.className = 'sm-reward';
+        if (s.reward_note) {
+          var note = document.createElement('p');
+          note.className = 'sm-reward-note';
+          note.textContent = s.reward_note;
+          wrap.appendChild(note);
+        }
+        if (s.reward_qr && /^[\w.-]+$/.test(s.reward_qr)) {
+          var img = document.createElement('img');
+          img.className = 'sm-reward-img';
+          img.alt = '赞赏码';
+          img.loading = 'lazy';
+          img.src = '/static/images/' + encodeURIComponent(s.reward_qr) + '?v=' + (window.__ASSET_V__ || '');
+          img.onerror = function () { img.remove(); };
+          wrap.appendChild(img);
+        }
+        if (s.reward_wechat) {
+          var wl = document.createElement('p');
+          wl.className = 'sm-reward-wechat';
+          var code = document.createElement('code');
+          code.textContent = s.reward_wechat;
+          wl.appendChild(document.createTextNode('赞赏用户加我微信：'));
+          wl.appendChild(code);
+          wl.appendChild(document.createTextNode('（备注「已打赏」），可优先答疑与体验内部新版。'));
+          var cp = document.createElement('button');
+          cp.className = 'sm-mini';
+          cp.type = 'button';
+          cp.textContent = '复制';
+          cp.addEventListener('click', function () {
+            copyText(s.reward_wechat).then(function () {
+              cp.textContent = '已复制';
+              setTimeout(function () { cp.textContent = '复制'; }, 1500);
+            }).catch(function () {});
+          });
+          wl.appendChild(cp);
+          wrap.appendChild(wl);
+        }
+        host.appendChild(wrap);
+      }
+      /* 开源仓库：一行横排。体验站已下线，「在线体验」入口撤掉——
+         status 不再发 demo_url，内部版获取方式只走设置页的赞赏/微信号。 */
+      var links = [];
+      if (s.repo_url && /^https?:\/\//.test(s.repo_url)) {
+        links.push([s.repo_url, '开源仓库 · ' + s.repo_url.replace(/^https?:\/\/(www\.)?/, '')]);
+      }
+      if (links.length) {
+        var line = document.createElement('div');
+        line.className = 'sm-reward-links';
+        links.forEach(function (p) {
+          var a = document.createElement('a');
+          a.className = 'btn ghost';
+          a.href = p[0];
+          a.target = '_blank';
+          a.rel = 'noopener';
+          a.textContent = p[1];
+          line.appendChild(a);
+        });
+        host.appendChild(line);
       }
     };
     if (state.status) { draw(state.status); return; }
     api('/api/status').then(function (s) { state.status = s; draw(s); })
       .catch(function () { host.innerHTML = ''; });
+  }
+
+  /* 版本能力那一小块：只列**这一版没有**的项。全都在（内部版）时整块移除，
+     不让自己的安装包挂着「什么都没缺」这种废话。 */
+  function fillEdition(box) {
+    api('/api/edition').then(function (d) {
+      var feats = (d && d.features) || {};
+      var miss = Object.keys(feats).filter(function (k) {
+        return feats[k] && feats[k].available === false;
+      });
+      if (!miss.length) { box.remove(); return; }
+      var how = (feats[miss[0]] || {}).how || {};
+      box.innerHTML = '<div class="sm-edition-head">这一版没有集成</div>' +
+        miss.map(function (k) {
+          var f = feats[k] || {};
+          return '<div class="sm-edition-row"><b>' + esc(f.label || k) + '</b>' +
+            (f.tag ? '<span>' + esc(f.tag) + '</span>' : '') +
+            '<a href="/internal?f=' + encodeURIComponent(k) + '"' +
+            ' target="_blank" rel="noopener">怎么拿 →</a></div>';
+        }).join('') +
+        (how.contact
+          ? '<p class="sm-edition-note">内部版联系：<code>' + esc(how.contact) +
+            '</code>（备注「已打赏」）</p>'
+          : '');
+    }).catch(function () { box.remove(); });
   }
 
   function loadAbout(force) {
@@ -1187,6 +1560,9 @@
     }
     var rows = [
       ['版本', 'v' + (s.version || '—')],
+      /* 版本类型只看这一行：内部版带内部能力模块，开源版在构建期已剔除。
+         侧栏品牌名后面那枚徽标是同一份数据（出口注入），别按版本号去猜。 */
+      ['版本类型', (s.pack && s.pack.label) || '—'],
       ['静态版本戳', s.asset_version || '—'],
       /* 「数据目录」= 整个家（data / assets / logs 的上一级）。老后端没有
          home_dir，退回 data_dir 至少不会显示空行。 */
@@ -1212,6 +1588,15 @@
         hint.innerHTML = '画布、素材、素材库索引都在数据目录下。换目录会把它们<strong>复制</strong>到新位置，'
           + '旧目录保留不删；复制完应用自动重启。安装时也可以直接选这个位置。';
       }
+    }
+    var edhint = $('smEditionHint');
+    if (edhint) {
+      var pack = s.pack || {};
+      edhint.innerHTML = pack.note
+        ? esc(pack.note) + '。侧栏品牌名后面的徽标写的就是这一种；'
+          + '两棵树页面完全一致，<strong>只看版本号分不出包类型</strong>。'
+        : '';
+      edhint.hidden = !pack.note;
     }
     syncFade();
   }
@@ -1251,11 +1636,13 @@
 
     var size = plan.bytes ? (plan.bytes / 1048576).toFixed(1) + ' MB' : '不到 1 MB';
     var where = plan.empty ? '目标目录是空的。' : '目标目录里已有内容，同名文件会被覆盖。';
-    var ok = window.confirm(
-      '把数据复制到：\n' + plan.target + '\n\n'
+    var msg = '把数据复制到：\n' + plan.target + '\n\n'
       + plan.files + ' 个文件 · ' + size + '\n' + where
-      + '\n\n复制完会重启应用；旧目录原样保留，随时可以再改回来。'
-    );
+      + '\n\n复制完会重启应用；旧目录原样保留，随时可以再改回来。';
+    /* 站内深色确认框；弹层没加载时回退原生 confirm */
+    var ok = window.siteConfirm
+      ? await window.siteConfirm({ title: '迁移数据目录', message: msg, okText: '开始复制' })
+      : window.confirm(msg);
     if (!ok) return;
 
     var btn = $('smHomeBtn');
@@ -1345,15 +1732,34 @@
 
   /* ---------------------------------------------------------------- 更新 */
 
-  /* 这里刻意**不判断版本**：桌面版没有可达的版本查询源（Tauri updater 地址是
-     编译期写死的占位符，GitHub 仓库也没有 Release），用户机器上的 distribution.json
-     只记录「自己这一版」，拿它比大小只会永远显示「已是最新」。所以只做一件事 ——
-     把人带到网盘下载页，版本对照由人自己看。不撒谎、不发注定失败的请求。 */
-  var UPD = { current: '', busy: false, message: '' };
+  /* 更新分三步，界面只负责「把每一步的真相说出来」：
+     ① 检查：问 `/api/update`（服务端已归一化 + 缓存，前端不自己算版本号，
+        也不自己判渠道 —— 版本比较只有一处实现，见 app/update_check.py）；
+     ② 取包：清单给了 direct 地址就由后端代下（流式 + 边下边算 sha256，校验过才
+        落成正式文件名）；只给网盘地址时不假装能下，打开网盘让用户自己取；
+     ③ 装上：安装包由用户双击运行 —— 壳不替人执行从网络下载回来的可执行文件。
+     校验值全程可见可复制，所以「从网盘取回的那一份」也能和清单对上账。 */
+  var UPD = { current: '', info: null, busy: '', message: '', job: null, timer: 0 };
 
   function desk() { return window.__TINGYIN_CANVAS_DESKTOP__ || null; }
 
   function why(e) { return (e && e.message) ? e.message : String(e || '未知错误'); }
+
+  function mb(n) { return n ? (Number(n) / 1048576).toFixed(1) + ' MB' : ''; }
+
+  function updEntry() {
+    var files = (UPD.info && UPD.info.files) || [];
+    return files.length ? files[0] : null;
+  }
+
+  /* 网盘那条：分享页只给人看，程序下不了，所以单独拎出来。 */
+  function updNetdisk(entry) {
+    var urls = (entry && entry.urls) || [];
+    for (var i = 0; i < urls.length; i++) {
+      if (urls[i] && urls[i].kind === 'netdisk') return urls[i];
+    }
+    return null;
+  }
 
   function loadUpdate() {
     var sec = $('smUpdateSec');
@@ -1362,53 +1768,191 @@
     if (!UPD.current) {
       desk().info().then(function (info) {
         if (info && info.version) { UPD.current = info.version; renderUpdate(); }
-      }).catch(function () { /* 读不到版本就让「—」顶着，不影响打开下载页 */ });
+      }).catch(function () { /* 读不到版本就让「—」顶着，不影响检查更新 */ });
     }
     renderUpdate();
+    /* 打开「关于」就顺手查一次（服务端有 6h 缓存，代价约等于零）。
+       用户自己点「检查更新」时才 force 跳过缓存。 */
+    if (!UPD.info && !UPD.busy) checkUpdateNow(0);
   }
 
   function renderUpdate() {
-    var now = $('smUpdNow'), hint = $('smUpdHint'), btn = $('smUpdBtn');
-    if (!now || !hint || !btn) return;
+    var now = $('smUpdNow'), latest = $('smUpdLatest'), pkg = $('smUpdPkg');
+    var hint = $('smUpdHint'), check = $('smUpdCheck'), get = $('smUpdGet');
+    var verify = $('smUpdVerify'), copy = $('smUpdCopy');
+    if (!now || !hint || !check || !get) return;
+
+    var info = UPD.info || {};
+    var entry = updEntry();
+    var netdisk = updNetdisk(entry);
+    var job = UPD.job || {};
+    var done = job.state === 'done' && job.path;
+
     now.textContent = UPD.current ? 'v' + UPD.current : '—';
-    btn.disabled = UPD.busy;
-    btn.textContent = UPD.busy ? '打开中…' : '前往下载页';
-    hint.textContent = UPD.message
-      || '下载页会列出所有版本；对照上面的版本号，选更新的安装。';
+    latest.textContent = info.latest ? ('v' + String(info.latest).replace(/^v/i, '')) : '—';
+    pkg.textContent = entry && entry.name
+      ? (entry.name + (entry.size ? '（' + mb(entry.size) + '）' : ''))
+      : '—';
+    if (pkg) pkg.title = (entry && entry.sha256) ? 'sha256 ' + entry.sha256 : '';
+
+    /* 主按钮四态：检查中 → 下载中（带进度）→ 已下好（去文件夹）→ 可下载 */
+    check.disabled = UPD.busy === 'check';
+    get.hidden = !(info.available && (info.direct_url || netdisk)) && !done;
+    if (UPD.busy === 'down') {
+      var total = Number(job.total || (entry && entry.size) || 0);
+      var got = Number(job.downloaded || 0);
+      get.textContent = total
+        ? '下载中 ' + (got / 1048576).toFixed(1) + '/' + (total / 1048576).toFixed(1) + ' MB'
+        : '下载中 ' + (got / 1048576).toFixed(1) + ' MB';
+    } else if (done) {
+      get.textContent = '打开所在文件夹';
+    } else {
+      get.textContent = info.direct_url ? '下载更新包' : '从网盘下载';
+    }
+    /* 只给了网盘地址时，「核对」是唯一能证明「我下的这份对不对」的手段 */
+    verify.hidden = !(entry && entry.sha256);
+    copy.hidden = !(entry && entry.sha256);
+
+    hint.textContent = UPD.message || defaultHint(info, netdisk, job);
+    syncFade();
   }
 
-  function openUpdatePage() {
+  function defaultHint(info, netdisk, job) {
+    if (!info.state) return '点「检查更新」向清单服务问一次。';
+    if (info.state !== 'ok') return info.message || '这次没查成，稍后再试。';
+    if (info.blocked_by_channel) return info.message;
+    if (!info.available) return info.message || '已是最新版本。';
+    if (job.state === 'running') return '正在下载并计算校验值，下完会自动核对。';
+    if (job.state === 'error') return '下载失败：' + (job.message || '未知原因');
+    if (job.state === 'done') {
+      return '已下好并校验通过（' + mb(job.size) + '）。点「打开所在文件夹」，双击安装包即可，'
+        + '安装器会自己关掉旧进程。';
+    }
+    if (netdisk && !info.direct_url) {
+      return (info.notes ? info.notes + ' ' : '')
+        + '这份包只给了网盘地址：点「从网盘下载」取回文件，再用「核对安装包」比一次 sha256。'
+        + (netdisk.passcode ? '（提取码 ' + netdisk.passcode + '）' : '');
+    }
+    return (info.notes ? info.notes + ' ' : '') + '点「下载更新包」由本机后端取回并核对校验值。';
+  }
+
+  function checkUpdateNow(force) {
     if (UPD.busy) return;
-    UPD.busy = true;
+    UPD.busy = 'check';
     UPD.message = '';
     renderUpdate();
-    /* 链接只从 /api/dist 取（数据目录的 distribution.json），换网盘只改那份 JSON。
-       ensure_file=1 兜住首次安装还没有文件的情况；时间戳绕开代理缓存。 */
-    api('/api/dist?ensure_file=1&_=' + Date.now()).then(function (d) {
-      var win = (d && d.windows) || {};
-      var link = String(win.link || '').trim();
-      if (!link || !/^https?:\/\//i.test(link)) throw new Error('发布清单里没有可用的下载链接');
-      var bridge = desk();
-      var done = function () {
-        UPD.busy = false;
-        UPD.message = '已打开下载页：对照版本号选更新的安装包，下载后手动运行。';
-        renderUpdate();
-      };
-      var fail = function (e) {
-        UPD.busy = false;
-        UPD.message = '打不开下载页：' + why(e);
-        renderUpdate();
-      };
-      if (bridge && typeof bridge.openExternal === 'function') {
-        return bridge.openExternal(link).then(done).catch(fail);
-      }
-      window.open(link, '_blank', 'noopener');
-      done();
+    api('/api/update?force=' + (force ? 1 : 0) + '&_=' + Date.now()).then(function (data) {
+      UPD.info = data || null;
+      UPD.busy = '';
+      /* 拿到的清单如果没有比本地新的版本，之前下好的包就不该再亮着 */
+      if (!UPD.info || !UPD.info.available) { UPD.job = null; stopPoll(); }
+      renderUpdate();
     }).catch(function (e) {
-      UPD.busy = false;
-      UPD.message = '打不开下载页：' + why(e);
+      UPD.busy = '';
+      UPD.message = '检查更新失败：' + why(e);
       renderUpdate();
     });
+  }
+
+  function stopPoll() {
+    if (UPD.timer) { clearInterval(UPD.timer); UPD.timer = 0; }
+  }
+
+  function pollDownload() {
+    stopPoll();
+    UPD.timer = setInterval(function () {
+      api('/api/update/download?_=' + Date.now()).then(function (st) {
+        UPD.job = st || null;
+        if (st && (st.state === 'running' || st.state === 'idle')) { renderUpdate(); return; }
+        stopPoll();
+        UPD.busy = '';
+        renderUpdate();
+      }).catch(function () { stopPoll(); UPD.busy = ''; renderUpdate(); });
+    }, 800);
+  }
+
+  function getPackage() {
+    if (UPD.busy) return;
+    var entry = updEntry();
+    var job = UPD.job || {};
+    if (job.state === 'done' && job.path) {
+      /* 下好之后主按钮变成「去文件夹」：这里只定位，不替用户执行 exe */
+      var bridge = desk();
+      if (bridge && typeof bridge.revealPath === 'function') {
+        bridge.revealPath(job.path).catch(function (e) {
+          UPD.message = '打不开文件夹：' + why(e); renderUpdate();
+        });
+      }
+      return;
+    }
+    var info = UPD.info || {};
+    var netdisk = updNetdisk(entry);
+    if (!info.direct_url) {
+      if (!netdisk) { UPD.message = '清单里没有可用的下载地址'; renderUpdate(); return; }
+      var d = desk();
+      if (d && typeof d.openExternal === 'function') {
+        d.openExternal(netdisk.url).then(function () {
+          UPD.message = '已打开网盘：取回 ' + (entry && entry.name ? entry.name : '安装包')
+            + '，再用「核对安装包」比 sha256。'
+            + (netdisk.passcode ? '（提取码 ' + netdisk.passcode + '）' : '');
+          renderUpdate();
+        }).catch(function (e) {
+          UPD.message = '打不开网盘：' + why(e) + '　地址：' + netdisk.url;
+          renderUpdate();
+        });
+      } else {
+        window.open(netdisk.url, '_blank', 'noopener');
+      }
+      return;
+    }
+    UPD.busy = 'down';
+    UPD.job = { state: 'running', downloaded: 0, total: (entry && entry.size) || 0 };
+    UPD.message = '';
+    renderUpdate();
+    api('/api/update/download', 'POST', { name: (entry && entry.name) || '' }).then(function (st) {
+      UPD.job = st || null;
+      if (st && st.state === 'done') {
+        UPD.busy = '';
+        renderUpdate();
+        return;
+      }
+      pollDownload();
+    }).catch(function (e) {
+      UPD.busy = '';
+      UPD.job = { state: 'error', message: why(e) };
+      UPD.message = '下载没能开始：' + why(e);
+      renderUpdate();
+    });
+  }
+
+  /* 核对：让用户挑一份本地文件（多半是从网盘下回来的），和后端算的 sha256 比 */
+  function verifyPackage() {
+    var entry = updEntry();
+    var bridge = desk();
+    if (!entry || !entry.sha256 || !bridge || typeof bridge.pickFiles !== 'function') return;
+    bridge.pickFiles({ multiple: false, extensions: ['exe', 'msi'] }).then(function (picked) {
+      var path = (picked && picked[0]) || '';
+      if (!path) return null;
+      UPD.message = '正在计算校验值…';
+      renderUpdate();
+      return api('/api/update/verify', 'POST', { path: path, name: entry.name })
+        .then(function (res) {
+          UPD.message = (res && res.message ? res.message : '核对完成')
+            + (res && res.sha256 ? '（实际 ' + String(res.sha256).slice(0, 12) + '…）' : '');
+          renderUpdate();
+        });
+    }).catch(function (e) {
+      UPD.message = '核对失败：' + why(e);
+      renderUpdate();
+    });
+  }
+
+  function copySha() {
+    var entry = updEntry();
+    if (!entry || !entry.sha256) return;
+    copyText(entry.sha256)
+      .then(function () { toast('校验值已复制，可粘贴到命令行比对'); })
+      .catch(function (err) { toast(err.message, true); });
   }
 
   /* ------------------------------------------------------------- MCP 状态 */
@@ -1490,31 +2034,336 @@
     return opts.length || ((a && a.models) || []).length;
   }
 
+  /* ---- 厂商卡：数据全部来自 `/api/agents/vendors`（服务端把厂商表与网页站点表配上）----
+     页面这里不认识任何厂商 id / 域名 / 地址，只认两种**接法**：
+       - `openai`：填这家给的地址 + Key，按 token 扣费（卡片标「需积分」）；
+       - `webchat`：用本机已登录的网页账号，不填 Key、不扣积分（「免积分」）。
+     加一家厂商 / 一个网页站点都是服务端加一条数据，这里不用改。 */
+  var AG_MODE_OPENAI = 'openai';
+  var AG_MODE_WEB = 'webchat';
+  /* 本机命令行 agent：不填地址与 Key，工具仍在画布这一侧执行。
+     它单独一种接法，因为计费口径与前两种都不同（用 CLI 自己的账号额度）。 */
+  var AG_MODE_CLI = 'cli';
+
+  function agVendors() { return state.agVendors || []; }
+
+  function agVendor(id) {
+    var rows = agVendors();
+    var want = String(id || '');
+    for (var i = 0; i < rows.length; i++) { if (rows[i].id === want) return rows[i]; }
+    for (var j = 0; j < rows.length; j++) { if (rows[j].custom) return rows[j]; }
+    return null;
+  }
+
+  function agModeOf(card, mode) {
+    var rows = (card && card.modes) || [];
+    var want = String(mode || '');
+    for (var i = 0; i < rows.length; i++) { if (rows[i].mode === want) return rows[i]; }
+    return rows[0] || null;
+  }
+
+  async function loadAgVendors(force) {
+    if (!force && agVendors().length) return state.agVendors;
+    try {
+      var d = await api('/api/agents/vendors');
+      state.agVendors = (d && d.vendors) || [];
+      state.agVendorError = ((d && d.errors) || [])[0] || '';
+    } catch (err) {
+      state.agVendors = [];
+      state.agVendorError = String((err && err.message) || err);
+    }
+    return state.agVendors;
+  }
+
+  /* 老配置没有 vendor 字段：按 type / site / 地址反推，编辑时才能高亮回原来那张卡。 */
+  function agGuessPick(a) {
+    var type = String((a && a.type) || '').toLowerCase();
+    var rows = agVendors();
+    var i, j, modes;
+    /* 本机 CLI 助手：vendor 可能是空的（老配置），按 type 直接认回那张卡，
+       否则会掉进「自定义」表单，用户看到一堆跟他无关的地址与 Key 输入框。 */
+    if (type === 'cli-agent') return { vendor: 'local-cli', mode: AG_MODE_CLI };
+    if ((a && a.vendor) && agVendor(a.vendor)) {
+      return { vendor: a.vendor, mode: type.slice(-4) === '-web' ? AG_MODE_WEB : AG_MODE_OPENAI };
+    }
+    var site = String((a && a.site) || '');
+    for (i = 0; i < rows.length; i++) {
+      modes = rows[i].modes || [];
+      for (j = 0; j < modes.length; j++) {
+        if (modes[j].mode !== AG_MODE_WEB) continue;
+        if ((site && modes[j].site === site) || (!site && type === modes[j].agent_type)) {
+          return { vendor: rows[i].id, mode: AG_MODE_WEB };
+        }
+      }
+    }
+    var base = String((a && a.base_url) || '').trim().replace(/\/+$/, '');
+    if (base) {
+      for (i = 0; i < rows.length; i++) {
+        modes = rows[i].modes || [];
+        for (j = 0; j < modes.length; j++) {
+          if (modes[j].mode !== AG_MODE_OPENAI) continue;
+          if (String(modes[j].base_url || '').replace(/\/+$/, '') === base) {
+            return { vendor: rows[i].id, mode: AG_MODE_OPENAI };
+          }
+        }
+      }
+    }
+    /* 地址对不上任何一家 = 自定义；Type 是 -web 却认不出站点时也退回自定义，别把
+       用户丢进一个没有对应选项的表单。 */
+    return { vendor: 'custom', mode: AG_MODE_OPENAI };
+  }
+
+  /* 新建时的默认：**头一张有 OpenAI 接口的厂商**（2026-12-13 用户口径「默认是第一个
+     智谱 GLM 或 DeepSeek API」）。此前按「免积分优先」会默认落到本机 CLI，用户点开
+     新建助手就想填 Key 走接口，却先看到一个要先去终端登录的选项。
+     网页版接法仍然排除（2026-12-09 起不在这栏里建）；本机 CLI 与自定义兜底。 */
+  function agDefaultPick() {
+    var rows = agVendors();
+    var i, j;
+    for (i = 0; i < rows.length; i++) {
+      if (rows[i].custom) continue;
+      var modes = rows[i].modes || [];
+      for (j = 0; j < modes.length; j++) {
+        if (modes[j].mode === AG_MODE_OPENAI) return { vendor: rows[i].id, mode: modes[j].mode };
+      }
+    }
+    var first = rows[0] || null;
+    if (!first) return { vendor: 'custom', mode: AG_MODE_OPENAI };
+    var firstModes = (first.modes || []).filter(function (m) { return m.mode !== AG_MODE_WEB; });
+    return { vendor: first.id, mode: (firstModes[0] || {}).mode || AG_MODE_OPENAI };
+  }
+
+  function agVendorLinks(v) {
+    var out = [];
+    if (v && v.console) {
+      out.push('<a href="' + esc(v.console) + '" target="_blank" rel="noreferrer noopener">控制台</a>');
+    }
+    if (v && v.signup) {
+      out.push('<a href="' + esc(v.signup) + '" target="_blank" rel="noreferrer noopener">邀请码注册</a>');
+    }
+    if (v && v.docs) {
+      out.push('<a href="' + esc(v.docs) + '" target="_blank" rel="noreferrer noopener">文档</a>');
+    }
+    return out.join('<span>·</span>');
+  }
+
+  function agTag(mode) {
+    var credits = !!(mode && mode.credits);
+    return '<i class="sm-ag-tag ' + (credits ? 'pay' : 'free') + '">'
+      + esc((mode && mode.badge) || (credits ? '需积分' : '免积分')) + '</i>';
+  }
+
+  /* 卡片上的两个徽标直接回答「要不要积分」：一家两种都支持时两个都挂上。 */
+  function agVendorTags(card) {
+    var free = false, pay = false;
+    (card.modes || []).forEach(function (m) {
+      /* 网页版接法已藏（2026-12-09）：豆包那种只剩 webchat 的厂商，徽标不该
+         再宣传「免积分」——用户选了它却发现没有可选接法。 */
+      if (m.mode === AG_MODE_WEB) return;
+      if (m.credits) pay = true; else free = true;
+    });
+    return (free ? '<i class="sm-ag-tag free">免积分</i>' : '')
+      + (pay ? '<i class="sm-ag-tag pay">需积分</i>' : '');
+  }
+
+  function agPaintVendorOptions() {
+    var grid = $('smAgVendorGrid');
+    if (!grid) return;
+    var d = state.agDraft || {};
+    var rows = agVendors();
+    grid.innerHTML = rows.map(function (v) {
+      var on = String(d.vendor || '') === v.id;
+      return '<button type="button" class="sm-ag-vcard' + (on ? ' on' : '')
+        + (v.custom ? ' is-custom' : '') + '" data-ag-vendor="' + esc(v.id) + '">'
+        + '<span class="sm-ag-vav" data-tone="' + esc(v.tone || 'info') + '">' + esc(v.abbr || 'LL') + '</span>'
+        + '<span class="sm-ag-vmain"><b>' + esc(v.label || v.id) + agVendorTags(v) + '</b>'
+        + '<small>' + esc(v.desc || '') + '</small>'
+        + '<i class="sm-ag-vlinks">' + (agVendorLinks(v) || (v.local ? '<b>本机</b>' : '')) + '</i></span>'
+        + '</button>';
+    }).join('') || '<p class="sm-ag-note">读不到厂商清单：' + esc(state.agVendorError || '还没有配置') + '</p>';
+    var hint = $('smAgVendorHint');
+    if (hint) {
+      hint.textContent = state.agVendorError || (rows.length
+        ? '接法一律走厂商的 OpenAI 接口：填 Key、按量计费；'
+          + '「本机 CLI」用这台机器上装的助理，不按 token 扣费。'
+        : '');
+    }
+  }
+
+  /* 同一家有两种接法时，这一排决定走哪条；只有一种也照常显示，免得用户
+     以为「这家只能这么连」。徽标沿用卡片那套，颜色一致。
+     2026-12-09 用户口径「AI助手还是隐藏网页版，默认用OpenAPI」：网页版接法
+     不再出现在新建/换接法的选项里（默认永远落 OpenAI 接口）；只有编辑一条
+     已经是 -web 的旧助手时才放行它自己那条，否则那份配置就没法改了。 */
+  function agPaintModes() {
+    var box = $('smAgModeGrid');
+    if (!box) return;
+    var d = state.agDraft || {};
+    var card = agVendor(d.vendor);
+    var modes = (card && card.modes) || [];
+    if (d.mode !== AG_MODE_WEB) {
+      modes = modes.filter(function (m) { return m.mode !== AG_MODE_WEB; });
+    }
+    box.innerHTML = modes.map(function (m) {
+      /* 进程型接法带 status（这台机器上装没装、在哪）：装在哪不该让人猜，
+         路径放 title，列表里只留一句结论。 */
+      var st = m.status || null;
+      var tip = st ? (st.found ? '已找到：' + st.path : '没找到可执行文件，先安装：' + st.hint) : '';
+      return '<button type="button" class="sm-ag-mode' + (m.mode === d.mode ? ' on' : '') + '"'
+        + ' data-ag-mode="' + esc(m.mode) + '"'
+        + (tip ? ' title="' + esc(tip) + '"' : '') + '>'
+        + '<b>' + esc(m.label || m.mode) + agTag(m)
+        + (m.mode === d.mode ? '<i class="sm-ag-tag cur">当前</i>' : '') + '</b>'
+        + '<small>' + esc(m.note || '') + '</small>'
+        + (st ? '<small>' + esc(st.found ? '已检测到可执行文件'
+          : '未检测到：先跑 ' + st.hint) + '</small>' : '')
+        + '</button>';
+    }).join('');
+  }
+
+  /* 地址与预设型号按接法预填：换厂商时强制刷新（那是另一家的地址），
+     只是切接法时只在空着的时候补——用户手填过的别覆盖。 */
+  function agFillFromMode(mode, force) {
+    if (!mode || mode.mode !== AG_MODE_OPENAI) return;
+    var box = $('smAgBase');
+    var d = state.agDraft || {};
+    if (box) {
+      if (force || !(box.value || '').trim()) {
+        if (mode.base_url) {
+          box.value = mode.base_url;
+          d.base_url = mode.base_url;
+        }
+      }
+    }
+    var mb = $('smAgModels');
+    if (mb && !(mb.value || '').trim() && (mode.models || []).length) {
+      mb.value = mode.models.join(', ');
+    }
+  }
+
+  /* 换一家：默认落到 OpenAI 接口（2026-12-09 网页版接法已藏，别再被选中）。 */
+  function agPickVendor(vendorId) {
+    var d = state.agDraft || {};
+    var card = agVendor(vendorId);
+    if (!card) return;
+    d.vendor = card.id;
+    d.mode = '';
+    var modes = (card.modes || []).filter(function (m) { return m.mode !== AG_MODE_WEB; });
+    for (var i = 0; i < modes.length; i++) {
+      if (!modes[i].credits) { d.mode = modes[i].mode; break; }
+    }
+    if (!d.mode) d.mode = (modes[0] || {}).mode || '';
+    agFillFromMode(agModeOf(card, AG_MODE_OPENAI), true);
+    /* 换厂商就得把上一条的型号清单作废，否则会勾到别人家的型号 */
+    state.agCatalog = [];
+    state.agShowAll = false;
+    agSetFetchHint('');
+    agFillAutoName(card);
+    agApplyMode();
+  }
+
+  /* 只改「还没被人改过」的显示名：新建时按卡片 + 接法给个能直接用的名字。 */
+  function agFillAutoName(card) {
+    var d = state.agDraft || {};
+    if (d.id) return;
+    var box = $('smAgName');
+    var cur = String((box && box.value) || '').trim();
+    if (cur && cur !== d.autoName) return;
+    var mode = agModeOf(card, d.mode) || {};
+    var name = mode.mode === AG_MODE_WEB ? (mode.label || '网页版助手')
+      : mode.mode === AG_MODE_CLI ? (mode.label || '本机 CLI')
+      : (card.custom ? '新助手' : (card.label || '新助手') + ' 接口');
+    d.name = name;
+    d.autoName = name;
+    if (box) box.value = name;
+  }
+
+  function agPickMode(modeId) {
+    var d = state.agDraft || {};
+    var card = agVendor(d.vendor);
+    var mode = agModeOf(card, modeId);
+    if (!mode) return;
+    d.mode = mode.mode;
+    if (mode.mode === AG_MODE_WEB) d.site = mode.site || d.site || '';
+    agFillFromMode(mode, false);
+    agFillAutoName(card);
+    agApplyMode();
+  }
+
+  function agApplyMode() {
+    var d = state.agDraft || {};
+    var card = agVendor(d.vendor);
+    var mode = agModeOf(card, d.mode);
+    d.mode = mode ? mode.mode : d.mode;
+    agPaintVendorOptions();
+    agPaintModes();
+    agPaintForm();
+    /* 预设里没有对话型号（如 A2A Fans 只声明了生图型号）：模型框留空，
+       明说去「拉取模型」，别让用户存一条必然测不通的助手（§13.7）。 */
+    if (mode && mode.mode === AG_MODE_OPENAI) {
+      var mb = $('smAgModels');
+      if (mb && !(mb.value || '').trim() && !(state.agCatalog || []).length) {
+        agSetFetchHint('这家预设没有对话型号。点「拉取模型」取真实清单，'
+          + '或直接在「模型」里手填型号名。');
+      }
+    }
+  }
+
   function renderAgentList() {
     var box = $('smAgList');
     if (!box) return;
     var rows = state.agents || [];
     if (!rows.length) {
-      box.innerHTML = '<p class="sm-hint">还没有助手。点右上角「新建助手」，填一个 API 地址、'
-        + 'Key 和模型就能用；模型也可以先到「模型接入」登记再关联。</p>';
+      box.innerHTML = '<p class="sm-hint">还没有助手。点右上角「新建助手」：'
+        + '选一家厂商、填 Key，走它的 OpenAI 接口按量计费。</p>';
       return;
     }
     box.innerHTML = rows.map(function (a) {
       var n = agModelCount(a);
-      var linked = !!(a.provider_ref || a.model_ref);
+      var kind = String(a.type || '').toLowerCase();
+      var isWeb = kind.slice(-4) === '-web';
+      /* 本机 CLI 与接口接法在列表里必须长得不一样：它没有地址、不按 token 计费，
+         以前一律套「OpenAI 接口 · 需积分 ·（未填地址）」，看着像配置漏填了。 */
+      var isCli = kind === 'cli-agent';
       var dead = a.enabled === false;
-      return '<div class="sm-ag-card' + (dead ? ' off' : '') + '">'
+      /* 接法被撤（豆包网页版 2026-12-13）或开源包剔了驱动：配置还在，但跑不动。
+         以前它照样显示「网页版 · 免积分」，用户点开对话才收到「未知的助手类型」。 */
+      var retired = a.supported === false;
+      var tested = !!a.tested_at && a.last_test_ok !== false;
+      var failed = !!a.tested_at && a.last_test_ok === false;
+      /* 徽标先回答「要不要积分」，再回答「测没测过」：网页版没有「测试连接」
+         这一步（能不能用取决于本机窗口登没登录），挂个永远「未测试」的灰标只会误导。 */
+      var pinned = String((a.models || [])[0] || '');
+      var badge = retired ? '接法已移除'
+        : isWeb ? '网页版 · 免积分'
+        : isCli ? '本机 CLI · 免积分'
+        : 'OpenAI 接口 · 需积分';
+      var sub = retired
+        ? '这个接法已从 AI 助手里撤掉（只剩接口型）：删掉这条，或新建一个走 OpenAI 接口的助手'
+        : isWeb
+        ? ('仅用于提示词框的 AI 扩写 / 润色（画布助手与任务台不可选） · 本机账号 '
+          + (a.account ? String(a.account).slice(0, 8) : '未选')
+          + ' · 站点 ' + String(a.site || '')
+          + (a.web_session_reuse === false ? ' · 每轮新对话' : ' · 复用会话'))
+        : isCli
+          /* 「可选 N 个」是 CLI 自己声明的清单条数，不等于账号都能用——别写成
+             「N 个可用」。真正用哪个由「用 XXX / CLI 默认档」这一半回答。 */
+          ? ('本机 CLI · 用 ' + (pinned ? pinned : 'CLI 默认档')
+             + (n ? ' · 清单里有 ' + n + ' 个可选' : ''))
+          : ((a.base_url || '（未填地址）') + (n ? ' · ' + n + ' 个模型' : ' · 未设模型'));
+      return '<div class="sm-ag-card' + (dead || retired ? ' off' : '') + '">'
         + '<div class="sm-ag-main">'
         + '<div class="sm-ag-name"><b>' + esc(a.name || a.id) + '</b>'
-        + '<span class="sm-ag-badge">' + (n ? n + ' 个模型' : '未关联模型') + '</span>'
-        + (linked ? '<span class="sm-ag-badge link">来自模型接入</span>' : '')
+        + '<span class="sm-ag-badge' + (retired ? ' off' : '') + '">' + esc(badge) + '</span>'
+        + (retired ? '' : isWeb ? '' : '<span class="sm-ag-badge ' + (tested ? 'ok' : failed ? 'bad' : 'wait') + '">'
+          + (tested ? '已测试' : failed ? '最近测试失败' : '未测试 · 对话里隐藏') + '</span>')
         + (dead ? '<span class="sm-ag-badge off">已停用</span>' : '')
         + '</div>'
-        + '<code>' + esc(a.base_url || '（未填地址）') + '</code>'
+        + '<code>' + esc(sub) + '</code>'
         + '</div>'
         + '<div class="sm-ag-acts">'
         + '<button class="sm-mini" type="button" data-ag-edit="' + esc(a.id) + '">编辑</button>'
-        + '<button class="sm-mini" type="button" data-ag-test="' + esc(a.id) + '">测试</button>'
+        + (retired ? '' : '<button class="sm-mini" type="button" data-ag-test="' + esc(a.id) + '">测试</button>')
         + '<button class="sm-mini" type="button" data-ag-del="' + esc(a.id) + '">删除</button>'
         + '</div></div>';
     }).join('');
@@ -1540,9 +2389,34 @@
     try {
       var d = await api('/api/tool-links');
       state.toolLinks = (d && d.slots) || [];
+      /* 渠道清单单独取：读不到就只给「跟随画布」一个选项，不挡整个面板 */
+      try { state.tlChannels = await api('/api/exec-channels'); }
+      catch (e) { state.tlChannels = null; }
+      state.tlHealth = state.tlHealth || {};
       renderToolLinks();
     } catch (err) {
       if (box) box.innerHTML = '<p class="sm-hint">读取失败：' + esc(err.message) + '</p>';
+    }
+  }
+
+  function tlRow(slotId) {
+    return (state.toolLinks || []).filter(function (x) { return x.id === slotId; })[0] || {};
+  }
+
+  /* 画布那边有一份缓存：不刷新的话，同一个页面里右键还是旧的说明 */
+  function refreshCanvasLinks() {
+    if (window.__toolLinks && window.__toolLinks.refresh) {
+      try { window.__toolLinks.refresh().catch(function () { }); } catch (e) { }
+    }
+  }
+
+  function tlGroupLabel(group) {
+    switch (String(group || '')) {
+      case 'image.upscale': return '图片右键 → AI 图像工具 → 超分高清…';
+      case 'image.mask': return '图片右键 → AI 图像工具（蒙版工作室）';
+      case 'image.tools': return '图片右键 → 我的工具';
+      case 'video.tools': return '视频右键 → 视频工具';
+      default: return '';
     }
   }
 
@@ -1550,11 +2424,70 @@
     var current = (row.app && row.app.id) || '';
     var extra = [];
     if (item.kind) extra.push(tlKindLabel(item.kind));
-    if (item.provider) extra.push(item.provider);
+    /* 显示厂商名而不是执行端 id：`comfy-local` 会让人以为只能跑本机 */
+    if (item.provider_label || item.provider) extra.push(item.provider_label || item.provider);
     if (item.unavailable) extra.push(item.unavailable);
     var tail = extra.length ? ' · ' + extra.join(' · ') : '';
     return '<option value="' + esc(item.id) + '"' + (item.id === current ? ' selected' : '') + '>'
       + esc(item.label) + esc(tail) + '</option>';
+  }
+
+  function tlChannelName(cid) {
+    var chans = (state.tlChannels && state.tlChannels.channels) || [];
+    var hit = chans.filter(function (c) { return c && c.id === cid; })[0];
+    return hit ? (hit.name || hit.id) : cid;
+  }
+
+  /* 渠道下拉：跟随画布 / 随机可用 / 各条 ComfyUI 渠道（后面带上它现在挂的机器）。
+     外部 API 与浏览器渠道没有 ComfyUI 节点，工具跑不了，所以不列。 */
+  function tlChannelOptions(row) {
+    var cur = row.channel || '';
+    var out = '<option value=""' + (cur ? '' : ' selected') + '>跟随画布（节点钉的那台，没有就全局默认）</option>'
+      + '<option value="any"' + (cur === 'any' ? ' selected' : '') + '>随机可用（谁闲给谁）</option>';
+    var chans = (state.tlChannels && state.tlChannels.channels) || [];
+    var seen = false;
+    chans.forEach(function (c) {
+      if (!c || !c.id || c.protocol !== 'comfyui') return;
+      if (c.id === cur) seen = true;
+      var nodes = (c.live_nodes || []).map(function (n) { return n.label || n.url; }).filter(Boolean);
+      out += '<option value="' + esc(c.id) + '"' + (c.id === cur ? ' selected' : '') + '>'
+        + esc(c.name || c.id) + esc(nodes.length ? ' · ' + nodes.join(' / ') : ' · 没有可用节点')
+        + '</option>';
+    });
+    if (cur && cur !== 'any' && !seen) {
+      out += '<option value="' + esc(cur) + '" selected>' + esc(cur) + '（这个渠道已经不在了）</option>';
+    }
+    return out;
+  }
+
+  /* 体检结论：一台机器一块，说清「可以跑 / 跑不了」与缺什么、怎么补。 */
+  function tlHealthHtml(h) {
+    if (!h) return '';
+    if (h.pending) {
+      return '<div class="sm-tl-health pending">正在体检…（要向每台机器拉节点表，远程机器可能要几秒）</div>';
+    }
+    if (h.error) {
+      return '<div class="sm-tl-health"><div class="sm-tl-hitem error"><b>体检没跑成</b><span>'
+        + esc(h.error) + '</span></div></div>';
+    }
+    var rows = (h.machines || []).map(function (m) {
+      var bad = (m.items || []).filter(function (i) { return i.level !== 'ok'; }).map(function (i) {
+        return '<div class="sm-tl-hitem ' + esc(i.level) + '"><b>' + esc(i.title) + '</b>'
+          + (i.detail ? '<span>' + esc(i.detail) + '</span>' : '')
+          + ((i.steps || []).length
+            ? '<ol>' + i.steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>'
+            : '')
+          + '</div>';
+      }).join('');
+      return '<div class="sm-tl-machine"><div class="sm-tl-mhead"><b>' + esc(m.label || m.key) + '</b>'
+        + '<span>' + esc(m.url || '') + '</span>'
+        + '<em class="' + (m.ok ? 'ok' : 'bad') + '">' + (m.ok ? '可以跑' : '跑不了') + '</em></div>'
+        + (bad || '<div class="sm-tl-hitem ok">节点齐、模型齐。</div>') + '</div>';
+    }).join('');
+    if (!rows) {
+      rows = '<div class="sm-tl-machine"><div class="sm-tl-mhead"><em class="bad">这个渠道下没有可用节点</em></div></div>';
+    }
+    return '<div class="sm-tl-health">' + rows + '</div>';
   }
 
   function tlRowHtml(row) {
@@ -1576,29 +2509,49 @@
       notes.push('现在跑：' + (app.label || app.id) + '（' + tlKindLabel(app.kind) + ' · ' + (app.id || '') + '）');
     }
     if (row.tiers && row.tiers.length) {
-      notes.push('出图前会问目标长边：' + row.tiers.map(function (n) { return n + 'px'; }).join(' / ')
+      var factor = row.tiers_kind === 'factor';
+      notes.push('跑之前会问' + (factor ? '放大倍数：' : '目标长边：')
+        + row.tiers.map(function (v) {
+          return factor ? String(v).replace(/^x/i, '×') : (v + 'px');
+        }).join(' / ')
         + '（落到应用的 ' + row.tiers_param + ' 参数）');
     }
+    notes.push('跑在：' + (row.channel
+      ? (row.channel === 'any' ? '随机可用（谁闲给谁）' : tlChannelName(row.channel))
+      : '跟随画布（节点钉的那台，没有就全局默认）'));
     if (row.bound && row.source === 'user') {
       notes.push('这条是你改过的；出厂默认：' + (row.default || '不绑定'));
     }
     return ''
       + '<div class="sm-tl" data-tl="' + esc(row.id) + '">'
       + '  <div class="sm-tl-head"><b>' + esc(row.label) + '</b>'
-      + '    <span class="sm-tl-entry">' + esc(row.entry || '') + '</span></div>'
+      + (row.custom ? '<span class="sm-tl-tag">自定义</span>' : '')
+      + '    <span class="sm-tl-entry">' + esc(row.entry || tlGroupLabel(row.group)) + '</span></div>'
       + '  <div class="sm-tl-row">'
       + '    <select class="sm-tl-sel" data-tl-slot="' + esc(row.id) + '" aria-label="'
       + esc(row.label) + ' 关联应用">' + opts + '</select>'
       + '    <button class="btn ghost" type="button" data-tl-reset="' + esc(row.id) + '"'
       + '      title="回出厂默认：' + esc(row.default || '未绑定') + '">恢复默认</button>'
+      + (row.custom
+        ? '    <button class="btn ghost" type="button" data-tl-edit="' + esc(row.id) + '">编辑</button>'
+          + '    <button class="btn ghost danger" type="button" data-tl-del="' + esc(row.id) + '">删除</button>'
+        : '')
+      + '  </div>'
+      + '  <div class="sm-tl-row">'
+      + '    <select class="sm-tl-sel sm-tl-ch" data-tl-ch="' + esc(row.id) + '" aria-label="'
+      + esc(row.label) + ' 跑在哪个渠道">' + tlChannelOptions(row) + '</select>'
+      + '    <button class="btn ghost" type="button" data-tl-health="' + esc(row.id) + '"'
+      + (row.bound ? '' : ' disabled') + '>体检这些机器</button>'
       + '  </div>'
       + '  <p class="sm-tl-note">' + notes.map(esc).join('<br>') + '</p>'
+      + tlHealthHtml((state.tlHealth || {})[row.id])
       + '</div>';
   }
 
   function renderToolLinks() {
     var box = $('smToolList');
     if (!box) return;
+    wireToolNew();
     var rows = state.toolLinks || [];
     if (!rows.length) {
       box.innerHTML = '<p class="sm-hint">这份配置里没有工具联动清单（workflows/_spec/tool_links.json）。</p>';
@@ -1608,36 +2561,210 @@
     if (state.tlWired) return;
     state.tlWired = true;
     box.addEventListener('change', function (ev) {
-      var sel = ev.target && ev.target.closest ? ev.target.closest('[data-tl-slot]') : null;
-      if (!sel) return;
-      saveToolLink(sel.getAttribute('data-tl-slot'), sel.value);
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      var sel = t.closest('[data-tl-slot]');
+      if (sel) { saveToolLink(sel.getAttribute('data-tl-slot'), sel.value); return; }
+      var ch = t.closest('[data-tl-ch]');
+      if (ch) saveToolChannel(ch.getAttribute('data-tl-ch'), ch.value);
     });
     box.addEventListener('click', function (ev) {
-      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-tl-reset]') : null;
-      if (!btn) return;
-      saveToolLink(btn.getAttribute('data-tl-reset'), null);
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      var reset = t.closest('[data-tl-reset]');
+      if (reset) { saveToolLink(reset.getAttribute('data-tl-reset'), null); return; }
+      var health = t.closest('[data-tl-health]');
+      if (health) { checkToolHealth(health.getAttribute('data-tl-health')); return; }
+      var edit = t.closest('[data-tl-edit]');
+      if (edit) { openCustomForm(edit.getAttribute('data-tl-edit')); return; }
+      var del = t.closest('[data-tl-del]');
+      if (del) deleteCustomSlot(del.getAttribute('data-tl-del'));
     });
+  }
+
+  /* 「＋ 新增自定义工具」只挂一次：按钮在页签骨架里，重渲染不换它 */
+  function wireToolNew() {
+    if (state.tlNewWired) return;
+    var btn = $('smTlNew');
+    if (!btn) return;
+    state.tlNewWired = true;
+    btn.addEventListener('click', function () { openCustomForm(''); });
   }
 
   /* appId 传 null = 恢复出厂（后端按「删掉覆盖」处理，不是写空串关掉入口）。 */
   async function saveToolLink(slotId, appId) {
-    var row = (state.toolLinks || []).filter(function (x) { return x.id === slotId; })[0] || {};
+    var row = tlRow(slotId);
     var want = appId;
     if (appId === null) want = row.default || '';
     try {
       var d = await api('/api/tool-links', 'POST', { slot: slotId, app: want || '' });
       state.toolLinks = (d && d.slots) || state.toolLinks;
+      delete (state.tlHealth || {})[slotId];      /* 换了应用，旧体检结论作废 */
       renderToolLinks();
-      /* 画布那边有一份缓存：不刷新的话，同一个页面里右键还是旧的说明 */
-      if (window.__toolLinks && window.__toolLinks.refresh) {
-        try { window.__toolLinks.refresh().catch(function () { }); } catch (e) { }
-      }
+      refreshCanvasLinks();
       toast(appId === null
         ? '「' + (row.label || slotId) + '」已恢复默认'
         : (want ? '「' + (row.label || slotId) + '」已换成 ' + want : '「' + (row.label || slotId) + '」已关闭'));
     } catch (err) {
       toast('没改成：' + err.message, true);
       loadToolLinks();
+    }
+  }
+
+  async function saveToolChannel(slotId, channelId) {
+    var row = tlRow(slotId);
+    try {
+      var d = await api('/api/tool-links/channel', 'POST', { slot: slotId, channel: channelId || '' });
+      state.toolLinks = (d && d.slots) || state.toolLinks;
+      delete (state.tlHealth || {})[slotId];      /* 换了渠道，旧体检结论作废 */
+      renderToolLinks();
+      refreshCanvasLinks();
+      toast('「' + (row.label || slotId) + '」' + (channelId
+        ? '现在跑在：' + (channelId === 'any' ? '随机可用' : tlChannelName(channelId))
+        : '改回跟随画布'));
+    } catch (err) {
+      toast('没改成：' + err.message, true);
+      loadToolLinks();
+    }
+  }
+
+  /* 现场体检：这条工具绑的应用，在所选渠道的每台机器上能不能跑。
+     远程机器要拉整份节点表，所以按一下查一次，不在打开面板时自动跑。 */
+  async function checkToolHealth(slotId) {
+    state.tlHealth = state.tlHealth || {};
+    state.tlHealth[slotId] = { pending: true };
+    renderToolLinks();
+    try {
+      state.tlHealth[slotId] = await api('/api/tool-links/health', 'POST', { slot: slotId });
+    } catch (err) {
+      state.tlHealth[slotId] = { error: err.message };
+    }
+    renderToolLinks();
+  }
+
+  /* ------------------------------ 自定义工具 ------------------------------ */
+
+  function tlGroupOptions(accept, current) {
+    var rows = accept === 'video'
+      ? [['video.tools', '视频右键 → 视频工具']]
+      : [['image.upscale', '图片右键 → AI 图像工具 → 超分高清…（放大倍数档）'],
+         ['image.tools', '图片右键 → 我的工具']];
+    return rows.map(function (r) {
+      return '<option value="' + esc(r[0]) + '"' + (r[0] === current ? ' selected' : '') + '>'
+        + esc(r[1]) + '</option>';
+    }).join('');
+  }
+
+  function tlTierValuesText(tiers) {
+    if (!tiers) return '';
+    return (tiers.kind === 'factor' ? (tiers.values || []) : (tiers.sides || [])).join(',');
+  }
+
+  function tlTiersFromForm() {
+    var param = (($('smTlTierParam') || {}).value || '').trim();
+    var raw = ((($('smTlTierValues') || {}).value) || '').split(',')
+      .map(function (s) { return s.trim(); }).filter(Boolean);
+    if (!param) return null;
+    var kind = (($('smTlTierKind') || {}).value) === 'factor' ? 'factor' : 'long_side';
+    /* 倍数档留空 = 按应用声明现取（推荐）：同一份选项只有应用那一处，
+       不会出现「这里写 x2、应用只认 2」的坏单。 */
+    if (kind === 'factor') return raw.length
+      ? { kind: kind, param: param, values: raw }
+      : { kind: kind, param: param };
+    if (!raw.length) return null;
+    var sides = raw.filter(function (s) { return /^\d+$/.test(s); }).map(Number);
+    return sides.length ? { kind: kind, param: param, sides: sides } : null;
+  }
+
+  function openCustomForm(slotId) {
+    var box = $('smTlForm');
+    if (!box) return;
+    var row = slotId ? tlRow(slotId) : {};
+    var accept = row.accept === 'video' ? 'video' : 'image';
+    var tiers = row.tiers || {};
+    box.hidden = false;
+    box.innerHTML = ''
+      + '<div class="sm-tl-formhead"><b>' + (slotId ? '编辑自定义工具' : '新增自定义工具') + '</b>'
+      + '  <button class="btn ghost" type="button" id="smTlFormClose">收起</button></div>'
+      + '<div class="sm-tl-grid">'
+      + '  <label><span>名字（最多 24 个字）</span>'
+      + '    <input id="smTlName" maxlength="24" placeholder="例如：我的视频放大" value="' + esc(row.label || '') + '"></label>'
+      + '  <label><span>处理哪种素材</span><select id="smTlAccept">'
+      + '    <option value="image"' + (accept === 'image' ? ' selected' : '') + '>图片</option>'
+      + '    <option value="video"' + (accept === 'video' ? ' selected' : '') + '>视频</option>'
+      + '  </select></label>'
+      + '  <label><span>出现在哪个菜单</span><select id="smTlGroup">'
+      + tlGroupOptions(accept, row.group || '') + '</select></label>'
+      + '  <label><span>菜单里的说明（可选）</span>'
+      + '    <input id="smTlTip" maxlength="80" placeholder="灰字那句，写不写都行" value="' + esc(row.tip || '') + '"></label>'
+      + '  <label><span>档位参数名（可选）</span>'
+      + '    <input id="smTlTierParam" placeholder="应用里那个参数名，如 upscale_factor" value="' + esc(tiers.param || '') + '"></label>'
+      + '  <label><span>档位形态</span><select id="smTlTierKind">'
+      + '    <option value="long_side"' + (tiers.kind === 'factor' ? '' : ' selected') + '>长边（像素）</option>'
+      + '    <option value="factor"' + (tiers.kind === 'factor' ? ' selected' : '') + '>倍数（原样字符串）</option>'
+      + '  </select></label>'
+      + '  <label><span>档位取值（可选，逗号分隔）</span>'
+      + '    <input id="smTlTierValues" placeholder="留空 = 按应用声明的选项（推荐）；也可填 2,4 或 2048,4096" value="' + esc(tlTierValuesText(tiers)) + '"></label>'
+      + '</div>'
+      + '<p class="sm-hint">保存后它会出现在下面列表里：再在那一行选「关联应用」就能用。'
+      + '   档位只有应用真的声明了那个参数名才会问；没声明就不问、也不传（执行器对未知参数是 400）。</p>'
+      + '<div class="sm-acts"><button class="btn primary" type="button" id="smTlSave" data-id="'
+      + esc(slotId || '') + '">保存</button></div>';
+    var close = $('smTlFormClose');
+    if (close) close.addEventListener('click', function () { box.hidden = true; });
+    var acc = $('smTlAccept');
+    if (acc) acc.addEventListener('change', function () {
+      var g = $('smTlGroup');
+      if (g) g.innerHTML = tlGroupOptions(acc.value === 'video' ? 'video' : 'image', '');
+    });
+    var save = $('smTlSave');
+    if (save) save.addEventListener('click', function () {
+      saveCustomSlot(save.getAttribute('data-id') || '');
+    });
+    var name = $('smTlName');
+    if (name) { try { name.focus(); } catch (e) { } }
+  }
+
+  async function saveCustomSlot(slotId) {
+    var name = (($('smTlName') || {}).value || '').trim();
+    var accept = (($('smTlAccept') || {}).value) === 'video' ? 'video' : 'image';
+    var body = {
+      id: slotId || '',
+      label: name,
+      accept: accept,
+      group: (($('smTlGroup') || {}).value) || '',
+      tip: (($('smTlTip') || {}).value || '').trim(),
+      tiers: tlTiersFromForm()
+    };
+    try {
+      var d = await api('/api/tool-links/slots', 'POST', body);
+      state.toolLinks = (d && d.slots) || state.toolLinks;
+      var form = $('smTlForm');
+      if (form) form.hidden = true;
+      renderToolLinks();
+      refreshCanvasLinks();
+      toast(slotId ? '已更新「' + name + '」' : '已新增「' + name + '」：在它那一行选一个应用就能用');
+    } catch (err) {
+      toast('没保存成：' + err.message, true);
+    }
+  }
+
+  async function deleteCustomSlot(slotId) {
+    var row = tlRow(slotId);
+    var msg = '删除自定义工具「' + (row.label || slotId) + '」？它在画布上的入口会一起消失。';
+    var ok = window.siteConfirm
+      ? await window.siteConfirm({ title: '删除自定义工具', message: msg, danger: true })
+      : window.confirm(msg);
+    if (!ok) return;
+    try {
+      var d = await api('/api/tool-links/slots/' + encodeURIComponent(slotId), 'DELETE');
+      state.toolLinks = (d && d.slots) || state.toolLinks;
+      delete (state.tlHealth || {})[slotId];
+      renderToolLinks();
+      refreshCanvasLinks();
+      toast('已删除「' + (row.label || slotId) + '」');
+    } catch (err) {
+      toast('没删掉：' + err.message, true);
     }
   }
 
@@ -1648,6 +2775,11 @@
       var d = await api('/api/agents');
       state.agents = (d && d.agents) || [];
       renderAgentList();
+      /* 厂商卡跟助手清单一起取：点「新建 / 编辑」时表单得立刻有卡，不再等一次往返 */
+      loadAgVendors(true).then(function () {
+        var sec = $('smAgEditSec');
+        if (sec && !sec.hidden) agApplyMode();
+      }).catch(function () { /* 读不到厂商：表单里会写出原因，仍可手填地址 */ });
     } catch (err) {
       state.agents = [];
       if (box) box.innerHTML = '<p class="sm-hint">读取失败：' + esc(err.message) + '</p>';
@@ -1657,48 +2789,216 @@
   function showAgentForm(id) {
     var rows = state.agents || [];
     var a = id ? rows.filter(function (x) { return x.id === id; })[0] : null;
-    state.agDraft = a ? Object.assign({}, a) : {
-      id: '', name: '', base_url: '', models: [], enabled: true,
-      capabilities: { read: true, write: true, delete: false },
-      has_key: false, key_hint: ''
-    };
+    /* 草稿只放「表单里的东西」：厂商与接法是两个草稿字段（vendor / mode），
+       接法决定露出哪一块字段——两边都是数据（见 agApplyMode）。 */
+    state.agDraft = a ? Object.assign({}, a) : { id: '', name: '', autoName: '',
+      vendor: '', mode: '', site: '', account: '', base_url: '', models: [],
+      enabled: true, capabilities: { read: true, write: true, delete: false },
+      has_key: false, key_hint: '' };
     var sec = $('smAgEditSec'), list = $('smAgList');
     if (!sec) return;
     sec.hidden = false;
     if (list) list.hidden = true;
+    var d = state.agDraft;
     $('smAgEditTitle').textContent = a ? ('编辑 · ' + (a.name || a.id)) : '新建助手';
     $('smAgEditSub').textContent = a
-      ? ((a.provider_ref || a.model_ref)
-        ? '这条助手关联了「模型接入」，模型清单由那边管理；下面只改名字、地址与权限。'
-        : '改完保存即可；Key 留空表示不修改已保存的值。')
-      : '填完保存即可。模型可填多个，逗号或换行分隔，第一个为默认。';
-    var d = state.agDraft;
-    $('smAgName').value = d.name || '';
-    $('smAgBase').value = d.base_url || '';
-    $('smAgModels').value = (d.models || []).join(', ');
-    /* 换助手就得把上一条的型号清单清掉，否则会勾到别人家的型号 */
-    state.agCatalog = [];
-    state.agShowAll = false;
-    agPaintModelBox();
-    var linked = !!(d.provider_ref || d.model_ref);
-    if ($('smAgFetch')) $('smAgFetch').hidden = linked;
-    if ($('smAgModels')) $('smAgModels').disabled = linked;
-    agSetFetchHint(linked
-      ? '模型清单来自「模型接入」里那条连接，这里只读；要加减型号去那边改。'
-      : '');
-    var key = $('smAgKey');
-    key.value = '';
-    key.placeholder = d.has_key
-      ? ('已保存 ' + (d.key_hint || '••••') + '，留空不修改') : '尚未设置';
-    var caps = d.capabilities || {};
-    $('smAgRead').checked = caps.read !== false;
-    $('smAgWrite').checked = caps.write !== false;
-    $('smAgDelete').checked = !!caps.delete;
-    $('smAgEnabled').checked = d.enabled !== false;
-    /* 测试连接按 id 打，新建草稿还没有 id */
-    $('smAgTest').hidden = !d.id;
+      ? '改完保存即可。想换接法就换一张卡，下面字段跟着切。'
+      : '选一家厂商：默认走它的 OpenAI 接口，填 Key 后画布助手与任务台都能用。';
     agMsg('');
-    if ($('smAgName')) $('smAgName').focus();
+    /* 厂商卡可能还没到（刚打开设置就点新建）：取回来再按草稿画卡片与字段。
+       已经有缓存时这里是同步继续，不闪。 */
+    loadAgVendors().then(function () {
+      var pick = a ? agGuessPick(a) : agDefaultPick();
+      d.vendor = d.vendor || pick.vendor;
+      d.mode = a ? pick.mode : (d.mode || pick.mode);
+      var caps = d.capabilities || {};
+      if ($('smAgName')) $('smAgName').value = d.name || '';
+      if ($('smAgBase')) $('smAgBase').value = String(d.base_url || '');
+      if ($('smAgModels')) $('smAgModels').value = (d.models || []).join(', ');
+      /* 换助手就得把上一条的型号清单清掉，否则会勾到别人家的型号 */
+      state.agCatalog = [];
+      state.agShowAll = false;
+      agSetFetchHint('');
+      var hint = d.has_key ? ('已保存 ' + (d.key_hint || '••••') + '，留空不修改') : '尚未设置';
+      if ($('smAgKey')) {
+        $('smAgKey').value = '';
+        $('smAgKey').placeholder = hint;
+      }
+      $('smAgRead').checked = caps.read !== false;
+      $('smAgWrite').checked = caps.write !== false;
+      $('smAgDelete').checked = !!caps.delete;
+      $('smAgEnabled').checked = d.enabled !== false;
+      /* 网页会话复用：老配置没有这个字段，按新默认开（与后端 sites 表一致）。 */
+      if ($('smAgWcReuse')) $('smAgWcReuse').checked = d.web_session_reuse !== false;
+      /* 「测试连接」显不显示由接法决定（见 agPaintForm），这里不再重复设一次：
+         同一件事两处写，早晚会有一处忘了改。 */
+      if (!a) {
+        agFillAutoName(agVendor(d.vendor));
+        /* 新建时按接法把地址与预设型号填上：用户只剩「贴 Key」这一步 */
+        agFillFromMode(agModeOf(agVendor(d.vendor), d.mode), true);
+      }
+      agApplyMode();
+      if ($('smAgName')) $('smAgName').focus();
+    });
+  }
+
+  /* 接法决定露出哪一块：OpenAI 接口看地址 / Key / 型号，网页版看账号，CLI 看型号名。
+     这里只切显隐，不重建 DOM——重建会把刚填的显示名冲掉。
+     三段互斥：同一时刻只有被选中的那条接法的字段可见，保存也只按它组 payload。 */
+  function agPaintForm() {
+    var d = state.agDraft || {};
+    var card = agVendor(d.vendor);
+    var mode = agModeOf(card, d.mode) || {};
+    var kind = mode.mode || AG_MODE_OPENAI;
+    if ($('smAgApiSec')) $('smAgApiSec').hidden = kind !== AG_MODE_OPENAI;
+    if ($('smAgCliSec')) $('smAgCliSec').hidden = kind !== AG_MODE_CLI;
+    if ($('smAgCliGuide')) $('smAgCliGuide').hidden = kind !== AG_MODE_CLI;
+    if ($('smAgWcSec')) $('smAgWcSec').hidden = kind !== AG_MODE_WEB;
+    /* 「测试连接」：网页版不露——它能不能用取决于本机窗口登没登录，用那条接法自己的
+       「检查登录」验，挂一个必然测不通的按钮只会误导。OpenAI 接口新建时还没有 id，
+       走不了 /{id}/test，也先不露；**本机 CLI 两态都露**（新建走 test-draft）：
+       它最常见的失败是「没登录 / 型号不带额度」，而原因只有测一次才拿得到。 */
+    if ($('smAgTest')) {
+      $('smAgTest').hidden = kind === AG_MODE_WEB || (kind !== AG_MODE_CLI && !d.id);
+    }
+    if (kind === AG_MODE_CLI) {
+      var box = $('smAgCliModel');
+      if (box && !(box.value || '').trim() && (d.models || []).length) box.value = d.models[0];
+      agPaintCliModels(d);
+      agPaintCliGuide(mode, d);
+    }
+    if (kind === AG_MODE_WEB) agPaintWcAccounts();
+    if (kind === AG_MODE_OPENAI) agPaintModelBox();
+  }
+
+  /* 本机 CLI 的模型候选来自后端 `model_options`（读的是 CLI 自己的 `--help`，
+     见 `app/agent_providers/cli_models.py`）：界面里不写死任何模型名，
+     CLI 升级后新模型自动出现在建议里。 */
+  function agPaintCliModels(d) {
+    var list = $('smAgCliModels');
+    if (!list) return;
+    var rows = (d && d.model_options) || [];
+    list.innerHTML = rows.map(function (m) {
+      return '<option value="' + esc(m.name) + '">' + esc(m.label || m.name) + '</option>';
+    }).join('');
+  }
+
+  /* 本机 CLI 的「第一次怎么用」：步骤 + 可执行文件在哪 +（存过的助手）上次为什么没通过。
+     步骤文案来自后端 `mode.guide`（`cli_agent.guide()`），页面只排版：命令名、安装命令
+     都随这台机器装的那一版变，写死在这里就是第二份真源。正文里不出现任何型号名——
+     有哪些型号是 CLI 与账号的事（`cli_models`）。 */
+  function agPaintCliGuide(mode, d) {
+    var box = $('smAgCliGuide');
+    if (!box) return;
+    var g = (mode && mode.guide) || {};
+    var steps = g.steps || [];
+    var html = steps.length
+      ? '<b>第一次用，照着做：</b><ol>'
+        + steps.map(function (s) { return '<li>' + esc(s.text) + '</li>'; }).join('')
+        + '</ol>'
+      : '<b>第一次用先登录：</b><p>在终端跑一次 CLI 完成 /login，再回来点「测试连接」。</p>';
+    if (g.exe) {
+      html += '<p class="sm-ag-guide-path">可执行文件：<code>' + esc(g.exe) + '</code></p>';
+    } else if (g.install) {
+      html += '<p class="sm-ag-guide-path bad">没找到可执行文件，先装：'
+        + '<code>' + esc(g.install) + '</code></p>';
+    }
+    /* 上次没通过：把「测的是哪个型号」摆出来。多数人以为是 CLI 坏了，其实是那一个
+       型号账号没开通 / 额度用完——这也解释了列表里那个红色「最近测试失败」。 */
+    if (d && d.id && d.last_test_ok === false) {
+      html += '<p class="sm-ag-guide-path bad">上次测试没通过'
+        + (d.last_test_model ? '（当时测的型号 <code>' + esc(d.last_test_model) + '</code>）' : '')
+        + '：点「测试连接」按下面这个设置重测一次。型号留空 = 用 CLI 默认档，'
+        + '比填一个没开通的名字更容易通。</p>';
+    }
+    box.innerHTML = html;
+  }
+
+  /* 网页版用哪个站点，由「接法」那条数据说了算（`mode.site`），这里不写站名。 */
+  function agSiteId() {
+    var d = state.agDraft || {};
+    var mode = agModeOf(agVendor(d.vendor), d.mode) || {};
+    return String(mode.site || d.site || '');
+  }
+
+  /* 网页版账号：首次用到才拉，取回来再画一次。站点换了缓存就作废。 */
+  async function loadAgWc(force) {
+    var site = agSiteId();
+    if (!site) { state.agWc = { site: '', rows: [] }; return state.agWc; }
+    if (!force && state.agWc && state.agWc.site === site) return state.agWc;
+    try {
+      var d = await api('/api/webchat/accounts?site=' + encodeURIComponent(site));
+      state.agWc = { site: d.site || site, rows: d.accounts || [] };
+    } catch (err) {
+      state.agWc = { site: site, rows: [], error: String((err && err.message) || err) };
+    }
+    return state.agWc;
+  }
+
+  function agPaintWcAccounts() {
+    var sel = $('smAgWcAccount'), hint = $('smAgWcHint');
+    if (!sel) return;
+    var site = agSiteId();
+    var wc = (state.agWc && state.agWc.site === site) ? state.agWc : null;
+    if (!wc) {
+      sel.innerHTML = '<option value="">正在读取账号…</option>';
+      loadAgWc(true).then(function () {
+        if (agSiteId() === site) agPaintWcAccounts();
+      });
+      return;
+    }
+    var rows = wc.rows || [];
+    var cur = String((state.agDraft && state.agDraft.account) || (rows[0] && rows[0].id) || '');
+    var picked = rows.filter(function (r) { return r.id === cur; })[0] || null;
+    sel.innerHTML = rows.length
+      ? rows.map(function (r) {
+        return '<option value="' + esc(r.id) + '"' + (r.id === cur ? ' selected' : '') + '>'
+          + esc(r.name)
+          + (r.logged === true ? ' · 已登录' : r.logged === false ? ' · 未登录' : '')
+          + '</option>';
+      }).join('')
+      : '<option value="">（还没有账号）</option>';
+    if (state.agDraft) state.agDraft.account = cur;
+    if (hint) {
+      hint.textContent = wc.error || (!rows.length
+        ? '还没有账号：点「＋ 新建账号」，再打开登录窗口扫码。'
+        : picked && picked.logged === true
+          ? '这个账号已登录，保存后就能直接对话。'
+          : picked && picked.logged === false
+            ? '这个账号还没登录：点「打开登录窗口」扫码，登录后点「检查登录」。'
+            : '还没探测过登录态：点「检查登录」。');
+    }
+    if ($('smAgWcOpen')) $('smAgWcOpen').disabled = !picked;
+    if ($('smAgWcCheck')) $('smAgWcCheck').disabled = !picked;
+  }
+
+  async function agWcAction(kind) {
+    var d = state.agDraft || {};
+    var site = agSiteId();
+    var id = String(d.account || '');
+    if (!site) { agMsg('这条接法没指定站点，先换一张厂商卡', true); return; }
+    if (!id) { agMsg('先新建或选一个本机账号', true); return; }
+    try {
+      if (kind === 'new') {
+        var made = await api('/api/webchat/accounts', 'POST', { site: site, name: '' });
+        d.account = String(made.id || '');
+        await loadAgWc(true);
+        agPaintWcAccounts();
+        agMsg('账号已建好：点「打开登录窗口」扫码');
+        return;
+      }
+      agMsg(kind === 'open' ? '正在打开登录窗口…' : '正在检查登录…');
+      var out = kind === 'open'
+        ? await api('/api/webchat/accounts/' + encodeURIComponent(id) + '/open', 'POST', { site: site })
+        : await api('/api/webchat/accounts/' + encodeURIComponent(id) + '/probe', 'POST', { site: site });
+      await loadAgWc(true);
+      agPaintWcAccounts();
+      if (out && out.logged === true) agMsg('已登录：可以保存并开始对话了');
+      else if (kind === 'open') agMsg('窗口已打开：在那个窗口里登录，登录后再点「检查登录」');
+      else agMsg('还没登录：点「打开登录窗口」扫码', true);
+    } catch (err) {
+      agMsg(String((err && err.message) || err), true);
+    }
   }
 
   function hideAgentForm() {
@@ -1711,25 +3011,50 @@
 
   function collectAgentForm() {
     var d = state.agDraft || {};
-    var models = ($('smAgModels').value || '').split(/[,，\n]+/)
-      .map(function (s) { return s.trim(); }).filter(Boolean);
+    var card = agVendor(d.vendor) || {};
+    var mode = agModeOf(card, d.mode) || {};
+    var kind = mode.mode || AG_MODE_OPENAI;
     var payload = {
-      name: ($('smAgName').value || '').trim() || '新助手',
-      base_url: ($('smAgBase').value || '').trim(),
-      models: models,
+      name: ($('smAgName').value || '').trim()
+        || (mode.label || card.label || '新助手'),
+      /* 记下连的是哪一家：编辑时高亮回原来那张卡，列表也能一眼看出接法 */
+      vendor: card.id || '',
       capabilities: {
         read: !!($('smAgRead') && $('smAgRead').checked),
         write: !!($('smAgWrite') && $('smAgWrite').checked),
         delete: !!($('smAgDelete') && $('smAgDelete').checked)
       },
-      enabled: !!($('smAgEnabled') && $('smAgEnabled').checked),
-      type: d.type || 'openai-http'
+      enabled: !!($('smAgEnabled') && $('smAgEnabled').checked)
     };
-    /* 关联「模型接入」的助手：原样带回引用，别因为表单里没有这两项就把关联清掉 */
+    /* 关联「模型接入」的旧数据：原样带回引用，别因为表单里没有这两项就把关联清掉 */
     if (d.provider_ref) payload.provider_ref = d.provider_ref;
     if (d.model_ref) payload.model_ref = d.model_ref;
-    var k = ($('smAgKey').value || '').trim();
+    if (kind === AG_MODE_WEB) {
+      /* 网页版没有地址 / Key / 型号名：models 只放一个占位，列表里才不是「未设模型」。 */
+      payload.type = mode.agent_type || (String(mode.site) + '-web');
+      payload.site = String(mode.site || d.site || '');
+      payload.account = ($('smAgWcAccount') ? String($('smAgWcAccount').value || '') : '')
+        || String(d.account || '');
+      payload.web_session_reuse = !($('smAgWcReuse') && !$('smAgWcReuse').checked);
+      payload.base_url = '';
+      payload.models = [mode.label || '网页版'];
+      return payload;
+    }
+    if (kind === AG_MODE_CLI) {
+      /* 本机 CLI：没有地址、Key。模型留空就交给 CLI 自己的默认档（往 --model 里塞一个
+         它不认的名字会直接报错，比「用默认」更糟）；填了就用填的那个。 */
+      payload.type = mode.agent_type || 'cli-agent';
+      payload.base_url = '';
+      var want = String(($('smAgCliModel') && $('smAgCliModel').value) || '').trim();
+      payload.models = want ? [want] : [];
+      return payload;
+    }
+    var keyBox = $('smAgKey');
+    var k = String((keyBox && keyBox.value) || '').trim();
     if (k) payload.api_key = k;
+    payload.type = 'openai-http';
+    payload.base_url = String(($('smAgBase') && $('smAgBase').value) || '').trim();
+    payload.models = agModelTokens();
     return payload;
   }
 
@@ -1754,8 +3079,13 @@
 
   async function deleteAgent(id) {
     var a = (state.agents || []).filter(function (x) { return x.id === id; })[0] || {};
-    if (!window.confirm('删除助手「' + (a.name || id) + '」？\n\n'
-      + '会话记录会保留，只是从助手清单里移除。')) return;
+    var msg = '删除助手「' + (a.name || id) + '」？\n\n'
+      + '会话记录会保留，只是从助手清单里移除。';
+    /* 站内深色确认框；弹层没加载时回退原生 confirm */
+    var ok = window.siteConfirm
+      ? await window.siteConfirm({ title: '删除助手', message: msg, danger: true })
+      : window.confirm(msg);
+    if (!ok) return;
     try {
       await api('/api/agents/' + encodeURIComponent(id), 'DELETE');
       await loadAgents();
@@ -1765,21 +3095,67 @@
     }
   }
 
+  /* 测一条已保存的助手。测哪个型号是这里最容易错的一步：
+   *
+   * 「本机 CLI」只测**用户钉的那个**（留空就交给 CLI 默认档）。以前和接口接法共用
+   * 「取 model_options 第一个」——那是 CLI `--help` 里碰巧排在第一个的名字，2026-12-10
+   * 实测本机是 `auto`，一测就撞 429「额度已用尽」；用户看到的是红色「最近测试失败」，
+   * 而把型号留空直接回「正常」。挑一个他没选过的型号去测，等于替他选模型（§19.2）。
+   *
+   * 结果同时写进表单的提示行与 toast：列表行点「测试」时表单是收起的，只看 toast；
+   * 表单里点「测试连接」时提示行留在原地，不用回头翻。
+   */
   async function testAgent(id, btn) {
     var a = (state.agents || []).filter(function (x) { return x.id === id; })[0] || {};
-    var model = ((a.model_options || [])[0] || {}).name || (a.models || [])[0] || '';
+    var isCli = String(a.type || '').toLowerCase() === 'cli-agent';
+    var model = isCli
+      ? String((a.models || [])[0] || '')
+      : (((a.model_options || [])[0] || {}).name || (a.models || [])[0] || '');
     var prev = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
     try {
       var out = await api('/api/agents/' + encodeURIComponent(id) + '/test', 'POST',
         { model: model });
-      toast(out.ok
-        ? ('连接正常 · ' + out.latency_ms + 'ms · ' + (out.model || model))
-        : ('连不上：' + (out.reason || '未知原因')), !out.ok);
+      var okText = '连接正常 · ' + out.latency_ms + 'ms · ' + (out.model || model || 'CLI 默认档');
+      agMsg(out.ok ? okText : ('连不上：' + (out.reason || '未知原因')), !out.ok);
     } catch (err) {
-      toast('测试失败：' + err.message, true);
+      agMsg('测试失败：' + err.message, true);
     }
+    await loadAgents();  // 刷新“已测试 / 未测试”徽标，状态由服务端落盘
     if (btn) { btn.disabled = false; btn.textContent = prev; }
+  }
+
+  /* 还没保存的「本机 CLI」：没有 id，走 test-draft（只发一句话，不落盘、不建任务）。
+     这条路存在，是因为「先去终端登录」这件事只能在测完后才知道有没有做。 */
+  async function testCliDraft() {
+    var d = state.agDraft || {};
+    var mode = agModeOf(agVendor(d.vendor), d.mode) || {};
+    var btn = $('smAgTest');
+    var prev = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
+    agMsg('正在起一次 CLI 试一句：冷启动通常 10 秒左右…');
+    try {
+      var out = await api('/api/agents/test-draft', 'POST', {
+        type: mode.agent_type || 'cli-agent',
+        model: String(($('smAgCliModel') && $('smAgCliModel').value) || '').trim()
+      });
+      agMsg(out.ok
+        ? ('连接正常 · ' + out.latency_ms + 'ms · ' + (out.model || 'CLI 默认档'))
+        : ('没通过：' + (out.reason || '未知原因')), !out.ok);
+    } catch (err) {
+      agMsg('测试失败：' + err.message, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prev; }
+    }
+  }
+
+  /* 「测试连接」按钮的去处：已保存的按 id 测（结果落盘成列表徽标），还没保存的本机 CLI
+     走 draft；OpenAI 接口在新建时不露这个按钮（见 agPaintForm）。 */
+  function testCurrentAgent() {
+    var d = state.agDraft || {};
+    var kind = (agModeOf(agVendor(d.vendor), d.mode) || {}).mode;
+    if (d.id) return testAgent(d.id, $('smAgTest'));
+    if (kind === AG_MODE_CLI) return testCliDraft();
   }
 
   /* --------------------------------------------------- 「拉取模型」 */
@@ -1869,7 +3245,13 @@
     if (btn) { btn.disabled = true; btn.textContent = '拉取中…'; }
     agSetFetchHint('正在向厂商要模型清单（只读 GET /models，不扣费）…');
     try {
-      var body = { base: base, policy_id: 'openai-compatible' };
+      var vendor = agVendors().filter(function (v) {
+        return (v.modes || []).some(function (m) {
+          return m.mode === AG_MODE_OPENAI
+            && String(m.base_url || '').replace(/\/+$/, '') === base.replace(/\/+$/, '');
+        });
+      })[0];
+      var body = { base: base, policy_id: (vendor && vendor.policy_id) || 'openai-compatible' };
       if (typed) body.key = typed;
       else if (stored) body.agent_id = d.id;
       var r = await api('/api/provider-wizard/catalog', 'POST', body);
@@ -2130,7 +3512,12 @@
   }
 
   async function rotate() {
-    if (!window.confirm('换一个令牌后，已经连着的老客户端会立刻掉线，要在那边改成新令牌。继续？')) return;
+    var rotMsg = '换一个令牌后，已经连着的老客户端会立刻掉线，要在那边改成新令牌。继续？';
+    /* 站内深色确认框；弹层没加载时回退原生 confirm */
+    var rotOk = window.siteConfirm
+      ? await window.siteConfirm({ title: '更换 MCP 令牌', message: rotMsg })
+      : window.confirm(rotMsg);
+    if (!rotOk) return;
     try {
       var out = await api('/api/mcp/rotate', 'POST', {});
       await loadMcp();
@@ -2165,6 +3552,139 @@
     }
   }
 
+  /* -------------------------------------------------------------- 技能包 */
+
+  function skBytes(n) {
+    n = Number(n || 0);
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(2) + ' MB';
+  }
+
+  function skMsg(id, text, bad) {
+    var el = $(id);
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'sm-sk-msg' + (bad ? ' bad' : '');
+  }
+
+  function renderPacks() {
+    var box = $('smSkList');
+    if (!box) return;
+    var packs = state.packs || [];
+    if (!packs.length) {
+      box.innerHTML = '<p class="sm-hint">还没有装技能包。源目录里放好规则库后，在下面装一次。</p>';
+    } else {
+      box.innerHTML = packs.map(function (p) {
+        var sk = (p.skills || [])[0] || {};
+        var ver = sk.version ? ' v' + sk.version : '';
+        return '<div class="sm-sk">'
+          + '<div class="sm-sk-head"><b>' + esc(p.id) + '</b>'
+          + '<span class="sm-sk-meta">' + esc(sk.name || '') + esc(ver) + ' · '
+          + (p.skills || []).length + ' 个技能 · ' + (p.files || 0) + ' 个文件 · '
+          + skBytes(p.bytes) + '</span>'
+          + '<button class="btn ghost danger" type="button" data-sk-del="' + esc(p.id) + '">卸载</button></div>'
+          + '<p class="sm-sk-entry">入口：<code>' + esc(p.entry || '（包里没有 SKILL.md）') + '</code></p>'
+          + (sk.desc ? '<p class="sm-sk-desc">' + esc(sk.desc) + '</p>' : '')
+          + '</div>';
+      }).join('');
+    }
+    var sel = $('smSkSrc');
+    if (sel) {
+      var srcs = state.packSources || [];
+      sel.innerHTML = srcs.length
+        ? srcs.map(function (s) {
+          return '<option value="' + esc(s.path) + '">' + esc(s.name) + '</option>';
+        }).join('')
+        : '<option value="">（源目录里还没有子目录）</option>';
+    }
+    var root = $('smSkRoot');
+    if (root) root.textContent = state.packRoot || '—';
+  }
+
+  async function loadPacks() {
+    var box = $('smSkList');
+    if (!box) return;
+    if (!state.packs) box.innerHTML = '<p class="sm-hint">读取中…</p>';
+    try {
+      var d = await api('/api/prompt-skills/packs');
+      state.packs = (d && d.packs) || [];
+      state.packSources = (d && d.sources) || [];
+      state.packRoot = (d && d.source_root) || '';
+      renderPacks();
+    } catch (err) {
+      box.innerHTML = '<p class="sm-hint">读取失败：' + esc(err.message) + '</p>';
+    }
+  }
+
+  /* 装完提示「新开会话」：索引在每轮对话开头现读，进行中的会话不会刷新。 */
+  async function installFromDir() {
+    var sel = $('smSkSrc');
+    var src = sel ? String(sel.value || '').trim() : '';
+    if (!src) { skMsg('smSkMsg', '先在源目录里放一个规则库', true); return; }
+    var btn = $('smSkInstall');
+    if (btn) btn.disabled = true;
+    skMsg('smSkMsg', '安装中…');
+    try {
+      var body = { source_dir: src };
+      var pid = String(($('smSkId') || {}).value || '').trim();
+      if (pid) body.pack_id = pid;
+      if ($('smSkReplace') && $('smSkReplace').checked) body.replace = true;
+      var d = await api('/api/prompt-skills/packs', 'POST', body);
+      skMsg('smSkMsg', '已装 ' + ((d.pack || {}).id || ''));
+      toast('技能包已安装：新开会话后助手才看得到新索引');
+      await loadPacks();
+    } catch (err) {
+      skMsg('smSkMsg', err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function installFromZip() {
+    var input = $('smSkZip');
+    var file = input && input.files && input.files[0];
+    if (!file) { skMsg('smSkZipMsg', '先选一个 zip', true); return; }
+    var btn = $('smSkUpload');
+    if (btn) btn.disabled = true;
+    skMsg('smSkZipMsg', '上传中…');
+    try {
+      var fd = new FormData();
+      fd.append('file', file);
+      var pid = String(($('smSkZipId') || {}).value || '').trim();
+      if (pid) fd.append('pack_id', pid);
+      fd.append('replace', ($('smSkZipReplace') && $('smSkZipReplace').checked) ? 'true' : 'false');
+      var res = await fetch('/api/prompt-skills/packs/upload', { method: 'POST', body: fd });
+      var text = await res.text();
+      var data;
+      try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
+      if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+      skMsg('smSkZipMsg', '已装 ' + ((data.pack || {}).id || ''));
+      input.value = '';
+      toast('技能包已安装：新开会话后助手才看得到新索引');
+      await loadPacks();
+    } catch (err) {
+      skMsg('smSkZipMsg', err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function removePack(packId) {
+    if (!packId) return;
+    var msg = '把「' + packId + '」挪进回收站？\n不会真删，packs/.trash 里还能搬回来。';
+    var ok = window.siteConfirm
+      ? await window.siteConfirm({ title: '卸载技能包', message: msg, okText: '挪进回收站' })
+      : window.confirm(msg);
+    if (!ok) return;
+    try {
+      await api('/api/prompt-skills/packs/' + encodeURIComponent(packId), 'DELETE');
+      toast('已挪进回收站');
+      await loadPacks();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
   /* --------------------------------------------------------------- 事件 */
 
   function bind() {
@@ -2174,6 +3694,7 @@
       if (!t || !t.closest) return;
 
       if (t.closest('[data-sm-close]')) { close(); return; }
+      if (t.closest('[data-sm-banner]')) { showTab('banner'); return; }
 
       var tabBtn = t.closest('[data-sm-tab]');
       if (tabBtn) { showTab(tabBtn.getAttribute('data-sm-tab')); return; }
@@ -2193,6 +3714,26 @@
 
       var wr = t.closest('[data-win-ratio]');
       if (wr) { pickWinRatio(wr.getAttribute('data-win-ratio')); return; }
+
+      /* 参数卡档位形态（外观）：一组只换一格，写进同一份偏好并通知画布 */
+      var pf = t.closest('[data-pform]');
+      if (pf && window.__ndForm) {
+        var g = pf.getAttribute('data-pgroup');
+        var v = pf.getAttribute('data-pform');
+        var next = window.__ndForm.read();
+        next[g] = v;
+        window.__ndForm.write(next);
+        var box = pf.parentNode;
+        if (box) {
+          Array.prototype.forEach.call(box.querySelectorAll('[data-pform]'), function (b) {
+            var on = b === pf;
+            b.classList.toggle('on', on);
+            b.setAttribute('aria-pressed', on ? 'true' : 'false');
+          });
+        }
+        toast('已换成「' + pf.textContent + '」，回到画布重新点开参数就能看到');
+        return;
+      }
 
       var ws = t.closest('[data-win-size]');
       if (ws) { applyWinSize(Number(ws.getAttribute('data-win-size')), WIN.ratio); return; }
@@ -2223,14 +3764,29 @@
     root.addEventListener('click', function (ev) {
       var t = ev.target;
       if (!t || !t.closest) return;
+      /* 厂商卡里的「控制台 / 文档」是外链，点了不该当成选卡片 */
+      var link = t.closest('.sm-ag-vlinks a');
+      if (link) return;
+      var vc = t.closest('[data-ag-vendor]');
+      if (vc && vc.closest('#smAgVendorGrid')) {
+        agPickVendor(vc.getAttribute('data-ag-vendor'));
+        return;
+      }
+      var mc = t.closest('[data-ag-mode]');
+      if (mc && mc.closest('#smAgModeGrid')) {
+        agPickMode(mc.getAttribute('data-ag-mode'));
+        return;
+      }
       if (t.closest('#smAgNew')) { showAgentForm(''); return; }
       if (t.closest('#smAgSave')) { saveAgent(); return; }
       if (t.closest('#smAgCancel')) { hideAgentForm(); return; }
-      if (t.closest('#smAgTest')) {
-        if (state.agDraft && state.agDraft.id) testAgent(state.agDraft.id, $('smAgTest'));
-        return;
-      }
+      if (t.closest('#smAgTest')) { testCurrentAgent(); return; }
       if (t.closest('#smAgFetch')) { fetchAgentModels(); return; }
+      /* 网页版账号：新建 / 开窗 / 查登录态。三处都只走 /api/webchat，
+         不在设置里另写一份「怎么开窗口」。 */
+      if (t.closest('#smAgWcNew')) { agWcAction('new'); return; }
+      if (t.closest('#smAgWcOpen')) { agWcAction('open'); return; }
+      if (t.closest('#smAgWcCheck')) { agWcAction('check'); return; }
       if (t.closest('[data-ag-mshow]')) {
         state.agShowAll = !state.agShowAll;
         agPaintModelBox();
@@ -2244,14 +3800,32 @@
       if (db) { deleteAgent(db.getAttribute('data-ag-del')); return; }
     });
 
-    /* 勾选的型号直接写回「模型」输入框；改地址就把上次拉的清单作废。 */
+    /* 技能包：装 / 覆盖 / 卸载。源路径只来自后端枚举的下拉，不收手打路径。 */
+    root.addEventListener('click', function (ev) {
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (t.closest('#smSkReload')) { loadPacks(); return; }
+      if (t.closest('#smSkInstall')) { installFromDir(); return; }
+      if (t.closest('#smSkUpload')) { installFromZip(); return; }
+      var skDel = t.closest('[data-sk-del]');
+      if (skDel) { removePack(skDel.getAttribute('data-sk-del')); }
+    });
+
+    /* 厂商 / 接法 / 本机账号 / 型号勾选都是草稿字段：改完只重画可见块，不落盘。 */
     root.addEventListener('change', function (ev) {
       var t = ev.target;
       if (!t || !t.closest) return;
       if (t.id === 'smAgBase') {
+        /* 改了地址就把上次拉的清单作废：那是另一个端点上的型号 */
+        if (state.agDraft) state.agDraft.base_url = String(t.value || '').trim();
         state.agCatalog = [];
         agPaintModelBox();
         agSetFetchHint('');
+        return;
+      }
+      if (t.id === 'smAgWcAccount') {
+        if (state.agDraft) state.agDraft.account = String(t.value || '');
+        agPaintWcAccounts();
         return;
       }
       var box = t.closest('input[data-ag-model]');
@@ -2305,7 +3879,10 @@
       }
       else if (id === 'authSave') saveAuth();
       else if (id === 'smHomeBtn') changeHome();
-      else if (id === 'smUpdBtn') openUpdatePage();
+      else if (id === 'smUpdCheck') checkUpdateNow();
+      else if (id === 'smUpdGet') getPackage();
+      else if (id === 'smUpdVerify') verifyPackage();
+      else if (id === 'smUpdCopy') copySha();
       else if (id === 'smDistOpen') {
         var link = DIST && DIST.windows && DIST.windows.link;
         if (link) window.open(link, '_blank', 'noopener');
@@ -2379,6 +3956,19 @@
       open(link.getAttribute('data-settings-tab') || undefined);
     });
   }
+
+  /* 栏里的 iframe 想让设置「跳到另一栏」时走这一条（执行端点「管理账号」→ 豆包账号）。
+     为什么不用 href 直接跳 /doubao：iframe 里改 location 只换掉这一格的内容，
+     弹窗还开着，用户看到的是一个没有侧栏的半页；改成父窗口开新页又把设置关掉了。
+     所以发消息、由外层换栏——iframe 只表达「我要去哪一栏」，不自己改路由。
+     校验 origin：只有同源的自己人（本项目页面）能让设置换栏。 */
+  window.addEventListener('message', function (ev) {
+    if (ev.origin !== location.origin) return;
+    var data = ev.data || {};
+    if (data.type !== 'tingyin:settings-tab' || !data.tab) return;
+    var root = $('smRoot');
+    if (root && !root.hidden) showTab(String(data.tab));
+  });
 
   window.__settingsModal = {
     open: open, close: close, tab: function () { return state.tab; },

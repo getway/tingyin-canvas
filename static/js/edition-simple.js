@@ -11,8 +11,13 @@
 (function () {
 'use strict';
 
-const TITLE = '生成走本地 ComfyUI（H3 引擎 + 通用工作流）或模型接入登记的厂商';
+const TITLE = '生成走本地 ComfyUI（H3 引擎 + 通用工作流）或模型接入登记的厂商'
+  + '。徽标写明这台的包类型：内部版带内部能力模块，开源版在构建期已剔除。';
 
+/* 顶栏这枚徽标是**排障用**的那一份：它会被 topbar-tools 收进隐藏容器
+   （右上角只留「设置」）。用户能看见的版本类型标记在侧栏品牌名后面，由
+   `app/edition_mark.py` 在页面出口注入；两处文案都读 /api/edition 的 `pack`，
+   前端不写第二份。 */
 function tagEdition() {
   var host = document.querySelector('.h3-top-right');
   if (!host || document.getElementById('editionTag')) return;
@@ -27,14 +32,19 @@ function tagEdition() {
 }
 
 function loadAbout(tag) {
-  fetch('/api/status', { headers: { 'Accept': 'application/json' } })
+  fetch('/api/edition', { headers: { 'Accept': 'application/json' } })
     .then(function (res) { return res.json(); })
     .then(function (info) {
       if (!info) return;
       var ver = info.version ? ' v' + info.version : '';
-      tag.textContent = '画布版' + ver;
-      var gen = info.generation ? '\n生成通道：已开启' : '\n生成通道：已关闭（SIMPLE_GENERATION_ENABLED=0）';
-      tag.title = TITLE + gen;
+      /* 版本类型由服务端判（模块在不在），前端只负责显示 */
+      var pack = info.pack || {};
+      var kind = pack.kind === 'internal' ? 'internal' : 'open';
+      tag.textContent = '画布版 · ' + (pack.label || '') + ver;
+      tag.className = 'h3-pill ed-badge ed-' + kind;
+      tag.title = TITLE + '\n版本类型：' + (pack.label || '未知')
+        + (pack.note ? ' —— ' + pack.note : '')
+        + (info.generation ? '\n生成通道：已开启' : '\n生成通道：已关闭（SIMPLE_GENERATION_ENABLED=0）');
     })
     .catch(function () { });
 }

@@ -55,11 +55,7 @@
 
   /* ------------------------------- 基础 ------------------------------- */
 
-  function esc(text) {
-    return String(text == null ? '' : text).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
+  function esc(text) { return window.TingyinDOM.esc(text); }
 
   function fmt(value) {
     if (value === null || value === undefined) return '—';
@@ -76,18 +72,7 @@
     toast._t = setTimeout(function () { el.classList.remove('show'); }, isErr ? 5600 : 2400);
   }
 
-  async function api(url, opt) {
-    var res = await fetch(url, opt || {});
-    var data = null;
-    try { data = await res.json(); } catch (e) { /* 空响应 */ }
-    if (!res.ok) {
-      var detail = data && data.detail;
-      var msg = typeof detail === 'string' ? detail :
-                (detail && detail.message) || ('请求失败（' + res.status + '）');
-      throw new Error(msg);
-    }
-    return data || {};
-  }
+  async function api(url, opt) { return window.TingyinAPI.getDetail(url, opt); }
 
   function postJSON(url, body) {
     return api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },

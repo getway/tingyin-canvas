@@ -18,11 +18,11 @@ use tauri::{AppHandle, Manager};
 /// 快捷方式名。与 `installer-hooks.nsh` 里的 `听音画布.lnk` 必须一致。
 const LNK_NAME: &str = "听音画布.lnk";
 
-/// Tauri 上游 NSIS 模板自己建的那份，名字是 `productName`（`TingyinCanvas.lnk`）。
-/// 它和 `LNK_NAME` 指向同一个 exe，两份同时在桌面上就是两个同图标的快捷方式
-/// （0.2.7 实测）。安装器的 POSTINSTALL 已经负责改名合并，这里兜住「装完干净、
-/// 后来才补建」的那条时间线。
-const LEGACY_LNK_NAME: &str = "TingyinCanvas.lnk";
+/// Tauri 上游 NSIS 模板自己建的那份，名字是 `productName`。
+/// 两个包共用同一份代码，`productName` 却不同：内部版 `TingyinCanvas`、
+/// 开源版 `TingyinCanvasWeb`（产物名要区分）。两份英文名都要并到中文名，
+/// 否则开源版桌面上就留着一个 `TingyinCanvasWeb.lnk`（0.2.42 实测）。
+const LEGACY_LNK_NAMES: [&str; 2] = ["TingyinCanvas.lnk", "TingyinCanvasWeb.lnk"];
 
 /// 标记文件：记「给哪个 exe 建过图标」。同一个 exe 只试一次 —— 用户主动删掉的图标
 /// 不该在下次启动时又长出来；但重装到别的目录（exe 路径变了）算新装，再试一次。
@@ -89,20 +89,24 @@ fn absorb_legacy(app: &AppHandle) {
     }
 
     for dir in dirs {
-        let legacy = dir.join(LEGACY_LNK_NAME);
-        let target = dir.join(LNK_NAME);
-        if legacy.is_file() {
-            // 先删再改名：Windows 上 `rename` 虽然能覆盖，但目标被占用时宁可留下
-            // 英文名那份也不要两个都消失。
-            if target.is_file() {
-                let _ = std::fs::remove_file(&target);
-            }
-            match std::fs::rename(&legacy, &target) {
-                Ok(()) => eprintln!(
-                    "[desktop] 快捷方式改名为 {}",
-                    target.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                Err(err) => eprintln!("[desktop] 合并快捷方式失败 {}: {err}", legacy.display()),
+        for legacy_name in LEGACY_LNK_NAMES {
+            let legacy = dir.join(legacy_name);
+            let target = dir.join(LNK_NAME);
+            if legacy.is_file() {
+                // 先删再改名：Windows 上 `rename` 虽然能覆盖，但目标被占用时宁可留下
+                // 英文名那份也不要两个都消失。
+                if target.is_file() {
+                    let _ = std::fs::remove_file(&target);
+                }
+                match std::fs::rename(&legacy, &target) {
+                    Ok(()) => eprintln!(
+                        "[desktop] 快捷方式改名为 {}",
+                        target.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    Err(err) => {
+                        eprintln!("[desktop] 合并快捷方式失败 {}: {err}", legacy.display())
+                    }
+                }
             }
         }
 

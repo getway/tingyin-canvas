@@ -21,7 +21,7 @@ _RULES: list[tuple[re.Pattern, str]] = [
     (re.compile(r"out\s*of\s*memory|outofmemoryerror|allocation on device|"
                 r"not enough memory", re.I),
      "显存不够：先在系统面板「清理显存」，或调小分辨率 / 时长，"
-     "多任务并发时调低 SIMPLE_COMFY_CONCURRENCY。"),
+     "别同时压多条任务（ComfyUI 会一条条跑，但模型换进换出更吃显存）。"),
     (re.compile(r"sageattention", re.I),
      "缺少 SageAttention 运行库（部分视频工作流必需）："
      "安装运行库后重启 ComfyUI 再试。"),
@@ -36,6 +36,16 @@ _RULES: list[tuple[re.Pattern, str]] = [
                 r"mat1 and mat2", re.I),
      "节点间尺寸 / 通道不匹配：多为模型与模板版本不配套，"
      "换回配套的模型或模板再试。"),
+    (re.compile(r"503|service unavailable|实例.*启动中|实例.*启动", re.I),
+     "这台执行端暂时不可用（云端实例多半正在启动）：等它就绪再提交；"
+     "不想等就在「设置 → 执行端」把它停用，任务会落到在线的机器上。"),
+    # 写超时和读超时是两件事：写超时说明连接建起来了、body 推不出去，跟「执行端
+    # 没启动」无关。它的高频场景是参考素材太大 + 链路/代理卡住，必须单独给指引，
+    # 否则用户会去查 ComfyUI 端口，方向全错。
+    (re.compile(r"write\s*timeout|writeerror|write operation timed out", re.I),
+     "请求体没发完就断了（连接是通的，只是推不出去）：多为参考素材太大或本机代理"
+     "读不动大文件，换小一点的图 / 加 NO_PROXY 后重试；这一步在提交之前，"
+     "重跑不会重复扣费。"),
     (re.compile(r"connection refused|connection reset|name or service not known|"
                 r"timed?\s?out", re.I),
      "执行端没有应答：确认 ComfyUI 已启动、地址端口没改、防火墙没拦。"),

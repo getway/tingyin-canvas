@@ -21,6 +21,7 @@ from __future__ import annotations
 import atexit
 import hashlib
 import json
+import os
 from pathlib import Path
 
 _FIXTURE_CREATED: dict[Path, str] = {}
@@ -194,6 +195,44 @@ def _cleanup() -> None:
         except (OSError, SystemExit):
             # 沙箱/安全钩子可能拦删除（批量删要确认）；清理是尽力而为，别让它改退出码
             pass
+    _drop_catalog_rows()
+
+
+def _fixture_ids() -> set[str]:
+    return {FX_IMAGE, FX_IMAGE2, FX_EDIT, FX_VIDEO, FX_AUDIO}
+
+
+def _drop_catalog_rows() -> None:
+    """把夹具的**目录条目**也摘掉。
+
+    只清工作流文件会留下「卡片还在、点开 404」的幽灵条目：本机 `data/gen_catalog.json`
+    里就躺过 5 条（进程被强杀时 atexit 没跑，或某次跑测试没把 SIMPLE_DATA_DIR 指到
+    临时目录），它们还挤在画布「图片编辑」的默认位上。判据是「id 是夹具」+「label
+    是我们写的那个 title」：用户把某条改成自己的名字后就不动（R2 用户数据只增不毁）。
+    """
+    from app import config
+
+    path = Path(config.GEN_CATALOG_FILE)
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    rows = doc.get("models") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return
+    titles = {str(row[2].get("title") or "") for row in _contracts()}
+    keep = [row for row in rows
+            if not (str(row.get("id") or "") in _fixture_ids()
+                    and str(row.get("label") or "") in titles)]
+    if len(keep) == len(rows):
+        return
+    doc["models"] = keep
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    try:
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def bootstrap() -> dict:
@@ -202,6 +241,9 @@ def bootstrap() -> dict:
 
     if not _FIXTURE_CREATED:
         atexit.register(_cleanup)
+    # 上一轮被强杀留下的条目先摘掉：否则这次导入会「叠」在旧的幽灵行上，
+    # 目录里同时出现两条同 id 的夹具（合并时只看 id，多余的那条会以旧门面留下）。
+    _drop_catalog_rows()
 
     out = {}
     contracts = _contracts()

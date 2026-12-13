@@ -24,8 +24,11 @@ import time
 import uuid
 from typing import Any, Optional
 
-from . import (comfy, config, gen_catalog, workflow_build, workflow_custom, workflow_models,
-               workflow_probe, workflow_spec, workflow_ui, workflow_vars)
+from .workflow_request import (CANVAS_INPUT_ALIASES, REF_LOADERS, SINGLE_VARS,  # noqa: F401
+                              _indexed_slots, _max_node_id, request_of)
+from . import (comfy, config, gen_catalog, import_hooks, node_meta, workflow_build,
+               workflow_custom, workflow_models, workflow_probe, workflow_spec, workflow_ui,
+               workflow_vars)
 
 IMPORT_DIR = config.WORKFLOW_DIR / "imported"
 TRASH_DIR = IMPORT_DIR / ".trash"
@@ -40,7 +43,6 @@ MEDIA_TYPE = {"image": "images", "video": "videos", "audio": "audios"}
 VAR_PREFIX = {"images": "ref_image_", "videos": "ref_video_", "audios": "ref_audio_"}
 # 单值素材槽只有一份表：`workflow_spec.SINGLE_SLOT_VARS`。这里以前抄了一份同内容的
 # 常量，加一个变量就得改两处，漏了就是「导入时认得、提交时丢了」。
-SINGLE_VARS = workflow_spec.SINGLE_SLOT_VARS
 
 
 class ImportFailure(ValueError):
@@ -236,192 +238,38 @@ def media_slots(contract: dict) -> dict[str, dict]:
 # megapixels 也在内：mj-krea 这类模板的尺寸全靠「比例 + 百万像素」两个变量表达
 # （节点里没有裸的 width/height），漏了它 writes 就不含清晰度，画布参数条
 # 会把「清晰度由模板固定」摆出来——而模板明明开放了这个变量。
-CANVAS_INPUT_ALIASES: dict[str, tuple[str, ...]] = {
-    "prompt": ("prompt",),
-    "seed": ("seed",),
-    "width": ("width",),
-    "height": ("height",),
-    "aspect_ratio": ("aspect_ratio",),
-    "megapixels": ("megapixels",),
-    "duration": ("duration_seconds", "duration"),
-    # 画布「张数」是标准面，不认模板里 c_batch_size 这种自定义名。契约只要
-    # 声明了 batch_size 标准变量，这里就把它翻译成 request.params.batch_size。
-    "batch_size": ("batch_size",),
-}
-
-REF_LOADERS = {
-    "images": {"class_type": "LoadImage", "input": "image", "title": "参考图 {n}", "offset": 0},
-    "videos": {"class_type": "LoadVideo", "input": "file", "title": "参考视频 {n}", "offset": 20},
-    "audios": {"class_type": "LoadAudio", "input": "audio", "title": "参考音频 {n}", "offset": 40},
-}
 
 
-def _max_node_id(workflow: dict) -> int:
-    """工作流里最大的数字节点号：新加载节点从它后面排，别撞上模板自己的节点。"""
-    ids = [int(str(key)) for key in (workflow or {}) if str(key).isdigit()]
-    return max(ids) if ids else 0
+def _is_pure_postprocess(workflow: Optional[dict]) -> bool:
+    """工作流是不是「纯后处理」（超分/放大/精修）：有后处理节点、没有任何采样器。
 
-
-def _indexed_slots(rows: list[str]) -> bool:
-    """这些槽能不能用「同节点 + 字段 {i}」一个模板表达。
-
-    条件：同一个节点、字段去掉尾部数字后完全一致、且尾部数字正好是 0..n-1。
-    只满足前两条也不够 —— 模板里只留 ref_image_0 和 ref_image_3 时，{i} 会写进
-    0/1 两个位置，第二张图落错槽。
+    为什么不看输出类型：`OUT_KIND` 只按产物是图/视频定 kind，纯超分工作流因此
+    全被判成 `image`，混进画布的选模型列表（那里按 kind=upscale 排除后处理），
+    用户还以为它是「另一种生图模型」。导入时就认出来，一处定口径：
+      · 自动不进生成模型列表；
+      · 自动进工具槽位的候选（tool_links 的 kinds=["upscale"]）。
+    判据复用 `workflow_probe` 的两份提示词清单，不在本模块另抄一份。
+    有采样器就不算 —— 「生成+放大」的混合模板仍是生成模型，别误伤。
     """
-    if not rows:
+    if not isinstance(workflow, dict) or not workflow:
         return False
-    nodes = {row.partition(".")[0] for row in rows}
-    if len(nodes) != 1:
+    types = [str(n.get("class_type") or "") for n in workflow.values()
+             if isinstance(n, dict)]
+    has_sampler = any(any(h.lower() in t.lower() for h in workflow_probe.SECOND_SAMPLE_HINTS)
+                      for t in types)
+    if has_sampler:
         return False
-    fields, indices = set(), []
-    for row in rows:
-        node, _, field = row.partition(".")
-        hit = re.search(r"(\d+)$", field)
-        if not hit or hit.start() == 0:
-            return False
-        fields.add(field[: hit.start()])
-        indices.append(int(hit.group(1)))
-    if len(fields) != 1:
-        return False
-    return sorted(indices) == list(range(len(rows)))
-
-
-def request_of(contract: dict, workflow: dict) -> dict:
-    """契约 → 画布执行用的 request 声明（参数落点 + 参考槽）。
-
-    这是「上传什么就能跑什么」的关键一步：以前只有内置模板带 request，上传的
-    工作流只能走通用通道，画布的执行链（都走 /resources/compose）拿不到落点。
-    契约里 `standard` 已经写明每个变量落在哪个节点的哪个输入，这里只是换个形状。
-    """
-    standard = contract.get("standard") or []
-    by_var: dict[str, str] = {}
-    params: dict[str, object] = {}
-    slot_rows: dict[str, list[str]] = {"images": [], "videos": [], "audios": []}
-    ref_prefix = {"images": "ref_image", "videos": "ref_video", "audios": "ref_audio"}
-    # 语义单槽（source_audio / drive_audio）：输入名本身不带下标（`136.drive_audio`），
-    # 套不了 ref_image_{i} 那套模板，要记住变量对应的字面落点
-    single_slot: dict[str, str] = {}
-    # 专用单值通道（接续源 context_video）：独立成桶、单个文件，写进模板里已有的加载节点
-    dedicated_slot: dict[str, str] = {}
-    for item in standard:
-        var = str(item.get("var") or "")
-        node = str(item.get("node") or "")
-        inp = str(item.get("input") or "")
-        if not var or not node or not inp:
-            continue
-        if str(item.get("kind") or "") == "slot":
-            for bucket, prefix in ref_prefix.items():
-                if var.startswith(prefix):
-                    slot_rows[bucket].append(f"{node}.{inp}")
-                    break
-            else:
-                # 语义单槽：编辑类模板的底图落点是画布约定的 source；
-                # 首帧 / 尾帧各进一个参考图槽。其余单槽暂无取值通道，先不映射。
-                if var in SINGLE_VARS["images"]:
-                    if var == "input_image":
-                        params["source"] = f"{node}.{inp}"
-                    # 底图同时也是第 1 个素材槽：不并进 slot_rows 的话，
-                    # 后面 2..N 张的序号会整体前移一位（P2 落进 P1 的槽）。
-                    # first_frame / last_frame 同理必须都进：只认首帧的话，
-                    # 首尾帧模板的第二张图永远接不上（WF-08 实测）。
-                    slot_rows["images"].append(f"{node}.{inp}")
-                elif var in SINGLE_VARS["audios"]:
-                    # 口型/配音模板的音频槽：drive_audio 直接喂音频条件节点，
-                    # 不再多一层 ref_audios 列表。丢掉这一条，模板里写死的
-                    # audio_mode=lock_source 就没有源音，ComfyUI 只会回一句
-                    # `Audio mode lock_source requires drive_audio`。
-                    slot_rows["audios"].append(f"{node}.{inp}")
-                    single_slot[var] = f"{node}.{inp}"
-                    if var == "source_audio":
-                        # 单参考音频就是模板的「底料」（音色克隆只有这一条人声）：
-                        # 与 input_image 同一规则写进 values.source。画布的音频节点
-                        # 不递 refs，只递上传后的文件名，缺这一步会在组装时报
-                        # 「缺少参数 source」——素材传上去了却落不进 LoadAudio。
-                        params["source"] = f"{node}.{inp}"
-                elif var in workflow_spec.DEDICATED_REF_VARS:
-                    # 接续源这类：既不进批量桶（会让参考视频错位），也不能丢
-                    # （契约里它是必填，模板里那台 LoadVideo 的输出还连着接续输入）。
-                    dedicated_slot[var] = f"{node}.{inp}"
-            continue
-        by_var[var] = f"{node}.{inp}"
-
-    for canvas_key, names in CANVAS_INPUT_ALIASES.items():
-        for name in names:
-            if name in by_var:
-                # 张数缺省 1：外部调用 / 老前端不递 batch_size 时不能再报缺参，
-                # 否则给工作流加一个标准变量就把别的入口全挡在门外。
-                params[canvas_key] = ({"at": by_var[name], "default": 1}
-                                      if canvas_key == "batch_size" else by_var[name])
-                break
-    # 契约自定义参数（c_ 前缀）：画布节点里填过的 customParams 用同名键递进来；
-    # 没填就吃契约里的默认值（写进声明，别让缺省值变成「缺少参数」挡住执行）
-    for item in contract.get("custom") or []:
-        name = str(item.get("id") or "")
-        node, inp = str(item.get("node") or ""), str(item.get("input") or "")
-        if not (name and node and inp):
-            continue
-        at = f"{node}.{inp}"
-        if item.get("default") is not None:
-            params[name] = {"at": at, "default": item["default"]}
-        else:
-            params[name] = at
-
-    base = _max_node_id(workflow) + 10
-    refs: dict[str, dict] = {}
-    for bucket, rows in slot_rows.items():
-        if not rows:
-            continue
-        loader = dict(REF_LOADERS[bucket])
-        offset = int(loader.pop("offset"))
-        loader["id_base"] = base + offset
-        spec = {"max": len(rows), "loader": loader}
-        if _indexed_slots(rows):
-            # 同节点同字段、后缀正好是 0..n-1（H3 的 ref_image_0..8）：一个 {i} 模板够用
-            node, _, field = rows[0].partition(".")
-            field = re.sub(r"\d+$", "{i}", field)
-            spec["slot"] = node + "." + field
-        else:
-            # 槽位分散在不同节点（qwen 编辑 425/431/447）或同节点不同字段
-            # （首尾帧 136.first_frame / 136.last_frame）：{i} 模板会把第 2 张素材
-            # 写回第 1 个槽，最后一张覆盖前面所有 —— 必须逐条写明白落点。
-            spec["slots"] = list(rows)
-            spec["slot"] = rows[0]
-        if bucket == "audios" and single_slot.get("drive_audio"):
-            # 第 0 条音频进 drive_audio 而不是 ref_audios：这是口型模板的事实
-            # （与 gen_catalog 里 lipsync 条目的声明同义），不是画布的分支
-            spec["drive"] = {"index": 0, "slot": single_slot["drive_audio"],
-                             "title": "源音频 drive_audio"}
-        if bucket == "videos":
-            # 参考视频要先拆帧再进槽：拆帧节点紧跟加载节点编号
-            spec["via"] = {"class_type": "GetVideoComponents", "input": "video",
-                           "id_base": base + offset + 10, "title": "参考视频帧 {n}"}
-        refs[bucket] = spec
-
-    for var, slot in dedicated_slot.items():
-        # 专用单值通道：写进模板里**已经存在**的那台加载节点（direct），不新建节点——
-        # 它的输出还连着接续输入，另建一台等于没接上。
-        refs[var] = {"slot": slot, "max": 1, "direct": True,
-                     "title": workflow_spec.SINGLE_SLOT_LABELS.get(var, var)}
-
-    out: dict = {"type": "comfy", "params": params}
-    if refs:
-        out["refs"] = refs
-        # 专用通道不清槽：它的默认值就是模板自带的接续源，用户没传时不该被抹成 null
-        out["clear_refs"] = [name for name in refs if name not in dedicated_slot]
-    # 契约可带 base_lora（基座/LoRA 落点声明）：上传的模板想支持「换基座挂 LoRA」
-    # 就写这份，形状与内置模板一致（unet/clip/lora/samplers/match）。
-    base_lora = contract.get("base_lora")
-    if isinstance(base_lora, dict) and base_lora:
-        out["base_lora"] = dict(base_lora)
-        out["ops"] = ["base_lora"]
-    return out
+    return any(any(h.lower() in t.lower() for h in workflow_probe.SECOND_POST_HINTS)
+               for t in types)
 
 
 def catalog_entry(model_id: str, slug: str, title: str, contract: dict,
                   workflow: Optional[dict] = None) -> dict:
     primary = (contract.get("outputs") or {}).get("primary") or {}
     kind, mode = OUT_KIND.get(str(primary.get("kind") or ""), ("image", "image"))
+    if kind in ("image", "video-generic") and _is_pure_postprocess(workflow):
+        # 后处理不是生成模型；kind 归一到 upscale，mode 保持产物类型不变
+        kind = "upscale"
     entry = {
         "id": model_id,
         "provider": "comfy-local",
@@ -492,6 +340,9 @@ def _strip_slot_defaults(contract: dict, notes: list[str]) -> None:
 
 def build_contract(workflow: dict, slug: str, title: str, profile: str = "") -> tuple[dict, list[str]]:
     """反推契约（不写盘）。notes 里是分类过程中的解释，直接回给调用方。"""
+    # 把「已经在内存里的节点表」灌进分类索引（不联网）：autogrow 上限、加载器字段名
+    # 都以机器声明为准，导入时能拿到就不用退回数据文件里的那几条兜底。
+    node_meta.warm()
     workflow_build.take_notes()
     contract = workflow_build.build_config(
         workflow, title=title, name=f"imported/{slug}.json",
@@ -809,9 +660,8 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
     auto_stats = None
     if auto_design and contract is None:
         try:
-            from . import param_studio   # 延迟导入：param_studio 反过来会引用本模块
-            auto = param_studio.autopanel(workflow, {"workflow": f"imported/{slug}.json"},
-                                          str(cfg.get("profile") or ""), cfg)
+            auto = import_hooks.call("autopanel", workflow, {"workflow": f"imported/{slug}.json"},
+                                     str(cfg.get("profile") or ""), cfg)
             cfg = auto["contract"]
             auto_stats = auto["stats"]
             more.append("已按建议自动适配面板：开放 %d 项（标准 %d / 自定义 %d）、固定 %d、隐藏 %d"
@@ -821,6 +671,10 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
             more.extend(auto.get("warnings") or [])
         except Exception as exc:  # noqa: BLE001 - 适配失败不该让导入失败
             more.append("自动适配面板失败（保留自动反推结果）：" + str(exc))
+    # 素材槽不带原作者机器上的文件名：专家契约与 auto_design 走的是另一条路，
+    # 以前只清自动反推那份，于是 `新手-视频应用` 的 ref_audio_1 带着
+    # `ggmv_drive_A.wav` 进了目录，用户以为那是必填项（2026-12-08 审计）。
+    _strip_slot_defaults(cfg, more)
     wf_path = IMPORT_DIR / f"{slug}.json"
     cfg_path = IMPORT_DIR / f"{slug}.config.json"
     if wf_path.is_file() and not overwrite:
@@ -854,8 +708,7 @@ def import_workflow(data: Any, model_id: str = "", title: str = "", name: str = 
     # 只吃内存里已有的节点表（上面 `_model_warnings` 刚拉过），不为体检多等一次网络；
     # 体检出问题不影响导入结果 —— 它是提示，不是前置条件。
     try:
-        from . import workflow_health
-        health = workflow_health.check(final_id, save=True, allow_network=False)
+        health = import_hooks.call("health_check", final_id, save=True, allow_network=False)
     except Exception:  # noqa: BLE001 - 体检坏了不能让导入失败
         health = {}
     return {

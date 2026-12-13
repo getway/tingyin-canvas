@@ -63,7 +63,7 @@
   var SOURCE_LABEL = { h3: '内置', 'comfy-local': '本地', runninghub: '云端' };
   // 统一来源口径：与 /api/gen/models 的 source_kind 一致
   var SOURCE_KIND_LABEL = { builtin: '内置', local: '本地', imported: '已接入',
-                            cloud: '云端', external: '外部 API' };
+                            cloud: '云端', browser: '本机浏览器', external: '外部 API' };
   var CAP_LABEL = { image: '图片', video: '视频', text: '文本', audio: '音频', multimodal: '多模态' };
   function sourceText(model) {
     /* 插件包封装的应用单独成组：来源一眼可辨，插件停用后这组会整组消失 */
@@ -74,10 +74,23 @@
     if (String(model.id || '').indexOf('custom/') === 0) return '已接入';
     return SOURCE_LABEL[model.provider] || model.provider_label || model.provider || '模型';
   }
+  function costText(est) {
+    if (!est || !isFinite(Number(est.amount))) return '';
+    var cur = String(est.currency || '').toUpperCase();
+    var sym = cur === 'CNY' ? '¥' : cur === 'USD' ? '$' : (cur ? cur + ' ' : '');
+    var num = Number(est.amount);
+    var text = String(Math.round(num * 1000000) / 1000000);
+    var unit = String(est.unit || '').trim();
+    return '≈ ' + sym + text + (unit ? ' / ' + unit : '');
+  }
   function billingText(model) {
     var b = String(model.billing || '');
     if (b === 'free') return '免费';
-    if (b === 'credits') return model.credit_hint ? ('≈ ' + model.credit_hint) : '按次计费';
+    if (b === 'credits') {
+      var est = costText(model.cost_estimate);
+      if (est) return model.credit_hint ? (est + ' · ' + model.credit_hint) : est;
+      return model.credit_hint ? ('≈ ' + model.credit_hint) : '按次计费';
+    }
     return '';
   }
 
@@ -117,9 +130,12 @@
     /* 转内置的导入模型和原生模板一样，产出的东西没有区别，标「内置」而不是「已接入」 */
     if (model.promoted) return { key: 'local', label: '内置', tag: 'cmm-src-local' };
     var sk = String(model.source_kind || '');
-    if (sk === 'external') {
+    /* browser = 跑在用户自己浏览器里的渠道（豆包）：没有接口地址，不是「外部 API」 */
+    if (sk === 'external' || sk === 'browser') {
       var vm = String(model.provider || '');
-      var vn = (vm && state.vendorOf[vm]) || '';
+      /* 目录已经算好的品牌名优先：豆包这类「不是 HTTP 连接」的渠道在厂商清单里
+         没有连接记录，只查 state.vendorOf 会显示成「外部 API」，用户认不出是谁。 */
+      var vn = (vm && state.vendorOf[vm]) || String(model.vendor_label || '');
       return { key: 'external', label: vn || '外部 API', tag: 'cmm-src-external' };
     }
     if (sk === 'cloud') return { key: 'cloud', label: '云端', tag: 'cmm-src-cloud' };
@@ -266,6 +282,21 @@
     return sk === 'builtin' || sk === 'local' || sk === 'imported';
   }
 
+  /* 节点此刻跑的模型挂不挂得了自定义 LoRA：只有本地 ComfyUI 工作流（内置模板 /
+     导入模板 / 本地 AI 应用 / H3 引擎）才有本地权重，豆包与厂商连接那边没有这回事。
+     口径与后端 gen_resolutions.LOCAL_PROVIDERS 同源；「跟着默认模板跑」的节点
+     （modelForNode 查不到条目）跑的也是本地模板，保持有入口。
+     为什么由这里判而不是 lora-picker 自己判：只有本文件认得「节点此刻真正会跑
+     哪条目录条目」（customModel / workflow / imageModel 三处反查同一口径）。 */
+  function loraAllowed(node) {
+    var model = modelForNode(node);
+    if (!model) return true;
+    var provider = String(model.provider || '');
+    if (provider === 'h3' || provider === 'comfy-local') return true;
+    var sk = String(model.source_kind || '');
+    return sk === 'builtin' || sk === 'local' || sk === 'imported';
+  }
+
   /* 节点当前跑的是哪条目录条目：自定义模型优先，其次是原生 workflow 命中的本地模板。
      返回 '' 表示「跟随全局默认」，菜单第一行才高亮。
      工具类（重绘/移除/扩图/超分）不算「选了模型」—— 它们不进下拉，
@@ -274,7 +305,19 @@
     var cm = customModelOf(node);
     if (cm) return cm.id;
     var wf = String((node && node.workflow) || '');
-    if (!wf) return '';
+    if (!wf) {
+      /* 图片节点的「当前模型」还可能只写在 imageModel 上（底栏 pill 读的就是它）。
+         老画布（Krea2 时代）只有 imageModel、没有 workflow：菜单以前只看
+         workflow / customModel，会显示成「跟随默认」，与 pill 各说各话。
+         这里按 imageModel 反查目录，命中才算当前；查不到返回空，由菜单如实报缺。 */
+      var im = String((node && node.type === 'image' && node.imageModel) || '');
+      if (!im) return '';
+      var imHit = null;
+      state.models.forEach(function (m) {
+        if (!imHit && !m.tool && imageModelKeyOf(m.id) === im) imHit = m;
+      });
+      return imHit ? imHit.id : '';
+    }
     var hit = null;
     state.models.forEach(function (m) {
       if (!hit && !m.tool && isLocalTool(m) && String(m.workflow || '') === wf) hit = m;
@@ -297,7 +340,15 @@
          参数区也得是它，否则「看着 A、调的是空」。 */
       try { wf = String((window.__h3.defaults() || {}).video || ''); } catch (err) { /* 规格没到就按无模型处理 */ }
     }
-    if (!wf) return null;
+    if (!wf) {
+      /* 图片节点还可能只写了 imageModel（老画布、以及刚 addImageGenNode 出来的节点：
+         建节点时只落 imageModel，要等用户在菜单里选一次才补 workflow）。执行时模板
+         本来也是按 imageModel 挑的，反查到的就是真正要跑的那条 —— 这里以前直接
+         return null，于是这类节点连参数区都没有（LoRA 也就没有入口），选过一次模型
+         之后又突然整块冒出来。与 currentIdOf 同一口径。 */
+      var curId = currentIdOf(node);
+      return curId ? modelOf(curId) : null;
+    }
     var hit = null;
     state.models.forEach(function (m) {
       if (!hit && isLocalTool(m) && String(m.workflow || '') === wf) hit = m;
@@ -309,6 +360,129 @@
      只有这一个例外，其余同名；写在映射表里比散落各处的字符串判断好查。 */
   var VAR_TO_VALUE = { duration_seconds: 'duration' };
 
+  /* ---------------- 声明式参数（没有工作流落点的模型） ----------------
+     浏览器渠道（豆包）这类模型：目录 params 里写清了 options / min / max，可
+     request.params 一个落点都没有（本来就没有工作流文件）。它们的参数条**不能**
+     套画布 H3 那套档位表 —— 网页只认 4–15 秒、7 种比例，摆出 5/10/15、1–30 和
+     2:3 就是假旋钮（2026-12-01 用户：「豆包是有参数的呀，你不支持吗」）。
+
+     判据只看数据：**有声明、没有落点、也不是像素档** = 声明式；不认模型名、
+     不认 provider。以后加一个对话式渠道，只要目录写清声明就自动有参数面板。 */
+  var DECL_SKIP = ['prompt', 'seed'];
+
+  function declaredPanelOf(model, kind) {
+    var params = (model && model.params) || {};
+    var names = Object.keys(params);
+    if (!names.length) return null;
+    var writes = (model && Array.isArray(model.writes)) ? model.writes : [];
+    if (writes.length) return null;              // 有真实落点 → 画布自己那套参数管
+    if (virtualSizeOf(model)) return null;       // 像素档（1024x1024）走虚拟尺寸卡
+    var out = { kind: kind, ratios: [], ratio: '', duration: null, selects: [], count: false };
+    names.forEach(function (name) {
+      if (DECL_SKIP.indexOf(name) >= 0) return;
+      var d = params[name] || {};
+      var options = (d.options || []).map(function (opt) {
+        return (opt && typeof opt === 'object') ? String(opt.value) : String(opt);
+      }).filter(function (v) { return v !== ''; });
+      if (name === 'aspect_ratio') {
+        out.ratios = options;
+        out.ratio = String(d.default || options[0] || '');
+        return;
+      }
+      /* 张数只有声明了才摆：豆包网页一次固定出 4 张，画布「× 1」改了也不生效，
+         不声明就不显示（2026-12-03 用户：「豆包参数这个个数好像没用」）。 */
+      if (name === 'n' || name === 'batch_size' || name === 'count') {
+        out.count = true;
+        return;
+      }
+      if (name === 'duration_seconds' || name === 'duration') {
+        if (d.min === undefined && d.max === undefined) return;
+        out.duration = {
+          name: name, label: String(d.label || '时长'),
+          min: Number(d.min), max: Number(d.max),
+          step: Number(d.step) || 1,
+          def: d.default === undefined ? Number(d.min) : Number(d.default),
+          hint: String(d.hint || '')
+        };
+        return;
+      }
+      /* 其余只摆枚举型（画质这类）；自由数值 / 布尔不在这里铺，留给参数区 */
+      if (options.length < 2) return;
+      out.selects.push({ name: name, label: String(d.label || name),
+                         options: options, value: String(d.default === undefined ? options[0] : d.default) });
+    });
+    return (out.ratios.length || out.duration || out.selects.length) ? out : null;
+  }
+
+  /* 当前值：用户在参数卡上选过的以 customParams 为准，没选过用声明默认。
+     只有这一个读口 —— 卡片、pill、提交前的兜底都要同一份。 */
+  function declaredValues(node, model, kind) {
+    var d = declaredPanelOf(model, kind);
+    if (!d) return null;
+    var custom = (node && node.customParams) || {};
+    if (custom.aspect_ratio !== undefined) d.ratio = String(custom.aspect_ratio);
+    if (d.duration) {
+      var raw = custom[d.duration.name];
+      d.duration.value = raw === undefined ? d.duration.def : Number(raw);
+    }
+    d.selects.forEach(function (s) {
+      if (custom[s.name] !== undefined) s.value = String(custom[s.name]);
+    });
+    return d;
+  }
+
+  /* 写入口：只写 customParams，不回写 n.aspectRatio —— 画布的 aspectRatio 是
+     H3 语义（有「原图」、有 (Widescreen) 长名），两边混用就会「选了 自动、
+     报出去 16:9」。提交时补丁层以 customParams 覆盖，语义唯一。 */
+  function setDeclared(node, patch) {
+    if (!node) return null;
+    var model = modelForNode(node);
+    var kind = kindOf(node);
+    var d = declaredPanelOf(model, kind);
+    if (!d) return null;
+    var custom = node.customParams || (node.customParams = {});
+    if (patch && patch.reset) {
+      delete custom.aspect_ratio;
+      if (d.duration) delete custom[d.duration.name];
+      d.selects.forEach(function (s) { delete custom[s.name]; });
+    } else if (patch) {
+      /* 三个键各自独立：一次调用可能同时改比例与时长（脚本、验收脚本都这么用），
+         写成 else-if 就会静默丢掉后面的那个。 */
+      if (patch.ratio !== undefined) custom.aspect_ratio = String(patch.ratio);
+      if (patch.duration !== undefined && d.duration) {
+        /* 按声明步长吸附再夹进声明区间：step 0.5 的模型（1–15 秒半秒一档）写 8.5
+           必须留成 8.5，`Math.round` 会把它改成 9 —— 卡片上选的和提交的不一样。 */
+        var lo = Number(d.duration.min);
+        var hi = Number(d.duration.max);
+        var st = Number(d.duration.step) > 0 ? Number(d.duration.step) : 1;
+        var v = Number(patch.duration);
+        if (!isFinite(v)) v = d.duration.def;
+        v = lo + Math.round((v - lo) / st) * st;
+        custom[d.duration.name] = Math.max(lo, Math.min(hi, Math.round(v * 1000) / 1000));
+      }
+      if (patch.select) custom[patch.select.name] = String(patch.select.value);
+    }
+    try {
+      if (window.__h3 && window.__h3.scheduleSave) window.__h3.scheduleSave();
+    } catch (err) { /* 落盘失败不打断调参 */ }
+    /* 参数条上的「▭ 自动 · 5s」跟着变：它是读 customParams 画的，不重画就会
+       停在「自动」，用户以为没选上（2026-12-01 探针实测）。 */
+    try { paintPill(); } catch (err) { /* 参数条没渲染时无事可做 */ }
+    try {
+      if (window.__nd && window.__nd.paintParams) window.__nd.paintParams(node);
+    } catch (err) { /* dock 没挂载：卡片自己会重画 */ }
+    /* 画幅写在 customParams 上，卡片尺寸的扫描不认这个字段的变更事件：
+       这里主动请它重扫一次，选完比例节点当场换框。 */
+    try { if (window.__mf && window.__mf.rescan) window.__mf.rescan(); } catch (err) { }
+    return declaredValues(node, model, kind);
+  }
+
+  /* resolution 展开后的真实落点。本地 ComfyUI 模板也被 gen_resolutions.attach
+     挂上同一份 resolution 声明（应用页/API 用统一尺寸档），提交时由服务端展开
+     成这些字段，画布的比例/清晰度 pill 写的也是它们。目录一旦声明了真实落点，
+     resolution 就只是前端别名，不是外部 API 的「一个值装两件事」。 */
+  var SIZE_WRITES = ['width', 'height', 'aspect_ratio', 'megapixels'];
+
   /* 虚拟尺寸：外部 API 的 `resolution` 是**一个值装两件事**（比例 + 清晰度档），
      options 里每项带 aspect_value / tier / pixels，例如 a2afans 的 "1024x1024"。
      这类模型没有 aspect_ratio / megapixels 两个独立变量，按名字判 pill 会得出
@@ -318,8 +492,128 @@
   function virtualSizeOf(model) {
     var decl = ((model && model.params) || {}).resolution;
     if (!decl || typeof decl !== 'object') return null;
+    /* 有真实尺寸落点 = 画布自己的比例/清晰度已经在管这件事。再摆虚拟卡就成
+       两个入口：卡写 customParams.resolution，pill 与出图走 n.aspectRatio +
+       n.imgLong，用户点完看不到变化（2026-12-01 MOSS 导入模板实测）。按声明
+       判断，不按模型名/id —— 新导入的本地模板自动走同一条路。 */
+    var writes = (model && Array.isArray(model.writes)) ? model.writes : [];
+    for (var i = 0; i < writes.length; i++) {
+      if (SIZE_WRITES.indexOf(String(writes[i])) >= 0) return null;
+    }
     var groups = sizeGroupsOfDecl(decl);
+    /* 比例以模型自己声明的 `ratio` 为准，不止 resolution 里出现过的那几种。
+       外部 API 常见「ratio 声明了 8 种，但像素表只登记了其中 5 种」——只按像素表
+       归组，用户看到的下拉就比模型真能画的少一截（2026-12-10 用户：「比例怎么这么
+       少」）。没登记像素的那几种补成「无档位」组：选它只写 ratio、不写分辨率，
+       上游按比例自己算像素（zzai 实测 4:3 / 3:4 / 21:9 都出得来）。 */
+    var extras = ratioExtraGroups(model, groups);
+    if (extras.length) groups = groups.concat(extras);
     return groups.length ? { decl: decl, groups: groups } : null;
+  }
+
+  /* `a:b` 才认（有的连接把 ratio 声明成 auto / 固定 / 中文，那些不是比例）。 */
+  var RATIO_RE = /^\d{1,3}(?:\.\d+)?\s*:\s*\d{1,3}(?:\.\d+)?$/;
+
+  /* resolution 里没出现过、但画幅声明里有的 —— 补成「没有像素档」的组。
+     这类组只决定画幅，清晰度交给上游默认（约 1MP），所以 tiers 留空。
+
+     画幅的声明名不止一个：参数卡按标准名写 `ratio`，但厂商常声明 `aspect_ratio`
+     （zzai / seedream 系八个比例、像素表只登记五种）。只认 `ratio` 时这些比例永远
+     补不出来，卡片上就少一截（2026-12-12 实测：声明 8 个、卡片只列 5 个）。
+     名字从 `ratioDeclName`（服务端 `param_panel.names` 的角色映射）取，前端不抄别名。 */
+  function ratioExtraGroups(model, groups) {
+    var key = ratioDeclName(model);
+    var decl = key ? (((model || {}).params || {})[key]) : null;
+    if (!decl || typeof decl !== 'object') return [];
+    var have = {};
+    (groups || []).forEach(function (g) { have[String(g.value)] = true; });
+    var out = [];
+    ((decl.options) || []).forEach(function (opt) {
+      var raw = (opt && typeof opt === 'object') ? opt.value : opt;
+      var value = String(raw == null ? '' : raw).replace(/\s+/g, '');
+      if (!RATIO_RE.test(value) || have[value]) return;
+      have[value] = true;
+      out.push({
+        value: value,
+        label: (opt && typeof opt === 'object' && opt.label) ? String(opt.label) : value,
+        tiers: []
+      });
+    });
+    return out;
+  }
+
+  /* 虚拟尺寸模型会从画布 H3 语义那边收到、但**不该发**的尺寸键。
+     画布记的是上一次本机模板的比例/长边（`n.aspectRatio` 还带着 (Widescreen) 长名），
+     卡片记的是这次用户手上的选择；两条链一起发出去，上游按其中一个出图、界面按
+     另一个显示 —— 2026-12-12 实测：卡片「9:16 · 1K」、请求里 16:9、出图 1672×941。 */
+  var VS_SIZE_KEYS = ['resolution', 'aspect_ratio', 'ratio', 'width', 'height', 'megapixels'];
+
+  /* 一个尺寸值里是不是已经写着比例：像素表登记过（`864x1536`）或本身就是 W×H。
+     写明了就说明这一个值带着画幅，另一个 ratio 键再发一遍只会互相打架。 */
+  function sizeValueHasRatio(model, value) {
+    var text = String(value == null ? '' : value).trim();
+    if (!text) return false;
+    if (/^\d{2,5}\s*[x×]\s*\d{2,5}$/i.test(text)) return true;
+    var decl = ((model || {}).params || {}).resolution;
+    return !!sizeGroupOfTier(sizeGroupsOfDecl(decl), text);
+  }
+
+  /* 画幅在声明里的名字：尺寸卡按标准名写 `ratio`（`param_standard.json` 的口径），
+     厂商可能声明成 `aspect_ratio` / `aspect` / 别的。名字从服务端面板的
+     `param_panel.names`（角色 → 声明名）取，不在前端另抄一份别名表。
+     返回 '' = 这个模型不吃画幅。 */
+  function ratioDeclName(model) {
+    var spec = paramSpec(model);
+    var names = (spec && spec.names) || {};
+    if (names.ratio && wantsParam(model, names.ratio)) return names.ratio;
+    var known = ['aspect_ratio', 'ratio'];
+    for (var i = 0; i < known.length; i++) {
+      if (wantsParam(model, known[i])) return known[i];
+    }
+    return '';
+  }
+
+  /* 卡片里写的画幅值：标准名 `ratio` 优先（尺寸卡只写这一个），老节点/脚本写的
+     `aspect_ratio` 也认 —— 两个是同一件事，谁写着用谁。 */
+  function ratioCardValue(model, custom) {
+    var decl = ratioDeclName(model);
+    if (!decl) return '';
+    if (custom[decl] !== undefined) return String(custom[decl]);
+    if (custom.ratio !== undefined) return String(custom.ratio);
+    if (custom.aspect_ratio !== undefined) return String(custom.aspect_ratio);
+    return '';
+  }
+
+  /* 提交前的尺寸收口：虚拟尺寸模型（外部 API 用 `resolution` 一个值装「比例 + 清晰度」）
+     的尺寸**只认卡片**写进 customParams 的那一份，画布派生的一条都不留。返回新对象。
+     判据只看声明（`virtualSizeOf`），不认模型名 —— 本地模板有真实尺寸落点，不走这里。
+
+     一个值装两件事：`resolution` 在像素表里登记过（`864x1536`）就自带着画幅，这时
+     画幅不再单独发 —— 两个键一起发，上游按其中一个出图、卡片按另一个显示，就是
+     「选 9:16 出 16:9」（2026-12-12 现场）。没有像素行的比例（4:3 / 21:9）与档位词
+     （`1k`）说不清画幅，才把卡片那一格按**声明的名字**发出去。 */
+  function finalSizeParams(model, params, custom) {
+    var out = Object.assign({}, params || {});
+    custom = custom || {};
+    var vs = virtualSizeOf(model);
+    if (vs) VS_SIZE_KEYS.forEach(function (name) { delete out[name]; });
+    var res = custom.resolution;
+    var hasRes = res !== undefined && res !== null && String(res).trim() !== '';
+    Object.keys(custom).forEach(function (name) {
+      if (name === 'prompt') return;
+      if (!wantsParam(model, name)) return;         // 模型没声明过的一律不传，避免 400
+      if (vs && VS_SIZE_KEYS.indexOf(name) >= 0 && name !== 'resolution') return;
+      if (vs && name === 'resolution' && !hasRes) return;   // 空串 = 这一档没有像素行
+      out[name] = custom[name];
+    });
+    if (!vs) return out;
+    var ratio = ratioCardValue(model, custom);
+    if (ratio && (!hasRes || !sizeValueHasRatio(model, res))) {
+      /* 没有像素/档位值（4:3、21:9 这种没有像素行的比例），或档位词（`1k`）说不清
+         画幅 —— 这时比例才是独立的那一格，按声明名原样带上。 */
+      out[ratioDeclName(model)] = ratio;
+    }
+    return out;
   }
 
   /* 参数条那几颗档位到底能不能生效。旧版按节点类型写死「视频三颗 / 图片三颗」，
@@ -436,10 +730,19 @@
       .then(function (data) {
         state.models = data.models || [];
         state.loading = false;
+        /* 目录回来时底栏可能还停在「裸 id + 没有参数」（首帧目录没到、或
+           豆包这类声明式模型的条目不在旧表里）：重画一次参数条。 */
+        try { refreshBarAfterCatalog(); } catch (err) { /* 底栏没就绪时忽略 */ }
         return state.models;
       })
       .catch(function (err) { state.loading = false; throw err; });
     return state.loading;
+  }
+
+  /* 目录拉完后的补画：只重画当前宿主节点，签名没变时 paintParams 自己会跳过 */
+  function refreshBarAfterCatalog() {
+    var node = currentNode();
+    if (node && window.__nd && window.__nd.paintParams) window.__nd.paintParams(node);
   }
 
   /* 全局默认渠道只为了「把名字写出来」：用户选「默认执行端」时，得知道那是一台
@@ -526,7 +829,17 @@
     }
     var cid = String((node && node.channelId) || '');
     if (!cid) return { kind: 'follow', label: '跟随全局 · ' + (state.channelDefault || '本机 ComfyUI') };
-    if (cid === 'any') return { kind: 'any', label: '随机可用' };
+    if (cid === 'any') {
+      /* 画布执行源选了渠道时，「随机可用」已经收窄成「所选渠道里随机」
+         （h3-canvas.js channelOf）——标签必须跟着说，否则用户以为还会飘到别的机器。 */
+      var scope = '';
+      try {
+        var cs = (window.__h3.state.canvas && window.__h3.state.canvas.settings) || {};
+        scope = String(cs.execChannel || '');
+      } catch (e) { scope = ''; }
+      if (scope) return { kind: 'any', label: '随机可用 · 限 ' + (state.channelNames[scope] || scope) };
+      return { kind: 'any', label: '随机可用' };
+    }
     return { kind: 'ch', id: cid, label: state.channelNames[cid] || cid };
   }
 
@@ -633,6 +946,9 @@
           '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>' +
           '<input id="cmmSearch" type="text" placeholder="搜模型名 / 标签 / 渠道" autocomplete="off" spellcheck="false">' +
         '</label>' +
+        /* 小面板一屏只放得下六七条；要看厂商维度、要看近 7 天用量，去大一点的卡片弹窗 */
+        '<button type="button" class="cmm-all" data-cmm-all="1" title="卡片列表：按厂商浏览、看近 7 天用量">' +
+          '全部模型</button>' +
       '</div>' +
       '<div class="cmm-tabs" id="cmmTabs"></div>' +
       '<div class="cmm-body"><i class="cmm-loading">读取模型目录…</i></div>';
@@ -662,6 +978,15 @@
       state.tab = btn.getAttribute('data-cmm-tab');
       paintMenuBody();
     });
+    /* 「全部模型」：换成卡片弹窗。它是独立面板，先把小菜单收掉，别两层叠着。 */
+    var allBtn = menu.querySelector('[data-cmm-all]');
+    if (allBtn) {
+      allBtn.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        browseAll();
+      });
+    }
     menu.querySelector('.cmm-body').addEventListener('click', function (ev) {
       /* 系列卡的卡片头：只开合，不选模型（里面每一行才是模型） */
       var ser = ev.target.closest('[data-cmm-series]');
@@ -877,6 +1202,11 @@
     var node = currentNode();
     var kind = kindOf(node);
     var current = currentIdOf(node);
+    /* 节点绑着目录里没有的图片模型（老画布留下的旧 id）：菜单里没有任何一条会被
+       标成「当前」，用户只看到底栏 pill 有个名字、菜单却在说「跟随默认」。
+       这里如实写一行，告诉他下一步是「选下面任一模型替换」，字段出处也一并写明。 */
+    var staleImage = (node && node.type === 'image' && node.imageModel && !current)
+      ? String(node.imageModel) : '';
     var note = menu.querySelector('#cmmHeadNote');
     var up = upstreamOf(node);
     var exec = execOf(node);
@@ -931,7 +1261,7 @@
     var html = [];
     /* 第一行不是「另一个模型」，而是「不单独指定」：节点一旦手选了外部模型就
        覆盖全局默认，选回这一行才重新跟随。名字写出来，才知道跟着谁跑。 */
-    html.push('<button class="cmm-item cmm-reset' + (current ? '' : ' on') + '" data-id="">' +
+    html.push('<button class="cmm-item cmm-reset' + (current || staleImage ? '' : ' on') + '" data-id="">' +
       '<div class="cmm-text"><b>' +
         (exec.kind === 'external' ? '换回本地模板 · ' : '默认执行端 · ') +
         esc(defaultExecLabel()) + '</b>' +
@@ -941,6 +1271,13 @@
           + '执行也回到渠道设置'
         : '全局默认在「渠道」页统一改；这里选过外部模型，就只覆盖这一台节点') +
       '</span></div></button>');
+
+    if (staleImage) {
+      html.push('<div class="cmm-item cmm-stale">' +
+        '<div class="cmm-text"><b>⚠ 当前 · ' + esc(staleImage) + '（目录里没有）</b>' +
+        '<em><i class="cmm-bad">已下架</i>这个节点还绑着旧模型，选下面任一模型替换</em>' +
+        '<span>底栏 pill 读节点上的 imageModel；替换后会一起更新</span></div></div>');
+    }
 
     if (!rows.length) {
       var emptyTip = state.q
@@ -1038,11 +1375,7 @@
     });
   }
 
-  function esc(text) {
-    return String(text == null ? '' : text).replace(/[&<>"]/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch];
-    });
-  }
+  function esc(text) { return window.TingyinDOM.escNoQuote(text); }
 
   /* 切模型时参数该不该留：同名、同类型、新模型也认这个值，才搬过去。
      以前是一律清空——在两个视频模型之间来回比，每次都要重设 16:9 / 5s。 */
@@ -1095,16 +1428,25 @@
     return wf;
   }
 
-  /* 换模板就换一套基线。时长用模板声明的默认值：口型对齐段会继承音频时长
-     （15.0833s），切到无损融合还带着这个数，参数条写着「15.0833s」、跑起来也
-     不是模板设计的那一镜。清晰度吸附到画布档位，0.71 这种脏值否则显示成「710P」。 */
+  /* 换模板就换一套基线。时长：新模板**声明了完整区间**（min/max）且原值落在里面
+     才留，否则落回模板默认 —— 以前一律取默认，于是「明明刚设好 13s，换个模板
+     变 5s」，每次换都白调一遍（2026-12-11 用户：「修改了这个，时间也会重置为
+     5s」）。声明里没有区间就没法判合法性，仍按老口径取默认：口型对齐段继承
+     音频的 15.0833s 切到无损融合（1–15）正属于这一档。清晰度吸附到画布档位，
+     0.71 这种脏值否则显示成「710P」。 */
   function applyTemplateBaseline(node, model) {
     var seg = null;
     if (Array.isArray(node.segments) && node.segments.length) {
       seg = node.segments.filter(function (x) { return x.id === node.selectedSegmentId; })[0]
         || node.segments[0];
     }
-    var dur = Number(((((model || {}).params || {}).duration_seconds) || {}).default);
+    var decl = (((model || {}).params || {}).duration_seconds) || {};
+    var lo = Number(decl.min);
+    var hi = Number(decl.max);
+    var prev = Number(node.duration || (seg && seg.duration) || 0);
+    var hasRange = isFinite(lo) && isFinite(hi);
+    var fits = hasRange && prev > 0 && prev >= lo && prev <= hi;
+    var dur = fits ? prev : Number(decl.default);
     if (isFinite(dur) && dur > 0) {
       node.duration = dur;
       if (seg) { seg.duration = dur; seg.trimOut = dur; }
@@ -1164,21 +1506,76 @@
     return '';
   }
 
+  /* 「全部模型…」：小菜单一屏只放得下六七条，也没有厂商维度的入口；卡片弹窗
+     能按厂商浏览、能看近 7 天用量（model-picker.js）。选中后仍走 pickModel 这
+     一条落绑定通道 —— 不新增第二套写入路径，节点上的参数条 / 底栏 / 落盘都照旧。 */
+  function browseAll() {
+    if (!window.ModelPicker) {
+      try {
+        if (window.__h3 && window.__h3.toast) window.__h3.toast('选择弹窗没加载，刷新页面再试', true);
+      } catch (err) { /* 提示失败不影响原菜单 */ }
+      return;
+    }
+    var node = currentNode();
+    if (!node) return;
+    var kind = kindOf(node) || 'video';
+    closeMenu();
+    window.ModelPicker.open({
+      kind: kind,
+      currentId: String((node.customModel && node.customModel.id) || ''),
+      onPick: function (row) {
+        if (!pickModel(row.id, node)) return;
+        try {
+          if (window.__h3 && window.__h3.toast) {
+            window.__h3.toast('已换成 ' + (row.label || row.id));
+          }
+        } catch (err) { /* 提示失败不影响已落盘的选择 */ }
+      }
+    });
+  }
+
   /* forNode：渠道弹层里点「这一家的某个模型」时，弹层的宿主不一定是当前选中的
      节点（面板可以停在上一个节点上）。传进来就按它写，不传仍按选中节点。 */
   function pickModel(id, forNode) {
     var node = forNode || currentNode();
-    if (!node) return;
+    if (!node) return false;
     var model = id ? modelOf(id) : null;
+    /* 目录没到 / 刚被清空时 modelOf 查不到：这时直接写节点会落成 label=裸 id
+       的绑定，豆包这类**声明式参数**模型的参数条也会整排消失（2026-12-03 用户
+       截图「怎么没有参数，模型也不对」就是从渠道弹层选的，弹层自带模型清单、
+       但 pick 只认 state.models）。先补拉一次目录再落绑定；仍然查不到就如实
+       拒绝，写下去只会得到一个「目录里没有」的假绑定。 */
+    if (id && !model) {
+      var pending = state.loading || loadModels(true);
+      pending.then(function () {
+        if (modelOf(id)) { pickModel(id, node); return; }
+        try {
+          if (window.__h3 && window.__h3.toast) {
+            window.__h3.toast('模型目录里没有「' + id + '」，先刷新模型列表再选', true);
+          }
+        } catch (err) { /* 提示失败不影响不写盘这件事本身 */ }
+      }).catch(function () { /* 目录读不到：保持原状，用户再试 */ });
+      return false;
+    }
     /* 兜底守卫：列表已经不列异类模型，但「默认执行端」之外仍可能有别的入口
        或竞态把 id 传进来；写节点前再判一次，视频/图片永远不串台。 */
-    if (model && !fitsKind(model, kindOf(node))) return;
+    if (model && !fitsKind(model, kindOf(node))) return false;
     if (!id) {
       /* 默认执行端：清掉显式选择，让节点回落到画布默认工作流 */
       parkInline(node, '');
       delete node.customModel;
       delete node.customParams;
       delete node.workflow;
+      /* 图片节点的模型写在 imageModel 上（底栏 pill 读的也是它）：只清 customModel
+         会让这一行看起来没生效 —— pill 还挂着去年那个下架 id，点了像没反应。
+         清空 = 跟随目录默认，与新建节点同一条路径。
+         基座 / LoRA 是「上一套工作流的权重」，跟着一起清：默认模板若有 unet 槽，
+         留着旧基座会被它写进去（_apply_base_lora），跑的是别人的权重。 */
+      if (node.type === 'image') {
+        delete node.imageModel;
+        delete node.baseModel; delete node.loraName; delete node.loraStrength;
+        delete node.loras;
+      }
       /* 回到模板 = 回到 ComfyUI 这一侧（渠道策略随之重新生效）。 */
       node.vendor = 'comfyui';
     } else if (isLocalTool(model) && kindOf(node) === 'video') {
@@ -1201,7 +1598,14 @@
          参数组装成 500.value / 498.aspect_ratio，补丁层却按新工具（MOSS）的契约
          （只认 prompt/seed/width/height）去翻译 —— 提示词与宽高全被过滤掉，跑出来
          是模板默认的老汉、1024×1024（2026-11-22 实测）。与视频分支同一口径。 */
-      node.imageModel = imageModelKeyOf(id);
+      var nextKey = imageModelKeyOf(id);
+      if (nextKey && node.imageModel !== nextKey) {
+        /* 换工具 = 换一套权重：旧基座 / LoRA 不属于新模板，留着会被 unet 槽写进去
+           （与 h3 画布右键菜单、dock 模型胶囊同一口径）。 */
+        delete node.baseModel; delete node.loraName; delete node.loraStrength;
+        delete node.loras;
+      }
+      node.imageModel = nextKey;
       if (model.workflow) { parkInline(node, model.workflow); node.workflow = model.workflow; }
       delete node.customModel;
       node.customParams = pruneParams(node, model);
@@ -1214,9 +1618,12 @@
         kind: (model && (model.output_kind || model.mode)) || kindOf(node)
       };
       node.customParams = kept;
-      /* 选外部模型 = 把执行厂商一起切过去；选接进来的本地工作流仍走 ComfyUI。 */
-      node.vendor = (model && String(model.source_kind || '') === 'external')
-        ? 'external' : 'comfyui';
+      /* 选外部模型 = 把执行厂商一起切过去；选接进来的本地工作流仍走 ComfyUI；
+         浏览器渠道（豆包）是第三档 —— 它既不是 ComfyUI 节点，也没有接口地址，
+         曾经被写死成 comfyui，节点看上去像要跑本地（2026-12-01 修）。 */
+      var srcKind = String((model && model.source_kind) || '');
+      node.vendor = srcKind === 'external' ? 'external'
+        : (srcKind === 'browser' ? 'browser' : 'comfyui');
     }
     state.renderedFor = '';
     renderParamsBlock();
@@ -1230,6 +1637,7 @@
     try {
       if (window.__h3 && window.__h3.scheduleSave) window.__h3.scheduleSave();
     } catch (err) { /* 落盘失败不打断选择 */ }
+    return true;
   }
 
   /* ------------------------- 模型参数区 ------------------------- */
@@ -1275,31 +1683,27 @@
     return panel.groups;
   }
 
-  function renderParamsBlock() {
-    var node = currentNode();
-    var host = document.querySelector('#panel');
-    if (!host) return;
-    var bar = host.querySelector('.h3-panel-bar');
-    var box = document.getElementById('cmmParams');
-    var model = modelForNode(node);
-    var rows = model ? panelDecls(node, model) : [];
-    if (!model || !rows.length) {
-      if (box) box.remove();
-      state.renderedFor = '';
-      syncBar(node);
-      return;
-    }
-    var key = String(node.id) + '|' + (model.id || model.workflow || '');
-    if (box && state.renderedFor === key) { paintParamsValues(node); return; }
-
-    if (!box) {
-      box = document.createElement('div');
-      box.id = 'cmmParams';
-      box.className = 'cmm-params';
-      if (bar && bar.parentNode === host) host.insertBefore(box, bar);
-      else host.appendChild(box);
-    }
-    var groups = groupOrder(model);
+  /* 参数区 HTML 的**唯一生成点**：两处落点共用 —— 右侧面板的 #cmmParams（打开完整
+     面板时），与画布底栏合并参数卡里的 .ndpp-cp 段（点「参数」pill 时）。
+     2026-12-10 用户：「参数点出来是独立的东西，和原来的其他框怎么不在一个频道上」
+     —— 原来那颗 pill 打开的是整个右侧面板，位置与观感都跟「比例 / 清晰度 / 数量」
+     那张贴着 pill 的小卡不是一套。现在两处同一份 HTML、同一套样式，入口也同一张卡。
+     返回 null 表示这个节点没东西可调（模型查不到 / 什么都没开）。 */
+  function paramsBlock(node) {
+    var model = node ? modelForNode(node) : null;
+    if (!model) return null;
+    var rows = panelDecls(node, model);
+    /* 顺序与中文名听统一参数面板（服务端 `param_panel`）：第三方型号的裸键名
+       （ratio / seconds / tier）在画布与应用页都摆成同一个中文名、同一行位置。 */
+    var spec = paramSpec(model);
+    if (spec) rows = orderByPanel(rows, spec);
+    /* LoRA 区独立于「模型开放了哪些参数」：本地 ComfyUI 的模板只要能被画布跑，
+       用户就有权在这一次挂一条打斗 / 风格权重。豆包 / 厂商模型没有本地权重，
+       不显示（loraAllowed 与后端 LOCAL_PROVIDERS 同口径）。 */
+    var loraOn = !!(window.__loraPicker &&
+                    window.__loraPicker.canLora(node) && loraAllowed(node));
+    if (!rows.length && !loraOn) return null;
+    var groups = groupOrder(model) || panelGroupsOf(spec, rows);
     var bound = !!customModelOf(node);
     var html = ['<div class="cp-head"><b>' + esc(model.label || model.id || '') + '</b>' +
       '<span>' + (bound ? '模型开放参数 · 选中才提交，「默认」跟模板'
@@ -1327,8 +1731,8 @@
     } else {
       /* 没有设计器分组时按「通用参数 → 自定义参数」两段排：通用是标准变量
          （画幅/清晰度/种子/时长…），自定义是模型自己开放的（c_* 之类）。 */
-      var stdRows = rows.filter(function (row) { return isStandardParam(row.name); });
-      var customRows = rows.filter(function (row) { return !isStandardParam(row.name); });
+      var stdRows = rows.filter(function (row) { return isStandardParam(row.name, model); });
+      var customRows = rows.filter(function (row) { return !isStandardParam(row.name, model); });
       if (stdRows.length) {
         html.push('<div class="cp-sec"><h5>通用参数</h5>' + stdRows.map(fieldOf).join('') + '</div>');
       }
@@ -1336,15 +1740,79 @@
         html.push('<div class="cp-sec"><h5>自定义参数</h5>' + customRows.map(fieldOf).join('') + '</div>');
       }
     }
-    box.innerHTML = html.join('');
-    state.renderedFor = key;
+    if (loraOn) {
+      /* 挂在参数段末尾：用户先看模板开了什么，再决定这次要不要额外挂权重。
+         cp-sec 是参数区的段落外壳，LoRA 块自带 h3-pop-sec（与浮层同一套控件）。 */
+      html.push('<div class="cp-sec cp-lora">' + window.__loraPicker.html(node) + '</div>');
+    }
+    return { html: html.join(''), loraOn: loraOn,
+             key: String(node.id) + '|' + (model.id || model.workflow || '') };
+  }
+
+  function paramsHtmlFor(node) {
+    var blk = paramsBlock(node);
+    return blk ? blk.html : '';
+  }
+
+  /* 参数区的事件绑定 + LoRA 绑定：面板与底栏卡共用这一份（两个容器互斥，
+     同一时刻只有一个在显示）。 */
+  function bindParamsBox(box, node, loraOn) {
+    if (!box) return;
     if (!box.dataset.bound) {
       box.dataset.bound = '1';
       box.addEventListener('input', onParamInput);
       box.addEventListener('change', onParamInput);
       box.addEventListener('click', onParamClick);
     }
-    paintParamsValues(node);
+    if (loraOn && window.__loraPicker) {
+      window.__loraPicker.bind(box, node);
+      window.__loraPicker.paint(box);
+    }
+    paintParamsValues(node, box);
+  }
+
+  /* 参数区的容器：右侧面板里是 #cmmParams，画布底栏合并卡里是 .ndpp-cp。
+     两处互斥（dock 在 #panel 未隐藏时会让位，见 canvas-node-dock 的 hostOf），
+     所以「谁在显示就用谁」；都不可见时退回面板那个，保持原来「按 id 找」的语义。 */
+  function paramsBox() {
+    var dockBox = document.querySelector('.nd-param-pop .ndpp-cp');
+    if (dockBox && dockBox.offsetParent !== null) return dockBox;
+    var panelBox = document.getElementById('cmmParams');
+    if (panelBox && panelBox.offsetParent !== null) return panelBox;
+    return panelBox || dockBox || null;
+  }
+
+  function renderParamsBlock() {
+    var node = currentNode();
+    var host = document.querySelector('#panel');
+    if (!host) return;
+    var bar = host.querySelector('.h3-panel-bar');
+    var box = document.getElementById('cmmParams');
+    var blk = paramsBlock(node);
+    if (!blk) {
+      if (box) box.remove();
+      state.renderedFor = '';
+      syncBar(node);
+      return;
+    }
+    if (box && state.renderedFor === blk.key) {
+      /* 命中缓存不重建 DOM：LoRA 块留在原地，但节点对象可能已经换成新的
+         （撤销 / 重新加载画布），把闭包里的引用换成当前这个。 */
+      if (blk.loraOn) window.__loraPicker.bind(box, node);
+      paintParamsValues(node, box);
+      return;
+    }
+
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'cmmParams';
+      box.className = 'cmm-params';
+      if (bar && bar.parentNode === host) host.insertBefore(box, bar);
+      else host.appendChild(box);
+    }
+    box.innerHTML = blk.html;
+    state.renderedFor = blk.key;
+    bindParamsBox(box, node, blk.loraOn);
     syncBar(node);
   }
 
@@ -1485,9 +1953,20 @@
   }
 
   function cpTextHtml(name, decl, value) {
+    /* 目录采纳的型号把白名单值写成自由文本（resolution: text + hint「如 480p / 1080p」）：
+       后端把 hint 里的值挂成 `decl.suggest`，这里用 datalist 给一份可选清单——
+       画布侧不改成下拉，是因为同一型号常有 hint 没列全的档（H3 的 1440p），必须留手填。 */
+    var suggest = (decl.suggest || []).filter(function (v) { return String(v) !== ''; });
+    var listId = suggest.length ? 'cpdl_' + String(name).replace(/[^\w-]/g, '') : '';
+    var list = suggest.length
+      ? '<datalist id="' + esc(listId) + '">' + suggest.map(function (v) {
+        return '<option value="' + esc(v) + '"></option>';
+      }).join('') + '</datalist>'
+      : '';
     return '<div class="cp-inline"><input data-cp="' + esc(name) + '" type="text" value="'
       + esc(value === null || value === undefined ? '' : String(value))
-      + '" placeholder="' + esc(decl.placeholder || cpPlaceholder(name, decl)) + '"></div>';
+      + '" placeholder="' + esc(decl.placeholder || cpPlaceholder(name, decl)) + '"'
+      + (listId ? ' list="' + esc(listId) + '"' : '') + '>' + list + '</div>';
   }
 
   function paramFieldHtml(name, decl, node) {
@@ -1504,9 +1983,23 @@
     else if (type === 'switch' || type === 'bool') body = cpBoolHtml(name, value);
     else if (type === 'number' || type === 'int' || type === 'float') body = cpNumHtml(name, decl, value);
     else body = cpTextHtml(name, decl, value);
+    /* 模板预置权重的强度（c_lora_strength / c_lora_strength_219）与参数区末尾那块
+       用户自己追加的 LoRA 不是一回事：目录里不少条目的 label 就是裸变量名，摆一行
+       `c_lora_strength` 没人知道它管什么；统一改口径，多个 LoRA 节点时带节点号。
+       与应用页（model-app.js 的 paramRowHtml）同一处理，两个前端不各说各话。 */
+    var label = String(decl.label || name);
+    var labelHint = String(decl.hint || '');
+    if (/lora_?strength/i.test(name)) {
+      var loraNodeNo = (String(name).match(/_(\d+)$/) || [])[1] || '';
+      label = '模板 LoRA' + (loraNodeNo ? ' ·' + loraNodeNo : ' 强度');
+      labelHint = '模板里预置那条权重的强度' +
+        (loraNodeNo ? '（工作流节点 ' + loraNodeNo + '）' : '') +
+        '；下面「LoRA」区是这次执行额外追加的，两者互不影响' +
+        (decl.hint ? ' · ' + decl.hint : '');
+    }
     return '<div class="cp-field" data-field="' + esc(name) + '">'
-      + '<label class="cp-label" title="' + esc(decl.hint || '') + '">'
-      + esc(decl.label || name) + '</label>' + body + '</div>';
+      + '<label class="cp-label" title="' + esc(labelHint) + '">'
+      + esc(label) + '</label>' + body + '</div>';
   }
 
   function declEnumOptions(decl) {
@@ -1638,8 +2131,8 @@
 
   /* 换比例只重建清晰度那一格，不整块重绘：参数区是可滚动的，整块重建会把
      滚动位置弹回顶部。比例按钮的选中态交给 paintParamsValues。 */
-  function refreshTierField(node) {
-    var box = document.getElementById('cmmParams');
+  function refreshTierField(node, box) {
+    box = box || paramsBox();
     if (!box) return;
     var field = box.querySelector('[data-field="resolution-tier"]');
     if (!field) return;
@@ -1676,8 +2169,8 @@
   }
 
   /* 面板重绘后把值写回控件（不动焦点中的那个，否则打字会被光标跳走打断） */
-  function paintParamsValues(node) {
-    var box = document.getElementById('cmmParams');
+  function paintParamsValues(node, box) {
+    box = box || paramsBox();
     if (!box || !node) return;
     var active = document.activeElement;
     var values = node.customParams || {};
@@ -1791,10 +2284,27 @@
   function onParamClick(ev) {
     var node = currentNode();
     if (!node || !modelForNode(node)) return;
-    if (ev.target.closest('[data-cp-reset]')) {
+    /* 一次清掉全部显式参数。确认不走弹窗（居中框抢焦点、还压住参数区，
+       2026-12-01 用户：框确认交互不太好）——按钮两段式：第一下上膛
+       （变红改文案 + 3 秒倒计时），再点一下才真清；点别的档位走下面
+       各分支原地刷值，不重建 DOM，上膛态留在按钮上靠倒计时解除。 */
+    var resetBtn = ev.target.closest('[data-cp-reset]');
+    if (resetBtn) {
+      if (!resetBtn.classList.contains('is-arm')) {
+        resetBtn.classList.add('is-arm');
+        resetBtn.textContent = '再点一次确认';
+        resetBtn._armTimer = setTimeout(function () {
+          resetBtn.classList.remove('is-arm');
+          resetBtn.textContent = '恢复默认';
+          resetBtn._armTimer = 0;
+        }, 3000);
+        return;
+      }
+      if (resetBtn._armTimer) { clearTimeout(resetBtn._armTimer); resetBtn._armTimer = 0; }
+      resetBtn.classList.remove('is-arm');
+      resetBtn.textContent = '恢复默认';
       node.customParams = {};
-      state.renderedFor = '';
-      renderParamsBlock();
+      paintParamsValues(node);
       try { if (window.__h3 && window.__h3.scheduleSave) window.__h3.scheduleSave(); } catch (err) { }
       return;
     }
@@ -1941,7 +2451,20 @@
     duration_seconds: ['c_duration_seconds']
   };
 
+  /* 「画布会带入哪几项」的名字：面板给的 `names`（role → 声明里的键）优先。
+     只看 `model.params` 会漏掉第三方口径——zzai 声明的是 `ratio` / `seconds`，
+     面板已经把它们摆成「画面比例 / 时长」，这里却报「没有声明常用参数」，
+     同一块面板上一句话和下面几行互相打脸。 */
+  var SOURCE_ROLE = {
+    aspect_ratio: 'ratio', duration_seconds: 'duration',
+    batch_size: 'count', seed: 'seed'
+  };
+
   function declaredNameFor(model, source) {
+    var spec = paramSpec(model);
+    var role = SOURCE_ROLE[source];
+    var mapped = role && spec && spec.names ? spec.names[role] : '';
+    if (mapped && wantsParam(model, mapped)) return mapped;
     if (wantsParam(model, source)) return source;
     var aliases = SOURCE_ALIASES[source] || [];
     for (var i = 0; i < aliases.length; i++) {
@@ -1971,13 +2494,90 @@
   }
 
   /* 标准变量 = 通用参数；其余（c_* 之类）是模型自己开放的自定义参数。
-     参数区按这个分两段排，用户先看到熟悉的尺寸/种子，再看模型特有的东西。 */
+     参数区按这个分两段排，用户先看到熟悉的尺寸/种子，再看模型特有的东西。
+
+     2026-12-10 起这份名单只是**兜底**：服务端 `param_panel`（统一参数封装层）给出
+     字段、中文名与归段，面板认得的名字一律听面板的（`ratio` / `seconds` / `tier`
+     这些各家叫法都归到同一颗旋钮）；面板没表态的老模板参数才落到这份表。 */
   var STANDARD_PARAMS = ['resolution', 'aspect_ratio', 'megapixels', 'width', 'height',
     'seed', 'steps', 'cfg', 'duration_seconds', 'total_frames', 'guidance_strength',
     'batch_size', 'negative_prompt', 'fps'];
 
-  function isStandardParam(name) {
+  function paramSpec(model) {
+    var spec = (model && model.param_panel) || null;
+    return (spec && spec.schema) ? spec : null;
+  }
+
+  /* 归段：面板说通用 **或** 老白名单说通用，都算通用。面板认得的是第三方型号的
+     口径（ratio / seconds / tier），老白名单认得的是本地模板的（megapixels / steps）；
+     两边都说不是，才进自定义参数。 */
+  function isStandardParam(name, model) {
+    var spec = paramSpec(model);
+    if (spec) {
+      var list = spec.fields || [];
+      for (var i = 0; i < list.length; i++) {
+        if (String(list[i].name) === String(name)) {
+          return list[i].group === 'standard' || isLegacyStandard(name);
+        }
+      }
+    }
+    return isLegacyStandard(name);
+  }
+
+  function isLegacyStandard(name) {
     return STANDARD_PARAMS.indexOf(name) >= 0;
+  }
+
+  /* 参数区顺序与中文名都听面板：同一颗旋钮在画布与应用页排同一行、叫同一个名字。 */
+  function orderByPanel(rows, spec) {
+    var order = {}, labels = {};
+    (spec.fields || []).forEach(function (field, index) {
+      var name = String(field.name);
+      order[name] = index;
+      if (field.label) labels[name] = String(field.label);
+    });
+    rows.forEach(function (row) {
+      var want = labels[row.name];
+      if (want && String((row.decl || {}).label || '') !== want) {
+        row.decl = Object.assign({}, row.decl, { label: want });
+      }
+    });
+    var base = {};
+    rows.forEach(function (row, index) { base[row.name] = index; });
+    rows.sort(function (a, b) {
+      var ia = order[a.name] === undefined ? 999 : order[a.name];
+      var ib = order[b.name] === undefined ? 999 : order[b.name];
+      if (ia !== ib) return ia - ib;
+      return base[a.name] - base[b.name];
+    });
+    return rows;
+  }
+
+  /* 面板给的分段（通用参数 / 自定义参数）+ 面板没登记的名字兜回去，
+     免得它们落进「其他」——那等于又长出第三种分法。
+     兜底看老白名单：本地模板的 `steps` / `cfg` / `megapixels` 面板里没有，
+     但它们一直是「通用参数」，不能因为接了这一层就整批滑进自定义。 */
+  function panelGroupsOf(spec, rows) {
+    if (!spec || !spec.groups || !spec.groups.length) return null;
+    var listed = {};
+    var groups = spec.groups.map(function (group) {
+      (group.names || []).forEach(function (name) { listed[String(name)] = true; });
+      return { id: String(group.id || ''), label: String(group.label || ''),
+               names: (group.names || []).map(String) };
+    });
+    var stdGroup = groups.filter(function (group) { return group.id === 'standard'; })[0];
+    var rest = rows.filter(function (row) { return !listed[row.name]; });
+    var extraCustom = [];
+    rest.forEach(function (row) {
+      if (isLegacyStandard(row.name) && stdGroup) stdGroup.names.push(row.name);
+      else extraCustom.push(row.name);
+    });
+    if (extraCustom.length) {
+      var customGroup = groups.filter(function (group) { return group.id === 'custom'; })[0];
+      if (customGroup) customGroup.names = customGroup.names.concat(extraCustom);
+      else groups.push({ id: 'custom', label: '自定义参数', names: extraCustom });
+    }
+    return groups;
   }
 
   /* 素材槽不在 params 里（params 只装可调参数），要看契约声明的 slots。
@@ -2046,7 +2646,7 @@
      后端只认 `refs`，收到空 refs 就沿用模板自带示例图（历史事故：小猫跳舞跑成
      大圣，就是因为这里只发了 vars）。槽位号 ref_image_N 就是 <Picture N+1> 顺序，
      顺序必须保留，不能排序去重。 */
-  function collectRefsPayload(kind, bodyParams) {
+  function collectRefsPayload(kind, bodyParams, model) {
     var p = bodyParams || {};
     var slot = p['136'] || {};
     var out = { images: [], videos: [], audios: [] };
@@ -2069,18 +2669,25 @@
       }
       if (slot.drive_audio && slot.drive_audio.length) {
         name = mediaNameAt(p, slot.drive_audio[0]);
-        if (name) out.drive_audio = name;
+        /* 只在契约真有 drive_audio 槽时才发单值键：没有的话数组桶里已经有了
+           （ref_audios 循环），硬发会被 _assign_refs 拒（契约外单值键 = 400）。 */
+        if (name && (!model || hasSlot(model, 'drive_audio'))) out.drive_audio = name;
       }
       var context = slot['context_video'] || slot.context_video;
       if (context && context.length) {
         name = mediaNameAt(p, context[0]);
-        if (name) out.context_video = name;
+        /* 同 drive_audio：契约没有 context_video 槽的模板发了就是 400。 */
+        if (name && (!model || hasSlot(model, 'context_video'))) out.context_video = name;
       }
       return out;
     }
     if (kind === 'audio') {
       var audio = p['1'] && p['1'].audio;
-      if (typeof audio === 'string' && audio) out.drive_audio = audio;
+      /* 音频铺数组桶，不挑单值键名：后端 _assign_refs 按契约槽位顺序落
+         （音色克隆 → source_audio，口型窄接口 → drive_audio 槽）。以前写死
+         refs.drive_audio，音色克隆这类契约里没有 drive_audio 的模板提交必 400
+         （「audio 槽位不可用」，2026-12-05 用户实测）。 */
+      if (typeof audio === 'string' && audio) out.audios.push(audio);
       return out;
     }
     /* 图片：krea2-edit 底图在 '1'.image，有些模板在 '261' */
@@ -2223,17 +2830,29 @@
       });
     }
     var custom = node.customParams || {};
-    Object.keys(custom).forEach(function (name) {
-      if (name === 'prompt') return;
-      if (!wantsParam(model, name)) return;   // 模型没声明过的一律不传，避免 400
-      params[name] = custom[name];
-    });
+    /* 卡片的显式值并进来，同时按 `finalSizeParams` 的口径把画布派生的尺寸键收掉：
+       「两个入口各说各的」在这里只留一个（见该函数的说明）。 */
+    params = finalSizeParams(model, params, custom);
+    /* 声明式模型（没有工作流落点）：参数只认声明与用户的显式选择，**不从画布
+       H3 语义反推**。豆包的「自动」在画布语义里不存在，反推出来就是 16:9；时长
+       同理会带成 H3 的整秒档。所以这里按声明整体接管：选过的用选过的，没选过的
+       用声明默认 —— 否则卡片写「自动 · 5s」、发出去却是「16:9 · 5s」。 */
+    var decl = declaredPanelOf(model, kind);
+    if (decl) {
+      Object.keys(model.params || {}).forEach(function (name) {
+        if (name === 'prompt' || name === 'seed') return;
+        var d = model.params[name] || {};
+        if (custom[name] !== undefined) { params[name] = custom[name]; return; }
+        if (d.default !== undefined) params[name] = d.default;
+        else delete params[name];
+      });
+    }
     var vars = {};
     collectRefs(kind, model, bodyParams, vars);
     /* refs 与 vars 同时带上：契约有素材槽的（comfy-local）走 vars，槽位不进契约的
        （h3 / runninghub）只能走 refs；后端 _assign_refs 遇到同名 slot 会跳过，
        两条通道并存不会把同一条素材喂两遍。 */
-    var refs = collectRefsPayload(kind, bodyParams);
+    var refs = collectRefsPayload(kind, bodyParams, model);
     /* 图片素材：契约声明了哪些槽，就按 `inputs.images.slots` 一条对一条地送。
        不补这一步的话，三张连线只有第一张进 params（画布 buildImageBody 只解
        一张底图），后端只能拿同一张图填 input_image + ref_image_2，第三个槽
@@ -2242,11 +2861,18 @@
        **必须显式带 slot 名，而且一张也要带**：后端的槽位顺序现在是契约声明顺序
        （input_image 在前），但画布这条 params 通道解出来的 refs 没有槽名，
        只连一张时会被塞进「第一个空槽」而不是主图位。带上槽名，P1..Pn 与
-       `<image1>`..`<imageN>` 才是同一套编号。 */
+       `<image1>`..`<imageN>` 才是同一套编号。
+
+       没声明 slots 的窄接口模型（豆包只给 max=9，参考图没有槽位概念）也按上游
+       顺序全量铺进 refs.images —— 否则只剩 collectRefsPayload 从模板底图槽
+       反推出的那 1 张，P2..Pn 整体丢失：豆包图片编辑提示词里写着 <image1>/<image2>，
+       网页只收到 1 张参考图，第二张素材（裙子）根本没传（2026-12-05 实测）。
+       声明了 slots 的带槽名铺，没声明的按序铺裸 URL：map 里那一个三元已经
+       把两种形态都处理了，判据只看「有没有上游图」。 */
     if (kind === 'image') {
       var ups = upstreamPictures(node, imageSlotCount(model));
-      var names = (((model.inputs || {}).images || {}).slots) || [];
-      if (ups.length && names.length) {
+      if (ups.length) {
+        var names = (((model.inputs || {}).images || {}).slots) || [];
         refs.images = ups.map(function (url, i) {
           return names[i] ? { slot: String(names[i]), url: url } : url;
         });
@@ -2279,9 +2905,21 @@
       client_id: body.client_id || '',
       /* 节点上选的执行渠道跟着请求走：窄接口本来就认 channel_id（只作用于本次，
          不落盘）。不带就等于把画布上刚选的那台机器丢了，又落回应用默认。 */
-      channel_id: body.channel_id || ''
+      channel_id: body.channel_id || '',
+      /* 「libtv 转换」开关跟着请求走：服务端对第三方模型也会把 {{Mixed 1}} /
+         @image#1:image.png 改写成 <Picture 1>，但开关关着时用户要的是原文，
+         不带这个字段服务端只能按「默认开」处理。 */
+      ref_convert: (window.__h3 && window.__h3.refConvertOn)
+        ? !!window.__h3.refConvertOn() : true
     };
     if (Object.keys(vars).length) payload.vars = vars;
+    /* 节点上选的自定义 LoRA（本地 ComfyUI 工作流才有）：compose 的 body 里带着
+       （resource_spec 已收进 body.loras），但这条改写通道的 payload 是重建的，
+       不补就静默丢失 —— 用户挂了打斗 LoRA，跑完才发现没生效。只在模型确实挂得
+       了 LoRA 时带上（豆包 / 厂商模型不带，避免后端 400 拒整单）。 */
+    var nodeLoras = (window.__loraPicker && window.__loraPicker.lorasOf && loraAllowed(node))
+      ? window.__loraPicker.lorasOf(node) : [];
+    if (nodeLoras.length) payload.loras = nodeLoras;
     /* 提交前按「模型契约声明的素材上限」拦截，别让用户挂满素材、跑一次才在后端
        收到「images 最多 3 条，收到 7 条」那种英文/后端报文。原生 H3 节点的
        MAX_REF_IMAGE 校验（h3-canvas.js:overRefLimit）只管内置引擎那条路；自定义
@@ -2395,6 +3033,14 @@
       .then(function (ok) { if (ok) switchToBuiltin(info.nodeId); });
   }
 
+  /* 失败钉到节点上（唯一落点是补丁层的 __cgp.error，badge 模式不盖已有产物）。
+     空占位卡由 __mt.markFailed 那条链自己处理（盖红条），这里只管「已经有图的卡」。 */
+  function failOnNode(nodeId, reason) {
+    var cgp = window.__cgp;
+    if (!cgp || typeof cgp.error !== 'function' || !nodeId) return;
+    try { cgp.error(String(nodeId), reason, { badge: true }); } catch (err) { /* 装饰层出错不影响生成 */ }
+  }
+
   function watchPoll(url, promise) {
     var tail = String(url).split(LEGACY + '/')[1] || '';
     var taskId = decodeURIComponent(tail.split('?')[0]);
@@ -2411,8 +3057,12 @@
           }
           if (status !== 'failed') return;
           delete state.taskOf[taskId];
+          var reason = String((body && body.error) || '任务失败');
+          /* 失败钉在这张卡上（角标，不盖已有产物）：以前本地失败画布上什么都不留，
+             只有右侧一条消息，用户看不出「刚点的那次挂了」（2026-12-13 现场）。 */
+          failOnNode(info.nodeId, reason);
           if (!isRemoteChannel(info.channel)) return;
-          offerSwitch(info, String((body && body.error) || ''));
+          offerSwitch(info, reason);
         }).catch(function () { /* 查询响应解析不了：等下一轮 */ });
       } catch (err) { /* 同上 */ }
     }).catch(function () { /* 网络抖动：轮询本身会重试 */ });
@@ -2507,11 +3157,17 @@
     if (!panel || panel.hidden) return;
     var dock = document.getElementById('agentDock');
     if (!dock || dock.hidden || dock.hasAttribute('hidden')) return;
-    var dockLeft = dock.getBoundingClientRect().left;
-    if (!dockLeft || dockLeft <= 0) return;
+    var dr = dock.getBoundingClientRect();
+    if (!dr.left || dr.left <= 0) return;
+    var pr = panel.getBoundingClientRect();
     var left = parseFloat(panel.style.left);
     if (!isFinite(left)) return;
-    var maxLeft = Math.max(8, dockLeft - panel.getBoundingClientRect().width - 16);
+    /* 只有真压住才让位。助手栏现在是一扇能拖到屏幕中间、也不占满高度的浮窗，
+       「面板右缘超过 dockLeft」不再等于被盖住 —— 它可能在窗口右边，也可能在
+       窗口下边。按老口径无差别往左夹，会把根本没被遮的参数面板推到左边去。 */
+    if (pr.bottom <= dr.top + 1 || pr.top >= dr.bottom - 1) return;
+    if (pr.right <= dr.left + 1 || pr.left >= dr.right - 1) return;
+    var maxLeft = Math.max(8, dr.left - pr.width - 16);
     if (left <= maxLeft) return;
     panel.style.left = maxLeft + 'px';
   }
@@ -2554,8 +3210,12 @@
     loadModels().catch(function () { });
     /* 面板由上游重绘：胶囊会一起被摘，参数区也可能换节点，用轻量定时器保证跟手 */
     setInterval(tick, 700);
-    /* 目录懒加载：每 5 分钟过期一次 */
-    setInterval(function () { state.models = []; }, 5 * 60 * 1000);
+    /* 目录懒加载：每 5 分钟后台重拉一次。
+       **不能清成 []**：豆包这类声明式模型的参数条全靠目录条目，清掉后下一次
+       重画就查不到模型 —— 比例/时长整排消失、胶囊退回裸 id，而且在用户点开
+       一次模型菜单之前都不会恢复（2026-12-03 用户截图「怎么没有参数，模型
+       也不对」）。保留旧表继续用，拉到新表再整体替换。 */
+    setInterval(function () { loadModels(true).catch(function () { }); }, 5 * 60 * 1000);
     /* 画布那边的 boot 可能比本脚本（defer）先恢复：它拿不到 __cmmLand 时
        会把深链挂到 __pendingLand，这里接手跑一次，谁先就绪都不丢落点 */
     if (window.__pendingLand) {
@@ -2575,8 +3235,22 @@
     var params = model.params || {};
     var custom = (node && node.customParams) || {};
     var decl = vs.decl;
-    var cur = String(custom.resolution || decl.default || '');
-    var group = cur ? sizeGroupOfTier(vs.groups, cur) : null;
+    /* 「显式说过的」优先于「契约默认值」：`custom.resolution` 是像素/档位，`ratio` 是
+       没有像素行的比例跟档位词型厂商的那一格。先按显式分辨率归组，再按显式比例，
+       两者都没有才把契约默认摆出来当预览 —— 与 `finalSizeParams` 的取舍同一顺序，
+       否则就是「卡片显示 4:3、实际按 9:16 出图」（2026-12-12）。 */
+    var explicit = String(custom.resolution || '').trim();
+    var cur = explicit || String(decl.default || '');
+    var group = explicit ? sizeGroupOfTier(vs.groups, cur) : null;
+    if (!group) {
+      var picked = String(custom.ratio || custom.aspect_ratio || '');
+      if (picked) {
+        vs.groups.forEach(function (g) {
+          if (String(g.value) === picked) group = g;
+        });
+      }
+    }
+    if (!group) group = cur ? sizeGroupOfTier(vs.groups, cur) : null;
     var tier = null;
     if (group) {
       (group.tiers || []).forEach(function (row) {
@@ -2624,6 +3298,81 @@
     };
   }
 
+  /* 用户手填的尺寸/比例：「16:9」或「1920x1080」两种写法都收。
+     外部 API 的 ratio 与 resolution 都是上游白名单（zzai 实测：比例只认型号声明的
+     那几种，像素由档位决定），所以这里不做「随便填」，只做「就近归位」——
+     填的比例如实不在白名单里就当场说清，不提交一个注定 400 的请求。 */
+  function parseSizeText(text) {
+    var s = String(text || '').trim().replace(/[×✕＊*]/g, 'x').replace(/：/g, ':');
+    var m = /^(\d{2,5})\s*x\s*(\d{2,5})$/i.exec(s);
+    if (m) return { w: Number(m[1]), h: Number(m[2]) };
+    m = /^(\d{1,3}(?:\.\d+)?)\s*:\s*(\d{1,3}(?:\.\d+)?)$/.exec(s);
+    if (m && Number(m[1]) > 0 && Number(m[2]) > 0) return { aw: Number(m[1]), ah: Number(m[2]) };
+    return null;
+  }
+
+  /* 把「16:9 / 1920x1080」落到声明里最近的比例与档位。
+     返回 ok:false 时带 reason —— dock 直接把这句话显示在输入框下面。 */
+  function matchVirtualSize(node, text) {
+    var model = modelForNode(node);
+    var vs = virtualSizeOf(model);
+    if (!vs) return { ok: false, reason: '这个模型没有可选的画面尺寸' };
+    var parsed = parseSizeText(text);
+    if (!parsed) return { ok: false, reason: '填 16:9 或 1920x1080 这种形式' };
+    var wantW = parsed.w || 0;
+    var wantH = parsed.h || 0;
+    var target = wantW && wantH ? wantW / wantH : parsed.aw / parsed.ah;
+    var best = null;
+    vs.groups.forEach(function (g) {
+      var pair = String(g.value || '').split(':');
+      var r = Number(pair[0]) / Number(pair[1]);
+      if (!(r > 0)) return;
+      var diff = Math.abs(r - target) / target;
+      if (!best || diff < best.diff) best = { group: g, diff: diff };
+    });
+    /* 容差 6%：真实尺寸和名义比例都带取整（3000×1600 是 1.875、16:9 是 1.778，
+       差 5.2%；3440×1440 与 21:9 差 2.3%），卡在 2% 会把用户真会填的值全拒掉。
+       再宽就不像「同一个形状」了（5:4 与 4:3 差 6.7%，视觉上能看出来，宁可拒绝）。 */
+    if (!best || best.diff > 0.06) {
+      var names = vs.groups.map(function (g) { return String(g.value); });
+      return { ok: false, reason: '上游只认这 ' + names.length + ' 种比例：' + names.join(' / ') };
+    }
+    var tiers = (best.group.tiers || []).filter(function (t) { return t && t.value; });
+    if (!tiers.length) {
+      /* 这个比例只声明了画幅、没登记像素档：交给上游按比例算（它会给个约 1MP 的
+         默认尺寸），所以这里不带分辨率，只把图幅传过去。 */
+      return {
+        ok: true, aspect: String(best.group.value), value: '', tier: '',
+        pixels: '', mp_label: '', adjusted: true
+      };
+    }
+    var pick = null;
+    var wantMp = wantW && wantH ? wantW * wantH / 1e6 : 0;
+    if (wantMp) {
+      pick = tiers.reduce(function (acc, t) {
+        var d = Math.abs((Number(t.mp) || 0) - wantMp);
+        return (!acc || d < acc.d) ? { tier: t, d: d } : acc;
+      }, null).tier;
+    } else {
+      pick = sizeRecommendedTier(best.group) || tiers[0];
+    }
+    /* 比例被归到相近的另一档（16:10 → 16:9）、或者像素差一截（3000×1600 归到 1K），
+       dock 都要如实说出来 —— 用户填的是具体数，不能装作没差别。 */
+    var hitPair = String(best.group.value || '').split(':');
+    var hitRatio = Number(hitPair[0]) / Number(hitPair[1]);
+    var ratioShift = hitRatio > 0 && Math.abs(hitRatio - target) / target > 0.01;
+    var mpShift = !!wantMp && Math.abs((Number(pick.mp) || 0) - wantMp) / wantMp > 0.08;
+    return {
+      ok: true,
+      aspect: String(best.group.value),
+      value: String(pick.value),
+      tier: String(pick.tier || ''),
+      pixels: String(pick.pixels || pick.value),
+      mp_label: String(pick.mp_label || ''),
+      adjusted: ratioShift || mpShift
+    };
+  }
+
   /* 参数条那张卡改虚拟尺寸的唯一入口。比例与清晰度是同一个值的两个切面：
      换比例要尽量保住当前档（1K → 1K），保不住才退推荐档；换档则留在当前比例里。
      以前参数区换比例走 pickAspect，一律重挑推荐档，在 4K 上调比例会静默掉回 1K。 */
@@ -2639,6 +3388,9 @@
       delete custom.resolution;
       delete custom.quality;
       delete custom.n;
+      /* ratio 也要一起清：留着 4:3 而分辨率回到默认 1:1，提交就成了「像素 1:1、
+         画幅 4:3」的自相矛盾，上游按 ratio 出图、界面却显示 1:1。 */
+      delete custom.ratio;
       try {
         if (window.__h3 && window.__h3.scheduleSave) window.__h3.scheduleSave();
       } catch (err) { /* 落盘失败不打断调参 */ }
@@ -2673,7 +3425,14 @@
     /* 三格都走 applyParam 这一条通道（类型归一、清空即删、分辨率联动、落盘都在里面）。
        参数条那张卡只是把「比例/清晰度合成的值 + 画质 + 张数」一次提交，不开新路。 */
     var writes = [];
+    /* 比例必须单独写一格：resolution 带的是像素/档位，画幅归 ratio 管。
+       zzai 实测（2026-12-10）：resolution 声明 send=tier 时上游收到的是 1k/2k，
+       像素由它按 ratio 自算；4:3 / 3:4 / 21:9 没有像素行，ratio 是唯一能把画幅
+       传过去的字段。只写 resolution 的话，这三个比例会被当成默认画幅出图。 */
+    if (patch && patch.aspect) writes.push(['ratio', String(patch.aspect), false]);
     if (next) writes.push(['resolution', next, false]);
+    /* 比例声明了但一档像素都没有：把旧分辨率清掉，别拿上一个比例的值冒充这一档 */
+    else if (patch && patch.aspect) writes.push(['resolution', '', false]);
     if (patch && patch.quality !== undefined) writes.push(['quality', String(patch.quality), false]);
     if (patch && patch.n !== undefined) writes.push(['n', Number(patch.n), true]);
     writes.forEach(function (row) { applyParam(node, row[0], row[1], row[2]); });
@@ -2719,6 +3478,43 @@
     return null;
   }
 
+  /* 节点提示词：视频节点存在当前段（h3-canvas.js 的口径），其余就是正文。
+     dock 有自己的 promptSig，这里独立一份是因为菜单层也拿不到那个闭包，
+     两边都只是「读一下正文」，不涉及写入。 */
+  function nodePrompt(node) {
+    if (!node) return '';
+    if (node.type === 'minimax') {
+      var segs = Array.isArray(node.segments) ? node.segments : [];
+      var seg = segs.length
+        ? (segs.filter(function (s) { return s && s.id === node.selectedSegmentId; })[0] || segs[0])
+        : null;
+      return String((seg && seg.prompt) || node.prompt || '');
+    }
+    return String(node.prompt || node.text || '');
+  }
+
+  /* 本次预估要发的三件：型号 / 提示词 / 参数。
+     参数取「模型声明的默认值 + 用户显式选过的」，与提交链路同源（customParams
+     是唯一写入口，见 setDeclared / setVirtualSize）；refs 不带——它是提交时才
+     解析的素材，需要参考图才报数的型号会由上游回「参数被拒」，如实显示。 */
+  function quoteOf(node) {
+    if (!customModelOf(node)) return null;
+    var model = modelForNode(node);
+    if (!model) return null;
+    var custom = (node && node.customParams) || {};
+    var params = {};
+    Object.keys(model.params || {}).forEach(function (name) {
+      if (name === 'prompt' || name === 'seed') return;
+      var d = model.params[name] || {};
+      if (custom[name] !== undefined) params[name] = custom[name];
+      else if (d.default !== undefined) params[name] = d.default;
+    });
+    /* 尺寸走提交那一份收口：虚拟尺寸模型的画幅是 `resolution` 一个值，
+       不能一边带着声明默认的 aspect_ratio —— 否则「按 1:1 报价、按 9:16 出图」。 */
+    params = finalSizeParams(model, params, custom);
+    return { model_id: model.id, prompt: nodePrompt(node), params: params };
+  }
+
   window.__cmm = {
     open: function (anchor) { openMenu(anchor); },
     /* 换模型只有这一个写入口。渠道弹层选了某家厂商的某个模型时也从这儿走，
@@ -2735,6 +3531,16 @@
     /* 单测用：喂假的 node/目录，直接看没连素材时菜单真渲染出什么分组 */
     paint: paintMenuBody,
     info: modelInfo,
+    /* 声明式参数（没有工作流落点的模型，例如跑在本机浏览器里的豆包）：
+       dock 只读这一份视图，写只走 setDecl —— 与 customParams 的唯一写入口一致。 */
+    decl: function (node) {
+      var model = modelForNode(node);
+      return model ? declaredValues(node, model, kindOf(node)) : null;
+    },
+    /* 底栏发现「有 customModel 但目录里查不到」时补拉一次：声明式模型的
+       参数条全靠目录条目，查不到就整排消失（见 dock paintParams）。 */
+    reload: function () { return loadModels(true); },
+    setDecl: setDeclared,
     /* 参数条上「比例 / 清晰度 / 画质 / 张数」那张卡：读当前值、按一次写一格。
        写入口只有这一个 —— dock 不直接碰 customParams，免得两处拼值拼出两种格式。 */
     size: function (node) {
@@ -2742,7 +3548,20 @@
       return model ? virtualSizeInfo(node, model) : null;
     },
     setSize: setVirtualSize,
+    /* 参数卡「自定义…」用：把用户填的 16:9 / 1920x1080 落到声明里最近的比例与档位。
+       上游对比例和像素都是白名单，所以这里只做归位 + 说清差异，不假装能随便填。 */
+    matchSize: matchVirtualSize,
     spec: specOf,
+    /* 目录**只读**出口：画布渠道弹层的本地模板卡片按 kind / provider 筛这一份，
+       不另拉一个接口、也不在 dock 里再存一份模型清单（两份清单必然漂）。 */
+    catalog: function () { return state.models || []; },
+    /* 来源文案（内置 / 已接入 / 插件应用 / 云端 …）：卡片上的「这是谁给的」
+       只认这一份映射，dock 不另写一张表 —— 两边各写一份就会一边叫「内置」
+       一边叫「系统内置」，同一个条目在应用库和画布上看着像两回事。 */
+    srcText: sourceText,
+    /* 节点此刻跑的模型能不能挂自定义 LoRA（画布浮层落点用）：只有本地 ComfyUI
+       工作流 / H3 才有本地权重，豆包与厂商连接没有。与参数区 loraOn 同一份判定。 */
+    loraAllowed: loraAllowed,
     /* 模板真正能写的画布值名（没有落点的不出现） */
     writes: function (key) {
       var row = specOf(key);
@@ -2753,7 +3572,14 @@
       var model = modelForNode(node);
       return model ? extrasOf(model, kindOf(node)).map(function (row) { return row.name; }) : [];
     },
+    /* 参数条 / 参数卡上的「本次预估」：只给要发的三件，报价在后端做
+       （厂商声明了报价接口就问一次，免费；没有就回「完成后结算」）。 */
+    quote: quoteOf,
     openParams: openParamsPanel,
+    /* 参数区的唯一生成点（画布底栏合并卡用同一份）：HTML 与绑定分开导出，
+       免得 dock 抄一套自己的参数控件。 */
+    paramsHtml: paramsHtmlFor,
+    bindParamsBox: bindParamsBox,
     /* 排查「素材没送到」用：喂旧格式 params，看会往外发什么 refs */
     collectRefs: collectRefsPayload,
     /* 换模型时哪些参数会被带过去：排障 / 单测直接调，不用读代码猜 */

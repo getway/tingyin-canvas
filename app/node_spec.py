@@ -140,8 +140,20 @@ def _load_extensions() -> tuple[list[dict], list[dict], list[dict]]:
     return rows, problems, warnings
 
 
+_DECLARATION_SOURCES: list = []
+
+
+def register_declaration_source(fn) -> None:
+    """登记一个「额外节点类型声明」的来源（插件层在导入时调用）。
+
+    本模块不 import 插件层：包规范要调本模块的 validate / lint，再回头 import 就成了环。
+    没人登记 = 这个进程里没加载插件层，按「没有插件类型」处理。
+    """
+    _DECLARATION_SOURCES.append(fn)
+
+
 def _plugin_declarations() -> tuple[list[dict], list[dict], list[dict]]:
-    """插件 manifest.nodes 声明的类型。随启停进出，停用即消失。"""
+    """已登记来源声明的类型（目前只有插件的 manifest.nodes）。随启停进出，停用即消失。"""
     now = time.monotonic()
     hit = _CACHE.get("plugin")
     if hit and now - hit[0] < PLUGIN_TTL:
@@ -149,30 +161,15 @@ def _plugin_declarations() -> tuple[list[dict], list[dict], list[dict]]:
     rows: list[dict] = []
     problems: list[dict] = []
     warnings: list[dict] = []
-    try:
-        from . import channel_plugins, plugin_spec
-
-        registry = channel_plugins.read_registry()
-        for rec in registry.get("plugins") or []:
-            pid = str(rec.get("id") or "")
-            if not pid or rec.get("removed") or not rec.get("enabled"):
-                continue
-            if pid in plugin_spec.BUILTIN_IDS:
-                continue
-            manifest = plugin_spec.manifest_of(pid)
-            for decl in manifest.get("nodes") or []:
-                try:
-                    item = validate(decl, namespace=str(manifest.get("appid") or pid))
-                    item["source"] = f"plugin:{pid}"
-                    rows.append(item)
-                    for row in lint(decl, item):
-                        warnings.append({"source": item["source"], "id": item["id"], **row})
-                except NodeSpecError as exc:
-                    problems.append({"source": f"plugin:{pid}",
-                                     "id": str(decl.get("id") or "")[:64],
-                                     "reason": exc.message})
-    except Exception as exc:  # noqa: BLE001  插件层任何异常都不该让画布打不开
-        problems.append({"source": "plugin", "reason": f"插件节点声明读取失败：{exc}"})
+    for fn in _DECLARATION_SOURCES:
+        try:
+            part_rows, part_problems, part_warnings = fn()
+        except Exception as exc:  # noqa: BLE001  插件层任何异常都不该让画布打不开
+            problems.append({"source": "plugin", "reason": f"插件节点声明读取失败：{exc}"})
+            continue
+        rows += part_rows
+        problems += part_problems
+        warnings += part_warnings
     _CACHE["plugin"] = (now, rows, problems, warnings)
     return rows, problems, warnings
 

@@ -19,33 +19,12 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
-from . import comfy, config, workflow_models, workflow_probe, workflow_slots, workflow_spec
-
-# 允许一层子目录：canvas/（内置模板）与 imported/（用户导入）。层级上限仍是 2 段，
-# 绝对路径与 `..` 由 _safe_rel 单独挡掉。
-NAME_RE = re.compile(r"^[a-zA-Z0-9_\.\-\u4e00-\u9fa5]+(?:/[a-zA-Z0-9_\.\-\u4e00-\u9fa5]+)?\.json$")
-MAX_NAME_DEPTH = 2
-
-
-def _safe_rel(name: str) -> str:
-    raw = str(name or "").strip().replace("\\", "/")
-    if raw.startswith("/") or ".." in raw.split("/"):
-        raise HTTPException(status_code=400, detail="非法的工作流名称")
-    if not NAME_RE.match(raw):
-        raise HTTPException(status_code=400, detail="非法的工作流名称")
-    if len([part for part in raw.split("/") if part]) > MAX_NAME_DEPTH:
-        raise HTTPException(status_code=400, detail="工作流目录层级过深")
-    return raw
-
-
-def path_of(name: str):
-    rel = _safe_rel(name)
-    target = (config.WORKFLOW_DIR / rel).resolve()
-    root = config.WORKFLOW_DIR.resolve()
-    if root not in target.parents and target != root:
-        raise HTTPException(status_code=400, detail="非法的工作流路径")
-    return target
-
+from . import (comfy, config, lora_inject, workflow_bypass, workflow_models,
+               workflow_probe, workflow_slots, workflow_spec)
+# 路径与名称校验下沉到叶子模块（app/workflow_paths.py）：契约层与注册表互相依赖，
+# 两边都要这一小块。名字照旧从这里导出，老调用方（workflow_bridge 等）不用改。
+from .workflow_paths import (MAX_NAME_DEPTH, NAME_RE, path_of,  # noqa: F401 - 对外沿用
+                             safe_rel as _safe_rel)
 
 def list_workflows() -> list[dict]:
     root = config.WORKFLOW_DIR
@@ -259,6 +238,13 @@ def build_workflow(request: dict) -> tuple[dict, dict]:
         pruned = [] if imported else workflow_slots.prune_defaults(workflow, spec)
         if pruned:
             meta["spec"]["pruned"] = pruned
+        # 声明式旁路：素材槽被摘空之后，只服务那种素材的节点会变成「required 输入缺失」，
+        # ComfyUI 校验的是整张图，留着就整单 400。模板在节点上写 `_bypass` 说明「缺了就绕过去」，
+        # 这里负责把下游改接上游并摘掉节点（不认模板名、不认节点类型）。
+        # 必须排在 missing_required 之前：旁路之后那张图才是真正要提交的图。
+        bypassed = workflow_bypass.apply(workflow, available=_node_available)
+        if bypassed:
+            meta["spec"]["bypassed"] = bypassed
         meta["spec_locked"] = len(spec.get("locked") or [])
         meta["spec_version"] = spec.get("version")
         # 必填槽被摘空就别往下跑了：ComfyUI 只会回一句节点执行错误，
@@ -320,6 +306,16 @@ def build_workflow(request: dict) -> tuple[dict, dict]:
         muted = _strip_output_audio(workflow)
         if muted:
             meta.setdefault("spec", {})["mute_audio"] = muted
+    # 自定义 LoRA（画布节点 / 应用页选的那几条）：最后一步插。
+    # 必须排在参数写回与路由裁剪之后 —— 插早了，被 `prune_for_route` 删掉的
+    # 二采支路会把链尾一起带走，剩下一条指向空气的 model 接线。
+    try:
+        lora_rows = lora_inject.collect({}, request)
+        lora_report = lora_inject.apply(workflow, lora_rows) if lora_rows else {}
+    except lora_inject.LoraError as exc:
+        raise HTTPException(status_code=400, detail=exc.detail()) from exc
+    if lora_report.get("applied"):
+        meta.setdefault("spec", {})["loras"] = lora_report["applied"]
     return workflow, meta
 
 
@@ -357,6 +353,22 @@ def _strip_output_audio(workflow: dict) -> list[str]:
             inputs.pop("audio", None)
             touched.append(str(node_id))
     return touched
+
+
+def _node_available(class_type: str) -> Optional[bool]:
+    """本机 ComfyUI 有没有这个节点类：True / False / None（问不到）。
+
+    只服务「可选支路」的退化判断（见 workflow_bypass）：确认不存在才绕过去；
+    问不到（服务没起、超时）返回 None，保持原样让真实错误在提交时露出来，
+    不替用户猜。整份节点表是几 MB，这里走单节点查询 + 缓存。
+    """
+    try:
+        comfy.object_info_class(class_type)
+        return True
+    except comfy.ComfyNodeMissing:
+        return False
+    except Exception:
+        return None
 
 
 def _load_spec(name: str, workflow: dict, strict: bool):
@@ -451,7 +463,7 @@ def _randomize_seeds(workflow: dict, skip=False) -> None:
         if not isinstance(inputs, dict):
             continue
         class_type = str(node.get("class_type") or "")
-        for field in ("seed", "noise_seed"):
+        for field in _seed_fields(class_type, inputs):
             value = inputs.get(field)
             if not isinstance(value, int) or isinstance(value, bool):
                 continue
@@ -495,7 +507,7 @@ def _clamp_seeds(workflow: dict) -> None:
         if not isinstance(inputs, dict):
             continue
         class_type = str(node.get("class_type") or "")
-        for field in ("seed", "noise_seed"):
+        for field in _seed_fields(class_type, inputs):
             value = inputs.get(field)
             if not isinstance(value, int) or isinstance(value, bool):
                 continue
@@ -510,3 +522,38 @@ def _clamp_seeds(workflow: dict) -> None:
                     pass
             if value > maximum:
                 inputs[field] = maximum
+
+
+def _seed_fields(class_type: str, inputs: dict) -> list[str]:
+    """一个节点里带种子语义的输入字段名单。
+
+    经典字段名（seed / noise_seed）先查；再补一条声明特征判定：int 字段声明里带
+    `control_after_generate=True` 的，就是 ComfyUI 语义的种子控件（每次生成后重骰）——
+    比如 H3ContinuumSamplerV39 的 `base_seed`。不枚举字段名（新节点包随时起新名），
+    认声明特征：值是负数（-1 = 随机）而落点声明 min>=0 的必拒单，随机化必须罩住它。
+    """
+    fields = [f for f in ("seed", "noise_seed")
+              if isinstance(inputs.get(f), int) and not isinstance(inputs.get(f), bool)]
+    seen = set(fields)
+    if not class_type:
+        return fields
+    try:
+        info = comfy.object_info_class(class_type)
+        info = (info or {}).get(class_type) or info or {}
+    except Exception:  # noqa: BLE001 - 离线时只认经典字段名
+        return fields
+    sections = info.get("input") or {}
+    for section in ("required", "optional"):
+        decls = sections.get(section) or {}
+        if not isinstance(decls, dict):
+            continue
+        for name, spec in decls.items():
+            if name in seen or not isinstance(spec, (list, tuple)) or len(spec) < 2:
+                continue
+            opts = spec[1]
+            if isinstance(opts, dict) and opts.get("control_after_generate"):
+                value = inputs.get(name)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    fields.append(str(name))
+                    seen.add(str(name))
+    return fields

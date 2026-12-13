@@ -22,8 +22,9 @@ import time
 import uuid
 from typing import Any
 
-from . import comfy, config, gen_catalog, health_advice as advice
-from . import workflow_models, workflow_probe, workflows
+from . import comfy, config, gen_catalog, health_advice as advice, host_os
+from . import health_last_run
+from . import node_decl, workflow_models, workflow_probe, workflows
 
 CACHE_FILE = config.DATA_DIR / "workflow_health.json"
 STALE_MS = 10 * 60 * 1000   # 时间兜底：节点包/权重可能被用户手动装上，报告不能永远停在导入那一刻
@@ -76,27 +77,72 @@ def _stamp_of(path) -> dict:
         return {}
 
 
-def _probe(allow_network: bool = True) -> tuple[dict, dict]:
-    """(执行端状态, 节点表)。`allow_network=False` 只吃内存里已有的节点表。"""
-    target = comfy.current_target() or {}
+def _targets_for(model_id: str) -> list[dict]:
+    """这个应用实际会跑的执行端：应用 → 渠道 → 全局默认，和派单同一条解析。
+
+    体检的结论是「**这台机器**上缺什么权重」——缺什么取决于打哪台，所以这里不能
+    用插件默认地址（那就是永远查 127.0.0.1）。返回空表示没有可用端点，调用方回落
+    插件默认（老部署没配执行池时仍然检查本机）。外部 API 应用在自己的分支里处理。
+    """
     try:
-        base = str((target.get("base") or comfy._current_base()) or "")
-    except Exception:  # noqa: BLE001 - 取不到地址就留空，报告里会写「地址未知」
-        base = ""
-    out = {"base": base, "id": str(target.get("id") or ""), "error": "",
-           "reachable": False, "nodes": 0}
+        from . import app_exec  # 局部导入：app_exec 依赖较多，顶层引会把导入顺序绑死
+        row = gen_catalog.model(model_id) or {}
+        return app_exec.target_of_keys(app_exec.resolve(row))
+    except Exception:  # noqa: BLE001 - 解析不出来就当没配，体检照旧按插件默认走
+        return []
+
+
+def _probe(targets: list[dict] | None = None, allow_network: bool = True,
+           force: bool = False) -> tuple[dict, dict]:
+    """(执行端状态, 节点表)。多台时逐台试：第一台连不上就换下一台。
+
+    与池子派单同一个口径（只在能连上的机器里挑），所以本机没开、池里还有云端那台
+    时，报告说的就是云端那台缺什么，而不是一直报本机连不上。
+    """
+    cands = [t for t in (targets or []) if str((t or {}).get("base") or "").strip()]
+    if not cands:
+        try:
+            cands = [{"base": comfy._current_base(), "id": ""}]
+        except Exception:  # noqa: BLE001 - 取不到地址就留空，报告里会写「地址未知」
+            cands = [{"base": "", "id": ""}]
+    out = {"base": str(cands[0].get("base") or ""), "id": "", "error": "",
+           "reachable": False, "nodes": 0, "tried": 0, "count": len(cands),
+           "os": "", "os_label": ""}
+    for target in cands:
+        out["tried"] = int(out["tried"]) + 1
+        out.update({"base": str(target.get("base") or ""),
+                    "id": str(target.get("id") or ""), "error": ""})
+        with comfy.target_scope(target):
+            try:
+                info = (comfy.object_info(force=force) if allow_network
+                        else comfy.cached_info())
+            except Exception as exc:  # noqa: BLE001 - 连不上是最常见的情况，不该抛
+                out["error"] = str(exc)[:300]
+                continue
+            if not info:
+                out["error"] = ("执行端没有返回节点表（可能还在启动）" if allow_network
+                                else "还没读到节点表：打开应用库或执行一次生成后会补上")
+                continue
+            out["reachable"] = True
+            out["nodes"] = len(info)
+            out["os"] = _executor_os(allow_network)
+            out["os_label"] = host_os.label(out["os"])
+            return out, info
+    return out, {}
+
+
+def _executor_os(allow_network: bool) -> str:
+    """命中的那台机器是什么系统：`/system_stats` 的 `system.os`，几百字节。
+
+    探不到就留空（老版本 / 精简镜像可能没这个端点）—— 空是「平台未知」，
+    文案要给三平台兼容说法，绝不拿本机平台顶替远端（R13）。
+    """
+    if not allow_network:
+        return ""
     try:
-        info = comfy.object_info() if allow_network else comfy.cached_info()
-    except Exception as exc:  # noqa: BLE001 - 执行端连不上是最常见的情况，不该抛
-        out["error"] = str(exc)[:300]
-        return out, {}
-    if not info:
-        out["error"] = ("执行端没有返回节点表（可能还在启动）" if allow_network
-                        else "还没读到节点表：打开应用库或执行一次生成后会补上")
-        return out, {}
-    out["reachable"] = True
-    out["nodes"] = len(info)
-    return out, info
+        return host_os.of_stats(comfy.system_stats())
+    except Exception:  # noqa: BLE001 - 只是拿不到平台，不影响这份报告的其它结论
+        return ""
 
 
 def _load_raw(name: str) -> tuple[dict, Any]:
@@ -131,7 +177,12 @@ def _inputs_of(node: dict):
 
 
 def _models_missing(graph: dict, info: dict) -> list[dict]:
-    """图里写了、执行端候选清单里没有的模型文件（带节点号与目标目录）。"""
+    """图里写了、执行端候选清单里没有的模型文件（带节点号与目标目录）。
+
+    两种「没有」要分开：`fix` 非空 = 执行端**有**同名文件、只是写法不同（反斜杠 vs
+    斜杠、多一层子目录），提交时会被自动对齐一次，不该让人去下载；`fix` 为空才是
+    真的没这个权重。这正是「缺 1 个模型文件」却同时列出「上相近的文件」的由来。
+    """
     out: list[dict] = []
     for node_id, node in _walk_nodes(graph):
         entry = info.get(str(node.get("class_type") or ""))
@@ -151,14 +202,16 @@ def _models_missing(graph: dict, info: dict) -> list[dict]:
             leaf = os.path.basename(value.replace("\\", "/")).lower()
             near = [x for x in options
                     if os.path.basename(x.replace("\\", "/")).lower() == leaf]
+            # 与提交侧同一个挑法（同末段名、唯一命中才算）：挑得出来就是写法差异
+            fixed = workflow_models.pick(value, options)
             out.append({"node": node_id, "class_type": str(node.get("class_type") or ""),
-                        "input": name, "value": value, "near": near[:3],
+                        "input": name, "value": value, "near": near[:3], "fix": fixed,
                         "dir": advice.MODEL_DIRS.get(name.split(".")[-1], "")})
     return out
 
 
 def _required_missing(graph: dict, info: dict) -> list[dict]:
-    """节点类要求必填、图里却没有、且声明里没有默认值的输入（补不了的那批）。"""
+    """节点类要求必填、图里却没有、且补不了（没有默认值、也不是空着合法的 autogrow）的输入。"""
     out: list[dict] = []
     for node_id, node in _walk_nodes(graph):
         names = {name.split(".")[0] for name, _ in _inputs_of(node)}
@@ -170,6 +223,8 @@ def _required_missing(graph: dict, info: dict) -> list[dict]:
             meta = decl[1] if isinstance(decl, (list, tuple)) and len(decl) > 1 else {}
             if isinstance(meta, dict) and meta.get("default") is not None:
                 continue          # 有默认值：提交前会自动补，不算问题
+            if node_decl.empty_autogrow_ok(decl):
+                continue          # autogrow 组 min=0：提交前补成 {}，不是缺料
             out.append({"node": node_id, "class_type": str(node.get("class_type") or ""),
                         "input": str(name)})
     return out
@@ -193,19 +248,8 @@ def _placeholders(graph: dict) -> list[dict]:
 
 
 def _last_run(model_id: str) -> dict | None:
-    """最近一次执行状态：任务表里按 model_id 找最新一条（不额外记账）。"""
-    try:
-        from . import tasks
-        rows = tasks.list_recent(model_id, limit=1)
-    except Exception:  # noqa: BLE001 - 任务表读不到不该让体检失败
-        return None
-    if not rows:
-        return None
-    row = rows[0]
-    at = int(row.get("finished_at") or row.get("created_at") or 0)
-    return {"task_id": str(row.get("task_id") or row.get("id") or ""),
-            "status": str(row.get("status") or ""), "error": str(row.get("error") or "")[:400],
-            "at": at * 1000 if 0 < at < 10 ** 12 else at}   # 任务表存秒，报告统一毫秒
+    """最近一次执行状态：实现在叶子 health_last_run（任务表登记过去）；老名字留作薄壳。"""
+    return health_last_run.last_run(model_id)
 
 
 # ---------------------------------------------------------------- 主入口
@@ -245,12 +289,10 @@ def check(model_id: str, *, save: bool = True, force_info: bool = False,
         report["items"].append(advice.workflow_broken(name, wf_path, str(exc)[:200]))
         return _done(report, save)
 
-    if force_info:
-        try:
-            comfy.object_info(force=True)
-        except Exception:  # noqa: BLE001 - 刷新失败就用缓存那份
-            pass
-    executor, info = _probe(allow_network)
+    # force 交进 _probe：只有真正命中的那台才需要重拉节点表，不能先对插件默认地址
+    # （永远是本机）白刷一次 —— 那正是「检查只看本机」的老毛病。
+    executor, info = _probe(_targets_for(mid), allow_network=allow_network,
+                            force=force_info)
     report["executor"] = executor
     report["stamp"] = {**_stamp_of(path), "base": executor.get("base") or "",
                        "path": str(path)}
@@ -277,7 +319,12 @@ def _judge(report: dict, raw: dict, name: str, wf_path: str, executor: dict,
     if missing_nodes:
         report["items"].append(advice.node_missing(missing_nodes, executor, wf_path))
 
-    missing_models = _models_missing(workflow_models.localize(raw), info)
+    model_rows = _models_missing(workflow_models.localize(raw), info)
+    mismatch = [row for row in model_rows if row.get("fix")]
+    missing_models = [row for row in model_rows if not row.get("fix")]
+    if mismatch:
+        # 文件在、只是写法不同：这是「能跑但要注意」，不是「去下载」
+        report["items"].append(advice.model_path_mismatch(mismatch, executor, wf_path))
     if missing_models:
         report["items"].append(advice.model_missing(missing_models, executor, wf_path))
 
@@ -288,7 +335,7 @@ def _judge(report: dict, raw: dict, name: str, wf_path: str, executor: dict,
     required = _required_missing(raw, info)
     if required:
         report["items"].append(advice.required_missing(
-            required, wf_path, name.startswith("imported/")))
+            required, wf_path, name.startswith("imported/"), executor))
 
     if len(report["items"]) == 1:      # 只有 executor_ok
         report["items"].append(advice.all_ok())
@@ -361,12 +408,13 @@ def repair(model_id: str, action: str = "") -> dict:
     mid = str(model_id or "").strip()
     row = gen_catalog.model(mid) or {}
     want = str(action or "fill_defaults")
-    changes = (_fill_defaults(str(row.get("workflow") or "")) if want == "fill_defaults"
+    changes = (_fill_defaults(str(row.get("workflow") or ""), _targets_for(mid))
+               if want == "fill_defaults"
                else ["没有这个修复动作：%s" % want])
     return {"report": check(mid, force_info=True), "changes": changes, "action": want}
 
 
-def _fill_defaults(name: str) -> list[str]:
+def _fill_defaults(name: str, targets: list[dict] | None = None) -> list[str]:
     """补必填默认值并写回。只动导入的工作流；原文件先挪进 imported/.trash。"""
     if not name:
         return ["这条应用没有工作流文件，没什么可补的。"]
@@ -374,8 +422,8 @@ def _fill_defaults(name: str) -> list[str]:
         return ["内置模板不改文件：提交时会自动补上这些默认值，无需修复。"]
     try:
         raw, path = _load_raw(name)
-        info = comfy.object_info() or {}
-        filled = comfy.fill_required_defaults(raw, info)
+        _executor, info = _probe(targets or [])
+        filled = comfy.fill_required_defaults(raw, info or None)
     except Exception as exc:  # noqa: BLE001 - 修不了要如实说，不能让接口 500
         return ["修复失败：%s" % str(exc)[:200]]
     if not filled:

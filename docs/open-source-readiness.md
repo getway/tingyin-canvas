@@ -70,14 +70,13 @@
   「工作流契约与模板不匹配：提示词（prompt → 节点 9999）」。
 - **网**：`test_contract_targets_must_exist_in_template`；19 个内置模板 37 个落点全对，零误伤。
 
-### 2.2 连接器端口写死 3200 —— 已修（2026-11-21）
+### 2.2 端口只认 SIMPLE_PORT —— 已收敛（2026-11-21 修，2026-12-07 随连接器包删除收口）
 
-- **原来**：`connectors/workbuddy/mcp.json` 的 `LISTENING_API_URL` 固定 `127.0.0.1:3200`，
-  安装脚本「只替换解释器与仓库路径两个占位符」。用户改了 `SIMPLE_PORT` 就连不上，
-  界面上只看到「连接失败」，看不出是端口。
-- **现在**：模板改 `__PORT__`，`scripts/install_workbuddy_connector.py` 按
-  `SIMPLE_PORT` → 仓库 `.env` → 3200 的顺序替换；`scripts/listening_bridge.py`、
-  `scripts/live_tools.py` 的兜底同样读 `SIMPLE_PORT`。
+- **原来**：随仓库分发的 MCP 连接器模板把 `LISTENING_API_URL` 固定成 `127.0.0.1:3200`，
+  用户改了 `SIMPLE_PORT` 就连不上，界面上只看到「连接失败」，看不出是端口。
+- **现在**：连接器包不再随仓库分发（客户端配置由 `listening_bridge.py config` 现生成）；
+  `scripts/listening_bridge.py`、`scripts/live_tools.py` 的兜底一律按
+  `SIMPLE_PORT` → 仓库 `.env` → 3200 的顺序取。
 
 ### 2.3 控件判断靠类名前缀猜
 

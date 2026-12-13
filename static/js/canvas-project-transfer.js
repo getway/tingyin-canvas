@@ -32,6 +32,8 @@ let mode = 'keep';
 let backendReady = false;
 /* 单画布包需要 canvas-transfer：旧后端会忽略 canvas_ids，静默变成全量导出 */
 let canvasReady = false;
+/* 导出任务（/api/exports + 进度卡）需要 export-jobs：旧进程只认直链下载 */
+let exportJobs = false;
 
 try {
   const saved = localStorage.getItem(MODE_KEY);
@@ -72,11 +74,12 @@ async function checkBackend() {
       const features = Array.isArray(data.features) ? data.features : [];
       backendReady = features.includes('project-transfer');
       canvasReady = features.includes('canvas-transfer');
+      exportJobs = features.includes('export-jobs');
       break;
     } catch (e) { }
   }
   // 两个端点都探不到时不把功能锁死：真出错时接口会自己报错
-  if (!probed) { backendReady = true; canvasReady = true; }
+  if (!probed) { backendReady = true; canvasReady = true; exportJobs = true; }
   if (!backendReady || !canvasReady) {
     toast('画布服务还是旧进程，项目包 / 单画布包导入导出需重启服务后生效', true);
   }
@@ -84,11 +87,26 @@ async function checkBackend() {
 }
 
 /* ------------------------------- 导出 ------------------------------- */
+
+/* 导出统一走「服务端任务 + 进度卡」（`POST /api/exports` → `job-dock.js`）：
+ * 打包要读几 GB 素材，直开下载在响应头回来前页面毫无反馈。旧进程没有这个接口时
+ * 退回 `/api/export/all` 直链——功能不能因为后端没重启就消失。
+ * 返回 true 表示已交给任务层（调用方不用再跳转）。 */
+function startExport(params) {
+  if (window.JobDock && typeof window.JobDock.exportPackage === 'function' && exportJobs) {
+    window.JobDock.exportPackage(params).catch(function () { });
+    return true;
+  }
+  return false;
+}
+
 function exportProject(name) {
   if (!backendReady) { toast('请先重启画布服务，项目包导出需要新版后端', true); return; }
   if (!name) { toast('先在左侧选中一个项目', true); return; }
   const count = countOf(name);
   if (!count) { toast(`项目「${label(name)}」还没有画布，先新建或导入画布`, true); return; }
+  if (startExport({ project: name,
+                    fallback: `/api/export/all?kind=h3&project=${encodeURIComponent(name)}` })) return;
   toast(`正在打包项目「${label(name)}」的 ${count} 台画布与引用素材…`);
   location.href = `/api/export/all?kind=h3&project=${encodeURIComponent(name)}`;
 }
@@ -98,6 +116,8 @@ function exportProject(name) {
 function exportCanvas(id, title) {
   if (!canvasReady) { toast('请先重启画布服务，单画布包导出需要新版后端', true); return; }
   if (!id) return;
+  if (startExport({ canvas_ids: [id],
+                    fallback: `/api/export/all?kind=h3&canvas_ids=${encodeURIComponent(id)}` })) return;
   toast(`正在打包「${title || '画布'}」的完整内容与引用素材…`);
   location.href = `/api/export/all?kind=h3&canvas_ids=${encodeURIComponent(id)}`;
 }
@@ -225,23 +245,24 @@ async function submitImport(files) {
   }
   const useMode = backendReady ? effectiveMode() : 'keep';
   const project = useMode === 'target' ? activeProject() : '';
+  /* 上传与进度统一交给列表页那份实现（JobDock）：这里只传「归属」，不复制提交逻辑。
+     两处各写一遍 fetch 的后果就是「一边有上传进度、一边没有」。 */
+  const host = hook();
+  if (host && host.submitImport) {
+    host.submitImport(files, { project, mode: useMode });
+    return;
+  }
   const form = new FormData();
   files.forEach(file => form.append('files', file, file.name));
   form.append('project', project);
   form.append('project_mode', useMode);
   try {
-    const res = await fetch('/api/imports', { method: 'POST', body: form });
-    let data = null;
-    try { data = await res.json(); } catch (e) { }
-    if (!res.ok) {
-      const detail = data && data.detail;
-      const msg = typeof detail === 'string' ? detail
-        : (detail && detail.message) || `请求失败（${res.status}）`;
-      throw new Error(msg);
-    }
-    if (data && data.job && hook()) hook().watchImport(data.job);
+    await window.JobDock.submit('/api/imports', form, {
+      sources: files.map(file => file.name),
+      size: files.reduce((sum, file) => sum + (file.size || 0), 0)
+    });
     toast(`已提交导入：${files.length} 个文件`
-      + (project ? ` → 项目「${label(project)}」` : '') + '，后台执行中');
+      + (project ? ` → 项目「${label(project)}」` : ''));
   } catch (err) {
     toast('导入提交失败：' + err.message, true);
   }

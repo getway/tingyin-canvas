@@ -61,10 +61,22 @@ OPS: dict[str, dict[str, Any]] = {
         "output": "image",
     },
     "image.edit": {
-        "label": "图片编辑",
+        "label": "图生图",
         "capability": "image",
         "requires": ["source"],
         "optional": ["subject", "style", "mask", "reference"],
+        "output": "image",
+    },
+    # 参考生图：给的是「新画面里这个主体/画风长什么样」，不是「要改的那张原图」。
+    # 与 image.edit 的区别不在请求形状（很多厂商都是同一个 image_urls 数组），
+    # 而在**槽位含义**：edit 的 source 是待改原图，r2i 的 subject 是主体参考。
+    # 少这一档的后果是「文生图 / 图生图」二选一，多图参考只能被写成图生图，
+    # 画布上摆对素材也会被当成「你没给原图」（2026-12-10 用户口径）。
+    "image.r2i": {
+        "label": "参考生图",
+        "capability": "image",
+        "requires": ["subject"],
+        "optional": ["style", "reference"],
         "output": "image",
     },
     "video.t2v": {
@@ -133,6 +145,60 @@ PURPOSE_OPS: dict[str, list[str]] = {
     "lipsync": ["video.i2v"],
     "anchor": ["video.t2v"],
 }
+
+
+# ---------------------------------------------------------------- 上游端点类型
+# 各家目录接口自报「这个型号挂在哪种端点上」（`supported_endpoint_types`）。这是
+# **上游协议字段的枚举**，不是某个厂商的型号名：上游新冒出来的型号只要端点类型落在
+# 表里，分类就自动对，核心代码一行都不用改；表里没有、或者上游没给端点的型号，
+# 一律按「未声明」处理——**不按型号名猜**（加一家厂商不该动主代码）。
+ENDPOINTS: dict[str, dict[str, str]] = {
+    "image-generation": {"kind": "image", "label": "图片生成"},
+    "images": {"kind": "image", "label": "图片生成"},
+    "image": {"kind": "image", "label": "图片生成"},
+    "openai-video": {"kind": "video", "label": "视频生成"},
+    "video": {"kind": "video", "label": "视频生成"},
+    "audio": {"kind": "audio", "label": "语音 / 音频"},
+    "tts": {"kind": "audio", "label": "语音合成"},
+    "speech": {"kind": "audio", "label": "语音合成"},
+    "text-to-3d": {"kind": "text", "label": "三维生成"},
+    "3d": {"kind": "text", "label": "三维生成"},
+}
+# 只说明「走哪套协议」、不能说明产物是什么的端点：一堆视频型号也挂 `openai`，
+# 拿它当分类依据会把视频判成对话，所以只当弱信号（没有强端点时才用它的说法）。
+PROTOCOL_ENDPOINTS: dict[str, str] = {
+    "openai": "对话 / 文本",
+    "chat": "对话",
+    "embeddings": "向量检索",
+}
+
+
+def endpoints_of(raw: Any) -> list[str]:
+    """端点声明 → 干净的小写清单（字符串或数组都认）。"""
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, Iterable) or isinstance(raw, (bytes, dict)):
+        return []
+    return [str(item).strip().lower() for item in raw if str(item or "").strip()]
+
+
+def endpoint_kind(raw: Any) -> str:
+    """端点类型 → 产物类别。表里没有就空串——**不猜**。"""
+    for name in endpoints_of(raw):
+        spec = ENDPOINTS.get(name)
+        if spec:
+            return str(spec["kind"])
+    return ""
+
+
+def endpoint_text(raw: Any) -> list[str]:
+    """端点类型 → 人话清单：先认强的，一个都没有才退回协议说法。"""
+    names = endpoints_of(raw)
+    strong = [ENDPOINTS[name]["label"] for name in names if name in ENDPOINTS]
+    if strong:
+        return list(dict.fromkeys(strong))
+    return list(dict.fromkeys(PROTOCOL_ENDPOINTS[name] for name in names
+                              if name in PROTOCOL_ENDPOINTS))
 
 
 def normalize(raw: Any) -> list[str]:

@@ -704,8 +704,17 @@ async def chat_stream(agent: dict[str, Any], message: str,
                             if response.status_code == 400 and tools and round_no == 0:
                                 # 上游不认 tools 参数：剥掉退回纯文本协议（助手退化为
                                 # 正文工具块，能力变窄但不死）。
+                                # 必须同步摘掉 NATIVE_HINT 并重拼 messages：system 在循环外
+                                # 只算一次、_build 闭包捕获的是变量本身，重新赋值后下一轮
+                                # 才用得上。留着那句「不要输出 ```agent-tool 围栏」，这一轮
+                                # 就既没有 tools 参数、又被明令禁止用围栏 —— 两条腿都被砍，
+                                # 助手彻底不会干活（2026-12-07 现场）。摘掉后 system 里剩下的
+                                # 是 routes_agent 拼的 dual 协议文档，它本来就写了
+                                # 「没有 tools 参数时才输出围栏」。
                                 tools = []
                                 degraded = True
+                                system = system_prompt(agent, context)
+                                messages = _build(limit)
                             else:
                                 raise ProviderError(_http_error(response.status_code, body))
                         async for line in response.aiter_lines():
@@ -730,6 +739,15 @@ async def chat_stream(agent: dict[str, Any], message: str,
                             if isinstance(chunk, str) and chunk:
                                 text += chunk
                                 yield chunk
+                            # 推理模型的思考增量（DeepSeek R1 / Qwen 等走
+                            # reasoning_content，部分网关叫 reasoning）。既不能拼进正文
+                            # —— 拼进去会被写回历史、下一轮又发给模型；也不能丢 ——
+                            # 丢掉就是几十秒空白，用户以为助手卡死。单独成一条 thinking
+                            # 事件，前端折成可展开的「思考过程」；老前端不认识这个 type，
+                            # 本来就跳过（agent_protocol 的信封是原样透传）。
+                            think = delta.get("reasoning_content") or delta.get("reasoning")
+                            if isinstance(think, str) and think:
+                                yield proto.embed_event({"type": "thinking", "delta": think})
                             reason = (choices[0] or {}).get("finish_reason")
                             if reason:
                                 stop_reason = str(reason)

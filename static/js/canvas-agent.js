@@ -30,28 +30,11 @@
   const API = '/api';
   const CSS_HREF = '/static/css/canvas-agent.css?v=' + (window.__ASSET_V__ || '');
   const UI_KEY = 'libtvs.agent.ui.v1';
-  const MAX_ROUNDS = 5;
-
-  const PRESETS = [
-    { key: '', name: '自定义', base: '', models: [], help: '' },
-    // 2026-11-08 实测：新版 /models 返回 flash / v4-pro；旧名 chat 仍被网关兼容映射到 flash。
-    { key: 'deepseek', name: 'DeepSeek', base: 'https://api.deepseek.com/v1',
-      models: ['deepseek-chat', 'deepseek-flash', 'deepseek-v4-pro'],
-      help: 'https://api-docs.deepseek.com/' },
-    { key: 'openai', name: 'OpenAI', base: 'https://api.openai.com/v1',
-      models: ['gpt-4o-mini', 'gpt-4o'], help: 'https://platform.openai.com/api-keys' },
-    { key: 'qwen', name: '通义千问（兼容模式）',
-      base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-      models: ['qwen-plus', 'qwen-max'], help: 'https://help.aliyun.com/zh/dashscope/' },
-    { key: 'zhipu', name: '智谱 GLM', base: 'https://open.bigmodel.cn/api/paas/v4',
-      models: ['glm-4-flash', 'glm-4-plus'],
-      help: 'https://open.bigmodel.cn/usercenter/apikeys' },
-    { key: 'moonshot', name: 'Kimi', base: 'https://api.moonshot.cn/v1',
-      models: ['moonshot-v1-8k', 'moonshot-v1-32k'],
-      help: 'https://platform.moonshot.cn/console/api-keys' },
-    { key: 'ollama', name: 'Ollama（本机）', base: 'http://127.0.0.1:11434/v1',
-      models: ['qwen2.5:7b', 'llama3.1:8b'], help: 'https://ollama.com/' },
-  ];
+  /* 工具轮次：每批最多连跑 MAX_ROUNDS 轮；到顶不再马上停下来问人，先自动再续
+     MAX_BATCHES 批（模型一次要读七八个东西是常态，5 轮就断等于逼用户当人肉
+     调度器）。整批全失败就不续了 —— 那不是轮次不够，是它卡住了。 */
+  const MAX_ROUNDS = 6;
+  const MAX_BATCHES = 3;
 
   /* 快捷指令是“交互借形”的最小集：不引入外部聊天库，先解决小白不知道能问什么。 */
   const QUICK_PROMPTS = [
@@ -66,25 +49,42 @@
     /* 每个「画布 × 助手」记住自己上次选的模型：换模型不该把会话打回默认，
        刷新一次又变回第一个模型——用户会以为刚才那段对话被重置了。 */
     models: {},
-    open: false, opened: false, ctxOn: true, autoRun: true, width: 380,
+    open: false, opened: false, ctxOn: true, autoRun: true, width: 420,
+    /* 画面：把当前视口里的卡片拼成一张图随消息发出去。
+       默认关 —— 它不是免费的（每轮多一张图的 token），而且会为「看画面」把模型
+       切到视觉模型上。用户点了才发，是对「这一轮要谈画面」的显式声明。 */
+    shotOn: false,
+    /* 贴边吸附默认关：用户口径是「拖到哪停哪」。喜欢对齐的人自己在副标题栏打开。 */
+    snap: false,
+    /* 形态默认「贴右停靠」：助手是工作区的一部分，飘在画布上会盖住内容。
+       要自由窗口的人点标题栏那个 ⇥ 切过去；切过一次就记住。 */
+    edge: true,
     /* 窗口化：rect = 自由位置与大小（视口坐标），null 表示「还没挪过」，
        按老样子贴右侧。ball = 已经缩成球；ballPos = 球停在哪；unread = 球上红点。 */
     rect: null, ball: false, ballPos: null, unread: 0,
     /* 任务台：把「画布右侧小面板」放大成「左栏会话 + 主区对话」的工作区。
-       左栏按画布分组（画布 ≈ 项目），和 WorkBuddy 按项目分组是同一套信息结构。 */
+       左栏按画布分组（画布 ≈ 项目），和常见桌面助手按项目分组是同一套信息结构。 */
     desk: false, threads: [], threadId: '', groups: [], railBusy: false,
     mention: { open: false, kind: 'node', query: '', index: 0, start: 0 },
+    /* 已装技能包（null = 还没拉过）：`/` 菜单的「技能」那一段从这来。
+       只做候选，正文不进上下文——选中只是把 pack + path 附在这一轮，读不读、
+       读多少由助手自己 skill.read 决定。 */
+    packs: null,
     busy: false, controller: null, runningMsg: null, aborted: false,
+    /* 输入区草稿：@ 点名的节点（带 id）与已上传的附件，发消息时一起交给后端 */
+    refs: [], attachments: [], uploading: false,
     configOpen: false, draft: null, selectedId: '', clearKey: false,
     /* 「设置 → 模型接入」的目录快照：只在打开配置弹窗时拉一次。
        助手可以关联其中一条连接，地址 / Key / 模型都从那边读。 */
     catalog: { providers: [], models: [] },
+    /* 厂商卡：来自服务端（/api/agents/vendors），页面不写厂商地址、也不写站名。 */
+    vendors: null,
     hops: 0, deadTools: {}, error: '',
   };
 
   /* 面板宽度（变大变小）：默认 380，窄 380 / 宽 560 两档；拖动左缘可自由调 */
-  const NARROW_W = 380;
-  const WIDE_W = 560;
+  const NARROW_W = 420;
+  const WIDE_W = 640;
   const MIN_W = 320;
   const MAX_W = 760;
   const MIN_H = 240;
@@ -95,7 +95,8 @@
   function clampWidth(width) {
     const vw = Math.max(320, window.innerWidth);
     if (vw <= 720) return vw;
-    const hardMax = Math.min(MAX_W, Math.max(MIN_W, Math.round(vw * 0.46)));
+    /* 0.62：长回答在 380px 里要来回横向滚才读得完一行，太窄是这个面板最劝退的地方 */
+    const hardMax = Math.min(MAX_W, Math.max(MIN_W, Math.round(vw * 0.62)));
     const value = Number(width) || Math.min(NARROW_W, hardMax);
     return Math.round(Math.min(Math.max(value, MIN_W), hardMax));
   }
@@ -104,10 +105,7 @@
 
   /* ------------------------------ 小工具 ------------------------------ */
 
-  function esc(text) {
-    return String(text == null ? '' : text).replace(/[&<>"']/g, (ch) => (
-      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-  }
+  function esc(text) { return window.TingyinDOM.esc(text); }
 
   /* UUIDv4：agent 一帧里可能连造十几条节点/连线，旧的「时间戳 + 5 位随机」会撞 */
   function uid() {
@@ -183,13 +181,24 @@
       const saved = JSON.parse(localStorage.getItem(UI_KEY) || '{}');
       /* 开合状态不恢复（默认隐藏）；旧版本存过的 open=true 也一并忽略 */
       if (typeof saved.ctxOn === 'boolean') state.ctxOn = saved.ctxOn;
+      if (typeof saved.shotOn === 'boolean') state.shotOn = saved.shotOn;
       if (typeof saved.autoRun === 'boolean') state.autoRun = saved.autoRun;
+      if (typeof saved.snap === 'boolean') state.snap = saved.snap;
       if (typeof saved.width === 'number') state.width = clampWidth(saved.width);
       if (typeof saved.desk === 'boolean') state.desk = saved.desk;
+      if (typeof saved.edge === 'boolean') state.edge = saved.edge;
+      if (typeof saved.edgeW === 'number') state.edgeW = clampWidth(saved.edgeW);
       if (saved.models && typeof saved.models === 'object') state.models = saved.models;
       /* 位置 / 大小 / 球：存的是「上次的样子」。夹取放在 apply 里做——
-         存的时候屏幕可能是 4K，读的时候是笔记本，越界要在这里重算。 */
-      if (saved.rect && typeof saved.rect === 'object') state.rect = saved.rect;
+         存的时候屏幕可能是 4K，读的时候是笔记本，越界要在这里重算。
+         uiV < 2 是「贴右通高」的老分栏；uiV = 2 是「右缘 + 高 620」那一版浮窗；
+         uiV = 3 是「右下角 420×420 浮窗」。默认形态换成贴右停靠（uiV = 4）之后，
+         前三版的 rect 都不能沿用——否则用户看到的还是老样子、以为根本没改
+         （实测就是这样：打开过一次就存下了旧 rect）。
+         球位不属于窗口形状，照旧恢复。 */
+      if (saved.uiV === 4 && saved.rect && typeof saved.rect === 'object') {
+        state.rect = saved.rect;
+      }
       if (saved.ballPos && typeof saved.ballPos === 'object') state.ballPos = saved.ballPos;
     } catch (err) { /* 坏数据忽略 */ }
   }
@@ -197,9 +206,11 @@
   function savePrefs() {
     try {
       localStorage.setItem(UI_KEY, JSON.stringify({
-        ctxOn: state.ctxOn, autoRun: state.autoRun, width: state.width,
-        desk: state.desk, models: state.models,
-        rect: state.rect, ballPos: state.ballPos,
+        ctxOn: state.ctxOn, autoRun: state.autoRun, width: state.width, snap: state.snap,
+        shotOn: state.shotOn,
+        desk: state.desk, edge: state.edge, edgeW: state.edgeW, models: state.models,
+        /* uiV：窗口几何的版本号。改了默认形状就加一，老存档的 rect 随之作废。 */
+        uiV: 4, rect: state.rect, ballPos: state.ballPos,
       }));
     } catch (err) { /* 隐私模式写不进去 */ }
   }
@@ -258,6 +269,11 @@
     };
     return {
       id: n.id, type: n.type, name: nodeName(n),
+      /* 节点用哪个模型跑是「生成前要用户拍板」的核心信息，但不给助手就等于
+         让它瞎猜：以前 node.get 只回提示词与连线，助手根本看不见模型，
+         于是直接 generate_many，用默认模型就把钱花出去了（2026-12-12）。 */
+      model: modelOfNode(n),
+      modelWorkflow: String(n.workflow || ''),
       x: Math.round(n.x || 0), y: Math.round(n.y || 0),
       prompt: promptOf(n),
       images: (n.images || []).map(urlOf).slice(0, 10),
@@ -284,17 +300,206 @@
     const sel = nodes.find((n) => n.id === s.selId);
     if (sel) {
       lines.push(`【当前选中节点】${nodeBrief(sel)}`);
-      lines.push(`选中节点提示词全文：\n${promptOf(sel) || '(空)'}`);
+      const prompt = promptOf(sel) || '(空)';
+      lines.push(`选中节点提示词${prompt.length > 4000 ? '（超长截断）' : '全文'}：\n${
+        prompt.length > 4000
+          ? prompt.slice(0, 4000) + `\n…（还有 ${prompt.length - 4000} 字，用 node.get 读全文）`
+          : prompt}`);
       const up = (s.connections || []).filter((c) => c.to === sel.id).map((c) => c.from);
       const down = (s.connections || []).filter((c) => c.from === sel.id).map((c) => c.to);
       lines.push(`选中节点上游：${up.join(', ') || '无'}；下游：${down.join(', ') || '无'}`);
     } else {
       lines.push('【当前选中节点】无');
     }
-    lines.push('【节点清单（最多 50 条，按画布顺序）】');
-    nodes.slice(0, 50).forEach((n) => lines.push(nodeBrief(n)));
-    if (nodes.length > 50) lines.push(`…另有 ${nodes.length - 50} 个节点，可用 node.list 检索`);
-    return lines.join('\n').slice(0, 12000);
+    /* 节点清单不再每轮重发：大模型画布动辄上百节点，50 条 brief 会白烧几千
+       token。列表本来就有 node.list / node.get 工具，让模型按需查更划算；
+       system prompt 里也写了「不确定 id 先 node.list，不要凭记忆猜」。 */
+    lines.push('【节点清单】不随每轮重发。需要全量时调 node.list(query,type,limit)；'
+      + '需要某个节点的完整参数或提示词时调 node.get(node_id)。');
+    /* 生成前要让用户拍板模型，助手就得知道目录里有哪些（写死型号清单是另一份
+       来源，永远会与目录不一致）。放在末尾：长提示词优先，清单被截掉时助手
+       仍可只用 node.get 回显的当前模型发确认卡。 */
+    try {
+      const models = (window.__h3 && window.__h3.imageModels) || [];
+      if (models.length) {
+        lines.push('可用图片模型：' + models.slice(0, 24).map((m) => String(m.key)
+          + (m.default ? '（默认）' : '') + (m.mode === 'edit' ? '[编辑]' : '')).join('、'));
+      }
+    } catch (err) { /* 清单读不到不影响对话 */ }
+    return lines.join('\n').slice(0, 3000);
+  }
+
+  /* 画布概览：把「当前视口里能看到的卡片」按 DOM 实测矩形拼成一张 JPEG。
+
+     为什么是拼图而不是真截图：画布是 DOM 卡片（`.h3-card`），不是 `<canvas>`，
+     没有 toDataURL 可直接调；上 dom-to-image 那类库要额外引依赖（R10 无构建链），
+     而且它对 transform/backdrop-filter 的还原一向不准。卡片缩略图本来就在页面上
+     加载好了，按 rect 贴回去反而更准、更省。
+
+     为什么不截整幅画布：缩到 1280 长边之后，一张 A4 宽的画布上每张卡只剩几十
+     像素，模型什么也看不清。而「用户正看着的这一屏」恰好就是他说「这几个镜头」
+     时指的范围 —— 视口语义比「全图」更贴近问题。
+
+     为什么不把节点名写进正文图例：正文预算只有 3000 字，一份图例就吃掉小半；
+     名字画在卡片自己的位置上，图本身就自带「哪块是哪条」。 */
+  function fitText(g, text, maxW) {
+    if (g.measureText(text).width <= maxW) return text;
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (g.measureText(text.slice(0, mid) + '…').width <= maxW) lo = mid; else hi = mid - 1;
+    }
+    return lo > 0 ? text.slice(0, lo) + '…' : '';
+  }
+
+  /* 只认同源地址：跨域图一旦 drawImage 进来，整个 canvas 就被污染，
+     toDataURL 会直接抛 SecurityError —— 一张远程素材就能让概览整体失效。
+     跳过的卡仍画底和名字，模型知道「这里有个节点，只是没看到画面」。
+     参数收的是**地址字符串**而不是元素：视频卡要的是 `poster`，不是 `src`
+     （`src` 是 mp4 本身，`new Image()` 加载它必然 onerror，画出来就是空卡）。 */
+  function sameOriginSrc(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    try {
+      return new URL(text, location.href).origin === location.origin ? text : '';
+    } catch (err) { return ''; }
+  }
+
+  async function canvasOverview() {
+    const board = document.getElementById('board');
+    const layer = document.getElementById('nodeLayer');
+    if (!board || !layer) return '';
+    const box = board.getBoundingClientRect();
+    if (box.width < 80 || box.height < 80) return '';
+    const s = st();
+    const byId = {};
+    ((s && s.nodes) || []).forEach((n) => { byId[n.id] = n; });
+    const cards = [];
+    layer.querySelectorAll('.h3-node').forEach((el) => {
+      const r = el.getBoundingClientRect();
+      const x = Math.max(r.left, box.left);
+      const y = Math.max(r.top, box.top);
+      const w = Math.min(r.right, box.right) - x;
+      const h = Math.min(r.bottom, box.bottom) - y;
+      /* 露出来不到 40px 的不画：既看不清，又会在图上留一条没信息的长条，
+         反而让模型以为那里有个「很窄的节点」。 */
+      if (w < 40 || h < 40) return;
+      const n = byId[el.dataset.id] || null;
+      const media = el.querySelector('.h3-media');
+      const mr = media ? media.getBoundingClientRect() : null;
+      const img = el.querySelector('.h3-media img');
+      const video = el.querySelector('.h3-media video');
+      const mx = mr ? Math.max(mr.left, x) : x;
+      const my = mr ? Math.max(mr.top, y) : y;
+      cards.push({
+        x, y, w, h,
+        mx, my,
+        mw: mr ? Math.max(0, Math.min(mr.right, x + w) - mx) : 0,
+        mh: mr ? Math.max(0, Math.min(mr.bottom, y + h) - my) : 0,
+        name: n ? String(nodeName(n) || '').slice(0, 24) : '',
+        prompt: n ? String(promptOf(n) || '').replace(/\s+/g, ' ').slice(0, 40) : '',
+        src: sameOriginSrc(img && img.getAttribute('src'))
+          || sameOriginSrc(video && video.getAttribute('poster')),
+        el: img && img.complete && img.naturalWidth
+          && sameOriginSrc(img.getAttribute('src')) ? img : null,
+      });
+    });
+    if (!cards.length) return '';
+    /* 图要先备好再画：lazy 图可能还没请求完，直接 drawImage 会画出空白。
+       整体给 2.5s 上限 —— 一张缩略图卡住不该把发消息也卡住，宁可少画一张。 */
+    const pending = cards.filter((c) => !c.el && c.src).map((c) => new Promise((done) => {
+      const im = new Image();
+      im.onload = () => { c.el = im; done(); };
+      im.onerror = () => done();
+      im.src = c.src;
+    }));
+    if (pending.length) {
+      let timer = 0;
+      await Promise.race([
+        Promise.all(pending),
+        new Promise((done) => { timer = setTimeout(done, 2500); }),
+      ]);
+      clearTimeout(timer);
+    }
+    /* 裁到「有卡片的那块」而不是整块板面：fitView 之后内容常只占板面三成，
+       其余是空网格 —— 那部分像素对模型毫无信息，却会按比例吃掉每张卡的分辨率。
+       同时允许 k > 1：卡片缩略图本身是 400 档（屏幕只显示 143px），放大到
+       300px 画出来是**还原了被屏幕丢掉的细节**，不是插值变糊。 */
+    const pad = 14;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    cards.forEach((c) => {
+      minX = Math.min(minX, c.x);
+      minY = Math.min(minY, c.y);
+      maxX = Math.max(maxX, c.x + c.w);
+      maxY = Math.max(maxY, c.y + c.h);
+    });
+    const cropX = Math.max(box.left, minX - pad);
+    const cropY = Math.max(box.top, minY - pad);
+    const cropW = Math.min(box.right, maxX + pad) - cropX;
+    const cropH = Math.min(box.bottom, maxY + pad) - cropY;
+    const k = Math.min(2.5, 1280 / Math.max(cropW, cropH));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(cropW * k));
+    cv.height = Math.max(1, Math.round(cropH * k));
+    const g = cv.getContext('2d');
+    if (!g) return '';
+    paintOverview(g, cards, { x: cropX, y: cropY, w: cropW, h: cropH }, k);
+    try {
+      return cv.toDataURL('image/jpeg', 0.82);
+    } catch (err) { return ''; }
+  }
+
+  /* 纯绘制：只吃「卡片矩形 + 裁剪原点 + 缩放」，不读 DOM 也不查状态 ——
+     这样 vm 回归里能用假 2D 上下文把「每张卡都画了、标签写了、contain 没裁」
+     钉住，而不必起浏览器。 */
+  function paintOverview(g, cards, crop, k) {
+    const sx = (v) => (v - crop.x) * k;
+    const sy = (v) => (v - crop.y) * k;
+    g.fillStyle = '#0d0f13';
+    g.fillRect(0, 0, Math.round(crop.w * k), Math.round(crop.h * k));
+    cards.forEach((c, i) => {
+      const x = sx(c.x);
+      const y = sy(c.y);
+      const w = c.w * k;
+      const h = c.h * k;
+      g.fillStyle = '#171b22';
+      g.fillRect(x, y, w, h);
+      if (c.el && c.mw > 0 && c.mh > 0) {
+        const ix = sx(c.mx);
+        const iy = sy(c.my);
+        const iw = c.mw * k;
+        const ih = c.mh * k;
+        /* contain 而不是 cover：卡片本身就是 contain（非清单比例时两侧留边），
+           按 cover 裁会把主体切掉 —— 模型看到的画幅会和用户看到的不是一回事。 */
+        const sc = Math.min(iw / c.el.naturalWidth, ih / c.el.naturalHeight);
+        const dw = c.el.naturalWidth * sc;
+        const dh = c.el.naturalHeight * sc;
+        g.save();
+        g.beginPath();
+        g.rect(ix, iy, iw, ih);
+        g.clip();
+        g.drawImage(c.el, ix + (iw - dw) / 2, iy + (ih - dh) / 2, dw, dh);
+        g.restore();
+      }
+      g.strokeStyle = '#39404e';
+      g.lineWidth = 1;
+      g.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+      /* 标签条压在卡片底部：卡片自己的标题缩到 0.9 倍后只有 8~9px，读不出来。 */
+      const bar = Math.min(18 * k, h * 0.3);
+      if (bar >= 9) {
+        g.fillStyle = 'rgba(8,10,14,0.8)';
+        g.fillRect(x, y + h - bar, w, bar);
+        g.fillStyle = '#d7dee9';
+        g.font = `${Math.max(9, Math.round(bar * 0.62))}px system-ui, -apple-system, sans-serif`;
+        g.textBaseline = 'middle';
+        g.fillText(fitText(g, `#${i + 1} ${c.name || c.prompt || '未命名'}`, w - 8),
+          x + 4, y + h - bar / 2);
+      }
+    });
   }
 
   /* ------------------------------ 画布工具执行 ------------------------------ */
@@ -466,8 +671,12 @@
       if (wf) {
         n.workflow = wf;
         delete n.customModel;
+        n.vendor = 'comfyui';
       } else {
         n.customModel = { id, label: videoModelLabel(id), kind: 'video' };
+        /* 厂商交给 vendorOf 自己认（browserOf / extVendorOf 查渠道行），
+           别在这儿按 id 猜 —— 猜错的代价是节点挂着「本机 ComfyUI」不更新。 */
+        delete n.vendor;
       }
       return true;
     }
@@ -495,6 +704,17 @@
 
   function modelIdsFor(n) {
     return n && n.type === 'image' ? imageModelIds() : videoModelIds();
+  }
+
+  /* 当前节点「会拿哪个模型跑」：图片读 imageModel，视频/语音读 customModel.id，
+     与生成链同一条字段，只读不猜。node.get 回它，助手才能在生成前把模型列给
+     用户确认，而不是拿默认值直接花钱。 */
+  function modelOfNode(n) {
+    if (!n) return '';
+    if (n.type === 'image') return String(n.imageModel || '');
+    /* 视频/语音：外部模型在 customModel.id；本机模板只落 workflow（applyModel
+       的既定口径），这里不拿 workflow 冒充模型 id，另用 model_workflow 说明。 */
+    return String((n.customModel && n.customModel.id) || '');
   }
 
   function applyParams(n, params) {
@@ -879,26 +1099,46 @@
         return { ok: true, node_id: n.id, length: next.length };
       }
       case 'node.create': {
-        /* 自定义节点（视频合成台这类 runtime.driver=http 的类型）不在四类基线节点里，
-           但它们是「往目录加一条就上架」的：助手要能建，否则合成台只能手点菜单，
-           「AI 驱动画布」在拼接这一步就断链。type_id 优先，认不出来再退回基线四类。 */
-        const typeId = String(args.type_id || '').trim();
-        if (typeId) {
-          const ext = window.__extNodes;
-          if (!ext || typeof ext.create !== 'function') throw new Error('本机没有自定义节点能力');
-          const made = ext.create(typeId, { x: Number(args.x), y: Number(args.y) });
-          if (!made) throw new Error('建不出自定义节点：' + typeId);
-          commit(s);
-          return { ok: true, node_id: made.id, type: made.type, x: made.x, y: made.y };
-        }
-        const type = ['prompt', 'image', 'video', 'audio', 'asset'].includes(args.node_type)
-          ? args.node_type : 'prompt';
-        const n = createNodeLocal(s, type, args);
-        const at = { x: Number(args.x ?? n.x), y: Number(args.y ?? n.y) };
-        if (Number.isFinite(at.x)) n.x = Math.round(at.x);
-        if (Number.isFinite(at.y)) n.y = Math.round(at.y);
+        /* 一次建多个：模型常把「两个镜头」写成 {nodes: [...]} 一个调用（2026-12-05
+           DeepSeek 网页版实测），而契约是单节点。只认单节点时整条指令被吞掉——
+           参数里没有 node_type，就建出一个空提示词节点。这里把 nodes 展开成
+           多次建节点，返回值仍保留单节点的形状（node_id / type / x / y）。 */
+        const specs = Array.isArray(args.nodes) && args.nodes.length
+          ? args.nodes.filter((one) => one && typeof one === 'object') : [args];
+        if (!specs.length) throw new Error('node.create 需要节点参数');
+        const made = specs.map((one) => {
+          /* 自定义节点（视频合成台这类 runtime.driver=http 的类型）不在四类基线节点里，
+             但它们是「往目录加一条就上架」的：助手要能建，否则合成台只能手点菜单，
+             「AI 驱动画布」在拼接这一步就断链。type_id 优先，认不出来再退回基线四类。 */
+          const typeId = String(one.type_id || '').trim();
+          if (typeId) {
+            const ext = window.__extNodes;
+            if (!ext || typeof ext.create !== 'function') throw new Error('本机没有自定义节点能力');
+            const node = ext.create(typeId, { x: Number(one.x), y: Number(one.y) });
+            if (!node) throw new Error('建不出自定义节点：' + typeId);
+            return node;
+          }
+          const type = ['prompt', 'image', 'video', 'audio', 'asset'].includes(one.node_type)
+            ? one.node_type : 'prompt';
+          const n = createNodeLocal(s, type, one);
+          const at = { x: Number(one.x ?? n.x), y: Number(one.y ?? n.y) };
+          if (Number.isFinite(at.x)) n.x = Math.round(at.x);
+          if (Number.isFinite(at.y)) n.y = Math.round(at.y);
+          return n;
+        });
         commit(s);
-        return { ok: true, node_id: n.id, type: n.type, x: n.x, y: n.y };
+        /* 返回值带上提示词回执：模型建完节点常为了确认「文字真的写进去了」
+           连开两三轮 node.get，把工具预算与 token 全烧在读回显上（2026-12-12
+           六套衣服：两轮 node.get×3 之后正好撞上轮次上限，生成一步没跑）。
+           给字数与前 120 字，它一轮就能确认，不必再读。 */
+        if (made.length === 1) {
+          const n = made[0];
+          return { ok: true, node_id: n.id, type: n.type, x: n.x, y: n.y,
+            chars: promptOf(n).length, prompt: promptOf(n).slice(0, 120) };
+        }
+        return { ok: true, nodes: made.map((n) => ({ id: n.id, type: n.type, x: n.x, y: n.y,
+          chars: promptOf(n).length })),
+        node_ids: made.map((n) => n.id), note: '已建 ' + made.length + ' 个节点' };
       }
       case 'node.move': {
         const items = Array.isArray(args.nodes)
@@ -1305,6 +1545,32 @@
           fails: (data.fails || []).slice(0, 12),
           warns: (data.warns || []).slice(0, 12) };
       }
+      case 'skill.files': {
+        /* 技能包的文件清单：上下文里只有索引（包名 + 入口），正文要先知道路径才读得到。 */
+        const pack = String(args.pack || '').trim();
+        if (!pack) throw new Error('pack 必填（技能包 id）');
+        const data = await apiJson(`${API}/prompt-skills/packs/${encodeURIComponent(pack)}/files`);
+        const rows = data.files || [];
+        return { ok: true, title: `列技能包 ${pack}`,
+          summary: `共 ${data.total || rows.length} 个文件`,
+          files: rows.slice(0, 200) };
+      }
+      case 'skill.read': {
+        /* 分页读原文：content 一字不改，只切页。next_cursor 非空就接着读，
+           游标绑了内容指纹，文件被改过会直接失效（不会把两版拼成一页）。 */
+        const pack = String(args.pack || '').trim();
+        const path = String(args.path || '').trim();
+        if (!pack || !path) throw new Error('pack 与 path 必填');
+        const body = { path };
+        if (args.cursor) body.cursor = String(args.cursor);
+        if (args.limit) body.limit = Number(args.limit);
+        const data = await postJson(`${API}/prompt-skills/packs/${encodeURIComponent(pack)}/read`, body);
+        const text = String(data.content || '');
+        return { ok: true, title: `读 ${pack}/${data.path || path}`,
+          summary: `${data.offset || 0}–${(data.offset || 0) + text.length} / ${data.chars || 0} 字`
+            + (data.complete ? '（已读完）' : '（还有后续页，带 next_cursor 接着读）'),
+          content: text, next_cursor: data.next_cursor || '', complete: !!data.complete };
+      }
       case 'pipeline.start': {
         /* 一次执行 = 从这一步跑到那一步：不填 = 整跑，填 only_step = 只跑一步，
            填 stop_after = 跑到这步为止。不另开「跑下一步」的工具，
@@ -1431,10 +1697,11 @@
           throw new Error('放大通道没就绪（页面可能还是旧版，刷新画布再试）');
         }
         const n = resolveNode(args);
-        /* 目录里的放大模板（builtin/upscale-vosr2-seedvr2）只吃图片：
-           视频没有放大工具，如实拒绝，不能让提交假装成功。 */
-        if (mediaKindOfNode(n) === 'video') {
-          throw new Error('视频放大暂无工具（目录里的放大模板只支持图片）');
+        /* 2026-12-09 用户「图片和视频放大默认用 kandinsky」：视频放大已支持，
+           两类素材都走同一条放大通道，背后应用由「设置 → 画布工具」的
+           image.upscale / video.upscale 绑定决定（默认 kandinsky）；音频仍不支持。 */
+        if (mediaKindOfNode(n) === 'audio') {
+          throw new Error('音频不支持分辨率放大');
         }
         const url = mediaUrlOf(n);
         if (!url) throw new Error('这个节点还没有可放大的产物');
@@ -1523,23 +1790,54 @@
       + '<pre><code class="lang-' + esc(label) + '">' + highlightCode(code, type) + '</code></pre></figure>';
   }
 
+  /* 行内标记：外层已经整体 esc 过（模型输出的裸 HTML 永远进不了 innerHTML），
+     这里只把自产的 code / 链接 / 强调 / 删除线标签加回去。 */
   function inlineMarkdown(text) {
     const parts = [];
-    const marked = String(text || '').replace(/`([^`]+)`/g, (all, code) => {
+    const marked = String(text || '').replace(/`([^`\n]+)`/g, (all, code) => {
       parts.push(`<code>${code}</code>`);
       return `\u0000C${parts.length - 1}\u0000`;
     });
     return marked
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      /* 链接只放行 http(s)：esc 之后已经没有裸引号，href 里不会再逃出属性。 */
+      .replace(/\[([^\]\n]{0,160})\]\((https?:\/\/[^\s)]{0,400})\)/g,
+        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[\s(（])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+      .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
       .replace(/\u0000C(\d+)\u0000/g, (all, idx) => parts[Number(idx)] || '');
   }
 
-  function tableHtml(header, rows) {
+  /* 表格分隔行：认 `---|---`、`|:--|--:|`、`:--:`，并给出每一列的对齐。 */
+  function isTableSep(line) {
+    const t = String(line || '').trim();
+    if (!t || t.indexOf('-') < 0) return false;
+    return /^\|?[ \t]*:?-{2,}:?[ \t]*(\|[ \t]*:?-{2,}:?[ \t]*)*\|?$/.test(t);
+  }
+
+  function tableAlign(sep) {
+    return String(sep || '').trim().replace(/^\|/, '').replace(/\|$/, '')
+      .split('|').map((cell) => {
+        const t = cell.trim();
+        const left = t.charAt(0) === ':';
+        const right = t.charAt(t.length - 1) === ':';
+        if (left && right) return 'center';
+        if (right) return 'right';
+        if (left) return 'left';
+        return '';
+      });
+  }
+
+  function tableHtml(header, rows, align) {
     const cells = (line) => line.replace(/^\s*\|/, '').replace(/\|\s*$/, '')
       .split('|').map((cell) => inlineMarkdown(cell.trim()));
-    const head = cells(header).map((cell) => `<th>${cell}</th>`).join('');
-    const body = rows.map((row) => '<tr>' + cells(row).map((cell) => `<td>${cell}</td>`).join('') + '</tr>').join('');
+    const at = (i) => {
+      const a = (align || [])[i];
+      return a ? ` style="text-align:${a}"` : '';
+    };
+    const head = cells(header).map((cell, i) => `<th${at(i)}>${cell}</th>`).join('');
+    const body = rows.map((row) => '<tr>' + cells(row)
+      .map((cell, i) => `<td${at(i)}>${cell}</td>`).join('') + '</tr>').join('');
     return '<div class="ag-table-wrap"><table><thead><tr>' + head
       + '</tr></thead><tbody>' + body + '</tbody></table></div>';
   }
@@ -1549,7 +1847,8 @@
     if (kind === 'paragraph') {
       out.push('<p>' + lines.map(inlineMarkdown).join('<br>') + '</p>');
     } else if (kind === 'quote') {
-      out.push('<blockquote>' + lines.map((line) => inlineMarkdown(line.replace(/^\s*>\s?/, ''))).join('<br>') + '</blockquote>');
+      out.push('<blockquote>' + lines.map((line) =>
+        inlineMarkdown(line.replace(/^\s{0,3}\u0000Q\u0000[ \t]?/, ''))).join('<br>') + '</blockquote>');
     } else if (kind === 'code') {
       out.push(lines.map((line) => line.replace(/^\u0000B(\d+)\u0000$/, (all, idx) => blocks[Number(idx)] || '')).join(''));
     }
@@ -1561,48 +1860,96 @@
       blocks.push(codeBlockHtml(code.replace(/^\r?\n/, ''), lang));
       return `\n\u0000B${blocks.length - 1}\u0000\n`;
     });
+    /* 行首的 `>` 必须在整体转义**之前**换成哨兵：esc 会把它变成 `&gt;`，
+       之后引用块的判定就成了死代码 —— 这正是「引用显示成一行普通文字」的根因。
+       围栏代码在这一步之前已经抽走了，所以不会误伤代码块里的 `>`。 */
+    text = text.replace(/^([ \t]{0,3})>[ \t]?/gm, '$1\u0000Q\u0000');
     const lines = esc(text).split(/\r?\n/);
+    const isCode = (line) => /^\u0000B\d+\u0000$/.test(String(line).trim());
+    const isHr = (line) => /^\s{0,3}([-*_])[ \t]*(\1[ \t]*){2,}$/.test(line);
+    const isQuote = (line) => /^\s{0,3}\u0000Q\u0000/.test(line);
+    const isItem = (line) => /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/.exec(line);
+    const isHead = (line) => /^\s{0,3}#{1,6}\s/.test(line);
+    const startsBlock = (i) => {
+      const l = lines[i];
+      if (!l || !l.trim()) return true;
+      if (isCode(l) || isHr(l) || isQuote(l) || isHead(l) || isItem(l)) return true;
+      return l.indexOf('|') >= 0 && i + 1 < lines.length && isTableSep(lines[i + 1]);
+    };
     const out = [];
     for (let i = 0; i < lines.length;) {
       const line = lines[i];
       if (!line.trim()) { i++; continue; }
-      if (/^\u0000B\d+\u0000$/.test(line.trim())) {
+      if (isCode(line)) {
         pushLines(out, 'code', [line.trim()], blocks); i++; continue;
       }
-      const heading = line.match(/^\s{0,3}(#{1,4})\s+(.+)$/);
+      const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
       if (heading) {
-        out.push(`<h${Math.min(4, heading[1].length + 1)}>${inlineMarkdown(heading[2])}</h${Math.min(4, heading[1].length + 1)}>`);
+        /* 气泡里不放 h1 / h2：页面的标题层级不该被聊天内容顶掉 */
+        const level = Math.min(5, heading[1].length + 1);
+        out.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
         i++; continue;
       }
-      if ((line.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}[^]*?\|/.test(lines[i + 1]))
-        || (line.includes('|') && i + 1 < lines.length && /^\s*\|?\s*[-: |]+\|?\s*$/.test(lines[i + 1]))) {
+      if (isHr(line)) { out.push('<hr>'); i++; continue; }
+      if (line.indexOf('|') >= 0 && i + 1 < lines.length && isTableSep(lines[i + 1])) {
         const rows = [line, lines[i + 1]];
         i += 2;
-        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(lines[i++]);
-        out.push(tableHtml(rows[0], rows.slice(2)));
+        while (i < lines.length && lines[i].trim() && lines[i].indexOf('|') >= 0) rows.push(lines[i++]);
+        out.push(tableHtml(rows[0], rows.slice(2), tableAlign(rows[1])));
         continue;
       }
-      if (/^\s{0,3}>\s?/.test(line)) {
+      if (isQuote(line)) {
         const quote = [];
-        while (i < lines.length && /^\s{0,3}>\s?/.test(lines[i])) quote.push(lines[i++]);
+        while (i < lines.length && isQuote(lines[i])) quote.push(lines[i++]);
         pushLines(out, 'quote', quote, blocks); continue;
       }
-      if (/^\s{0,3}[-*]\s+/.test(line)) {
+      if (isItem(line)) {
         const list = [];
-        while (i < lines.length && /^\s{0,3}[-*]\s+/.test(lines[i])) list.push(lines[i++].replace(/^\s{0,3}[-*]\s+/, ''));
-        out.push('<ul>' + list.map((row) => `<li>${inlineMarkdown(row)}</li>`).join('') + '</ul>');
-        continue;
-      }
-      if (/^\s{0,3}\d+\.\s+/.test(line)) {
-        const list = [];
-        while (i < lines.length && /^\s{0,3}\d+\.\s+/.test(lines[i])) list.push(lines[i++].replace(/^\s{0,3}\d+\.\s+/, ''));
-        out.push('<ol>' + list.map((row) => `<li>${inlineMarkdown(row)}</li>`).join('') + '</ol>');
+        while (i < lines.length) {
+          const row = isItem(lines[i]);
+          if (!row) break;
+          list.push({ depth: Math.floor(row[1].replace(/\t/g, '  ').length / 2),
+            ordered: /\d/.test(row[2]), text: row[3] });
+          i += 1;
+        }
+        out.push(listHtml(list));
         continue;
       }
       const paragraph = [];
-      while (i < lines.length && lines[i].trim() && !/^\s{0,3}(#{1,4}\s|[-*]\s|\d+\.\s|>\s?)/.test(lines[i])
-        && !/^\u0000B\d+\u0000$/.test(lines[i].trim())) paragraph.push(lines[i++]);
+      while (i < lines.length && !startsBlock(i)) paragraph.push(lines[i++]);
+      /* 兜底：一条都没吃也要前进，绝不能在这里死循环 */
+      if (!paragraph.length) { i++; continue; }
       pushLines(out, 'paragraph', paragraph, blocks);
+    }
+    return out.join('');
+  }
+
+  /* 列表按缩进分层：模型很爱用二级列表，只认一层的话二级会塌成同级。
+     （放在 mdToHtml 之后：主函数在前，细节在后。） */
+  function listItemHtml(text) {
+    const task = /^\[([ xX])\]\s+([\s\S]*)$/.exec(text);
+    if (!task) return inlineMarkdown(text);
+    const on = task[1].toLowerCase() === 'x';
+    return `<span class="ag-task${on ? ' is-on' : ''}" aria-hidden="true"></span>`
+      + `<span class="ag-task-t${on ? ' is-on' : ''}">${inlineMarkdown(task[2])}</span>`;
+  }
+
+  function listHtml(items) {
+    const out = [];
+    let i = 0;
+    while (i < items.length) {
+      const base = items[i];
+      const rows = [];
+      while (i < items.length && items[i].depth === base.depth) {
+        const text = items[i].text;
+        i += 1;
+        const kids = [];
+        while (i < items.length && items[i].depth > base.depth) kids.push(items[i++]);
+        rows.push({ text, kids });
+      }
+      const body = rows.map((row) => '<li>' + listItemHtml(row.text)
+        + (row.kids.length ? listHtml(row.kids) : '') + '</li>').join('');
+      out.push(base.ordered ? '<ol>' + body + '</ol>' : '<ul>' + body + '</ul>');
     }
     return out.join('');
   }
@@ -1615,20 +1962,53 @@
     'generate': 'node.generate', 'delete_node': 'node.delete',
   };
 
+  /* 网页版模型（DeepSeek 网页实测 2026-12-05）会把工具调用写成自家的
+     `<tool_call>名字<tool_sep>{...}</tool_call>`，而不是项目的 ```agent-tool 围栏。
+     这里一并认：不认的话，历史记录重新打开时整段 XML 会怼在气泡里，工具卡一张
+     都没有——用户看到的就是「助手光说不做」。 */
+  function tagCallOf(raw) {
+    const body = String(raw || '').trim();
+    if (!body) return null;
+    const sep = body.indexOf('<tool_sep>');
+    if (sep >= 0) {
+      const name = body.slice(0, sep).trim().replace(/^["']|["']$/g, '');
+      try {
+        const args = JSON.parse(body.slice(sep + '<tool_sep>'.length).trim());
+        if (!name) return null;
+        return { name, args: (args && args.args) || args };
+      } catch (err) { return null; }
+    }
+    try {
+      const obj = JSON.parse(body);
+      if (obj && typeof obj.tool === 'string') return { name: obj.tool, args: obj.args };
+    } catch (err) { /* 正文里提到标签，不是调用 */ }
+    return null;
+  }
+
   function parseToolCalls(text) {
-    const re = /```agent-tool\s*([\s\S]*?)```/g;
     const calls = [];
+    const addCall = (name, args) => {
+      if (!name) return;
+      calls.push({ name: TOOL_ALIASES[name] || name,
+        args: (args && typeof args === 'object') ? args : {}, status: 'pending', result: null });
+    };
+    const fence = /```agent-tool\s*([\s\S]*?)```/g;
     let hit;
-    while ((hit = re.exec(text)) !== null) {
+    while ((hit = fence.exec(text)) !== null) {
       try {
         const obj = JSON.parse(hit[1].trim());
-        if (obj && typeof obj.tool === 'string') {
-          const name = TOOL_ALIASES[obj.tool] || obj.tool;
-          calls.push({ name, args: obj.args || {}, status: 'pending', result: null });
-        }
+        if (obj && typeof obj.tool === 'string') addCall(obj.tool, obj.args);
       } catch (err) { /* 半个块 / 坏 JSON，忽略 */ }
     }
-    return { text: text.replace(re, '').trim(), calls };
+    let rest = text.replace(fence, '');
+    const tag = /<tool_call>([\s\S]*?)(?:<\/tool_call>|(?=<tool_call>)|$)/g;
+    rest = rest.replace(tag, (whole, body) => {
+      const parsed = tagCallOf(body);
+      if (!parsed) return whole;
+      addCall(parsed.name, parsed.args);
+      return '';
+    });
+    return { text: rest.trim(), calls };
   }
 
   /* ------------------------- 步骤时间线（阶段 2） -------------------------
@@ -1661,6 +2041,7 @@
     'media.interpolate': '视频插帧', 'media.upscale': '分辨率放大',
     'sys.check': '执行端体检',
     'h3.lint': '提示稿机检',
+    'skill.files': '列技能包文件', 'skill.read': '读技能包原文',
     'pipeline.start': '开跑流水线',
     'pipeline.status': '查流水线进度',
     'pipeline.confirm': '确认这一步',
@@ -1685,6 +2066,7 @@
     'node.copy', 'node.group', 'assets.save', 'node.generate_many', 'flow.batch',
     'media.op', 'media.crop', 'media.frame', 'media.interpolate', 'media.upscale',
     'sys.check', 'h3.lint', 'pipeline.start', 'pipeline.status', 'pipeline.confirm',
+    'skill.files', 'skill.read',
   ];
   const AGENT_TOOL_WRITE = new Set([
     'prompt.set', 'prompt.append', 'node.create', 'node.move', 'node.rename',
@@ -1701,6 +2083,94 @@
   function textOf(msg) {
     return ((msg && msg.blocks) || []).filter((b) => b.kind === 'text')
       .map((b) => b.text || '').join('');
+  }
+
+  /* 思考过程：只给人回看。落盘走这个字段，回喂模型走 textOf —— 两条路分开，
+     推理过程才不会跟着下一轮发出去。 */
+  function thinkOf(msg) {
+    return ((msg && msg.blocks) || []).filter((b) => b.kind === 'think')
+      .map((b) => b.text || '').join('');
+  }
+
+  /* 上游把安全判定块（<ds_safety>…</ds_safety>）混在正文里发过来：原样显示会变成
+     一段乱码，回喂模型还会让它照着模仿（2026-12-13 现场）。流式、落盘、回喂、
+     读回四处都过这一遍。 */
+  const SAFETY_BLOCK = /<[a-z_]*safety>[\s\S]*?(?:<\/[a-z_]*safety>|$)/gi;
+  /* 轨迹块是给模型看的机器说明，绝不能出现在正文里（全局助手那边有版本把它落盘了）。 */
+  const TRACE_BLOCK = /【这一轮你已经执行过的工具[^\n]*】\n?(?:[ \t]*\d+\.[^\n]*\n?)*/g;
+  function scrub(text) {
+    return String(text == null ? '' : text)
+      .replace(SAFETY_BLOCK, '').replace(TRACE_BLOCK, '')
+      .replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function compact(value, limit) {
+    if (value == null || value === '') return '';
+    let text;
+    try { text = JSON.stringify(value); } catch (err) { text = String(value); }
+    const max = limit || 600;
+    return text.length > max ? text.slice(0, max) + '…已截断' : text;
+  }
+
+  /* 一轮里已经跑过的工具（入参 + 结果摘要）必须跟着历史回喂。
+     以前只回喂正文，模型下一轮看不到自己读过什么，于是反复重读、反复说
+     「上一轮结果没回来」——整段空转就是这么来的。 */
+  const TRACE_MESSAGES = 8;      // 只给最近几条带轨迹，再早的正文够了
+  const TRACE_CHARS = 1200;      // 单条消息的轨迹总长上限
+  const TRACE_STEP_CHARS = 320;  // 单步结果摘要上限
+  const TRACE_STATUS = new Set(['done', 'error', 'blocked', 'skipped']);
+  function traceText(msg) {
+    const steps = stepsOf(msg).filter((s) => s && s.tool && TRACE_STATUS.has(s.status));
+    if (!steps.length) return '';
+    const lines = [];
+    let used = 0;
+    steps.forEach((s, i) => {
+      if (used > TRACE_CHARS) return;
+      const mark = s.status === 'done' ? '成功' : (s.status === 'skipped' ? '已跳过' : '失败');
+      const bits = [`${i + 1}. ${s.tool} · ${mark}`];
+      const args = compact(s.args, 160);
+      if (args) bits.push('入参 ' + args);
+      const brief = String(stepResultText(s) || '').slice(0, 120);
+      if (brief) bits.push(brief);
+      const data = compact(s.result, TRACE_STEP_CHARS);
+      if (data) bits.push('数据 ' + data);
+      /* 入参和结果都没存下来（老会话读回来的）：不能装作「已经读过」，否则模型会把
+         「读另一个节点」当成重读而直接收尾 —— 2026-12-13 现场就是这么卡住的。 */
+      if (!args && !data) {
+        bits.push('（入参与结果没存下来，不确定当时读的是哪个：要确认就照常再读一次）');
+      }
+      const line = bits.join('｜');
+      used += line.length;
+      lines.push(line);
+    });
+    return '【这一轮你已经执行过的工具（结果仍在上下文里；同一个工具 + 同一个入参不要重读，' +
+      '要读别的对象照常调用）】\n' + lines.join('\n');
+  }
+
+  function historyText(msg, withTrace) {
+    const base = scrub(textOf(msg));
+    const tail = withTrace === false ? '' : traceText(msg);
+    return base && tail ? base + '\n\n' + tail : (base || tail);
+  }
+
+  /* 落盘的入参 / 结果是紧凑 JSON 字符串（超长带「…已截断」尾巴，解析不了就退回空）。 */
+  function parseSaved(value) {
+    if (value == null || value === '') return null;
+    if (typeof value === 'object') return value;
+    try { return JSON.parse(String(value)); } catch (err) { return null; }
+  }
+
+  function restoreStep(saved) {
+    const tool = String((saved && saved.tool) || '');
+    const status = String((saved && saved.status) || '');
+    const result = parseSaved(saved && saved.result);
+    const known = TRACE_STATUS.has(status);
+    return { kind: 'step', tool, label: TOOL_LABEL[tool] || tool,
+      brief: String((saved && saved.brief) || ''), args: parseSaved(saved && saved.args) || {},
+      status: known ? status : (status === 'server' ? 'done' : 'skipped'),
+      result, ms: 0, bad: false,
+      /* 备注别一律写「历史记录」：失败步骤要显示当时的原因，状态认不出来才标一句。 */
+      note: result && result.error ? String(result.error) : (known ? '' : '历史记录') };
   }
 
   /* 卡片上的 data-si 是**块下标**（步骤和正文交错，不能按步骤序号反查）。 */
@@ -1867,21 +2337,161 @@
       .concat([{ t: 'ctx', v: `…还有 ${rows.length - DIFF_LIMIT} 行` }]);
   }
 
-  /* 审批前就要看到「会改成什么样」——等执行完再显示差异等于没审批。 */
-  function stepDiff(step) {
-    if (step.tool !== 'prompt.set' && step.tool !== 'prompt.append') return [];
-    if (step.status === 'skipped') return [];
-    const s = st();
-    if (!s) return [];
-    const id = String((step.args && step.args.node_id) || s.selId || '');
-    const n = (s.nodes || []).find((x) => x.id === id);
+  /* 审批前就要看到「会改成什么样」——等执行完再显示差异等于没审批。
+     只做能算出 before 的工具：批量类（generate_many / flow.batch）不逐节点展开，
+     420px 窄面板塞不下，审批卡会失去可读性；done 之后 before 已经等于 after
+     （或节点已消失），再算只会显示假差异。 */
+  const PREVIEW_TOOLS = {
+    'prompt.set': 1, 'prompt.append': 1, 'node.rename': 1, 'node.move': 1,
+    'node.set_params': 1, 'node.delete': 1, 'node.create': 1, 'node.connect': 1,
+  };
+
+  /* 预览只读不抛：findNodeIn 找不到会 throw，那是执行期的语义，
+     渲染期拿它算差异会让整条消息炸掉。 */
+  function nodeIn(s, id) {
+    return (s.nodes || []).find((x) => x.id === String(id || '')) || null;
+  }
+
+  function fmtParam(value) {
+    if (value === undefined || value === null || value === '') return '—';
+    if (typeof value === 'object') {
+      try { return JSON.stringify(value); } catch (err) { return String(value); }
+    }
+    return String(value);
+  }
+
+  function cutRows(rows) {
+    if (rows.length <= DIFF_LIMIT) return rows;
+    return rows.slice(0, DIFF_LIMIT)
+      .concat([{ t: 'ctx', v: `…还有 ${rows.length - DIFF_LIMIT} 行` }]);
+  }
+
+  function promptDiff(step, s) {
+    const args = step.args || {};
+    const id = String(args.node_id || s.selId || '');
+    const n = nodeIn(s, id);
     if (!n) return [];
     const before = promptOf(n);
-    const text = String((step.args && step.args.text) || '');
+    const text = String(args.text || '');
     const after = step.tool === 'prompt.set'
       ? text : (before ? `${before}\n${text}` : text);
     if (before === after) return [];
     return diffLines(before, after);
+  }
+
+  function renameDiff(args, s) {
+    const n = nodeIn(s, args.node_id);
+    if (!n) return [];
+    const after = String(args.name || '').trim();
+    const before = nodeName(n);
+    if (!after || before === after) return [];
+    return [{ t: 'del', v: `名称 ${before || n.id}` }, { t: 'add', v: `名称 ${after}` }];
+  }
+
+  function moveDiff(args, s) {
+    const ids = (Array.isArray(args.node_ids) && args.node_ids.length
+      ? args.node_ids : (args.node_id ? [args.node_id] : [])).map(String);
+    const rows = [];
+    ids.slice(0, 4).forEach((id) => {
+      const n = nodeIn(s, id);
+      if (!n) return;
+      const bx = Math.round(Number(n.x) || 0);
+      const by = Math.round(Number(n.y) || 0);
+      let ax = bx;
+      let ay = by;
+      if (args.x !== undefined) ax = Math.round(Number(args.x));
+      if (args.y !== undefined) ay = Math.round(Number(args.y));
+      if (args.dx !== undefined) ax = bx + Math.round(Number(args.dx));
+      if (args.dy !== undefined) ay = by + Math.round(Number(args.dy));
+      if (!Number.isFinite(ax) || !Number.isFinite(ay)) return;
+      if (ax === bx && ay === by) return;
+      const name = nodeName(n) || n.id;
+      rows.push({ t: 'del', v: `${name} (${bx}, ${by})` });
+      rows.push({ t: 'add', v: `${name} (${ax}, ${ay})` });
+    });
+    if (ids.length > 4) rows.push({ t: 'ctx', v: `…另 ${ids.length - 4} 个节点` });
+    return cutRows(rows);
+  }
+
+  function paramsDiff(args, s) {
+    const params = args.params && typeof args.params === 'object' ? args.params : {};
+    const keys = Object.keys(params).filter((k) => PARAM_KEYS.includes(k));
+    if (!keys.length) return [];
+    const ids = (Array.isArray(args.node_ids) && args.node_ids.length
+      ? args.node_ids : (args.node_id ? [args.node_id] : [])).map(String);
+    const targets = ids.slice(0, 3).map((id) => nodeIn(s, id)).filter(Boolean);
+    const rows = [];
+    keys.slice(0, 8).forEach((k) => {
+      const after = fmtParam(params[k]);
+      if (!targets.length) {
+        rows.push({ t: 'add', v: `${k} ${after}` });
+        return;
+      }
+      /* 视频节点的参数是「一段一份」：面板读写 seg，节点上那份只是兜底副本。
+         预览跟执行同一条口径，否则会出现「预览 4 秒、实际按 5 秒改」。 */
+      const befores = targets.map((n) => {
+        const seg = activeSegment(n);
+        const value = seg && seg[k] !== undefined ? seg[k] : n[k];
+        return fmtParam(value);
+      });
+      const uniq = Array.from(new Set(befores));
+      const before = uniq.length === 1 ? uniq[0] : `${uniq[0]} 等 ${targets.length} 个`;
+      if (before === after) return;
+      rows.push({ t: 'del', v: `${k} ${before}` });
+      rows.push({ t: 'add', v: `${k} ${after}` });
+    });
+    if (keys.length > 8) rows.push({ t: 'ctx', v: `…另 ${keys.length - 8} 个参数` });
+    return cutRows(rows);
+  }
+
+  function deleteDiff(args, s) {
+    const n = nodeIn(s, args.node_id);
+    if (!n) return [];
+    const links = (s.connections || [])
+      .filter((c) => c.from === n.id || c.to === n.id).length;
+    return [
+      { t: 'del', v: `节点 ${nodeName(n) || n.id} [${n.type || '?'}]` },
+      { t: 'ctx', v: links ? `连带删除 ${links} 条连线` : '无连线' },
+    ];
+  }
+
+  function createDiff(args) {
+    const type = String(args.node_type || args.type_id || '').trim() || '?';
+    const rows = [{ t: 'add', v: `新建 ${type} 节点` }];
+    const text = String(args.text || args.prompt || '').trim();
+    if (text) rows.push({ t: 'add', v: `提示词 ${text.slice(0, 80)}${text.length > 80 ? '…' : ''}` });
+    if (args.x !== undefined && args.y !== undefined) {
+      rows.push({ t: 'add', v: `位置 (${args.x}, ${args.y})` });
+    }
+    if (args.connect_from) rows.push({ t: 'add', v: `上游 ${nodeRef(args.connect_from)}` });
+    if (Array.isArray(args.materials) && args.materials.length) {
+      rows.push({ t: 'add', v: `素材 ${args.materials.length} 个` });
+    }
+    return cutRows(rows);
+  }
+
+  function connectDiff(args) {
+    if (!args.from || !args.to) return [];
+    return [{ t: 'add', v: `${nodeRef(args.from)} → ${nodeRef(args.to)}` }];
+  }
+
+  function stepDiff(step) {
+    if (step.status === 'skipped' || step.status === 'done') return [];
+    if (!PREVIEW_TOOLS[step.tool]) return [];
+    const s = st();
+    if (!s) return [];
+    const args = step.args || {};
+    switch (step.tool) {
+      case 'prompt.set':
+      case 'prompt.append': return promptDiff(step, s);
+      case 'node.rename': return renameDiff(args, s);
+      case 'node.move': return moveDiff(args, s);
+      case 'node.set_params': return paramsDiff(args, s);
+      case 'node.delete': return deleteDiff(args, s);
+      case 'node.create': return createDiff(args);
+      case 'node.connect': return connectDiff(args);
+      default: return [];
+    }
   }
 
   function jsonPreview(value, limit = 1800) {
@@ -1957,48 +2567,163 @@
     node.textContent = text;
   }
 
+  /* 思考过程：默认收起的一行，流式期间展开。纯文本渲染、不过 md —— 思考内容常带
+     未闭合的符号，走 md 会渲染出怪东西；每帧重跑 md 也是白花的开销。 */
+  function thinkHtml(block, bi, msg) {
+    const blocks = (msg && msg.blocks) || [];
+    const live = !!(msg && msg.streaming) && block === blocks[blocks.length - 1];
+    return `<details class="ag-think" data-blk="${bi}"${live ? ' open' : ''}>`
+      + '<summary>思考过程</summary>'
+      + `<div class="ag-think-body">${esc(block.text || '')}</div></details>`;
+  }
+
+  /* 扁平渲染（测试钩子 / 兜底用）：一块一张卡，不做聚合。 */
   function blocksHtml(msg, mi) {
     const blocks = msg.blocks || [];
     if (!blocks.length) return '';
     return blocks.map((b, bi) => (b.kind === 'step'
       ? stepHtml(b, mi, bi)
-      : `<div class="ag-btext" data-blk="${bi}">${mdToHtml(b.text)}</div>`)).join('');
+      : b.kind === 'think'
+        ? thinkHtml(b, bi, msg)
+        : `<div class="ag-btext" data-blk="${bi}">${mdToHtml(b.text)}</div>`)).join('');
+  }
+
+  /* ---------------- 过程聚合：把一串步骤卡收成一条 ----------------
+   * 用户要的是「它现在在干什么、结果是什么」，不是十几张卡。
+   * 连续的思考 / 步骤块合并成一条「过程」：默认只给一行摘要，展开才看得到每张卡；
+   * 还在跑 / 等确认时自动展开，跑完自动收起；用户手动展开或收起会被记住，
+   * 否则每次重绘都会把人刚点开的东西又合上。 */
+  const runOpen = {};
+
+  /* 名字不能叫 segmentsOf：那是「读节点分段」的函数（segRead / applyParams 在用），
+     函数声明会后声明覆盖先声明，重名会让节点分段整片失效。 */
+  function msgSegments(msg) {
+    const out = [];
+    let run = null;
+    (msg.blocks || []).forEach((block, bi) => {
+      if (block.kind === 'text') { run = null; out.push({ kind: 'text', bi, block }); return; }
+      if (!run) { run = { kind: 'run', first: bi, items: [] }; out.push(run); }
+      run.items.push({ bi, block });
+    });
+    return out;
+  }
+
+  function runCounts(steps) {
+    const by = {};
+    steps.forEach((s) => {
+      const label = s.label || TOOL_LABEL[s.tool] || s.tool || '工具';
+      by[label] = (by[label] || 0) + 1;
+    });
+    return Object.keys(by).map((k) => (by[k] > 1 ? `${k} ×${by[k]}` : k));
+  }
+
+  function runState(items) {
+    const steps = items.filter((x) => x.block.kind === 'step').map((x) => x.block);
+    const failed = steps.filter((s) => s.status === 'error' || s.status === 'blocked');
+    const waiting = steps.filter((s) => s.status === 'confirm');
+    const running = steps.filter((s) => s.status === 'running');
+    if (running.length) {
+      const at = steps.indexOf(running[0]) + 1;
+      return { tone: 'run', title: `正在执行：${running[0].label || TOOL_LABEL[running[0].tool] || running[0].tool}`,
+        note: `第 ${at} / ${steps.length} 步` };
+    }
+    if (waiting.length) return { tone: 'ask', title: `${waiting.length} 步等你确认`, note: `共 ${steps.length} 步` };
+    if (failed.length && failed.length === steps.length) {
+      return { tone: 'bad', title: `${failed.length} 步没成功`, note: '' };
+    }
+    if (steps.length) {
+      return { tone: failed.length ? 'warn' : 'ok',
+        title: failed.length
+          ? `完成 ${steps.length - failed.length} 步 · ${failed.length} 步没成功`
+          : `已完成 ${steps.length} 步`, note: '' };
+    }
+    return { tone: 'think', title: '思考过程', note: '' };
+  }
+
+  function runHtml(seg, msg, mi) {
+    const key = `${msg.id}:${seg.first}`;
+    const steps = seg.items.filter((x) => x.block.kind === 'step').map((x) => x.block);
+    const head = runState(seg.items);
+    const busy = seg.items.some((x) => x.block.status === 'running' || x.block.status === 'confirm');
+    const auto = !!(msg.streaming || msg.active) || busy;
+    const open = Object.prototype.hasOwnProperty.call(runOpen, key) ? runOpen[key] : auto;
+    const chips = runCounts(steps).slice(0, 4);
+    const waiting = steps.filter((s) => s.status === 'confirm').length;
+    const acts = waiting > 1
+      ? '<span class="ag-proc-acts">'
+        + `<button class="ag-mini" data-ag="skipall" data-mi="${mi}">全部跳过</button>`
+        + `<button class="ag-primary" data-ag="runall" data-mi="${mi}">全部执行</button></span>`
+      : '';
+    const body = seg.items.map((x) => (x.block.kind === 'step'
+      ? stepHtml(x.block, mi, x.bi)
+      : thinkHtml(x.block, x.bi, msg))).join('');
+    return `<details class="ag-proc t-${head.tone}" data-run="${esc(key)}"${open ? ' open' : ''}>`
+      + '<summary><i class="ag-proc-ico"></i>'
+      + `<b class="ag-proc-t">${esc(head.title)}</b>`
+      + (head.note ? `<em class="ag-proc-n">${esc(head.note)}</em>` : '')
+      + (chips.length ? `<span class="ag-proc-chips">${chips.map((c) => `<i>${esc(c)}</i>`).join('')}</span>` : '')
+      + acts + '</summary>'
+      + `<div class="ag-proc-body">${body}</div></details>`;
+  }
+
+  /* 用户自己的话按纯文本渲染：自己打的 `---`、`<` 不该被当成排版语法。 */
+  function plainHtml(text) {
+    return esc(text).split(/\r?\n/).map((line) => line || '&nbsp;').join('<br>');
+  }
+
+  function msgBodyHtml(msg, mi, plain) {
+    const segs = msgSegments(msg);
+    if (!segs.length) return '';
+    return segs.map((seg) => (seg.kind === 'run'
+      ? runHtml(seg, msg, mi)
+      : `<div class="ag-btext" data-blk="${seg.bi}">${plain ? plainHtml(seg.block.text) : mdToHtml(seg.block.text)}</div>`)).join('');
+  }
+
+  /* 等待态要把「在等什么、等了多久」说出来。原来只有一句「正在作答」，
+     而且从响应头到达那一刻就开始算——首字出来前那几秒屏幕上没有任何变化，
+     用户唯一的判断依据就是「它死了没有」。这里改成两段 + 计时。 */
+  function waited(m) {
+    if (!m.phaseStart) return 0;
+    return Math.max(0, Math.round((Date.now() - m.phaseStart) / 1000));
   }
 
   function actText(m) {
-    const total = stepsOf(m).length;
-    if (m.active) return `正在执行第 ${m.active} 步 · 共 ${total} 步`;
-    if (m.phase === 'connecting') return '正在连接模型';
-    if (m.phase === 'answering') return '正在作答';
-    return '正在处理';
+    const steps = stepsOf(m);
+    const running = steps.find((s) => s.status === 'running');
+    if (running) return `正在执行：${running.label || TOOL_LABEL[running.tool] || running.tool}`;
+    if (m.active) return `正在执行第 ${m.active} 步 · 共 ${steps.length} 步`;
+    const secs = waited(m);
+    const clock = secs >= 1 ? ` · ${secs}s` : '';
+    if (m.phase === 'connecting') {
+      /* 进程型接法（本机 CLI）这段时间花在拉起进程上，说清楚比含糊的「连接模型」有用 */
+      return (isCliKind() ? '启动本机 CLI' : '正在连接模型') + clock;
+    }
+    if (m.phase === 'answering') return '等待首字' + clock;
+    return '正在处理' + clock;
   }
 
   function msgHtml(m, index) {
     if (m.kind === 'tool') return `<div class="ag-note">${esc(m.content || '')}</div>`;
-    const who = m.role === 'user' ? '我' : ((currentAgent() && currentAgent().name) || '助手');
+    const isUser = m.role === 'user';
+    const who = isUser ? '我' : ((currentAgent() && currentAgent().name) || '助手');
     const act = (m.streaming || m.active)
       ? `<div class="ag-act"><span class="ag-act-dot"></span>${esc(actText(m))}</div>` : '';
     const err = m.error ? `<div class="ag-err">${esc(m.error)}</div>` : '';
     const caret = m.streaming ? '<span class="ag-caret" aria-hidden="true"></span>' : '';
-    const waiting = stepsOf(m).filter((s) => s.status === 'confirm').length;
-    const foot = waiting > 1
-      ? '<div class="ag-stepfoot">' + `<span>${waiting} 步等待确认</span>`
-        + `<button class="ag-mini" data-ag="skipall" data-mi="${index}">全部跳过</button>`
-        + `<button class="ag-primary" data-ag="runall" data-mi="${index}">全部执行</button></div>`
-      : '';
     const body = textOf(m);
     const actions = (body && !m.streaming)
       ? '<div class="ag-msg-actions">'
         + `<button class="ag-action" data-ag="copy" data-mi="${index}">复制</button>`
         + `<button class="ag-action" data-ag="quote" data-mi="${index}">引用</button>`
-        + (m.role === 'assistant'
-          ? `<button class="ag-action" data-ag="reask" data-mi="${index}">重问</button>` : '')
+        + (isUser ? '' : `<button class="ag-action" data-ag="reask" data-mi="${index}">重问</button>`)
         + '</div>'
       : '';
+    const extras = isUser && (m.refs || []).length ? refsHtml(m.refs, false) : '';
+    const files = (m.attachments || []).length ? attsHtml(m.attachments, false) : '';
     return `<div class="ag-msg ${m.role}" data-mid="${esc(m.id)}">`
-      + `<div class="ag-who">${esc(who)}</div>${act}`
-      + `<div class="ag-bubble"><div class="ag-bubble-text">${blocksHtml(m, index)}${caret}</div>`
-      + foot + err + actions + '</div></div>';
+      + `<div class="ag-who"><i class="ag-av">${isUser ? '你' : '✦'}</i>${esc(who)}</div>${act}`
+      + `<div class="ag-bubble"><div class="ag-bubble-text">${msgBodyHtml(m, index, isUser)}${caret}</div>`
+      + extras + files + err + actions + '</div></div>';
   }
 
   function renderMessages() {
@@ -2009,8 +2734,8 @@
       el.messages.innerHTML = state.agents.length
         ? '<div class="ag-empty"><b>可以从下面一个问题开始</b><br>'
           + '我可以读画布、改提示词、建节点、连线或触发生成。</div>'
-        : '<div class="ag-empty"><b>还没有配置 AI 助手</b><br>点右上角齿轮，填一个 API 地址、Key 和模型就能用。'
-          + '<br><button class="ag-primary" data-ag="manage">配置第一个助手</button></div>';
+        : '<div class="ag-empty"><b>还没有配置 AI 助手</b><br>在「设置 → AI 助手」里填一个 API 地址、Key 和模型就能用。'
+          + '<br><button class="ag-primary" data-ag="manage">打开设置</button></div>';
     } else {
       el.messages.innerHTML = state.messages.map(msgHtml).join('');
     }
@@ -2043,7 +2768,7 @@
         return;
       }
     }
-    host.innerHTML = blocksHtml(msg, index)
+    host.innerHTML = msgBodyHtml(msg, index)
       + (msg.streaming ? '<span class="ag-caret" aria-hidden="true"></span>' : '');
   }
 
@@ -2062,13 +2787,28 @@
 
   /* ------------------------------ 消息与步骤执行 ------------------------------ */
 
+  /* 推理模型的思考增量：单独成块（kind='think'），**不进 msg.content** ——
+     content 会随历史回喂模型，模型会把自己上次的推理过程当成对话内容。 */
+  function pushThinking(msg, delta) {
+    const text = String(delta || '');
+    if (!text) return;
+    const last = msg.blocks[msg.blocks.length - 1];
+    if (last && last.kind === 'think') {
+      last.raw = (last.raw || '') + text;
+      last.text = scrub(last.raw);
+    } else msg.blocks.push({ kind: 'think', text: scrub(text), raw: text });
+  }
+
   function pushText(msg, delta) {
     const text = String(delta || '');
     if (!text) return;
     const last = msg.blocks[msg.blocks.length - 1];
-    if (last && last.kind === 'text') last.text += text;
-    else msg.blocks.push({ kind: 'text', text });
-    msg.content = (msg.content || '') + text;
+    if (last && last.kind === 'text') {
+      last.raw = (last.raw || '') + text;
+      last.text = scrub(last.raw);
+    } else msg.blocks.push({ kind: 'text', text: scrub(text), raw: text });
+    /* content 跟着块走（已清洗）：落盘、回看、渲染读的是同一份。 */
+    msg.content = textOf(msg);
   }
 
   function pushStep(msg, event) {
@@ -2095,11 +2835,28 @@
   function saveSession() {
     if (!state.agentId || !state.canvasId) return;
     const messages = state.messages.filter((m) => !m.kind && (m.role === 'user' || m.role === 'assistant')
-      && !m.streaming).map((m) => ({ role: m.role, content: textOf(m) }));
+      && !m.streaming).map((m) => {
+      const row = { role: m.role, content: textOf(m), thinking: thinkOf(m) };
+      if (m.role === 'user' && (m.attachments || []).length) row.attachments = m.attachments;
+      if (m.role === 'user' && (m.refs || []).length) row.refs = m.refs;
+      /* 步骤连入参带结果一起落盘：以前只存正文，刷新之后助手只剩一句「我先读一下…」，
+         既看不到它调了什么，也看不到返回了什么。 */
+      const steps = stepsOf(m);
+      if (steps.length) {
+        row.steps = steps.map((s) => ({ tool: s.tool, brief: s.brief || stepResultText(s),
+          status: s.status, args: s.args, result: s.result }));
+      }
+      return row;
+    });
     postJson(`${API}/agents/session`, { canvas_id: state.canvasId,
       agent_id: state.agentId, thread_id: state.threadId, messages })
-      /* 标题跟着第一条消息走：存完把左栏刷一遍，不然新任务在侧栏里还叫「新会话」 */
-      .then(() => { if (state.desk) loadOverview(); })
+      /* 首次会话后端顺手建了线程并把 id 交回来，这里回填 —— 不回填的话下一轮
+         还带空 id，只能靠后端「落到当前线程」兜着，切过线程后就会写错地方。
+         标题跟着第一条消息走：存完把左栏刷一遍，不然新任务在侧栏里还叫「新会话」。 */
+      .then((box) => {
+        if (!state.threadId && box && box.thread_id) state.threadId = box.thread_id;
+        if (state.desk) loadOverview();
+      })
       .catch(() => { /* 会话没存上不打断对话 */ });
   }
 
@@ -2150,8 +2907,15 @@
         step.note = '已停止：这一步没跑完';
       }
     } catch (err) {
-      step.status = 'error';
-      step.result = { ok: false, error: String((err && err.message) || err) };
+      /* 用户按了停止：这一步没跑完，但不是失败，别标红 */
+      if (state.aborted) {
+        step.status = 'skipped';
+        step.note = '已停止：这一步没跑完';
+        step.result = null;
+      } else {
+        step.status = 'error';
+        step.result = { ok: false, error: String((err && err.message) || err) };
+      }
     } finally {
       stepReport = null;
       step.live = '';
@@ -2197,6 +2961,9 @@
       state.runningMsg = null;
       renderMessages();
     }
+    /* 停了就是停了：不再把结果回喂给模型。否则「停止」之后助手会自己再发一轮，
+       用户看到的就是「怎么点了停止还在跑」。 */
+    if (state.aborted) return;
     await sendResults(msg);
   }
 
@@ -2207,12 +2974,8 @@
     const done = stepsOf(msg).filter((step) => ['done', 'error', 'blocked', 'skipped']
       .includes(step.status));
     if (!done.length) return;
-    if (state.hops >= MAX_ROUNDS) {
-      msg.blocks.push({ kind: 'text',
-        text: `\n（已连跑 ${MAX_ROUNDS} 轮工具，先停在这里。要继续就再发一句。）` });
-      renderMessages();
-      return;
-    }
+    if (state.aborted) return;
+    /* 轮次上限挪到结果算完之后再判：要先知道这一批是不是整批全失败。 */
     /* 结果带 data（工具返回的结构化数据）：模型跑完 node.list 要能
        看到节点 id、跑完 generate 要能看到产物 URL，否则它只能瞎猜或反问用户。
        摘要给人看，data 给模型用——两头都要。长字符串截 300 字，总量由后端
@@ -2230,6 +2993,17 @@
       }
       return row;
     });
+    /* 到顶先别停：还有步骤要跑、且上一批不是整批全失败，就自动再续一批。
+       整批全失败说明它卡住了，再续只是把同一个错再犯一遍。 */
+    const allFailed = !!results.length && results.every((r) => !r.ok);
+    const over = state.hops >= MAX_ROUNDS;
+    if (over && (allFailed || (state.batches || 0) >= MAX_BATCHES - 1)) {
+      msg.blocks.push({ kind: 'text',
+        text: `\n（已自动连跑 ${MAX_BATCHES} 批（每批 ${MAX_ROUNDS} 轮）工具，先停在这里。要继续就再发一句。）` });
+      renderMessages();
+      return;
+    }
+    if (over) { state.batches = (state.batches || 0) + 1; state.hops = 0; }
     state.hops += 1;
     await send('', { internal: true, results });
   }
@@ -2247,7 +3021,10 @@
        不兜这一下，升级顺序反过来（服务端未更新）就会变成「工具静默消失」。 */
     if (!stepsOf(msg).length && textOf(msg).indexOf('```agent-tool') >= 0) {
       const parsed = parseToolCalls(textOf(msg));
-      msg.blocks = [{ kind: 'text', text: parsed.text }];
+      /* 思考过程块要留着：这条兜底只该重建正文与步骤，把 think 块一起抹掉，
+         界面上「思考过程」会在流结束后凭空消失。 */
+      const keepThink = (msg.blocks || []).filter((b) => b.kind === 'think');
+      msg.blocks = [...keepThink, { kind: 'text', text: parsed.text }];
       parsed.calls.forEach((call) => msg.blocks.push({ kind: 'step', tool: call.name,
         label: TOOL_LABEL[call.name] || call.name, brief: '', args: call.args,
         status: 'pending', result: null, ms: 0, note: '', bad: false }));
@@ -2271,19 +3048,27 @@
     const options = opts || {};
     const results = Array.isArray(options.results) ? options.results : [];
     const body = String(text || '').trim();
+    const files = Array.isArray(options.attachments) ? options.attachments : [];
+    const refs = Array.isArray(options.mentions) ? options.mentions : [];
     if (state.busy && !options.internal) return;
-    if (!body && !results.length) return;
+    /* 停止之后的续发一律作废 —— 这是「停了还在跑」的另一半原因。 */
+    if (options.internal && state.aborted) return;
+    if (!body && !results.length && !files.length) return;
     const agent = currentAgent();
     if (!agent) { openConfig(); return; }
-    if (!options.internal) state.hops = 0;
+    if (!options.internal) { state.hops = 0; state.batches = 0; }
     if (!options.internal) state.aborted = false;
     /* 熔断计数按「用户发一句话」为一轮重置：上一句话里被拒的工具名不该连带
        影响下一句（用户可能正是改了问法来绕开它）。 */
     if (!options.internal) state.deadTools = {};
+    /* 用户消息也要有正文块：历史回喂、落盘、渲染都走 textOf(m)，
+       blocks 留空的话用户自己说的话在下一轮就消失了（多轮对话等于只有最后一句）。 */
     state.messages.push({ id: uid(), role: 'user', kind: options.internal ? 'tool' : '',
-      blocks: [], content: options.internal ? `已执行 ${results.length} 步 · 结果已回传` : body });
+      blocks: options.internal ? [] : [{ kind: 'text', text: body }],
+      content: options.internal ? `已执行 ${results.length} 步 · 结果已回传` : body,
+      attachments: files, refs });
     const msg = { id: uid(), role: 'assistant', blocks: [], content: '',
-      streaming: true, phase: 'connecting', active: 0, error: '' };
+      streaming: true, phase: 'connecting', phaseStart: Date.now(), active: 0, error: '' };
     state.messages.push(msg);
     const index = state.messages.length - 1;
     // 工具结果回传是「同一轮对话的续发」，不抢外层 send 的 busy/controller 所有权
@@ -2294,13 +3079,50 @@
     render();
     const controller = new AbortController();
     state.controller = controller;
+    /* 等待态要「动」：秒数每 500ms 走一格，用户才知道它还活着。
+       首字一到 phase 就清空，这时这条计时自然变成空转，最后一帧会自己停。 */
+    const tick = setInterval(() => {
+      if (!msg.streaming) { clearInterval(tick); return; }
+      if (msg.phase) renderMessages();
+    }, 500);
     try {
       const history = state.messages.slice(0, index - 1)
         .filter((m) => !m.kind && (m.role === 'user' || m.role === 'assistant') && !m.streaming)
         .slice(-24)
-        .map((m) => ({ role: m.role, content: textOf(m) }));
+        /* 工具轨迹只给最近 TRACE_MESSAGES 条：再早的轮次正文已经够用，
+           全量带上会把上下文撑大，反而挤掉用户真正说过的话。 */
+        .map((m, i, all) => ({ role: m.role,
+          content: historyText(m, i >= all.length - TRACE_MESSAGES) }));
+      /* canvas_id 不能省：后端靠它决定要不要拼「画布工具协议」（工具清单 + 参数
+         格式 + 一轮最多 4 个动作）与流程配置，也靠它回退到本画布绑定的助手。
+         漏了它，模型从没收到过工具清单，只能凭先验猜工具名 —— 表现就是
+         「未支持的画布工具」和「光说不做」（2026-12-07 现场）。 */
+      /* 画布概览在这里才拼：上面已经把「等待首字」的态渲染出去了，拼图最坏要
+         2.5s（等缩略图），放在消息气泡之前会让用户以为「点了发送没反应」。
+         工具结果续跑（internal）不带：一轮对话可能续跑三四次，每次都塞一张
+         几十 KB 的图，既贵又会把用户自己 @ 的图挤出 MAX_IMAGES 名额 —— 而
+         续跑时模型要的是「上一轮改成了什么」，不是「画布长什么样」。 */
+      let shot = '';
+      if (state.shotOn && !options.internal) {
+        try { shot = await canvasOverview(); } catch (err) { shot = ''; }
+      }
       const payload = { agent_id: state.agentId, model: state.model,
         message: body, messages: history, tool_results: results,
+        canvas_id: state.canvasId,
+        /* 附件与 @ 引用：后端 routes_agent 早就读这两个字段（全局助手一直在用），
+           画布面板不传就等于「传了图助手看不见、@ 了节点只能靠猜名字」。
+           mentions 的契约只有节点 / 素材（agent_mentions 只认这两种），
+           技能走下面那条独立字段。 */
+        attachments: files,
+        mentions: refs.filter((r) => r && r.kind !== 'skill'),
+        /* `/` 点名的技能：只带 pack + path，正文不进上下文 —— 后端拼一句
+           「先读原文再动手」，读多少页由助手自己 skill.read 决定。 */
+        skills: refs.filter((r) => r && r.kind === 'skill' && r.pack && r.path)
+          .map((r) => ({ pack: r.pack, path: r.path, name: r.name || '' })),
+        /* 画布概览单独一个字段，不塞进 attachments：它不是用户上传的东西，
+           混进清单会让模型以为「用户给了我一屏截图」；而且 attachments 会跟着
+           消息存进会话，一张 200KB 的 data URL 留在历史里既撑爆存档也没用。 */
+        canvas_image: shot,
         context: state.ctxOn ? buildContext() : '' };
       const res = await fetch(`${API}/agents/chat`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2328,10 +3150,17 @@
           if (!raw || raw === '[DONE]') continue;
           let obj;
           try { obj = JSON.parse(raw); } catch (err) { continue; }
-          if (obj.error) throw new Error(obj.error);
+          /* 只有 type=error 才是这一轮的致命错误。step 事件里也带 error
+             （模型吐了不合法的工具块），后端明说「已跳过，不影响后面的回复」，
+             pushStep 会把它当卡片备注 —— 这里若照旧抛，整轮回复就被掐断，
+             后面的正文全丢。type 缺省的裸 {"error":…} 仍按老后端兼容处理。 */
+          if (obj.type === 'error' || (!obj.type && obj.error)) throw new Error(obj.error);
           if (obj.type === 'step') { pushStep(msg, obj); renderMessages(); continue; }
           if (obj.type === 'step_done') { pushServerStep(msg, obj); renderMessages(); continue; }
+          if (obj.type === 'thinking') { pushThinking(msg, obj.delta); scheduleFlush(msg, index); continue; }
           if (obj.type === 'text') {
+            /* 字一出来，等待态就该消失：计时器停在「等待首字 6s」只会碍眼 */
+            if (msg.phase) { msg.phase = ''; renderMessages(); }
             pushText(msg, obj.delta);
             scheduleFlush(msg, index);
             continue;
@@ -2348,7 +3177,7 @@
       finishStream(msg);
       renderMessages();
       saveSession();
-      await runPending(msg);
+      if (!state.aborted) await runPending(msg);
     } catch (err) {
       msg.streaming = false;
       msg.phase = '';
@@ -2369,19 +3198,27 @@
       }
       renderMessages();
     } finally {
+      clearInterval(tick);
       if (ownsBusy) state.busy = false;
       if (state.controller === controller) state.controller = null;
       /* 收在球里也在干活：这一轮结束给球挂个红点，别让用户以为它没动 */
-      if (ownsBusy && state.ball) state.unread += 1;
+      if (ownsBusy && state.ball && !state.aborted) state.unread += 1;
       render();
     }
   }
 
   /* ------------------------------ 助手状态 ------------------------------ */
 
+  /* 画布助手只认「内置本地代理」（模型 + 本地工具循环）：网页版（`<站点>-web`）
+     不进这里的选择器，也不进设置列表（2026-12-05 拍板——网页账号禁不起画布助手
+     的高频调用，会封号；网页模型只在提示词框的扩写 / 润色里可选）。过滤只有这一处。 */
+  function panelAgents(rows) {
+    return (rows || []).filter((a) => a && a.id && !isWebKind(a.type));
+  }
+
   async function loadAgents() {
     const data = await apiJson(`${API}/agents`);
-    state.agents = data.agents || [];
+    state.agents = panelAgents(data.agents);
     state.tools = data.tools || {};
   }
 
@@ -2391,11 +3228,30 @@
     return `${state.canvasId}#${state.agentId}`;
   }
 
+  /* 候选清单只有一个来源：`agent.model_options`（后端按助手接法算的）。
+     `agent.models` 是「用户在设置里钉的那个模型」，不是清单 —— 拿它当候选就会
+     出现「换个模型就没得选」或者「替用户选了一个他没选过的」。 */
+  function modelNames(agent) {
+    const rows = (agent && agent.model_options) || [];
+    if (rows.length) {
+      return rows.map((m) => String((m && m.name) || '')).filter(Boolean);
+    }
+    return ((agent && agent.models) || []).map((m) => String(m || '')).filter(Boolean);
+  }
+
+  /* 「什么都不选」这一项的文字：后端说得出默认档叫什么就照它写（本机 CLI 会说清是
+     用哪个模型），说不出的接口型接法就没有这一项，保持原来的「第一项即默认」。 */
+  function autoModelLabel(agent) {
+    return String((agent && agent.model_default_label) || '');
+  }
+
   function restoreModel() {
     const agent = currentAgent();
-    const list = (agent && agent.models) || [];
+    const list = modelNames(agent);
     const saved = state.models[modelKey()];
-    state.model = list.indexOf(saved) >= 0 ? saved : (list[0] || '');
+    state.model = list.indexOf(saved) >= 0
+      ? saved
+      : (autoModelLabel(agent) ? '' : (list[0] || ''));
   }
 
   /* 模型下拉里的能力标签：把「设置 → 模型接入」里勾的领域压成单字（文 / 图 / 视 / 音）。
@@ -2406,21 +3262,35 @@
     const agent = currentAgent();
     const row = ((agent && agent.model_options) || [])
       .filter((m) => m && m.name === name)[0];
+    const text = String((row && row.label) || name);
     const tags = ((row && row.domains) || [])
       .map((key) => MODALITY_SHORT[key] || '').filter(Boolean).join('');
-    return tags ? `${name} · ${tags}` : name;
+    return tags ? `${text} · ${tags}` : text;
   }
 
-  function chooseModel(name) {    const agent = currentAgent();
-    const list = (agent && agent.models) || [];
-    if (!list.length) { state.model = ''; render(); return; }
+  function chooseModel(name) {
+    const agent = currentAgent();
+    const list = modelNames(agent);
     const next = String(name || '');
+    /* 空值 = 回到助手的默认档：只有声明得出默认档的接法才有这一项（本机 CLI）。
+       接口型接法没有「默认档」这个概念，空值一律忽略。 */
+    if (next === '' && autoModelLabel(agent)) {
+      if (state.model === '') { syncSelects(); return; }
+      state.model = '';
+      state.models[modelKey()] = '';
+      savePrefs();
+      maybePrewarm();          // 换了模型就是另一个进程（键里有模型名）
+      render();
+      return;
+    }
+    if (!list.length) { state.model = ''; render(); return; }
     /* 不在列表里的值一律忽略：宁可留在旧模型，也不要悄悄换成第一个 */
     if (list.indexOf(next) < 0) { syncSelects(); return; }
     if (next === state.model) return;
     state.model = next;
     state.models[modelKey()] = next;
     savePrefs();
+    maybePrewarm();            // 新模型是一个新会话：趁用户还没发，先建好
     /* 只重画下拉与状态，**不碰** state.messages / state.threadId / 正在跑的流：
        换模型的意思就是「下一轮换个脑子接着说」，不是「重开一段」。 */
     render();
@@ -2429,20 +3299,38 @@
   async function loadState() {
     try {
       const data = await apiJson(`${API}/agents/state?canvas_id=${encodeURIComponent(state.canvasId)}`);
-      state.agents = data.agents || [];
+      state.agents = panelAgents(data.agents);
       state.tools = data.tools || state.tools;
       state.agentId = data.agent_id || '';
       /* 这块画布还没绑助手时，后端会「退而取第一个可用助手」（见 _pick_agent），
          前端必须按同一套口径显示，否则面板上模型下拉永远是「（未设置模型）」，
          用户以为模型没配好，其实只是这里没选——2026-11-23 CDP 复现过。
-         只改本地显示，不写绑定：用户没选过就还没选过，别偷偷改画布设置。 */
+         只改本地显示，不写绑定：用户没选过就还没选过，别偷偷改画布设置。
+         绑定的是网页版也不显示（面板不可选 web）：退到第一个可用助手会让用户
+         以为网页版还在用，说清楚比默默换号强。 */
       if (!state.agentId && (state.agents || []).length) {
         state.agentId = state.agents[0].id;
+      }
+      if (state.agentId && !(state.agents || []).some((a) => a.id === state.agentId)) {
+        const wasWeb = (data.agents || []).some((a) => a.id === state.agentId
+          && isWebKind(a.type));
+        state.agentId = ((state.agents || [])[0] || {}).id || '';
+        if (wasWeb) {
+          /* 绑定的是网页版助手：面板不可选 web（2026-12-05 拍板，网页账号禁不起
+             画布助手高频调用），退到第一个可用助手，并明说换过号，不静默。 */
+          state.error = '本画布绑定的网页版助手已停用（网页账号禁不起画布助手高频调用）';
+          if (state.agentId) {
+            state.error += '，已换用「' + (((state.agents || [])[0] || {}).name || '第一个可用助手') + '」';
+          }
+          state.error += '。网页版只在提示词框的扩写 / 润色里可选。';
+        }
       }
       state.threadId = data.thread_id || '';
       state.threads = data.threads || [];
       state.messages = toMessages(data.messages);
       restoreModel();
+      /* 助手与模型定下来就该预热：用户接着要读历史、想句子，这几秒不花白不花 */
+      if (state.open) maybePrewarm();
     } catch (err) {
       state.error = String((err && err.message) || err);
     }
@@ -2485,14 +3373,12 @@
   /* ------------------------------ 管理配置界面 ------------------------------ */
 
   function newDraft() {
-    /* 新助手默认直接关联模型接入里第一个可用文本模型：已经配过接入的人
-       不必再手填地址 / Key / 模型。没有接入时退回手工模式（下拉仍可切）。
-       max_tokens=0 表示不传，由上游模型按自身默认上限输出。 */
-    const linked = chatModels()[0];
-    return { id: '', name: '新助手', type: 'openai-http', base_url: '', models: [],
-      provider_ref: linked ? linked.provider : '',
-      model_ref: linked ? linked.id : '',
-      system_prompt: '', temperature: 0.7, max_tokens: 0, enabled: true,
+    /* 新建默认走 OpenAI 接口。网页版不在 AI 助手的选择器里（2026-12-05 拍板：
+       网页账号被画布助手高频测试跑到封禁，web 通道只留给提示词框的扩写等
+       低频一单——那里的模型选择器才列 `<站点>-web`）。 */
+    return { id: '', name: '新助手', type: 'openai-http',
+      site: '', account: '', base_url: '', models: [], system_prompt: '',
+      temperature: 0.7, max_tokens: 0, enabled: true,
       has_key: false, key_hint: '',
       capabilities: { read: true, write: true, delete: false } };
   }
@@ -2502,21 +3388,72 @@
     if (box) { box.textContent = text || ''; box.className = bad ? 'bad' : ''; }
   }
 
-  function presetOptions() {
-    return PRESETS.map((p) => `<option value="${esc(p.key)}">${esc(p.name)}</option>`).join('');
-  }
-
-  function providerHelp(d) {
-    if (String(d.type || 'openai-http').toLowerCase() !== 'openai-http') return '';
-    const hit = PRESETS.find((p) => p.base && p.base === String(d.base_url || '').trim());
-    if (!hit || !hit.help) return '';
-    const label = hit.key === 'ollama' ? '查看本机安装说明' : '获取 Key / 查看文档';
-    return `<div class="ag-provider-help"><span>服务商地址已按预设填好。</span>`
-      + `<a href="${esc(hit.help)}" target="_blank" rel="noopener">${label}</a></div>`;
-  }
-
   function providerKind(d) {
     return String(d.type || 'openai-http').trim().toLowerCase();
+  }
+
+  /* `<站点>-web` 是网页版的类型名，站点本身在服务端站点表里：这里只拆前缀。 */
+  function isWebKind(kind) {
+    return String(kind || '').slice(-4) === '-web';
+  }
+
+  /* 本机命令行 agent：它在界面里是一种「运行方式」，不是可编辑的地址。
+     工具仍在这台画布执行（见 app/agent_providers/cli_agent.py 的模块注释）。 */
+  function isCliKind(kind) {
+    return String(kind || '').trim().toLowerCase() === 'cli-agent';
+  }
+
+  /* 厂商卡（只有「OpenAI 接口」那一种接法用得上）：地址与控制台链接都来自服务端，
+     页面不写任何厂商地址。选一家就把地址按它预填。 */
+  function apiVendors() {
+    /* 「自定义」那张卡不从这里出：下拉第一项就是「不预填地址」，再列一次是重复项 */
+    return (state.vendors || []).filter((v) => !v.custom && (v.modes || [])
+      .some((m) => m.mode === 'openai'));
+  }
+
+  function apiVendorOf(base) {
+    const want = String(base || '').trim().replace(/\/+$/, '');
+    return apiVendors().find((v) => (v.modes || []).some((m) => m.mode === 'openai'
+      && String(m.base_url || '').replace(/\/+$/, '') === want)) || null;
+  }
+
+  async function loadVendors(force) {
+    if (!force && state.vendors) return state.vendors;
+    try {
+      const data = await apiJson(`${API}/agents/vendors`);
+      state.vendors = data.vendors || [];
+    } catch (err) {
+      state.vendors = [];
+    }
+    return state.vendors;
+  }
+
+  /* 「OpenAI 接口」那块：厂商下拉（选一家就把地址预填）+ 地址 + Key + 型号。
+     厂商清单来自服务端，面板里不出现任何厂商地址；型号名放高级折叠里，
+     因为多数人是选厂商 + 拉一个默认型号，不该天天对着两行输入框。 */
+  function apiBlock(d, keyHint) {
+    const rows = apiVendors();
+    const picked = apiVendorOf(d.base_url);
+    const opts = ['<option value="">自定义 / 不预填地址</option>'].concat(rows.map((v) => {
+      const mode = (v.modes || []).find((m) => m.mode === 'openai') || {};
+      return `<option value="${esc(v.id)}" ${picked && picked.id === v.id ? 'selected' : ''}>`
+        + `${esc(v.label || v.id)}${mode.credits === false ? ' · 免积分' : ''}</option>`;
+    })).join('');
+    return `<label>厂商<select name="vendor">${opts}</select></label>`
+      + (picked && picked.console
+        ? `<div class="ag-provider-help"><span>已按这家预填地址；Key 在这里拿：</span>`
+          + `<a href="${esc(picked.console)}" target="_blank" rel="noopener">控制台</a></div>`
+        : '')
+      + `<label>API 地址<input name="base_url" value="${esc(d.base_url)}" `
+      + `placeholder="https://api.example.com/v1"></label>`
+      + `<label>API Key<input name="api_key" type="password" autocomplete="off" `
+      + `placeholder="${esc(keyHint)}"></label>`
+      + `<div class="ag-key-row"><span>Key 只存服务端，列表只显示后四位。</span>`
+      + `<button class="ag-mini" data-cfg="clearkey">清除已保存的 Key</button></div>`
+      + '<details class="ag-advanced"><summary>高级：模型名</summary><div class="ag-adv-body">'
+      + `<label>模型（逗号分隔，第一个为默认）<input name="models" `
+      + `value="${esc((d.models || []).join(', '))}"></label>`
+      + '</div></details>';
   }
 
   /* ---------------------------- 模型接入关联 ----------------------------
@@ -2625,89 +3562,63 @@
     const d = state.draft;
     const caps = d.capabilities || {};
     const agents = state.agents || [];
-    const kind = providerKind(d);
+    let kind = providerKind(d);
+    /* 运行方式有两种：内置本地代理（模型接口 + 本地工具循环）与本机命令行 agent。
+       codex-cli 与网页版（`<站点>-web`）仍不在界面里：老数据按接口那条呈现。
+       网页版不进 AI 助手（2026-12-05 拍板：网页账号禁不起画布助手的高频调用，
+       web 通道只留给提示词框的扩写 / 润色）：老 web 草稿打开时直接按本地代理
+       呈现并提示，保存后就落回接口型。 */
+    state.webFallback = false;
+    if (kind !== 'openai-http' && !isCliKind(kind)) {
+      state.webFallback = isWebKind(kind);
+      d.type = 'openai-http';
+      kind = 'openai-http';
+    }
+    const isCli = isCliKind(kind);
     const keyHint = d.has_key ? `已保存 ${esc(d.key_hint || '••••')}（留空不修改）` : '尚未设置';
+    const headNote = isCli
+      ? '本机命令行 agent：模型走你本机已登录的那个 CLI（不填 Key），读画布 / 建节点 / 触发生成仍在这台画布执行。'
+      : '内置本地代理：模型走你选的厂商接口（按量计费），读画布 / 建节点 / 触发生成都在本机执行（网页版只在提示词框的扩写 / 润色里可选）';
     el.cfg.innerHTML = `<div class="ag-cfg-mask" data-cfg="close"></div>`
       + '<div class="ag-cfg-card">'
-      + '<div class="ag-cfg-head"><div><b>AI 助手设置</b><span>配置只保存在本机服务端；API Key 不回传前端</span></div>'
+      + `<div class="ag-cfg-head"><div><b>AI 助手设置</b><span>${headNote}</span></div>`
       + '<button class="ag-x" data-cfg="close" title="关闭">×</button></div>'
       + '<div class="ag-cfg-body"><div class="ag-cfg-list"><div class="ag-cfg-list-head">'
-      + '<b>我的助手</b><button class="ag-mini" data-cfg="new">＋ 新增</button></div><ul>'
+      + '<b>我的助手</b><span class="ag-cfg-headbtns">'
+      + '<button class="ag-mini" data-cfg="new">＋ 新增</button></span></div><ul>'
       + (agents.length ? agents.map((a) => `<li data-cfg="pick" data-id="${esc(a.id)}" `
         + `class="${a.id === d.id ? 'on' : ''}"><span>${esc(a.name)}</span>`
-        + `<small>${esc((a.models || [])[0] || '未设模型')}</small></li>`).join('')
+        + `<small>${esc((a.models || [])[0] || (isCliKind(a.type) ? '本机 CLI' : '未设模型'))}</small></li>`).join('')
         : '<li class="ag-cfg-none">还没有助手</li>')
       + '</ul><p class="ag-cfg-tip">切换助手前请先保存当前修改。</p></div>'
       + '<div class="ag-cfg-form">'
       + `<label>显示名<input name="name" value="${esc(d.name)}"></label>`
-      + `<label>运行方式<select name="type">`
-        + `<option value="openai-http" ${kind === 'openai-http' ? 'selected' : ''}>OpenAI 兼容 API</option>`
-        + `<option value="codex-cli" ${kind === 'codex-cli' ? 'selected' : ''}>本机 Codex CLI</option>`
-        + `<option value="workbuddy" ${kind === 'workbuddy' ? 'selected' : ''}>WorkBuddy 助理</option>`
-        + `</select></label>`
-      + (kind === 'openai-http'
-        ? `<label>服务商<select name="preset">${presetOptions()}</select></label>` + providerHelp(d)
-        : '')
-      + (kind === 'codex-cli'
-        ? '<div class="ag-provider-help"><span>使用本机已安装并登录的 Codex CLI；默认只读，开启写入权限后为工作区写模式。</span></div>'
-        : '')
-      + (kind === 'workbuddy'
-        ? '<div class="ag-provider-help"><span>填写 WorkBuddy OpenAPI 地址与 Access Token；桌面端需保持在线。</span></div>'
-        : '')
-      + (kind !== 'codex-cli'
-        ? `<label>API Key<input name="api_key" type="password" autocomplete="off" `
-          + `placeholder="${esc(keyHint)}"></label>`
-          + '<div class="ag-key-row"><span>Key / Token 只存服务端，列表只显示后四位。</span>'
-          + '<button class="ag-mini" data-cfg="clearkey">清除已保存的 Key</button></div>'
-        : '')
-      + '<details class="ag-advanced"><summary>高级设置：地址 / 模型 / 人设 / 参数</summary>'
-      + '<div class="ag-adv-body">'
-      + (kind === 'openai-http'
-        ? `<label>关联「模型接入」<select name="provider_ref">`
-          + `<option value="">不关联（手工填写地址与 Key）</option>`
-          + chatProviderOptions() + `</select></label>`
-          + `<label id="agModelRefRow"${d.provider_ref ? '' : ' hidden'}>接入模型<select name="model_ref"></select></label>`
-          + '<div id="agLinkInfo" class="ag-provider-help"></div>'
-        : '')
-      + `<label>${kind === 'codex-cli'
-        ? '工作目录（可选，默认项目目录）' : kind === 'workbuddy'
-        ? 'WorkBuddy API 地址（留空用官方默认）' : 'API 地址（OpenAI 兼容，到 /v1 为止）'}`
-        + `<input name="base_url" value="${esc(d.base_url)}" placeholder="${kind === 'codex-cli'
-          ? 'C:\\project\\canvas' : kind === 'workbuddy'
-          ? 'https://www.workbuddy.cn' : 'https://api.deepseek.com/v1'}"></label>`
-      + (kind !== 'workbuddy'
-        ? `<label>${d.provider_ref
-          ? '该连接的可用模型（只读，实际使用上面「接入模型」选中的那个）'
-          : '模型（逗号或换行分隔，第一个为默认）'}<textarea name="models" rows="2">`
-          + `${esc((d.models || []).join(', '))}</textarea></label>` : '')
+      + `<input type="hidden" name="type" value="${isCli ? 'cli-agent' : 'openai-http'}">`
+      + `<p class="ag-provider-help"><span>运行方式：${isCli ? '本机命令行 agent' : '内置本地代理'}</span>`
+      + (isCli
+          ? '——CLI 只负责推理，工具调用与执行仍在这台画布完成；第一次使用要先在本机终端完成一次登录。</p>'
+          : '——模型走下面填的接口，工具调用与执行都在画布本机完成，不依赖任何外部客户端。</p>')
+        + (state.webFallback
+          ? '<p class="ag-provider-help">网页版助手已不再支持：网页账号禁不起画布助手的高频调用（会封号）。'
+          + '提示词框的「AI 扩写 / 润色」仍可选网页模型；这里请改用本地代理。</p>'
+          : '')
+      + (isCli ? '' : apiBlock(d, keyHint))
+      + '<details class="ag-advanced"><summary>高级设置：人设</summary><div class="ag-adv-body">'
       + `<label>系统提示词（留空用默认画布助手人设）<textarea name="system_prompt" rows="3">`
-        + `${esc(d.system_prompt || '')}</textarea></label>`
-      + (kind === 'openai-http'
-        ? '<div class="ag-row">'
-          + `<label>temperature<input name="temperature" type="number" step="0.1" min="0" max="2" `
-          + `value="${Number(d.temperature || 0.7)}"></label>`
-          + `<label>max_tokens（留空自动）<input name="max_tokens" type="number" step="128" min="0" `
-          + `placeholder="留空 = 按模型默认" value="${Number(d.max_tokens) > 0 ? Number(d.max_tokens) : ''}"></label></div>`
-          + '<div class="ag-provider-help"><span>留空表示不发送 max_tokens，由模型自身默认上限决定；'
-          + '只有服务商要求固定长度时才需要填。</span></div>' : '')
+      + `${esc(d.system_prompt || '')}</textarea></label>`
       + '</div></details>'
       + '<div class="ag-caps"><b>画布操作权限</b>'
       + `<label><input type="checkbox" name="cap_read" ${caps.read === false ? '' : 'checked'}> 读取（列节点 / 读提示词 / 搜资产）</label>`
       + `<label><input type="checkbox" name="cap_write" ${caps.write === false ? '' : 'checked'}> 写入（改提示词 / 建节点 / 连线 / 生成）</label>`
       + `<label><input type="checkbox" name="cap_delete" ${caps.delete ? 'checked' : ''}> 删除节点（默认关闭）</label>`
       + `<label><input type="checkbox" name="enabled" ${d.enabled === false ? '' : 'checked'}> 启用此助手</label>`
+      + '</div>'
       + '</div></div></div>'
       + '<div class="ag-cfg-foot"><span id="agCfgMsg"></span>'
       + '<button class="ag-mini danger" data-cfg="delete">删除</button>'
       + '<button class="ag-mini" data-cfg="bind">设为本画布默认</button>'
       + '<button class="ag-mini" data-cfg="test">测试连接</button>'
       + '<button class="ag-primary" data-cfg="save">保存</button></div></div>';
-    const preset = el.cfg.querySelector('[name="preset"]');
-    if (preset) {
-      const hit = PRESETS.find((p) => p.base && p.base === String(d.base_url || '').trim());
-      preset.value = hit ? hit.key : '';
-    }
-    syncLinkFields();
     cfgMsg('');
   }
 
@@ -2721,6 +3632,7 @@
       models: val('models').split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean),
       provider_ref: val('provider_ref'),
       model_ref: val('model_ref'),
+      vendor: val('vendor'),
       type: val('type') || 'openai-http',
       system_prompt: val('system_prompt'),
       temperature: Number(val('temperature')) || 0.7,
@@ -2760,12 +3672,19 @@
     }
   }
 
+  /* 助手配置只有一份实现：设置 → AI 助手（settings-modal.js）。
+     面板里的齿轮改开那个弹窗；下面这份旧表单只留作「设置弹窗没加载」的兜底，
+     免得老页面 / 独立页上点齿轮没反应。 */
   async function openConfig(id) {
+    const modal = window.__settingsModal;
+    if (modal && typeof modal.open === 'function') { modal.open('pipelines'); return; }
     state.configOpen = true;
     state.clearKey = false;
     if (el.cfg) el.cfg.hidden = false;
-    try { await loadAgents(); } catch (err) { cfgMsg(String(err), true); }
-    await loadCatalog();
+    /* 厂商卡与站点表跟助手清单一起取：面板里的下拉要立刻有内容，
+       而且这些清单只有服务端知道（页面不写厂商地址与站名）。 */
+    try { await Promise.all([loadAgents(), loadVendors()]); }
+    catch (err) { cfgMsg(String(err), true); }
     const wanted = id || state.agentId;
     const agent = (state.agents || []).find((a) => a.id === wanted);
     state.draft = agent ? Object.assign({}, agent) : newDraft();
@@ -2857,13 +3776,16 @@
       el.agentSel.dataset.sig = sig;
     }
     const agent = currentAgent();
-    const models = (agent && agent.models) || [];
+    const models = modelNames(agent);
+    const auto = autoModelLabel(agent);
     /* 只配了一个助手时，「换助手」是没有选项的下拉：藏掉，把整行让给模型 */
     el.agentSel.hidden = (state.agents || []).length <= 1;
-    const msig = models.map(modelOptionLabel).join('|') + '#' + state.model;
+    const msig = (auto ? 'auto:' + auto : '') + '|'
+      + models.map(modelOptionLabel).join('|') + '#' + state.model;
     if (el.modelSel.dataset.sig !== msig) {
-      el.modelSel.innerHTML = models.length
-        ? models.map((m) => `<option value="${esc(m)}">${esc(modelOptionLabel(m))}</option>`).join('')
+      const head = auto ? `<option value="">自动 · ${esc(auto)}</option>` : '';
+      el.modelSel.innerHTML = (models.length || auto)
+        ? head + models.map((m) => `<option value="${esc(m)}">${esc(modelOptionLabel(m))}</option>`).join('')
         : '<option value="">（未设置模型）</option>';
       el.modelSel.value = state.model || '';
       el.modelSel.dataset.sig = msig;
@@ -2880,12 +3802,19 @@
     return { vw: Math.max(320, window.innerWidth), vh: Math.max(360, window.innerHeight) };
   }
 
-  /* 默认位置 = 改动前 CSS 的位置（贴右、上留 64、下留 10）。
-     老用户升级后第一次打开，位置不该突然变。 */
+  /* 默认位置 = 右下角一扇矮窗，不是贴右通高的分栏。
+     右、下都留出真正的空隙，高度封顶 —— 用户一眼能看出它是随手放的小窗，
+     拖走、缩放、收成球都有地方可拖。起点还贴着右缘从顶栏往下占满的话，
+     用户只会看到「它定死在右边」，哪怕其实能拖。 */
+  const FLOAT_GAP = 24;      // 浮窗离右缘 / 下缘的呼吸位
+  const FLOAT_TOP = 64;      // 顶栏底下：窗口再高也不许顶到导航上
+  const FLOAT_MAX_H = 420;   // 矮窗：一眼是浮窗，不是侧栏
+
   function defaultRect() {
     const { vw, vh } = viewport();
     const w = clampWidth(state.width);
-    return { x: vw - w - EDGE, y: 64, w, h: Math.max(MIN_H, vh - 64 - EDGE) };
+    const h = Math.max(MIN_H, Math.min(FLOAT_MAX_H, vh - FLOAT_TOP - FLOAT_GAP));
+    return { x: vw - w - FLOAT_GAP, y: vh - h - FLOAT_GAP, w, h };
   }
 
   /* 夹取：宽高有上限，位置始终完整留在视口里。
@@ -2915,23 +3844,53 @@
     return clampRect(out);
   }
 
-  /* 把几何写到面板上（任务台 / 窄屏则清空内联样式，交给 CSS 排版） */
+  /* 让出/收回画布右侧那一条：面板贴右停靠时不遮内容，画布要跟着缩。
+     `invalidateBoardRect` 只挂在 window.resize 上（画布把自身矩形缓存在 JS 里），
+     所以这里补一次 resize —— 否则 fitView 与坐标换算还按旧宽度算，节点会错位。 */
+  function setEdgeInset(on, width) {
+    const body = document.body;
+    const was = body.classList.contains('ag-docked');
+    body.classList.toggle('ag-docked', !!on);
+    if (on && width) body.style.setProperty('--ag-dock-w', Math.round(width) + 'px');
+    if (was !== !!on) window.dispatchEvent(new Event('resize'));
+  }
+
+  /* 把几何写到面板上：任务台 / 贴右停靠（默认）/ 自由窗口；窄屏一律交给 CSS。
+     三种形态共用同一份 innerHTML，靠类名切换排版 —— 不做第二套界面。 */
   function applyWidth() {
     if (!el.dock) return;
     const { vw } = viewport();
     if (state.desk || vw <= 720) {
       ['left', 'top', 'width', 'height', 'right', 'bottom']
         .forEach((key) => { el.dock.style[key] = ''; });
-      el.dock.classList.remove('wide');
+      el.dock.classList.remove('wide', 'is-edge');
       el.dock.classList.toggle('compact', !state.desk);
       if (el.grip) el.grip.hidden = true;
       if (el.size) el.size.hidden = true;
+      setEdgeInset(false);
+      return;
+    }
+    if (state.edge) {
+      const w = clampWidth(state.edgeW || 380);
+      el.dock.style.left = 'auto';
+      el.dock.style.right = '0';
+      el.dock.style.top = '';
+      el.dock.style.bottom = '';
+      el.dock.style.height = '';
+      el.dock.style.width = w + 'px';
+      el.dock.classList.remove('compact', 'wide');
+      el.dock.classList.add('is-edge');
+      /* 停靠时仍可拖左缘调宽（左侧画布随之让位）；等比缩放手柄只属于浮窗 */
+      if (el.grip) el.grip.hidden = false;
+      if (el.size) el.size.hidden = true;
+      /* 面板收着（或收成球）时不能让画布继续空出那一条：那是白占 */
+      setEdgeInset(!!state.open && !state.ball, w);
       return;
     }
     const rect = rectOrDefault();
     state.rect = rect;
     state.width = rect.w;
-    el.dock.classList.remove('compact');
+    el.dock.classList.remove('compact', 'is-edge');
     el.dock.classList.toggle('wide', rect.w >= 520);
     el.dock.style.left = rect.x + 'px';
     el.dock.style.top = rect.y + 'px';
@@ -2941,6 +3900,7 @@
     el.dock.style.height = rect.h + 'px';
     if (el.grip) el.grip.hidden = false;
     if (el.size) el.size.hidden = false;
+    setEdgeInset(false);
   }
 
   /* 从标题栏拖动 = 整扇窗跟着走。指针拖出窗口边缘时提示「松手收成球」，
@@ -2987,7 +3947,9 @@
           y: Math.round(event.clientY - BALL / 2) });
         return;
       }
-      state.rect = snapRect(rectOrDefault());
+      /* 拖到哪停哪：只有开了「贴边吸附」才往边上贴。clampRect 仍然保证
+         整扇窗完整留在视口里 —— 「随意」不等于能拖丢。 */
+      state.rect = state.snap ? snapRect(rectOrDefault()) : clampRect(rectOrDefault());
       applyWidth();
       savePrefs();
     };
@@ -3062,6 +4024,11 @@
       if (Math.abs(event.clientX - drag.sx) > 3) moved = true;
       if (!moved) return;
       const w = clampWidth(drag.w + (drag.sx - event.clientX));
+      if (state.edge && !state.desk && window.innerWidth > 720) {
+        state.edgeW = w;                  // 停靠时只有宽度这一个自由度
+        applyWidth();
+        return;
+      }
       state.rect = clampRect({ x: drag.x + drag.w - w, y: drag.y, w, h: drag.h });
       applyWidth();
     };
@@ -3074,6 +4041,13 @@
       grip.removeEventListener('pointercancel', up);
       try { grip.releasePointerCapture(event.pointerId); } catch (err) { /* 已释放 */ }
       if (!moved) {
+        if (state.edge && !state.desk && window.innerWidth > 720) {
+          const cur = state.edgeW || 380;
+          state.edgeW = clampWidth(cur >= (NARROW_W + WIDE_W) / 2 ? 380 : WIDE_W);
+          applyWidth();
+          savePrefs();
+          return;
+        }
         // 没拖动 = 单击：窄 / 宽两档切换（右边界仍钉住）
         const rect = rectOrDefault();
         const w = clampWidth(rect.w >= (NARROW_W + WIDE_W) / 2 ? NARROW_W : WIDE_W);
@@ -3216,8 +4190,31 @@
 
   function toMessages(rows) {
     return (rows || []).filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
-      .map((m) => ({ id: uid(), role: m.role, content: m.content || '', phase: '',
-        blocks: [{ kind: 'text', text: m.content || '' }] }));
+      .map((m) => {
+        const content = scrub(m.content || '');
+        /* 历史里存的是模型原文：围栏 / `<tool_call>` 都要还原成步骤卡，
+           否则重新打开会话看到的是满屏 XML（用户以为助手坏了）。 */
+        const parsed = m.role === 'assistant' ? parseToolCalls(content)
+          : { text: content, calls: [] };
+        const blocks = [];
+        /* 思考过程排在正文前面：它本来就发生在作答之前。服务端单独存的字段，
+           不在 content 里，所以这里读出来不会带出工具围栏。 */
+        if (m.thinking) blocks.push({ kind: 'think', text: scrub(String(m.thinking)) });
+        if (parsed.text) blocks.push({ kind: 'text', text: parsed.text });
+        /* 服务端存了步骤（工具名 / 入参 / 结果摘要）就按它还原：状态是真的，
+           刷新后看到的卡片和当时一样，而不是一律「历史记录」。 */
+        const saved = Array.isArray(m.steps) ? m.steps : [];
+        if (saved.length) {
+          saved.forEach((s) => blocks.push(restoreStep(s)));
+        } else {
+          parsed.calls.forEach((call) => blocks.push({ kind: 'step', tool: call.name,
+            args: call.args, status: 'done', result: null, note: '历史记录' }));
+        }
+        if (!blocks.length) blocks.push({ kind: 'text', text: '' });
+        return { id: uid(), role: m.role, content, phase: '', blocks,
+          attachments: Array.isArray(m.attachments) ? m.attachments : [],
+          refs: Array.isArray(m.refs) ? m.refs : [] };
+      });
   }
 
   function currentThreadRow() {
@@ -3315,7 +4312,7 @@
       const data = await apiJson(`${API}/agents/threads/messages?${query}`);
       state.threadId = threadId;
       state.messages = toMessages(data.messages);
-      state.hops = 0;
+      state.hops = 0; state.batches = 0;
       state.error = '';
       renderMessages();
       await loadOverview();
@@ -3332,7 +4329,7 @@
         { canvas_id: state.canvasId, agent_id: state.agentId });
       state.threadId = (data.thread && data.thread.id) || data.current || '';
       state.messages = [];
-      state.hops = 0;
+      state.hops = 0; state.batches = 0;
       state.error = '';
       renderMessages();
       await loadOverview();
@@ -3379,6 +4376,16 @@
     if (state.desk) loadOverview();
   }
 
+  /* 停靠 / 浮窗：两形态共用同一份内容，只换几何与是否让出画布空间。
+     浮窗记忆保留上次的位置大小（state.rect），切回来还是原样。 */
+  function setEdge(on) {
+    state.edge = !!on;
+    if (!state.edge && !state.rect) state.rect = defaultRect();
+    savePrefs();
+    applyWidth();
+    render();
+  }
+
   /* ------------------------------ @ 引用 / 斜杠指令 ------------------------------ */
   /* 画布场景下「@ 第 3 镜」比一句文字描述准得多：模型不用猜你说的是哪个节点。
      指令集直接复用空态那几条（QUICK_PROMPTS），不另立一套词表。 */
@@ -3387,11 +4394,54 @@
   const NODE_KIND = { minimax: '视频', video: '视频', image: '图片', audio: '音频',
     text: '文本', group: '分组', comfy: '生成', asset: '素材' };
 
+  /* 已装技能包：`/` 菜单里「技能」那一段的候选。拉不到就当成没装，
+     对话照常——没有候选等于「只有索引」的原状，不是错误。
+     **空清单不算「拉过了」**：`[]` 是真值，只判 `if (state.packs)` 会把「一个都没装」
+     永久缓存住，用户在设置里装完包回来打 `/` 仍看不到技能，得刷新页面才好。
+     空结果给 1.5 秒冷却，既不让人等，也不会每敲一个字发一次请求。 */
+  let packFetchAt = 0;
+  function ensurePacks() {
+    if (state.packs && state.packs.length) return;
+    if (Date.now() - packFetchAt < 1500) return;
+    packFetchAt = Date.now();
+    if (typeof fetch !== 'function') return;
+    fetch(`${API}/prompt-skills/packs`)
+      .then((r) => (r.ok ? r.json() : { packs: [] }))
+      .then((box) => {
+        state.packs = (box && box.packs) || [];
+        if (state.mention.open && state.mention.kind === 'cmd') renderMention();
+      })
+      .catch(() => { state.packs = state.packs || []; });
+  }
+
+  function skillRows(q) {
+    const out = [];
+    (state.packs || []).forEach((p) => {
+      (p.skills || []).forEach((s) => {
+        const label = String(s.name || s.path || '');
+        const path = String(s.path || '');
+        if (!p.id || !path || !label) return;
+        /* 检索面比显示面宽：包名也在命中词里，按「manju」能一口气捞出整套 */
+        const hay = `${label} ${p.id} ${s.desc || ''}`.toLowerCase();
+        if (q && !hay.includes(q)) return;
+        out.push({ kind: 'skill', label, note: '技能', pack: p.id, path,
+          version: s.version || '',
+          /* 包的入口技能（`pack.entry`，那一份总控）排最前：技能多的包
+             不该让子技能把总控挤到列表后面。 */
+          rank: s.path === p.entry ? 0 : 1 });
+      });
+    });
+    return out.sort((a, b) => a.rank - b.rank);
+  }
+
   function mentionRows(kind, query) {
     const q = String(query || '').trim().toLowerCase();
     if (kind === 'cmd') {
-      return QUICK_PROMPTS.filter((item) => !q || item.title.toLowerCase().includes(q))
-        .map((item) => ({ label: item.title, note: '指令', value: item.prompt }));
+      const cmds = QUICK_PROMPTS.filter((item) => !q || item.title.toLowerCase().includes(q))
+        .map((item) => ({ kind: 'cmd', label: item.title, note: '指令', value: item.prompt }));
+      /* 指令在上、技能在下：指令是「说什么」，技能是「按哪套规则做」。
+         技能排在后面，是因为它得先被用户知道存在——第一段永远是最好找的那段。 */
+      return cmds.concat(skillRows(q));
     }
     /* 节点在 `st().nodes`，画布对象在 `st().canvas`——和 buildContext / stepDiff 保持同一取法 */
     const s = st();
@@ -3403,7 +4453,7 @@
       const text = `${label} ${n.title || ''} ${n.name || ''} ${n.id || ''} ${n.type || ''} ${promptOf(n).slice(0, 40)}`.toLowerCase();
       return !q || text.includes(q);
     }).slice(0, 24).map((n) => ({ label: nodeName(n) || n.id,
-      note: NODE_KIND[n.type] || String(n.type || '节点'), value: n.id }));
+      note: NODE_KIND[n.type] || String(n.type || '节点'), value: n.id, node: n }));
   }
 
   function closeMention() {
@@ -3418,14 +4468,17 @@
     state.mention.rows = rows;
     if (!rows.length) {
       el.mention.innerHTML = '<div class="ag-mrow is-empty">'
-        + (state.mention.kind === 'cmd' ? '没有匹配的指令'
+        + (state.mention.kind === 'cmd' ? '没有匹配的指令或技能'
           : (((st() && st().nodes) || []).length ? '没有匹配的节点' : '这块画布还没有节点'))
         + '</div>';
     } else {
       if (state.mention.index > rows.length - 1) state.mention.index = rows.length - 1;
       el.mention.innerHTML = rows.map((row, i) => (
         `<button type="button" class="ag-mrow${i === state.mention.index ? ' is-on' : ''}"`
-        + ` data-ag="mention" data-mi="${i}"><em>${esc(row.note)}</em>`
+        + ` data-ag="mention" data-mi="${i}"`
+        + (row.kind === 'skill'
+          ? ` title="包 ${esc(row.pack)} · ${esc(row.path)}${row.version ? ' · v' + esc(row.version) : ''}"` : '')
+        + `><em>${esc(row.note)}</em>`
         + `<span>${esc(row.label)}</span></button>`)).join('');
     }
     el.mention.hidden = false;
@@ -3442,6 +4495,8 @@
     state.mention.query = hit[3];
     state.mention.start = hit.index + hit[1].length;
     state.mention.index = 0;
+    /* 斜杠菜单里有「技能」一段，候选来自已装技能包：第一次打开就拉一次 */
+    if (state.mention.kind === 'cmd') ensurePacks();
     renderMention();
   }
 
@@ -3464,10 +4519,33 @@
     const kind = state.mention.kind;
     const start = state.mention.start;
     const caret = el.text.selectionStart || 0;
-    const insert = kind === 'node' ? `@${row.label} ` : `${row.value} `;
+    let insert;
+    if (kind === 'node') insert = `@${row.label} `;
+    else if (row.kind === 'skill') insert = `/${row.pack}/${row.label} `;
+    else insert = `${row.value} `;
     el.text.value = el.text.value.slice(0, start) + insert + el.text.value.slice(caret);
     el.text.selectionStart = start + insert.length;
     el.text.selectionEnd = start + insert.length;
+    /* 正文里的 `@名字` 只是给人看的；模型要的是 id。挑中就把结构化引用记下来一起发，
+       否则助手只能凭名字猜是哪张卡（画布上同名节点很常见）。 */
+    if (kind === 'node' && row.node) {
+      const n = row.node;
+      if (!state.refs.some((r) => r.id === n.id)) {
+        state.refs.push({ kind: 'node', id: n.id, type: n.type || '', name: row.label,
+          xy: `${Math.round(n.x || 0)},${Math.round(n.y || 0)}`,
+          prompt: promptOf(n).slice(0, 160) });
+      }
+      renderDraft();
+    } else if (row.kind === 'skill') {
+      /* 技能引用同样靠 token 锚定：正文里删掉 `/包/技能`，这一轮就不再点名它。
+         pack + path 原样带走（正是 skill.read 的两个必填参数），前端不拼路径。 */
+      const token = `/${row.pack}/${row.label}`;
+      if (!state.refs.some((r) => r.token === token)) {
+        state.refs.push({ kind: 'skill', pack: row.pack, path: row.path,
+          name: row.label, token });
+      }
+      renderDraft();
+    }
     closeMention();
     autosizeInput();
     el.text.focus();
@@ -3493,6 +4571,146 @@
     return false;
   }
 
+  /* ------------------------------ 停止 ------------------------------ */
+
+  /* 停止 = 这一轮到此为止：断流、放弃排队中的步骤、正在等的那一步如实标成已跳过，
+     并且**不再把结果回喂给模型**。以前只做了「断流」这一半，
+     所以用户看到的是「点了停止，助手又自己跑了一轮」。 */
+  function stopRun() {
+    state.aborted = true;
+    if (state.controller) {
+      try { state.controller.abort(); } catch (err) { /* 已经断了 */ }
+    }
+    state.messages.forEach((m) => stepsOf(m).forEach((step) => {
+      if (step.status === 'pending' || step.status === 'confirm' || step.status === 'running') {
+        step.status = 'skipped';
+        step.note = '已停止：这一步没跑完';
+      }
+    }));
+    renderMessages();
+    render();
+  }
+
+  /* -------------------------- 引用与附件（输入区草稿） -------------------------- */
+
+  function refsHtml(list, removable) {
+    if (!list || !list.length) return '';
+    return '<div class="ag-refs">' + list.map((r, i) =>
+      `<span class="ag-ref"><i>${esc(r.kind === 'skill' ? '技能'
+        : (NODE_KIND[r.type] || '节点'))}</i>${esc(r.name || r.id)}`
+      + (removable
+        ? `<button type="button" data-ag="dropref" data-i="${i}" title="去掉这个引用">✕</button>`
+        : '')
+      + '</span>').join('') + '</div>';
+  }
+
+  function attsHtml(list, removable) {
+    if (!list || !list.length) return '';
+    return '<div class="ag-atts">' + list.map((a, i) => {
+      const url = String(a.url || '');
+      const isImg = String(a.kind || '') === 'image' || /\.(png|jpe?g|gif|webp|bmp)$/i.test(url);
+      const rm = removable
+        ? `<button type="button" data-ag="dropatt" data-i="${i}" title="去掉这个附件">✕</button>`
+        : '';
+      return isImg
+        ? `<span class="ag-att is-img"><img src="${esc(url)}" alt="">`
+          + `<em>${esc(a.name || '图片')}</em>${rm}</span>`
+        : `<span class="ag-att"><i>◧</i><em>${esc(a.name || '附件')}</em>${rm}</span>`;
+    }).join('') + '</div>';
+  }
+
+  /* 正文里已经删掉名字的引用不再发：用户删了文字却没点 ✕ 的，
+     再把 id 发上去就是「点名了一个没提到的东西」。
+     节点 / 素材认 `@名字`，技能认自己的 `/包/技能` token —— 后者带斜杠，
+     用 `@名字` 那一套判会把技能引用一律判成「已删」。 */
+  function refAlive(r, text) {
+    return text.indexOf(r.token || ('@' + r.name)) >= 0;
+  }
+
+  function pruneRefs() {
+    const text = el.text ? el.text.value : '';
+    const before = (state.refs || []).length;
+    state.refs = (state.refs || []).filter((r) => refAlive(r, text));
+    return state.refs.length !== before;
+  }
+
+  function liveRefs() {
+    const text = el.text ? el.text.value : '';
+    return (state.refs || []).filter((r) => refAlive(r, text));
+  }
+
+  function renderDraft() {
+    if (el.refs) { el.refs.innerHTML = refsHtml(state.refs, true); el.refs.hidden = !state.refs.length; }
+    if (el.atts) { el.atts.innerHTML = attsHtml(state.attachments, true); el.atts.hidden = !state.attachments.length; }
+    if (el.attachBtn) el.attachBtn.disabled = !!state.uploading;
+  }
+
+  async function uploadFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length || state.uploading) return;
+    const fd = new FormData();
+    files.forEach((f) => fd.append('files', f));
+    state.uploading = true;
+    state.error = '';
+    render();
+    try {
+      const res = await fetch(`${API}/upload`, { method: 'POST', body: fd });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const box = await res.json();
+      (box.files || []).forEach((f) => state.attachments.push({
+        name: f.name || f.filename || '附件', filename: f.filename, url: f.url,
+        kind: f.kind, size: f.size, comfy_name: f.comfy_name }));
+    } catch (err) {
+      state.error = `附件上传失败：${(err && err.message) || err}`;
+    } finally {
+      state.uploading = false;
+      renderDraft();
+      render();
+    }
+  }
+
+  /* 输入框 → 一轮对话：正文、附件、还留在正文里的 @ 引用一起发。 */
+  function submitInput() {
+    if (!el.text) return;
+    const text = el.text.value.trim();
+    const files = state.attachments.slice();
+    const refs = liveRefs();
+    if (!text && !files.length) return;
+    el.text.value = '';
+    state.attachments = [];
+    state.refs = [];
+    autosizeInput();
+    closeMention();
+    renderDraft();
+    send(text || '请处理这些附件。', { attachments: files, mentions: refs });
+  }
+
+  /* 空态任务 chip：只在「输入框空着、也没有附件」时出现 */
+  function syncQuick() {
+    if (!el.quick) return;
+    const empty = !(el.text && el.text.value.trim())
+      && !state.refs.length && !state.attachments.length;
+    el.quick.hidden = !empty;
+  }
+
+  /* 预热：打开面板时让服务端先把常驻会话建好。
+     实测首轮首字 9.8s、同进程第二轮 1.4s —— 这 8 秒本可以花在用户打字上。
+     同一「画布 × 助手 × 模型」只发一次；接口型助手会被后端跳过（skipped）。 */
+  let prewarmSig = '';
+  function maybePrewarm() {
+    if (!state.agentId || !state.canvasId) return;
+    /* 纯前端跑单测的沙箱里没有 fetch（c189 就是那样跑的），没有就当成「预热不可用」 */
+    if (typeof fetch !== 'function') return;
+    const sig = [state.canvasId, state.agentId, state.model].join('|');
+    if (sig === prewarmSig) return;
+    prewarmSig = sig;
+    fetch(`${API}/agents/prewarm`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent_id: state.agentId, model: state.model,
+        canvas_id: state.canvasId }),
+    }).catch(() => { /* 预热失败不打扰用户：正式发消息时该报的错照报 */ });
+  }
+
   function render() {
     if (!el.dock) return;
     el.dock.hidden = !state.open || state.ball;
@@ -3511,20 +4729,31 @@
     const chip = document.getElementById('agentOpenBtn');
     if (chip) chip.classList.toggle('is-on', state.open && !state.ball);
     syncSelects();
+    syncQuick();
     if (el.ctx) el.ctx.checked = state.ctxOn;
+    if (el.shot) el.shot.checked = state.shotOn;
     if (el.auto) el.auto.checked = state.autoRun;
+    if (el.snap) el.snap.checked = state.snap;
+    /* 吸附开关只在浮窗形态出现：停靠时窗口不属于「拖到哪停哪」这套语义 */
+    if (el.snapWrap) el.snapWrap.hidden = !!state.edge || state.desk;
     if (el.status) {
-      const agent = currentAgent();
-      el.status.textContent = agent
-        ? `已绑定本画布 · ${agent.name}`
-        : '未配置助手';
+      /* 副标题行不再重复助手名：底部下拉和每条消息头都已经写了，这里再写一遍
+         只会在 380px 宽里被挤成「Dee…」，还把三个开关顶掉。只在没配对助手时留一句提示。 */
+      el.status.textContent = currentAgent() ? '' : '未配置助手';
     }
     if (el.title) {
       const row = currentThreadRow();
       el.title.textContent = state.desk
         ? (row && row.title) || '新任务'
-        : ((currentAgent() && currentAgent().name) || 'AI 助手');
+        : 'AI 助手';
       el.title.title = state.desk ? '当前任务' : '';
+    }
+    if (el.edgeBtn) {
+      /* 一个按钮表达「另一种形态」：停靠时给浮窗图标，浮窗时给停靠图标 */
+      el.edgeBtn.textContent = state.edge ? '⧉' : '⇥';
+      el.edgeBtn.classList.toggle('is-on', !state.edge);
+      el.edgeBtn.title = state.edge ? '改成浮窗（可以拖到画面任意位置）' : '停靠在右侧（画布让位，不遮内容）';
+      el.edgeBtn.hidden = state.desk;
     }
     if (el.deskBtn) {
       /* 任务台里这个按钮变成「回画布」：图标 ⇤ 太隐蔽，用户找不到出口 */
@@ -3547,8 +4776,28 @@
         : '不注入画布结构，助手只能按你的文字理解';
     }
     if (el.send) el.send.disabled = state.busy || !state.agentId;
-    if (el.stop) el.stop.hidden = !state.busy;
-    if (el.error) { el.error.textContent = state.error || ''; el.error.hidden = !state.error; }
+    /* 已经点了停止就别再给一个「停止」按钮：那一轮已经收尾了 */
+    if (el.stop) el.stop.hidden = !state.busy || state.aborted;
+    if (el.attachBtn) el.attachBtn.disabled = !!state.uploading;
+    if (el.error) {
+      const msg = state.error || '';
+      /* 换了一条就重新折回两行：上一条被点开过，新消息不该继承展开态 */
+      if (el.error.textContent !== msg) {
+        el.error.textContent = msg;
+        el.error.classList.remove('is-open');
+      }
+      el.error.title = msg ? msg + '（点一下展开/收起）' : '';
+      el.error.hidden = !msg;
+    }
+    syncMore();
+  }
+
+  /* 消息区底部渐隐只在「下面还有」时开：触底了还留着会糊住真正的最后一行 */
+  function syncMore() {
+    const box = el.messages;
+    if (!box) return;
+    const more = box.scrollHeight - box.scrollTop - box.clientHeight > 6;
+    box.classList.toggle('is-more', more);
   }
 
   function toggle(force) {
@@ -3559,6 +4808,10 @@
       state.opened = true;   // 本会话点开过：收起后才有球可点
       state.unread = 0;
       if (el.messages) el.messages.dataset.forceBottom = '1';
+      maybePrewarm();        // 打开就开始建会话：第一句要等的那 9 秒提前花掉
+      /* `/` 菜单里的「技能」一段要有候选才叫能用：打开就拉一次已装技能包，
+         别等用户打了斜杠才第一次往返（那一下会先闪一段「只有指令」）。 */
+      ensurePacks();
     }
     savePrefs();
     render();
@@ -3601,19 +4854,34 @@
       + '<b class="ag-title" id="agTitle">AI 助手</b>'
       /* 标题栏不再放下拉：换助手、换模型都属于「这一轮怎么答」，全挪到输入框上方，
          标题栏只留标题和按钮。以前两个下拉挤在右上角，长得一样、职责不同，分不清。 */
+      + '<button class="ag-icon" id="agEdgeBtn" data-ag="edge"'
+      + ' title="停靠在右侧（画布让位）/ 改成浮窗">⇥</button>'
       + '<button class="ag-icon" id="agDeskBtn" data-ag="desk" title="展开成任务台">⤢</button>'
       + '<button class="ag-icon" data-ag="manage" title="管理与配置">⚙</button>'
-      + '<button class="ag-icon" data-ag="newthread" title="新建任务">＋</button>'
       + '<button class="ag-icon" id="agCollapseBtn" data-ag="collapse"'
       + ' title="收起成球：球可以拖着走，点一下就回来（双击标题栏同样）">›</button></div>'
+      /* 副标题行只留「这一轮怎么答」的两个开关。贴边吸附是窗口摆法，不是回答方式，
+         没有位置留它——停靠形态下它本来就无意义。 */
       + '<div class="ag-sub"><span id="agStatus"></span>'
       + '<span class="ag-ctxbar" id="agCtxBar" hidden></span>'
-      + '<label><input type="checkbox" id="agCtx">画布上下文</label>'
-      + '<label><input type="checkbox" id="agAuto">自动执行</label></div>'
+      + '<label title="把画布结构一并给助手（节点、连线、选中项）">'
+      + '<input type="checkbox" id="agCtx">画布</label>'
+      /* 「画面」和「画布」是两件事：画布给的是结构（id/坐标/提示词），画面给的是
+         像素（这一屏长什么样）。用户说「风格不统一」「这个构图怪」时，只有后者有用。 */
+      + '<label title="把当前视口里的卡片拼成一张图给助手看；会为读图切到能看图的模型，每轮多花一张图的 token">'
+      + '<input type="checkbox" id="agShot">画面</label>'
+      + '<label title="助手声明的画布操作直接执行，不逐条确认">'
+      + '<input type="checkbox" id="agAuto">自动</label>'
+      /* 贴边吸附只对「浮窗」有意义：停靠形态下窗口钉死在右边，没有可吸附的位置。
+         所以它留在 DOM 里（切到浮窗就出现），但不占停靠时的界面。 */
+      + '<label id="agSnapWrap" hidden title="松手时离屏幕边 20px 内自动贴上去；关掉就是拖到哪停哪">'
+      + '<input type="checkbox" id="agSnap">贴边吸附</label></div>'
       + '<div class="ag-error" id="agError" hidden></div>'
       + '<div class="ag-quick" id="agQuick"></div>'
       + '<div class="ag-msgs" id="agMsgs"></div>'
       + '<div class="ag-input"><div class="ag-mention" id="agMention" hidden></div>'
+      + '<div id="agRefs" hidden></div>'
+      + '<div id="agAtts" hidden></div>'
       /* 助手 + 模型：都贴在输入框上方一行。换助手 = 换「谁在回答」，
          换模型 = 换「用哪个脑子」，都是发之前顺手改的事。 */
       + '<div class="ag-picks">'
@@ -3621,13 +4889,13 @@
       + '<select id="agModelSel" class="ag-model"'
       + ' title="模型：切换只影响下一轮，这段对话继续在"></select></div>'
       + '<textarea id="agText" rows="3" '
-      + 'placeholder="今天帮你做点什么？@ 引用节点，/ 调用指令"></textarea>'
+      + 'placeholder="问点什么，或直接说要改哪一镜。@ 引用节点，/ 点名技能，可拖入图片"></textarea>'
+      + '<input type="file" id="agFiles" multiple hidden>'
       + '<div class="ag-actions">'
       + '<button class="ag-mini ag-tool" type="button" data-ag="trigger" data-trigger="@" '
-      + 'title="引用画布里的节点">@ 引用</button>'
-      + '<button class="ag-mini ag-tool" type="button" data-ag="trigger" data-trigger="/" '
-      + 'title="用一条现成指令起头">/ 指令</button>'
-      + '<span class="ag-hint">Enter 发送 · Shift+Enter 换行</span>'
+      + 'title="引用画布里的节点（也可以直接打 @）">＠</button>'
+      + '<button class="ag-mini ag-tool" type="button" id="agAttachBtn" data-ag="attach" '
+      + 'title="上传图片 / 文档 / 音频给助手看">附件</button>'
       + '<button class="ag-mini" data-ag="stop" hidden>停止</button>'
       + '<button class="ag-primary" data-ag="send">发送</button></div></div>'
       /* 两个把手是「这扇窗」的，不是输入框的：必须挂在 .ag-input 外面。
@@ -3674,10 +4942,16 @@
     el.agentSel = dock.querySelector('#agAgentSel');
     el.modelSel = dock.querySelector('#agModelSel');
     el.ctx = dock.querySelector('#agCtx');
+    el.shot = dock.querySelector('#agShot');
     el.ctxBar = dock.querySelector('#agCtxBar');
     el.auto = dock.querySelector('#agAuto');
+    el.snap = dock.querySelector('#agSnap');
+    el.snapWrap = dock.querySelector('#agSnapWrap');
     el.status = dock.querySelector('#agStatus');
     el.send = dock.querySelector('[data-ag="send"]');
+    /* 按键提示挂在按钮的 title 上，不再占输入区一行字：那一行每句话都在那儿，
+       挤掉的正是输入框本来的宽度。 */
+    if (el.send) el.send.title = 'Enter 发送 · Shift+Enter 换行';
     el.stop = dock.querySelector('[data-ag="stop"]');
     el.error = dock.querySelector('#agError');
     el.railList = dock.querySelector('#agRailList');
@@ -3685,9 +4959,14 @@
     el.mention = dock.querySelector('#agMention');
     el.title = dock.querySelector('#agTitle');
     el.deskBtn = dock.querySelector('#agDeskBtn');
+    el.edgeBtn = dock.querySelector('#agEdgeBtn');
     el.collapseBtn = dock.querySelector('#agCollapseBtn');
     el.grip = dock.querySelector('.ag-grip');
     el.size = dock.querySelector('.ag-size');
+    el.refs = dock.querySelector('#agRefs');
+    el.atts = dock.querySelector('#agAtts');
+    el.files = dock.querySelector('#agFiles');
+    el.attachBtn = dock.querySelector('#agAttachBtn');
     el.quick.innerHTML = QUICK_PROMPTS.map((q) =>
       `<button class="ag-chip" type="button" data-ag="suggest" data-prompt="${esc(q.prompt)}"`
       + ` title="${esc(q.prompt)}">${esc(q.title)}</button>`).join('');
@@ -3700,6 +4979,12 @@
     autosizeInput();
     /* 窗口变了先夹几何：不然拖到右下的面板会跟着屏幕一起「出界」 */
     window.addEventListener('resize', () => { applyWidth(); applyBall(); });
+    /* 提示条默认折两行，点一下看全文。真报错基本一两行，展开没有副作用；
+       三行以上的只有「为什么不是网页版」那条配置说明。 */
+    if (el.error) {
+      el.error.addEventListener('click', () => el.error.classList.toggle('is-open'));
+    }
+    if (el.messages) el.messages.addEventListener('scroll', syncMore, { passive: true });
 
     // 面板内的键盘/指针事件不能漏给上游（Delete 删节点、Ctrl+S 保存…）
     ['click', 'pointerdown'].forEach((type) => {
@@ -3724,6 +5009,7 @@
         return;
       }
       if (action === 'desk') { setDesk(!state.desk); return; }
+      if (action === 'edge') { setEdge(!state.edge); return; }
       if (action === 'manage') { openConfig(); return; }
       if (action === 'newthread') { await newThread(); return; }
       if (action === 'trigger') { insertTrigger(hit.dataset.trigger || '@'); return; }
@@ -3737,17 +5023,11 @@
         await dropThread(hit, hit.dataset.cid, hit.dataset.aid, hit.dataset.tid);
         return;
       }
-      if (action === 'stop') {
-        state.aborted = true;
-        if (state.controller) state.controller.abort();
-        return;
-      }
-      if (action === 'send') {
-        const text = el.text.value.trim();
-        el.text.value = '';
-        send(text);
-        return;
-      }
+      if (action === 'stop') { stopRun(); return; }
+      if (action === 'send') { submitInput(); return; }
+      if (action === 'attach') { if (el.files) el.files.click(); return; }
+      if (action === 'dropref') { state.refs.splice(Number(hit.dataset.i), 1); renderDraft(); return; }
+      if (action === 'dropatt') { state.attachments.splice(Number(hit.dataset.i), 1); renderDraft(); return; }
       if (action === 'suggest') { usePrompt(hit.dataset.prompt); return; }
       if (action === 'copy') {
         const msg = state.messages[Number(hit.dataset.mi)];
@@ -3798,11 +5078,32 @@
       if (event.target === el.agentSel) { switchAgent(el.agentSel.value); return; }
       if (event.target === el.modelSel) { chooseModel(el.modelSel.value); return; }
       if (event.target === el.ctx) { state.ctxOn = el.ctx.checked; savePrefs(); render(); return; }
-      if (event.target === el.auto) { state.autoRun = el.auto.checked; savePrefs(); }
+      if (event.target === el.shot) { state.shotOn = el.shot.checked; savePrefs(); return; }
+      if (event.target === el.auto) { state.autoRun = el.auto.checked; savePrefs(); return; }
+      if (event.target === el.snap) { state.snap = el.snap.checked; savePrefs(); }
     });
 
-    el.text.addEventListener('input', () => { autosizeInput(); syncMention(); });
+    el.text.addEventListener('input', () => {
+      autosizeInput();
+      syncMention();
+      if (pruneRefs()) renderDraft();
+      /* 空态那排任务 chip 只属于「还没想好说什么」的那一刻：一开始打字就收起，
+         否则输入框上永远压着四行别人的句子，看着像功能，实际是噪音。 */
+      syncQuick();
+    });
     el.text.addEventListener('click', syncMention);
+    el.text.addEventListener('paste', (event) => {
+      const items = (event.clipboardData && event.clipboardData.items) || [];
+      const blobs = [];
+      for (let i = 0; i < items.length; i += 1) {
+        if (items[i].kind !== 'file' || !/^image\//.test(items[i].type)) continue;
+        const blob = items[i].getAsFile();
+        if (blob) blobs.push(new File([blob], `paste-${Date.now()}.png`, { type: blob.type }));
+      }
+      if (!blobs.length) return;
+      event.preventDefault();
+      uploadFiles(blobs);
+    });
     el.text.addEventListener('blur', () => setTimeout(() => {
       /* 点选择器里的项时输入框会先 blur：留一点时间让 click 落地再收 */
       if (document.activeElement !== el.text) closeMention();
@@ -3814,11 +5115,7 @@
            少这一条，打「yuyejie」会直接把半截拼音发出去。 */
         if (event.isComposing || event.keyCode === 229) return;
         event.preventDefault();
-        const text = el.text.value.trim();
-        el.text.value = '';
-        autosizeInput();
-        closeMention();
-        send(text);
+        submitInput();
       }
     });
 
@@ -3828,30 +5125,62 @@
       onConfigAction(hit.dataset.cfg, hit);
     });
     cfg.addEventListener('change', (event) => {
+      /* 选了厂商就按这家的地址预填；「自定义」保留用户已填的地址。 */
+      if (event.target.name === 'vendor') {
+        if (!state.draft) state.draft = newDraft();
+        const picked = apiVendors().find((v) => v.id === event.target.value);
+        const mode = picked ? (picked.modes || []).find((m) => m.mode === 'openai') : null;
+        if (mode && mode.base_url) state.draft.base_url = mode.base_url;
+        if (mode && (mode.models || []).length && !(state.draft.models || []).length) {
+          state.draft.models = mode.models.slice();
+        }
+        renderConfig();
+        return;
+      }
+      if (event.target.name === 'account') {
+        if (!state.draft) state.draft = newDraft();
+        state.draft.account = event.target.value;
+        renderConfig();
+        return;
+      }
       if (event.target.name === 'type') {
         state.draft.type = event.target.value;
         renderConfig();
         cfgMsg('已切换运行方式，请补齐对应配置');
         return;
       }
-      if (event.target.name === 'provider_ref' || event.target.name === 'model_ref') {
-        if (!state.draft) state.draft = newDraft();
-        state.draft.provider_ref = String(
-          (el.cfg.querySelector('[name="provider_ref"]') || {}).value || '');
-        state.draft.model_ref = String(
-          (el.cfg.querySelector('[name="model_ref"]') || {}).value || '');
-        syncLinkFields();
-        return;
-      }
-      if (event.target.name !== 'preset') return;
-      const preset = PRESETS.find((p) => p.key === event.target.value);
-      if (!preset || !preset.base) return;
-      const base = cfg.querySelector('[name="base_url"]');
-      const models = cfg.querySelector('[name="models"]');
-      if (base) base.value = preset.base;
-      if (models) models.value = preset.models.join(', ');
-      cfgMsg(`已填入 ${preset.name} 的示例地址与模型，请按服务商文档核对并填写 Key`);
     });
+
+    if (el.files) el.files.addEventListener('change', () => {
+      uploadFiles(el.files.files);
+      el.files.value = '';
+    });
+
+    /* 拖文件进面板 = 加附件：比先点按钮再选文件顺手 */
+    const hasFiles = (event) => !!(event.dataTransfer
+      && Array.from(event.dataTransfer.types || []).indexOf('Files') >= 0);
+    dock.addEventListener('dragover', (event) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      dock.classList.add('is-drop');
+    });
+    dock.addEventListener('dragleave', (event) => {
+      if (!dock.contains(event.relatedTarget)) dock.classList.remove('is-drop');
+    });
+    dock.addEventListener('drop', (event) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      dock.classList.remove('is-drop');
+      uploadFiles(event.dataTransfer.files);
+    });
+
+    /* 过程条：用户手动展开 / 收起要记住，否则下次重绘又把人刚点开的合上。
+       toggle 不冒泡，只能捕获阶段听。 */
+    dock.addEventListener('toggle', (event) => {
+      const box = event.target;
+      if (!box || !box.classList || !box.classList.contains('ag-proc')) return;
+      runOpen[box.dataset.run] = box.open;
+    }, true);
 
     // Esc 只接管管理弹窗：上游自己也用 Esc 关面板，别抢
     document.addEventListener('keydown', (event) => {
@@ -3883,10 +5212,15 @@
 
   /* 测试钩子（vm 回归用）：阶段 2 的纯函数（切块后的解析、差异、卡片）都在这里，
      浏览器里跑不了单测，但它们是「看得对不对」的全部依据。 */
-  window.__agent = { state, buildContext, parseToolCalls, runTool, promptOf, nodeBrief,
+  window.__agent = { state, buildContext, canvasOverview, paintOverview, fitText,
+    parseToolCalls, runTool,
+    promptOf, nodeBrief,
     isAllowed, groupOf, renderMessages, render, renderConfig, mount, toggle,
     loadState, switchAgent, openConfig, closeConfig, send,
-    diffLines, stepsOf, textOf, stepAt, stepHtml, finishStream, blocksHtml,
+    diffLines, stepDiff, stepsOf, textOf, stepAt, stepHtml, finishStream, blocksHtml,
+    /* 过程聚合 / 停止 / 输入区（vm 回归用） */
+    msgBodyHtml, msgSegments, stopRun, submitInput, refsHtml, attsHtml,
+    mdToHtml: (text) => mdToHtml(text), plainHtml,
     /* 任务台：左栏分组与会话切换（渲染是纯函数，vm 里可断言） */
     railHtml, relTime, mentionRows, currentThreadRow, toMessages,
     setDesk, openThread, newThread, dropThread, loadOverview, insertTrigger,

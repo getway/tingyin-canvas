@@ -87,10 +87,7 @@
   }
 
   function $(id) { return document.getElementById(id); }
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
   function text(id, v) { var el = $(id); if (el) el.textContent = v; }
   function html(id, v) { var el = $(id); if (el) el.innerHTML = v; }
   function gb(mb) { return (Number(mb || 0) / 1024).toFixed(1) + ' GB'; }
@@ -115,17 +112,7 @@
     toastTimer = setTimeout(function () { el.hidden = true; }, 4200);
   }
 
-  async function api(path, method, body) {
-    var opt = { method: method || 'GET', headers: { Accept: 'application/json' } };
-    if (body) {
-      opt.headers['Content-Type'] = 'application/json';
-      opt.body = JSON.stringify(body);
-    }
-    var res = await fetch(path, opt);
-    var data = await res.json().catch(function () { return {}; });
-    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-    return data;
-  }
+  async function api(path, method, body) { return window.TingyinAPI.jsonAccept(path, method, body); }
 
   function stamp() {
     var now = new Date();
@@ -240,11 +227,15 @@
    * 与执行端组件里的口径完全一致（那里按节点逐台释放，这里只读默认执行端）。 */
   async function freeVram(btn) {
     if (state.busy) return;
-    var yes = window.confirm('释放本机 ComfyUI 的显存？\n\n'
+    var msg = '释放本机 ComfyUI 的显存？\n\n'
       + '· 只卸载模型权重，执行缓存保留\n'
       + '· 下次生成要重新加载模型，会慢一些\n'
       + '· 队列里还有任务时会自动跳过，不会打断它\n\n'
-      + '这是整台机器级别的操作：如果还有别人在用这台 ComfyUI，会影响他们。');
+      + '这是整台机器级别的操作：如果还有别人在用这台 ComfyUI，会影响他们。';
+    /* 站内深色确认框（canvas-dialog.js 的 siteConfirm）；没加载时回退原生 confirm */
+    var yes = window.siteConfirm
+      ? await window.siteConfirm({ title: '释放显存', message: msg, okText: '释放' })
+      : window.confirm(msg);
     if (!yes) return;
     var prev = btn.textContent;
     state.busy = true;

@@ -45,11 +45,7 @@
   window.__nodeFields = nf;
 
   function h3() { return window.__h3 || null; }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.esc(s); }
 
   function injectCss() {
     if (document.querySelector('link[data-nf-css]')) return;

@@ -1,0 +1,475 @@
+# -*- coding: utf-8 -*-
+"""首次设置闸 + 数据根指针（app/home_pointer.py、app/setup_guard.py、app/routes_setup.py）。
+
+这组用例只防三类事故，都跟「远程用户第一次进来」有关：
+
+1. **数据根优先级被写反**：`.env` / 真实环境变量钉死后，界面还能改就等于「设了不用」，
+   用户以为搬完家了，重启却还在旧目录。所以优先级要能从外部验证（起子进程读常量）。
+2. **闸门开错人**：本机必须零配置直进（clone 即用是立身方式），远程必须拦；拦的时候
+   页面收到的是向导（302），接口收到的是 428 —— 不是 403/401。
+3. **设置做一半就算完成**：没有管理员密码的远程部署正是这道闸存在的理由，
+   `finish` 必须先校验密码再落状态。
+
+数据隔离：`config.DATA_DIR` 在每个用例里指向临时目录（setup.json / auth.json 都住在
+那里），结束后原样恢复；指针靠 `SIMPLE_CONFIG_HOME` 指到临时目录。
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from fastapi.testclient import TestClient
+
+from app import auth_guard, config, home_pointer, main, net_config, setup_guard
+from app.main import app
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class PointerTests(unittest.TestCase):
+    """指针文件的读写：编码三种都认，写入 UTF-16LE + BOM（与安装器/桌面壳同一种）。"""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="home-pointer-"))
+        self._env = mock.patch.dict(os.environ, {"SIMPLE_CONFIG_HOME": str(self.tmp)})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_write_then_read_roundtrip(self):
+        target = self.tmp / "数据 目录"            # 中文与空格都要原样回来
+        file = home_pointer.write(target)
+        self.assertTrue(file.is_file())
+        self.assertEqual(file.name, home_pointer.POINTER_FILE)
+        self.assertEqual(file.read_bytes()[:2], b"\xff\xfe", "必须是 UTF-16LE + BOM")
+        self.assertEqual(home_pointer.read(), target)
+        self.assertTrue(home_pointer.status()["exists"])
+
+    def test_reads_utf8_and_plain_text(self):
+        """用户手改过：UTF-8（带/不带 BOM）都得认，不能退化成「没设置过」。"""
+        file = home_pointer.pointer_path()
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(str(self.tmp / "a").encode("utf-8"))
+        self.assertEqual(home_pointer.read(), self.tmp / "a")
+        file.write_bytes(b"\xef\xbb\xbf" + str(self.tmp / "b").encode("utf-8"))
+        self.assertEqual(home_pointer.read(), self.tmp / "b")
+
+    def test_empty_or_missing_is_none(self):
+        self.assertIsNone(home_pointer.read())
+        file = home_pointer.pointer_path()
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"")
+        self.assertIsNone(home_pointer.read())
+        file.write_bytes(b"\xff\xfe" + "  \n".encode("utf-16-le"))
+        self.assertIsNone(home_pointer.read())
+
+    def test_strips_quotes_and_crlf(self):
+        """编辑器里存成带引号 + CRLF 也要能用（安装器写完也留过 CRLF）。"""
+        file = home_pointer.pointer_path()
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"\xff\xfe" + ('"%s"\r\n' % (self.tmp / "c")).encode("utf-16-le"))
+        self.assertEqual(home_pointer.read(), self.tmp / "c")
+
+    def test_clear(self):
+        home_pointer.write(self.tmp / "x")
+        self.assertTrue(home_pointer.clear())
+        self.assertIsNone(home_pointer.read())
+        self.assertFalse(home_pointer.clear(), "再删一次应该是「没东西可删」")
+
+
+class HomePriorityTests(unittest.TestCase):
+    """数据根四层优先级：真实环境变量 > .env > 指针 > 仓库默认。
+
+    只能起子进程验：`config.HOME_ROOT` 在导入期定型，同进程里 reload 会把所有已
+    import 的模块指向半新半旧的常量（测试自己会先烂掉）。
+    """
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="home-prio-"))
+        self.config_home = self.tmp / "cfg"
+        self.pointer_target = self.tmp / "from-pointer"
+        self.pointer_target.mkdir()
+        self._env = mock.patch.dict(os.environ, {"SIMPLE_CONFIG_HOME": str(self.config_home)})
+        self._env.start()
+        home_pointer.write(self.pointer_target)
+
+    def tearDown(self):
+        self._env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _resolve(self, env_extra: dict) -> dict:
+        """在子进程里读常量。`SIMPLE_HOME=`（空串）会挡住 `.env` 那一层：
+        `_load_dotenv` 只灌「os.environ 里还没有的键」，空串也算有 —— 这样用例不受
+        开发机 `.env` 的影响。"""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SIMPLE_")}
+        env.update({"SIMPLE_CONFIG_HOME": str(self.config_home), "SIMPLE_HOME": ""})
+        env.update(env_extra)
+        code = ("import json;from app import config;"
+                "print(json.dumps({'root':str(config.HOME_ROOT),"
+                "'source':config.HOME_SOURCE}))")
+        out = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), env=env,
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
+    def test_pointer_wins_over_repo_default(self):
+        got = self._resolve({})
+        self.assertEqual(got["source"], "pointer")
+        self.assertEqual(pathlib.Path(got["root"]).resolve(),
+                         self.pointer_target.resolve())
+
+    def test_real_env_wins_over_pointer(self):
+        target = self.tmp / "from-env"
+        target.mkdir()
+        got = self._resolve({"SIMPLE_HOME": str(target)})
+        self.assertEqual(got["source"], "env")
+        self.assertEqual(pathlib.Path(got["root"]).resolve(), target.resolve())
+
+
+class SetupGuardTests(unittest.TestCase):
+    """闸门的判定口径：本机不拦、没对外开监听不拦、远程且开着才拦。"""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="setup-guard-"))
+        self._data = mock.patch.object(config, "DATA_DIR", self.tmp)
+        self._data.start()
+
+    def tearDown(self):
+        self._data.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _req(host: str) -> SimpleNamespace:
+        return SimpleNamespace(client=SimpleNamespace(host=host))
+
+    def test_loopback_variants(self):
+        for host in ("127.0.0.1", "127.0.0.5", "::1", "[::1]", "::ffff:127.0.0.1",
+                     "localhost", "LOCALHOST"):
+            self.assertTrue(setup_guard.is_loopback(host), host)
+        for host in ("192.168.1.9", "10.0.0.2", "8.8.8.8", "testclient"):
+            self.assertFalse(setup_guard.is_loopback(host), host)
+
+    def test_wizard_off_never_requires(self):
+        """**默认形态**：向导关着时，连远程也不拦 —— clone 即用、零配置能进。"""
+        with mock.patch.object(config, "SETUP_WIZARD", False), \
+                mock.patch.object(config, "ALLOW_REMOTE", True):
+            self.assertFalse(setup_guard.required(self._req("192.168.1.9")))
+            self.assertFalse(setup_guard.required(self._req("8.8.8.8")))
+
+    def test_not_required_when_remote_listen_is_closed(self):
+        """开关开着、但只绑回环：远程请求在 Host 闸就被挡了，这一层不该再拦。"""
+        with mock.patch.object(config, "SETUP_WIZARD", True), \
+                mock.patch.object(config, "ALLOW_REMOTE", False), \
+                mock.patch.object(net_config, "external_listen", return_value=False):
+            self.assertFalse(setup_guard.required(self._req("192.168.1.9")))
+
+    def test_required_only_for_remote_client(self):
+        with mock.patch.object(config, "SETUP_WIZARD", True), \
+                mock.patch.object(config, "ALLOW_REMOTE", True):
+            self.assertTrue(setup_guard.required(self._req("192.168.1.9")))
+            self.assertFalse(setup_guard.required(self._req("127.0.0.1")))
+
+    def test_done_turns_it_off(self):
+        with mock.patch.object(config, "SETUP_WIZARD", True), \
+                mock.patch.object(config, "ALLOW_REMOTE", True):
+            setup_guard.mark_done(by="test")
+            self.assertTrue(setup_guard.done())
+            self.assertFalse(setup_guard.required(self._req("192.168.1.9")))
+            setup_guard.reset()
+            self.assertFalse(setup_guard.done())
+
+    def test_auth_state_tells_set_from_skipped(self):
+        self.assertEqual(setup_guard.auth_state(), "none")
+        setup_guard.mark_done(by="test", auth="skipped")
+        self.assertEqual(setup_guard.auth_state(), "skipped")
+        setup_guard.mark_done(by="test", auth="set")
+        self.assertEqual(setup_guard.auth_state(), "set")
+
+    def test_state_survives_in_data_dir(self):
+        setup_guard.mark_done(by="test")
+        file = self.tmp / "setup.json"
+        self.assertTrue(file.is_file(), "状态必须落在数据目录（随数据搬家）")
+        self.assertTrue(json.loads(file.read_text(encoding="utf-8"))["done"])
+
+    def test_corrupt_state_reads_as_not_set_up(self):
+        (self.tmp / "setup.json").write_text("{ 不是 json", encoding="utf-8")
+        self.assertFalse(setup_guard.done())
+
+    def test_can_move_follows_home_source(self):
+        for source, expect in (("default", True), ("pointer", True),
+                               ("dotenv", False), ("env", False)):
+            with mock.patch.object(config, "HOME_SOURCE", source):
+                self.assertEqual(setup_guard.can_move(), expect, source)
+                self.assertEqual(bool(setup_guard.pinned_reason()), not expect, source)
+
+
+class SetupRouteTests(unittest.TestCase):
+    """HTTP 层：页面 302 / 接口 428 / 三步流程 / 密码可跳过。"""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="setup-route-"))
+        self._patches = [
+            mock.patch.object(config, "DATA_DIR", self.tmp),
+            mock.patch.object(config, "ALLOW_REMOTE", True),
+            mock.patch.object(config, "SETUP_WIZARD", True),
+            mock.patch.dict(os.environ, {"SIMPLE_CONFIG_HOME": str(self.tmp / "cfg")}),
+        ]
+        for item in self._patches:
+            item.start()
+        auth_guard.reset()
+        auth_guard.throttle_reset()
+        setup_guard.reset()
+        # TestClient 的 source 是 `testclient`（非回环）→ 正好模拟「远程第一次进来」；
+        # Host 用回环名，免得在 Host 闸（421）就先被挡。
+        self.client = TestClient(app, base_url="http://127.0.0.1")
+
+    def tearDown(self):
+        auth_guard.reset()
+        auth_guard.throttle_reset()
+        setup_guard.reset()
+        for item in reversed(self._patches):
+            item.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _basic(self, user: str, password: str) -> dict:
+        import base64
+
+        token = base64.b64encode(f"{user}:{password}".encode()).decode()
+        return {"Authorization": "Basic " + token}
+
+    def test_page_redirects_to_setup_and_api_gets_428(self):
+        # follow_redirects=False：默认会跟到 /setup，那样就看不到 302 本身了
+        page = self.client.get("/", headers={"Accept": "text/html"}, follow_redirects=False)
+        self.assertEqual(page.status_code, 302)
+        self.assertEqual(page.headers["location"], "/setup")
+        api = self.client.get("/api/status")
+        self.assertEqual(api.status_code, 428)
+        self.assertEqual(api.json()["setup_url"], "/setup")
+
+    def test_auth_enabled_still_goes_to_wizard_first(self):
+        """鉴权开着但还没设置过：先给向导，不是 401 登录框。
+
+        全新镜像里一个凭据都没有，401 是死路（浏览器弹原生框，输什么都没用）。
+        所以这道闸排在鉴权**前面**；设置完成之后才轮到鉴权（`required()` 恒 False）。
+        """
+        auth_guard.update({"username": "admin", "password": "abcdef", "enabled": True})
+        page = self.client.get("/", headers={"Accept": "text/html"}, follow_redirects=False)
+        self.assertEqual(page.status_code, 302)
+        self.assertEqual(page.headers["location"], "/setup")
+        api = self.client.get("/api/status")
+        self.assertEqual(api.status_code, 428)      # 不是 401：缺的是「先设置」，不是凭据
+        self.assertTrue(auth_guard.enabled(), "顺序改坏会把鉴权顺手关掉")
+
+    def test_setup_page_renders_without_global_widgets(self):
+        res = self.client.get("/setup")
+        self.assertEqual(res.status_code, 200)
+        html = res.text
+        self.assertIn("首次设置", html)
+        # 全局挂件（AI 助手 / 消息铃铛）在这一步会被 428 打一脸，出口不注入它们
+        self.assertNotIn("global-agent.js", html)
+        self.assertNotIn("message-bell.js", html)
+        # lib/api.js 必须还在：页面的 fetch 走它
+        self.assertIn("lib/api.js", html)
+
+    def test_snapshot_reports_required_for_remote(self):
+        data = self.client.get("/api/setup").json()
+        self.assertFalse(data["done"])
+        self.assertTrue(data["wizard"])
+        self.assertTrue(data["required"])
+        self.assertEqual(data["auth_state"], "none")
+        self.assertFalse(data["loopback"])
+        self.assertEqual(data["home"], str(config.HOME_ROOT))
+        # 只回状态，不回凭据：派生值、盐、明文,一个字段都不许有
+        self.assertEqual(set(data["auth"]) - {"enabled", "has_password", "username",
+                                              "min_password"}, set())
+        blob = json.dumps(data)
+        for secret in ("hash", "salt", "PBKDF2", "tingyin-2026"):
+            self.assertNotIn(secret, blob, secret)
+
+    def test_account_rejects_bad_password(self):
+        short = self.client.post("/api/setup/account",
+                                 json={"username": "admin", "password": "1", "confirm": "1"})
+        self.assertEqual(short.status_code, 400)
+        mismatch = self.client.post("/api/setup/account",
+                                    json={"username": "admin", "password": "12345",
+                                          "confirm": "54321"})
+        self.assertEqual(mismatch.status_code, 400)
+        self.assertFalse(auth_guard.enabled())
+
+    def test_skip_is_allowed_and_records_skipped(self):
+        """密码那步可以跳过：`skip=true` 一步都不改，收尾照样算完成。"""
+        res = self.client.post("/api/setup/account", json={"skip": True})
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json()["skipped"])
+        self.assertFalse(res.json()["auth_enabled"])
+        self.assertFalse(auth_guard.view()["has_password"], "跳过不许写空密码")
+        self.assertIn("没有登录密码", res.json()["note"])
+
+        fin = self.client.post("/api/setup/finish")
+        self.assertEqual(fin.status_code, 200)
+        self.assertTrue(setup_guard.done())
+        self.assertEqual(fin.json()["auth_state"], "skipped")
+        self.assertIn("没有管理员密码", fin.json()["note"])
+        # 跳过后没有凭据，也没有登录框：带不带凭据都进得去（这是用户的选择）
+        self.assertEqual(self.client.get("/", headers={"Accept": "text/html"}).status_code, 200)
+        self.assertEqual(self.client.get("/api/status").status_code, 200)
+
+    def test_skip_keeps_existing_password(self):
+        """本来有密码的部署重新走向导：跳过**不能**把密码抹掉。"""
+        auth_guard.update({"username": "admin", "password": "tingyin-2026", "enabled": True})
+        res = self.client.post("/api/setup/account", json={"skip": True})
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(auth_guard.enabled())
+        self.assertTrue(auth_guard.view()["has_password"])
+        self.assertIn("保持不变", res.json()["note"])
+
+    def test_skip_and_password_together_is_rejected(self):
+        res = self.client.post("/api/setup/account",
+                               json={"skip": True, "password": "abcdef", "confirm": "abcdef"})
+        self.assertEqual(res.status_code, 400)
+
+    def test_finish_with_password_reports_set(self):
+        ok = self.client.post("/api/setup/account",
+                              json={"username": "admin", "password": "tingyin-2026",
+                                    "confirm": "tingyin-2026"})
+        self.assertEqual(ok.status_code, 200)
+        fin = self.client.post("/api/setup/finish")
+        self.assertEqual(fin.status_code, 200)
+        self.assertEqual(fin.json()["auth_state"], "set")
+        self.assertEqual(setup_guard.auth_state(), "set")
+
+    def test_full_flow_unlocks_remote_access(self):
+        ok = self.client.post("/api/setup/account",
+                              json={"username": "admin", "password": "tingyin-2026",
+                                    "confirm": "tingyin-2026"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertTrue(ok.json()["auth_enabled"])
+        self.assertTrue(auth_guard.check_any("Basic " + __import__("base64").b64encode(
+            b"admin:tingyin-2026").decode(), ""))
+
+        fin = self.client.post("/api/setup/finish")
+        self.assertEqual(fin.status_code, 200)
+        self.assertTrue(setup_guard.done())
+
+        # 设置完成 → 闸门关掉：带凭据就能进首页（不带凭据是 401，不再被送去向导）
+        authed = self.client.get("/", headers={"Accept": "text/html",
+                                              **self._basic("admin", "tingyin-2026")})
+        self.assertEqual(authed.status_code, 200)
+        self.assertEqual(self.client.get("/api/status").status_code, 401)
+
+    def test_home_step_refused_when_pinned(self):
+        with mock.patch.object(config, "HOME_SOURCE", "env"):
+            res = self.client.post("/api/setup/home", json={"target": str(self.tmp / "x")})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("SIMPLE_HOME", res.json()["detail"])
+        self.assertFalse((self.tmp / "x").exists(), "被拒时不能偷偷建目录")
+
+    def test_home_step_preview_does_not_write_pointer(self):
+        target = self.tmp / "newhome"
+        with mock.patch.object(config, "HOME_SOURCE", "pointer"):
+            res = self.client.post("/api/setup/home",
+                                   json={"target": str(target), "migrate": False})
+            self.assertEqual(res.status_code, 200)
+            self.assertFalse(res.json()["migrated"])
+            self.assertFalse(target.exists(), "预检不许建目录")
+            self.assertFalse(home_pointer.pointer_path().is_file(), "预检不许写指针")
+
+
+class WizardOffTests(unittest.TestCase):
+    """默认形态（`SIMPLE_SETUP_WIZARD=0`）：远程、未设置、开了监听 —— 也一律直通。
+
+    这是这条契约最容易改坏的地方：把开关删掉、或 `required()` 忘了先看开关，
+    默认部署就会突然多出一步填表，本机/局域网用户直接被挡。
+    """
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="setup-off-"))
+        self._patches = [
+            mock.patch.object(config, "DATA_DIR", self.tmp),
+            mock.patch.object(config, "ALLOW_REMOTE", True),
+            mock.patch.object(config, "SETUP_WIZARD", False),
+            mock.patch.dict(os.environ, {"SIMPLE_CONFIG_HOME": str(self.tmp / "cfg")}),
+        ]
+        for item in self._patches:
+            item.start()
+        auth_guard.reset()
+        setup_guard.reset()
+        self.client = TestClient(app, base_url="http://127.0.0.1")
+
+    def tearDown(self):
+        auth_guard.reset()
+        setup_guard.reset()
+        for item in reversed(self._patches):
+            item.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_remote_client_passes_through(self):
+        page = self.client.get("/", headers={"Accept": "text/html"}, follow_redirects=False)
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(self.client.get("/api/status").status_code, 200)
+        self.assertFalse(self.client.get("/api/setup").json()["required"])
+
+    def test_setup_page_still_reachable_manually(self):
+        """不主动拦，但手打 `/setup` 仍能进（想设的人有条路）。"""
+        res = self.client.get("/setup")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("首次设置", res.text)
+
+
+class HostGatePageTests(unittest.TestCase):
+    """421：浏览器拿到的是能读的说明页，接口拿到的是 JSON，两边关键字一致。"""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="host-gate-"))
+        self._data = mock.patch.object(config, "DATA_DIR", self.tmp)
+        self._data.start()
+        self._remote = mock.patch.object(config, "ALLOW_REMOTE", False)
+        self._remote.start()
+        self._net = mock.patch.object(net_config, "external_listen", return_value=False)
+        self._net.start()
+        self.client = TestClient(app, base_url="http://192.168.1.9:3200")
+
+    def tearDown(self):
+        # **只删自己建的那个临时目录**。曾经这里是
+        # `rmtree(config.DATA_DIR)` 写在 `item.stop()` 之后 —— 恢复完 patch，
+        # `config.DATA_DIR` 就指回仓库里的 `data/`，一跑用例把真实数据目录删了。
+        # 教训：清理路径必须来自 `mkdtemp` 的返回值，绝不能从「当前生效的配置」里读。
+        for item in (self._net, self._remote, self._data):
+            item.stop()
+        self._rmtree_tmp(self.tmp)
+
+    @staticmethod
+    def _rmtree_tmp(target: pathlib.Path) -> None:
+        """只允许删系统临时目录下的东西；路径不对就跳过（宁可不清理也不误删）。"""
+        root = pathlib.Path(tempfile.gettempdir()).resolve()
+        try:
+            inside = pathlib.Path(target).resolve().is_relative_to(root)
+        except (OSError, ValueError):
+            inside = False
+        if inside:
+            shutil.rmtree(target, ignore_errors=True)
+
+    def test_page_gets_html_with_the_same_keywords(self):
+        res = self.client.get("/", headers={"Accept": "text/html"})
+        self.assertEqual(res.status_code, 421)
+        self.assertIn("SIMPLE_ALLOW_REMOTE", res.text)
+        self.assertIn("访问鉴权", res.text)
+
+    def test_api_gets_json(self):
+        res = self.client.get("/api/status")
+        self.assertEqual(res.status_code, 421)
+        self.assertIn("SIMPLE_ALLOW_REMOTE", res.json()["detail"])
+
+
+if __name__ == "__main__":
+    unittest.main()

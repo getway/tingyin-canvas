@@ -31,6 +31,7 @@ from typing import Any
 
 from . import agent_providers as providers
 from . import agent_store, gen_api, pipeline_runs, tasks
+from .agent_protocol import plain_text
 from .pipeline_runs import PipelineError
 
 # 单条上游产物塞进上下文的字数上限。整份 JSON 铺进去，两步就能把窗口撑爆。
@@ -162,6 +163,9 @@ async def _collect(agent: dict[str, Any], message: str, model: str,
                            {"chars": sent, "elapsed": round(last - started, 1)})
 
     async for chunk in providers.stream(agent, message, [], model, ""):
+        # provider 的流里除了正文还夹着信封（思考过程 / 步骤卡）。产物只该是正文：
+        # 拼进去就是一堆 {"type":"thinking"}，还会占掉上游产物的字数上限。
+        chunk = plain_text(chunk)
         if not chunk:
             continue
         chunks.append(chunk)
@@ -216,6 +220,42 @@ def _nearest_text(run: dict, step: dict) -> str:
     return last
 
 
+def _refs_upstream(run: dict, step: dict, only: str = "") -> dict[str, list[str]]:
+    """把上游生成出来的图/视频收成参考素材，喂给多参考模型。
+
+    为什么需要这一步：多参考（满血 H3 那类 9 图 + 3 视频 + 3 音频）的能力全在
+    `refs` 里，而 `params` 只是标量旋钮。流程配置只能存 `params`，所以
+    「这一步拿上一步出的图当参考」必须由执行器在这里接上——否则资产图出得再好，
+    镜头那一步也只看得到文字，人物一致性就退化成「每次重新想象一张脸」。
+
+    取的是 `items[].url`（生成类产物的公共形状），不看 `text`：文本步没有素材可引。
+    `only` 给步骤 id 就只取那一步；留空 / `upstream` 取全部上游。
+    """
+    out: dict[str, list[str]] = {}
+    want = "" if only in ("", "upstream", "*") else only
+    for prev in run.get("steps") or []:
+        if str(prev.get("id")) == str(step.get("id")):
+            break
+        pid = str(prev.get("id") or "")
+        if want and pid != want:
+            continue
+        arts = prev.get("artifacts")
+        if not isinstance(arts, dict):
+            continue
+        for item in arts.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "")
+            if not url:
+                continue
+            kind = str(item.get("kind") or "")
+            bucket = {"image": "images", "video": "videos", "audio": "audios"}.get(kind, "")
+            if bucket:
+                out.setdefault(bucket, []).append(url)
+    return out
+
+
+
 def run_generate(step: dict, run: dict) -> dict:
     """图像 / 视频类步骤：提交一条生成任务，等它出片。
 
@@ -244,10 +284,30 @@ def run_generate(step: dict, run: dict) -> dict:
     if not prompt:
         raise PipelineError(f"「{step.get('name')}」没有提示词：上游没出正文，也没在参数里写 prompt")
 
+    # 参考素材两条来路：参数里写死（`refs`），或从上游产物里捞（`refs_from`）。
+    # 两者能同时用：显式给的桶优先，`refs_from` 只补没给的桶。
+    refs = params.pop("refs", None)
+    refs_from = str(params.pop("refs_from", "") or "")
+    if not isinstance(refs, dict):
+        refs = {}
+    if refs_from:
+        picked = _refs_upstream(run, step, refs_from)
+        for bucket, urls in picked.items():
+            if not refs.get(bucket):
+                refs[bucket] = urls
+    elif not refs:
+        refs = {}
+    ref_count = sum(len(v) for v in refs.values() if isinstance(v, list))
+
     payload = {"model_id": model_id, "prompt": prompt, "params": params,
                "type": "pipeline"}
-    pipeline_runs.emit(rid, "stage", f"提交 {model_id}（提示词 {len(prompt)} 字）", sid,
-                       {"model": model_id, "prompt_chars": len(prompt)})
+    if ref_count:
+        payload["refs"] = refs
+    pipeline_runs.emit(rid, "stage",
+                       f"提交 {model_id}（提示词 {len(prompt)} 字"
+                       + (f"，参考素材 {ref_count} 件" if ref_count else "") + "）", sid,
+                       {"model": model_id, "prompt_chars": len(prompt),
+                        "refs": ref_count})
     try:
         task = gen_api.submit(payload)
     except Exception as exc:                # noqa: BLE001 - GenError 等一律转成这一步的失败

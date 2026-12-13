@@ -44,4 +44,4 @@ python scripts/node_kit_check.py <单个 manifest.json 或目录>
 
 - `examples/custom-node.json` —— comfyui 驱动的自定义节点
 - `examples/plugins/comfyui-console/` —— 完整 v2 插件（带界面/工作流/任务）
-- `dist/canvas-tool-video-compose/`（WorkBuddy 工作区）—— 视频合成工具包成品
+- `dist/canvas-tool-video-compose/`（本机工作区）—— 视频合成工具包成品

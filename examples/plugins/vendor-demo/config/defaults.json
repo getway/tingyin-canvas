@@ -1,0 +1,17 @@
+{
+  "base": "https://api.example.com",
+  "timeout": 60,
+  "note": "出厂配置：不含任何 Key。用户填的 Key 存在连接记录里，按凭据引用存，不落这个文件。",
+  "models": {
+    "example-image-1": {
+      "capability": "image",
+      "protocol": "demo-image",
+      "note": "同一份 demo-image 契约，靠 capabilities.ops 区分文生图 / 图生图 / 参考生图"
+    },
+    "example-video-1": {
+      "capability": "video",
+      "protocol": "demo-video",
+      "note": "四档模式：文生视频 / 图生视频 / 首尾帧 / 参考生视频"
+    }
+  }
+}

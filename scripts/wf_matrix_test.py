@@ -44,11 +44,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app import comfy, config, gen_api, gen_catalog, resource_spec, workflows  # noqa: E402
+from app import (comfy, config, gen_api, gen_catalog, node_meta, resource_spec,  # noqa: E402
+                 workflows)
 
 SPEC = ROOT / "workflows/_spec/builtin_apps.json"
-MEDIA_FIELDS = {"LoadImage": "image", "LoadAudio": "audio", "LoadVideo": "file",
-                "LoadImageGoohai": "image"}
 BUCKETS = ("images", "videos", "audios")
 KIND_OF_BUCKET = {"images": "image", "videos": "video", "audios": "audio"}
 SUFFIX = {"image": ".png", "video": ".mp4", "audio": ".wav"}
@@ -118,17 +117,16 @@ def _media_name(wf: dict, value: Any) -> Optional[str]:
         return value or None
     if _is_link(value):
         node = wf.get(str(value[0])) or {}
-        field = MEDIA_FIELDS.get(str(node.get("class_type") or ""))
-        if field:
-            name = (node.get("inputs") or {}).get(field)
-            if isinstance(name, str) and name:
-                return name
-        upstream = (node.get("inputs") or {}).get("video")
+        # 加载器与字段名问 node_meta（机器声明为准）：体检脚本不该自己抄一份类表，
+        # 否则「脚本认、提交链不认」的类会在这里被漏检。
+        name = node_meta.filename_of(node)
+        if name:
+            return name
+        # 参考视频是两段（LoadVideo → 拆帧节点）：沿第一条连线再往上找一层。
+        upstream = next((item for item in (node.get("inputs") or {}).values()
+                         if _is_link(item)), None)
         if _is_link(upstream):
-            up = wf.get(str(upstream[0])) or {}
-            name = (up.get("inputs") or {}).get("file")
-            if isinstance(name, str) and name:
-                return name
+            return node_meta.filename_of(wf.get(str(upstream[0])) or {}) or None
     return None
 
 
@@ -138,9 +136,10 @@ _BUCKET_NAMES = {
     "audios": ("ref_audio_", "source_audio", "drive_audio"),
 }
 
-# 走专用 ref 桶的变量（目前只有接续源 `context_video`）。它们虽然也是视频，
+# 走专用 ref 桶的变量（接续源 `context_video` 这类）。它们虽然也是视频，
 # 但不参与 P1..Pn 的编号，混进 videos 桶会让第 1 个「参考视频」被当成接续源，
-# 后续每个槽位全体错位一格。
+# 后续每个槽位全体错位一格。名单**每份模板各不相同**，由 `run_app` 用
+# `_dedicated_names()` 按目录声明的 slot 现算，这里只是它的容器。
 _DEDICATED: set[str] = set()
 
 

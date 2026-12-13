@@ -162,11 +162,7 @@
     menu.style.top = Math.min(Math.max(cy, 8), vh - h - 8) + 'px';
   }
 
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
 
   function download(abs, fname) {
     if (window.TingyinSave) { window.TingyinSave.url(abs, fname || 'audio.wav'); return; }
@@ -188,8 +184,19 @@
     }
   }
 
-  /* 删除节点：改 state（画布 JSON 是唯一真相），DOM 交给资产桥重画 */
+  /* 删除节点：委托卡片上自带的删除按钮 —— 站内确认框、撤销栈、存盘、整页重画
+     都只有上游那一份实现，这里不重写第二份（§22 不变量：删除只有一条路径）。
+     2026-12-08 用户「音频删除怎么只删除线」：原实现自己拼了一套（改 state 再
+     `__ab.commit(s, null, id)`），而 commit(s, node, linkFrom) 的第 2 参是「新建的
+     节点对象」，传 null 会在 `node.id` 上抛 TypeError —— state 里节点已经 splice、
+     连线已经 filter，之后的 renderWires/存盘/toast 全部没执行。于是内存里节点没了、
+     卡片 DOM 还在原地，任何一次局部重画（hover 连线、缩放）把线抹掉，看上去就像
+     「音频节点删不掉，只把线删了」。 */
   function deleteNode(id) {
+    var card = document.querySelector('.h3-node[data-id="' + id + '"]');
+    var btn = card && card.querySelector('.h3-node-head-actions [data-del]');
+    if (btn) { btn.click(); return; }
+    /* 卡片不在 DOM（远景被替换/刚被别的路径移走）时兜底：与上游 removeNodeAt 同语义 */
     var s = state();
     if (!s || !id) return;
     var i = (s.nodes || []).findIndex(function (x) { return x.id === id; });
@@ -199,11 +206,8 @@
       return c.from !== id && c.to !== id;
     });
     if (s.selId === id) s.selId = '';
-    var b = ab();
-    if (b && b.commit) b.commit(s, null, id);
-    else if (h3() && h3().render) h3().render();
-    var r = document.querySelector('.h3-node[data-id="' + id + '"]');
-    if (r) r.remove();
+    if (h3() && h3().render) h3().render();
+    if (h3() && h3().scheduleSave) h3().scheduleSave();
     toast('已删除节点');
   }
 

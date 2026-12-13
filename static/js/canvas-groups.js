@@ -71,11 +71,7 @@
     var h = window.__h3;
     if (h && typeof h.toast === 'function') h.toast(msg, !!isErr);
   }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.escNoQuote(s); }
   /* UUIDv4：分组 ID 也是同一套规则，避免与节点渲染层各自一套实现 */
   function uid() {
     var c = window.crypto || {};
@@ -654,7 +650,11 @@
   }
 
   function onClick(e) {
-    var b = e.target.closest ? e.target.closest('[data-a]') : null;
+    /* 只认自己两块 UI（工具条 / 分组头）里的按钮：裸选 [data-a] 会把别的浮层
+       的同名约定吃掉 —— 体检弹窗（workflow-health.js）的 关闭 / 重新检查 /
+       复制 / 一键修复 也是 data-a，document 捕获在这里先掐断（preventDefault +
+       stopPropagation），弹窗所有按钮点了全没反应（2026-12-12 用户实测）。 */
+    var b = e.target.closest ? e.target.closest('.grp-bar [data-a], .grp-head [data-g]') : null;
     if (b) {
       e.preventDefault();
       e.stopPropagation();

@@ -68,11 +68,16 @@ def model_roots() -> list[Path]:
 
 
 def _inferred_roots() -> list[Path]:
-    root = getattr(config, "COMFY_ROOT", None)
-    if root:
-        candidate = Path(root) / "models"
-        return [candidate] if candidate.is_dir() else []
-    return []
+    """没显式配置时从 ComfyUI 安装形态推断模型根（含 ComfyUI Desktop 共享目录）。
+
+    以前只认 COMFY_ROOT：用 ComfyUI Desktop 的机器（模型在
+    `%LOCALAPPDATA%\\Comfy-Desktop\\ComfyUI-Shared\\models`）会把已装好的权重
+    全判成缺失，H3 准备清单也就跟着骗人。探测逻辑收敛在 config.comfy_model_dirs。
+    """
+    try:
+        return [path for path in config.comfy_model_dirs() if path.is_dir()]
+    except Exception:  # noqa: BLE001 - 探测失败按「没找到」处理，不影响导入
+        return []
 
 
 def role_dirs(role: str) -> list[str]:
@@ -306,7 +311,9 @@ def check(workflow: dict, declared: Optional[dict] = None,
 
 def _judge_model(item: dict, index: dict, links: dict,
                  primary: Optional[Path]) -> dict:
-    key = item["file"].lower()
+    # 清单里的模型名可能带子目录（`Qwen\xxx.safetensors`，ComfyUI 认这种写法），
+    # 但磁盘索引按文件名建：只拿全名查会永远查不到，误报缺失。
+    key = str(item.get("file") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
     link = links.get(_link_key(item["file"], item["role"])) or {}
     if isinstance(link, dict) and link.get("path") and Path(link["path"]).is_file():
         return {**item, "status": "linked", "found": link["path"]}

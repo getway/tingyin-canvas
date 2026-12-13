@@ -2,32 +2,33 @@
 
 ![听音 Canvas：每个镜头一张卡，连线表示用了哪张参考图](docs/images/home.webp)
 
-**听音 Canvas 是一款面向 AI 视频创作的开源无限画布工作台。**
+**听音 Canvas 是一款面向 AI 视频创作的开源无限画布工作台** —— 别人负责更快出片，这里负责每一镜都能说清楚是怎么来的。
 
-**👉 在线体验：[demo.oneops.top](https://demo.oneops.top/)** — 不用装、不用注册，浏览器直接开一个画布试。
+**⬇️ Windows 桌面版：[夸克网盘下载](https://pan.quark.cn/s/14fcc3710ebd?pwd=9wnH)**（提取码 `9wnH`）— 不用装 Python、不用命令行，双击安装包就能用。网盘里看 `听音画布-版本专用/windows安装包`，按版本号挑最新的那个；装法与升级见 [DESKTOP.md](docs/DESKTOP.md)。
 
-**⬇️ Windows 桌面版：[夸克网盘下载](https://pan.quark.cn/s/14fcc3710ebd)**（提取码 `9wnH`）— 不用装 Python、不用命令行，双击安装包就能用。网盘里看 `听音画布-版本专用/windows安装包`，按版本号挑最新的那个；装法与升级见 [DESKTOP.md](docs/DESKTOP.md)。
-
-![Version](https://img.shields.io/badge/version-0.2.41-6366f1)
+![Version](https://img.shields.io/badge/version-0.2.44-6366f1)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-6-22c55e)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-6b7280)
-[![Live Demo](https://img.shields.io/badge/live%20demo-demo.oneops.top-22c55e)](https://demo.oneops.top/)
+[![Windows](https://img.shields.io/badge/download-Windows%20%E5%AE%89%E8%A3%85%E5%8C%85-22c55e)](https://pan.quark.cn/s/14fcc3710ebd?pwd=9wnH)
 
-[在线体验](https://demo.oneops.top/) · [Windows 下载](https://pan.quark.cn/s/14fcc3710ebd) · [它解决什么](#它解决什么) · [功能](#功能) · [界面](#界面) · [跑起来](#跑起来) · [模板](#模板) · [三种跑法](#三种跑法一套后端) · [文档](#文档) · [许可](#许可)
+[Windows 下载](https://pan.quark.cn/s/14fcc3710ebd?pwd=9wnH) · [它解决什么](#它解决什么) · [功能](#功能) · [界面](#界面) · [跑起来](#跑起来) · [模板](#模板) · [三种跑法](#三种跑法一套后端) · [文档](#文档) · [许可](#许可)
 
 ---
 
 ## 它解决什么
 
-做一条由十几个镜头组成的片子，难的不是生成某一镜，是改。普通工具里填一次词出一个结果，想改一镜只能整条重来。
+做一条由十几个镜头组成的片子，难的不是生成某一镜，是**说清楚每一镜是怎么来的**。
+
+普通工具里填一次词出一个结果：想改一镜只能整条重来，事后也没人说得清这一镜用了哪张参考图、哪个 seed、哪一版工作流。
 
 这里把每个镜头、每张参考图、每段提示词都做成一张独立卡片，用线连起来表示"这一镜用了哪张图"。于是：
 
 - **改哪一镜，只重新生成哪一镜**，其他镜头原样保留。
 - **每次生成的结果留在卡片上**，可以并排对比，随时用回旧版。
 - **从连线就能看出这一镜用了什么**，不用翻聊天记录找参数。
+- **每次提交都留一条跑片快照**：提示词、参数、seed、最终工作流副本、素材指纹都在，事后可核验、可原样重跑。
 
 ---
 
@@ -68,6 +69,19 @@
 | 滑动对比 | 两张图左右滑动看差异。 |
 | 放大 | 图片局部超分；视频暂无放大工具，菜单不给假入口。 |
 
+### 可核验
+
+做长片最怕的两件事：改到第五集，说不清这一镜当初为什么这么写；重画了设定图，前面的镜头悄悄跟着变了。这一层是为此做的。
+
+| 功能 | 具体能做什么 |
+| --- | --- |
+| 跑片快照 | 每次提交固化一条记录：提示词、参数、seed、**最终工作流副本**（已应用参数、已随机化 seed，就是吃进 ComfyUI 的那一份）、workflow 与每个素材的 sha256 指纹，以及"Picture 顺序 → 文件名"的映射。 |
+| 按快照重跑 | 拿当时的 workflow 副本 inline 提交、显式锁 seed，不经过模板与 spec 映射，等同于「按当时的字节原样再跑一次」。 |
+| 指纹核验 | 任何一条快照都能核验：工作流和素材现在是否还是当时那一份。文件名相同不代表内容相同，这条就是查这个的。 |
+| 清单导出 | 一张画布的全部快照导出成 Markdown 表格，可直接贴进评审文档。 |
+| 节点留痕 | 每个节点存最后一次生成的完整记录与历史：任务号、快照号、模型、提示词、参数、产物清单，都在卡上。 |
+| 留存粒度分开 | 画布备份按份轮转（30 份），快照不随它轮转 —— 连续跑片时查得到"第三条提示词当时长什么样"。 |
+
 ### 素材与 AI
 
 | 功能 | 具体能做什么 |
@@ -96,8 +110,6 @@
 ---
 
 ## 跑起来
-
-> 只是想先看看长什么样？开 **[demo.oneops.top](https://demo.oneops.top/)** 就够了，不用装东西。下面是装到自己机器上的方式。
 
 ```bat
 :: Windows
@@ -167,8 +179,8 @@ setx SIMPLE_HOME "%LOCALAPPDATA%\tingyin-canvas"
 | 跑法 | 启动 | 界面 | 适合 |
 | --- | --- | --- | --- |
 | 终端 / 浏览器 | `python run.py` | 系统浏览器 | 开发、局域网、服务器 |
-| 桌面壳 | [TingyinCanvas 安装包](https://pan.quark.cn/s/14fcc3710ebd)（夸克网盘，提取码 `9wnH`） | 独立窗口 | 交付给不碰命令行的用户 |
-| Agent / MCP | 设置里打开 MCP 服务 | 无界面 | Claude Desktop、Cursor、WorkBuddy |
+| 桌面壳 | [TingyinCanvas 安装包](https://pan.quark.cn/s/14fcc3710ebd?pwd=9wnH)（夸克网盘，提取码 `9wnH`） | 独立窗口 | 交付给不碰命令行的用户 |
+| Agent / MCP | 设置里打开 MCP 服务 | 无界面 | Claude Desktop、Cursor 等 MCP 客户端 |
 
 三种方式跑的是**同一套后端，只换外壳**：桌面版启动前先探测端口，已有实例在跑就直接复用；关窗口时只回收它自己拉起的进程。桌面版端口固定 `3200`（被占用时在 3200–3209 内顺延），配在 MCP 客户端里的地址不会因为重启或升级失效。安装与升级见 [DESKTOP.md](docs/DESKTOP.md)。
 
@@ -209,7 +221,8 @@ setx SIMPLE_HOME "%LOCALAPPDATA%\tingyin-canvas"
 - **没有账号体系、云同步、多人协作**；数据全在本机。
 - **资产库只手动收录**：没有目录扫描、自动同步、后台轮询；生成产物也不会自动入库。
 - **不加前端构建链**（无 npm / vite / CDN），不引入需要编译的依赖。
-- 提示词库、星图工作台、3D 导演台、画布 V2：不做，相关入口会明确说明。
+- **3D 导演台 / 白模预演：不做**。这类功能要一整套三维引擎与美术资产，和「几个 pip 依赖、无前端构建链、数据是 JSON 文件」的产品形态冲突。我们的选择是把精力放在「每一镜的来源可核验」上 —— 预演解决的是"拍之前先看走位"，我们解决的是"拍之后说得清"。需要预演的团队，建议用专门工具做好预演，再把预演出的构图当参考图连进画布：画布的连线本来就吃参考图。
+- 提示词库、星图工作台、画布 V2：不做，相关入口会明确说明。
 
 ---
 
@@ -226,7 +239,7 @@ setx SIMPLE_HOME "%LOCALAPPDATA%\tingyin-canvas"
 核心 Apache License 2.0（含专利授权与报复条款），`examples/` 下的示例与插件作者材料 **MIT**（分层授权）。
 可以商用、可以闭源分发、可以收费部署；条件是保留 `LICENSE` / `NOTICE` / 版权声明。
 
-版权所有 © 2026 沈听音（抖音同名）· 在线体验：[demo.oneops.top](https://demo.oneops.top/)
+版权所有 © 2026 沈听音（抖音同名）
 
 分层授权与商标规则见 [LICENSING.md](LICENSING.md)，数据与隐私见 [PRIVACY.md](PRIVACY.md)，第三方依赖与声明见 [NOTICE](NOTICE)。
 

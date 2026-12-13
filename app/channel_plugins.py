@@ -16,9 +16,9 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from . import config, diag, plugin_spec
+from . import config, diag, plugin_registry, plugin_spec
 from .plugin_spec import PluginError  # noqa: F401 - 路由层统一从本模块取
 
 LOCK = threading.RLock()
@@ -26,9 +26,81 @@ BUILTIN_IDS = plugin_spec.BUILTIN_IDS
 FEATURE = plugin_spec.FEATURE
 SETTINGS_FILE = plugin_spec.SETTINGS_FILE
 
+# 协议 → 执行适配器（详情面板展示用）。放在这里而不是 channel_protocols：
+# 那个模块反过来依赖本模块读注册表，通道层再回头 import 它就成了环。
+DRIVERS = {"comfyui": "comfy.py", "rest": "external_api.py"}
+
+# 三项「由更下层的模块登记进来」的能力（依赖倒置）：
+#   · 协议同步：channel_protocols 依赖本模块，所以由它把 sync_rest_models 登记进来；
+#   · 清 object_info 缓存：comfy 依赖本模块选执行端，所以由它把 clear_info_cache 登记进来；
+#   · 插件 v2：plugin_v2 经 plugin_spec、model_protocol 这条链反过来要用本模块的注册表。
+# 没人登记 = 这个进程里那层根本没加载：前两项按「没有」处理并留一条降级记录；插件 v2 例外 ——
+# 装插件不能少掉 appid 占用、运行时目录、注册密钥，直接报错。
+_PROTOCOL_SYNC: Optional[Callable[[], Any]] = None
+_INFO_CACHE_CLEAR: Optional[Callable[[], None]] = None
+_PLUGIN_V2: Any = None
+
+
+def driver_for(protocol: Any) -> str:
+    """给详情面板展示「这个插件由哪个适配器执行」。"""
+    return DRIVERS.get(str(protocol or ""), "")
+
+
+def bind_protocol_sync(fn: Callable[[], Any]) -> None:
+    """登记「按当前启用状态重建 REST 模型」（channel_protocols 在导入时调用）。"""
+    global _PROTOCOL_SYNC
+    _PROTOCOL_SYNC = fn
+
+
+def bind_info_cache_clear(fn: Callable[[], None]) -> None:
+    """登记「清 object_info 缓存」（comfy 在导入时调用）。"""
+    global _INFO_CACHE_CLEAR
+    _INFO_CACHE_CLEAR = fn
+
+
+def bind_plugin_v2(module: Any) -> None:
+    """登记 plugin_v2 模块（它在导入末尾调用）；登记模块对象，patch 它的属性照样生效。"""
+    global _PLUGIN_V2
+    _PLUGIN_V2 = module
+
+
+def _v2() -> Any:
+    """取 plugin_v2；没人登记就报错，不做静默降级。"""
+    if _PLUGIN_V2 is None:
+        raise PluginError("插件 v2 模块没加载（plugin_v2），装不了插件")
+    return _PLUGIN_V2
+
 
 def _file() -> Path:
     return config.PLUGIN_REGISTRY_FILE
+
+
+def _sync_pool_base(pid: str, mf: dict, old: str, new: str) -> None:
+    """「设置 → ComfyUI」的地址改了，执行端池里那条老地址跟着改。
+
+    地址在两处各存一份：``channel_settings/<pid>.json`` 的 base 是**配置**，
+    ``channel_execution/<pid>.json`` 的 endpoints 是**机器清单**。用户改配置，
+    清单却还指着旧地址，界面与任务实际打的那台就分叉了（「默认要跟随配置」
+    这条就是为此提的）。只改 url 等于旧 base 的那台，其它机器一台不碰；
+    找不到匹配就什么都不做——宁可不动，也不猜哪台是"主"。
+    """
+    old, new = str(old or "").strip().rstrip("/"), str(new or "").strip().rstrip("/")
+    if not old or not new or old == new:
+        return
+    if mf.get("protocol") != "comfyui":
+        return
+    from . import exec_pool
+    try:
+        cfg = exec_pool.load(pid)
+        hit = False
+        for ep in cfg.get("endpoints") or []:
+            if str(ep.get("url") or "").strip().rstrip("/") == old:
+                ep["url"] = new
+                hit = True
+        if hit:
+            exec_pool.save(pid, cfg)
+    except Exception as exc:  # noqa: BLE001 - 同步失败不该让保存设置报错
+        diag.note("channel_plugins.sync_pool_base", exc)
 
 
 def _atomic_json(path: Path, data: dict) -> None:
@@ -47,22 +119,16 @@ def _atomic_json(path: Path, data: dict) -> None:
 
 
 def read_registry() -> dict:
-    try:
-        raw = json.loads(_file().read_text(encoding="utf-8")) if _file().is_file() else {}
-    except (OSError, ValueError, UnicodeDecodeError) as exc:
-        diag.note("channel_plugins.read", exc)
-        raw = {}
-    rows = raw.get("plugins") if isinstance(raw, dict) else None
-    plugin_rows = [r for r in rows if isinstance(r, dict) and
-                   plugin_spec.ID_RE.match(str(r.get("id") or ""))] if isinstance(rows, list) else []
-    default_id = str(raw.get("default_id") or BUILTIN_IDS[0]) if isinstance(raw, dict) else BUILTIN_IDS[0]
-    return {"version": plugin_spec.VERSION, "default_id": default_id, "plugins": plugin_rows}
+    """注册表（只读）：读文件这层在叶子模块 app/plugin_registry.py。"""
+    return plugin_registry.read()
 
 
 def clear_comfy_cache() -> None:
+    """切换渠道后别把旧主机的 object_info 发给新主机（由 comfy 登记的清理函数执行）。"""
+    if _INFO_CACHE_CLEAR is None:
+        return                      # 这个进程没加载 comfy，就没有缓存可清
     try:
-        from . import comfy
-        comfy.clear_info_cache()
+        _INFO_CACHE_CLEAR()
     except Exception as exc:  # noqa: BLE001 - 清缓存失败不该让配置写入失败
         diag.note("channel_plugins.cache", exc)
 
@@ -73,9 +139,12 @@ def write_registry(raw: dict) -> None:
 
 
 def sync_protocols() -> None:
+    """按当前启用状态重建插件的 REST 模型（由 channel_protocols 登记的同步函数执行）。"""
+    if _PROTOCOL_SYNC is None:
+        diag.note("channel_plugins.sync", detail="协议同步未登记（channel_protocols 没被导入）")
+        return
     try:
-        from . import channel_protocols
-        channel_protocols.sync_rest_models()
+        _PROTOCOL_SYNC()
     except Exception as exc:  # noqa: BLE001
         diag.note("channel_plugins.sync", exc)
 
@@ -99,14 +168,17 @@ def patch(pid: str, **fields: Any) -> None:
             hit["updated_at"] = time.time()
             write_registry(reg)
             if "enabled" in fields or "removed" in fields:
-                _nodes_changed()
+                _declarations_changed()
 
 
-def _nodes_changed() -> None:
-    """启停 / 卸载会改变插件声明的画布节点类型，清掉注册表缓存让它立刻生效。"""
-    from . import node_spec
+def _declarations_changed() -> None:
+    """插件声明的东西（节点类型 / 厂商预设 / 接口契约）都靠缓存读，启停或卸包时一起清。"""
+    from . import gen_catalog, model_protocol, node_spec, vendor_catalog
 
     node_spec.reset_cache()
+    vendor_catalog.reset_plugin_cache()
+    model_protocol.reset_plugin_cache()
+    gen_catalog.invalidate()
 
 
 # ---------------------------------------------------------------- 设置
@@ -167,14 +239,47 @@ def save_settings(pid: str, values: Any) -> dict:
     for row in mf.get("settings") or []:
         if row.get("required") and not str(clean.get(row["key"]) or "").strip():
             raise PluginError(f"必填项没填：{row['label']}")
+    old_base = str(settings_of(pid, mf).get("base") or "")
     _atomic_json(plugin_spec.settings_path(pid), clean)
     patch(pid, verified=False)
     sync_protocols()
+    _sync_pool_base(pid, mf, old_base, str(clean.get("base") or ""))
     return {"ok": True, "id": pid, "settings": public_settings(pid, mf),
             "configured": configured(mf, clean)}
 
 
 # ---------------------------------------------------------------- 查询
+
+def brand_of(pid: str, mf: dict) -> dict:
+    """插件的品牌区：图标 + 控制台 / 邀请码 / 文档三个入口。
+
+    这些都写在 `vendor_preset` 里（一家厂商一份），不在代码里按厂商名分支。
+    图标只认包内文件名，地址在这里拼成 `/plugin/<appid>/assets/<file>` ——
+    前端拿到就能直接 `<img>`，不必知道插件目录长什么样；没带图标就返回空串，
+    由界面回落到 abbr 色块。
+    """
+    preset = next((row for row in (mf.get("vendor_presets") or [])
+                   if isinstance(row, dict) and row.get("id")), {})
+    if not preset:
+        return {}
+    icon = str(preset.get("icon") or "")
+    sites = preset.get("sites") or []
+    from . import vendor_catalog  # 延迟导入：vendor_catalog 反向依赖本模块的注册表
+
+    return {"vendor_id": str(preset.get("id") or ""),
+            "label": str(preset.get("label") or "")[:60],
+            "abbr": str(preset.get("abbr") or "")[:4],
+            "tone": str(preset.get("tone") or "info")[:16],
+            "desc": str(preset.get("desc") or "")[:160],
+            # 角标与排序权重用厂商目录那套清洗器：内置表与插件包必须是同一个口径
+            "badges": vendor_catalog._clean_badges(preset.get("badges")),
+            "order": vendor_catalog._clean_order(preset.get("order")),
+            "icon": (f"/plugin/{pid}/assets/{icon}" if icon else ""),
+            "console": str(preset.get("console") or "")[:300],
+            "signup": str(preset.get("signup") or "")[:300],
+            "docs": str(preset.get("docs") or "")[:300],
+            "site": str((sites[0] or {}).get("base") or "")[:300] if sites else ""}
+
 
 def describe(pid: str, rec: dict, mf: dict, default_id: str) -> dict:
     values = settings_of(pid, mf)
@@ -198,17 +303,13 @@ def describe(pid: str, rec: dict, mf: dict, default_id: str) -> dict:
             "installed_at": rec.get("installed_at") or 0,
             "inject": mf.get("inject") or {}, "models": len(mf.get("models") or []),
             "checks": mf.get("checks") or [], "settings_schema": mf.get("settings") or [],
-            "driver": _driver_of(mf.get("protocol")),
+            "driver": driver_for(mf.get("protocol")),
             "appid": str(rec.get("appid") or mf.get("appid") or pid),
             "entry": mf.get("entry") or "", "permissions": mf.get("permissions") or [],
             "key_env": str(rec.get("key_env") or ""),
             "key_issued": bool(rec.get("key_hash")),
+            "brand": brand_of(pid, mf),
             "dirs": rec.get("dirs") or {}}
-
-
-def _driver_of(protocol: Any) -> str:
-    from . import channel_protocols
-    return channel_protocols.driver_for(protocol)
 
 
 def list_plugins() -> dict:
@@ -228,7 +329,9 @@ def list_plugins() -> dict:
             default_id = BUILTIN_IDS[0]
         for row in rows:
             row["default"] = row["id"] == default_id
-        rows.sort(key=lambda r: (not r["default"], not r["builtin"], -float(r["installed_at"] or 0)))
+        rows.sort(key=lambda r: (not r["default"], not r["builtin"],
+                                 int((r.get("brand") or {}).get("order") or 0),
+                                 -float(r["installed_at"] or 0)))
         return {"plugins": rows, "default_id": default_id,
                 "totals": {"plugins": len(rows),
                            "enabled": sum(1 for r in rows if r["enabled"]),
@@ -288,13 +391,12 @@ def _prepare_dirs(dirs: dict) -> None:
 def _key_fields(key: Optional[tuple]) -> dict:
     if not key:
         return {"key_env": "", "key_hash": "", "key_issued": False}
-    from . import plugin_v2
-    return plugin_v2.public_record(key[1], key[2])
+    return _v2().public_record(key[1], key[2])
 
 
 def commit(mf: dict, incoming: Path, sha: str, options: Optional[dict] = None) -> dict:
     """原子换目录：旧版本进 .trash，设置保留；v2 另建运行时目录与注册密钥。"""
-    from . import plugin_v2
+    plugin_v2 = _v2()
     pid, opts = mf["id"], options or {}
     with LOCK:
         config.PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
@@ -337,7 +439,7 @@ def commit(mf: dict, incoming: Path, sha: str, options: Optional[dict] = None) -
             except Exception as exc:  # noqa: BLE001 - 初值写坏不该让安装失败
                 diag.note("channel_plugins.execution", exc)
         sync_protocols()
-    _nodes_changed()
+    _declarations_changed()
     return {"ok": True, "installed": True, "id": pid, "name": mf["name"],
             "appid": mf.get("appid") or pid,
             "note": "已安装（未启用）；请先打开插件设置，再做连接检查"}

@@ -28,7 +28,7 @@ import re
 import uuid
 from typing import Any, Optional
 
-from . import (gen_resolutions, gen_semantic, gen_standard, workflow_build,
+from . import (gen_resolutions, gen_semantic, gen_standard, node_meta, workflow_build,
                workflow_custom, workflow_probe, workflow_spec, workflow_vars)
 
 SCHEMA = "workflow-param-panel/v1"
@@ -42,7 +42,9 @@ ROLE_LABEL = {
 # 判定顺序即优先级：输出/素材先认，免得 SaveImage 被 "Image" 后缀认成后处理
 ROLE_RULES = (
     ("output", ("SaveImage", "SaveVideo", "SaveAudio", "PreviewImage", "VHS_VideoCombine")),
-    ("media", ("LoadImage", "LoadVideo", "LoadAudio", "VHS_LoadVideo", "LoadDiffusion")),
+    # 素材加载器不在这张表里判（见 `_role_of`：问 node_meta）；这一行只兜「名字像素材、
+    # 但不是加载器」的节点（LoadDiffusion 这类：出模型不出素材）。
+    ("media", ("LoadDiffusion",)),
     ("text", ("CLIPTextEncode", "PrimitiveString", "String Literal", "Text Multiline")),
     ("model", ("CheckpointLoader", "LoraLoader", "UNETLoader", "CLIPLoader",
                "VAELoader", "DualCLIPLoader", "ModelSampling")),
@@ -91,7 +93,15 @@ def _raw(value: Any, limit: int = 4000) -> Any:
 
 
 def _role_of(class_type: str) -> str:
+    """节点在面板上的分组角色：素材类先问机器声明，其余按名字前缀归类。
+
+    素材节点不能只靠 `ROLE_RULES` 里的类名清单 —— 那是第六份「哪些是加载器」的拷贝，
+    第三方加载器（`VHS_LoadAudio` / 各包自带的图片加载器）在这份清单里一律落到
+    「其他」，设计器里就不是素材输入了。声明问得到就按声明走。
+    """
     klass = str(class_type or "")
+    if node_meta.is_loader(klass):
+        return "media"
     for role, hints in ROLE_RULES:
         if any(hint in klass for hint in hints):
             return role

@@ -50,7 +50,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026.11.24.1';
+  var VERSION = '2026.12.09.1';
 
   var bar = null;            /* 入口胶囊（选中框下方） */
   var mask = null;           /* 对比浮层（全屏） */
@@ -80,11 +80,7 @@
   }
   function nodeEl(id) { return document.getElementById('n_' + id); }
   function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.escNoQuote(s); }
   function toast(msg, isErr) {
     var h = window.__h3;
     if (h && typeof h.toast === 'function') h.toast(msg, !!isErr);
@@ -98,10 +94,14 @@
 
   /* 节点的「当前最终媒体」：素材卡与生成节点统一走资产桥 nodeFinalUrl
      （素材池最新一版 / 生成节点的成片），拿不到再退回基线 finalImageUrl。
-     音频不参与对比，直接回 null；既没图也没视频也回 null。 */
+     音频不参与对比，直接回 null；既没图也没视频也回 null。
+     顺手把这张图自己的版本元信息带出去（label/model）：对比标签说的是
+     「正在比的那张图」，不是节点标题——标题可能是用户手动起的旧模型名
+     （如先跑过 Qwen 后来重跑成 KREA2 的卡），照抄会张冠李戴。 */
   function mediaOf(n) {
     if (!n) return null;
     var u = '';
+    var it = null;                    /* 最终媒体对应的版本对象（有时） */
     try {
       var ab = window.__ab;
       if (ab && typeof ab.nodeFinalUrl === 'function') u = ab.nodeFinalUrl(n) || '';
@@ -112,11 +112,25 @@
         u = (h && typeof h.finalImageUrl === 'function') ? (h.finalImageUrl(n) || '') : '';
       } catch (e) { u = ''; }
     }
-    if (!u) u = String(n.finalUrl || (Array.isArray(n.images) && n.images[0] && n.images[0].url) || '');
+    if (!u) u = String(n.finalUrl || '');
+    if (!u) {
+      /* 从版本池自己挑最后一版：这样才能拿到那一版的 name / model 元信息 */
+      var pool = Array.isArray(n.images) ? n.images : [];
+      it = pool.length ? pool[pool.length - 1] : null;
+      u = String((it && (it.url || it.path)) || (typeof pool[0] === 'string' ? pool[0] : ''));
+    }
     if (!u) return null;
+    /* 走桥拿地址时也回查版本池：按 url 对上号，把这一版的 name/model 带上 */
+    var pool2 = Array.isArray(n.images) ? n.images : [];
+    for (var i = pool2.length - 1; i >= 0; i -= 1) {
+      var row = pool2[i];
+      var ru = String((row && (row.url || row.path)) || (typeof row === 'string' ? row : ''));
+      if (ru && ru === u) { it = row; break; }
+    }
     var k = kindByUrl(u);
     if (k !== 'image' && k !== 'video') return null;
-    return { url: u, kind: k };
+    var label = it ? String(it.name || it.model || '') : '';
+    return { url: u, kind: k, vlabel: label, vmodel: it ? String(it.model || '') : '' };
   }
 
   /* 只要图片的旧口径：图片右键菜单的候选列表还按它筛（视频不进图片对比） */
@@ -128,8 +142,15 @@
     var m = mediaOf(n);
     return (m && m.kind === 'video') ? m.url : '';
   }
+  /* 对比标签的取名顺序：**当前这张图自己的版本名**（如「KREA2人物资产流」，
+     超分/插帧这类工具产物也带自己的名字）→ 节点标题 → 裸 id。
+     节点标题只当后备：它可能是用户起的旧模型名，跟现在这张图对不上。 */
   function nameOf(n) {
     return String(n.title || n.name || n.id || '节点');
+  }
+  function labelOf(n, media) {
+    if (media && media.vlabel) return media.vlabel;
+    return nameOf(n);
   }
 
   /* 两个指定 id → [{id,url,name,x,kind}]（左=A 右=B）。
@@ -142,8 +163,8 @@
     var ma = mediaOf(a), mb = mediaOf(b);
     if (!ma || !mb || ma.kind !== mb.kind) return null;
     var pair = [
-      { id: a.id, url: ma.url, name: nameOf(a), x: Number(a.x) || 0, kind: ma.kind },
-      { id: b.id, url: mb.url, name: nameOf(b), x: Number(b.x) || 0, kind: mb.kind }
+      { id: a.id, url: ma.url, name: labelOf(a, ma), x: Number(a.x) || 0, kind: ma.kind },
+      { id: b.id, url: mb.url, name: labelOf(b, mb), x: Number(b.x) || 0, kind: mb.kind }
     ];
     pair.sort(function (p, q) { return (p.x - q.x) || (p.id < q.id ? -1 : 1); });
     return pair;
@@ -470,8 +491,12 @@
       setSrc(els.imgA, a.url, 'image');
       setSrc(els.imgB, b.url, 'image');
     }
-    var clip = 'inset(0 ' + (100 - pct) + '% 0 0)';
-    /* clip 加在「右边那层」上：图片对比加给 imgB，视频对比加给 vidB */
+    /* 分割线在 pct%：线左边露 A、线右边露 B。B 是叠在上面的那层，
+       所以只保留它的右半段（inset 的第四个值 = 从左边裁掉多少）。
+       2026-12-09 修：原先写成 `inset(0 (100-pct)% 0 0)`（保留 B 的左半段），
+       结果线左边露的是 B、右边露的是 A —— 和左右两个标签正好反了。 */
+    var clip = 'inset(0 0 0 ' + pct + '%)';
+    /* clip 加在「上层那层」上：图片对比加给 imgB，视频对比加给 vidB */
     els.imgB.style.clipPath = vid ? '' : clip;
     els.vidB.style.clipPath = vid ? clip : '';
     els.line.style.left = pct + '%';
@@ -670,11 +695,12 @@
       paintLayer();
       return;
     }
-    /* A / B：整幅看 A 或 B（反复按 A、B 就是原图对照，位移最容易被眼睛抓住） */
+    /* A / B：整幅看 A 或 B（反复按 A、B 就是原图对照，位移最容易被眼睛抓住）。
+       pct 是「线左边露 A 的比例」：全看 A = 线推到最右（100），全看 B = 推到最左（0）。 */
     if (k === 'a' || k === 'A' || k === 'b' || k === 'B') {
       e.preventDefault();
       e.stopPropagation();
-      pct = (k === 'a' || k === 'A') ? 0 : 100;
+      pct = (k === 'a' || k === 'A') ? 100 : 0;
       paintLayer();
       return;
     }

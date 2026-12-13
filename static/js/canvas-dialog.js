@@ -32,14 +32,13 @@
   var mode = 'confirm';
   var previousFocus = null;
 
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
-  }
+  function esc(s) { return window.TingyinDOM.escNoQuote(s); }
 
   function injectCss() {
-    if (document.querySelector('link[data-cdlg-css]')) return;
+    /* 样式通常已经由 `app/asset_version.py` 在出口注入（统一样式，全站一份）。
+       这里只兜「页面是自己拼的、没走出口」那种情况；判据按 href 认，不按自家属性认，
+       否则出口那份与这份各挂一个 link（同一份 CSS 请求两遍，2026-12-12 实测）。 */
+    if (document.querySelector('link[data-cdlg-css], link[href*="canvas-dialog.css"]')) return;
     var link = document.createElement('link');
     link.rel = 'stylesheet';
     link.href = CSS_HREF;
@@ -191,15 +190,22 @@
     });
   }
 
+  /* 轻提示：实现只有一份，在 static/js/lib/dom.js（`TingyinDOM.toast`），这里是一行
+     别名 —— 跟早先的 esc() 迁移同一套口径（`scripts/frontend_audit.py` 只减不增）。
+     画布页没有 #toast 容器时它会自己挂角标，样式见 canvas-dialog.css（同一个出口注入）。 */
+  function toast(msg, bad) { return window.TingyinDOM.toast(msg, bad); }
+
   window.__dlg = {
     version: VERSION,
     confirm: confirm,
     choose: choose,
     prompt: ask,
+    toast: toast,
     close: function () { finish(null); },
     isOpen: function () { return !!(mask && !mask.hidden); }
   };
-  /* 全站别名：非画布页面（应用库 / 画布列表 / 素材库）不用知道 __dlg 的来历 */
+  /* 全站别名：非画布页面（应用库 / 画布列表 / 素材库）不用知道 __dlg 的来历。
+     siteToast 不在这里挂 —— 它随实现一起在 lib/dom.js 里（见上面 toast 的注释）。 */
   window.siteConfirm = confirm;
   window.siteChoose = choose;
   window.sitePrompt = ask;

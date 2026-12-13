@@ -59,6 +59,26 @@
           "step": 1,
           "default": -1,
           "hint": "−1 = 每次随机；填正数可复现同一段画面"
+        },
+        "c_audio_lock": {
+          "label": "声音处理",
+          "type": "select",
+          "options": [
+            {
+              "value": "off",
+              "label": "参考音色（不锁）"
+            },
+            {
+              "value": "lock",
+              "label": "锁定原声"
+            },
+            {
+              "value": "remix",
+              "label": "混音重绘"
+            }
+          ],
+          "default": "off",
+          "hint": "参考音色（不锁）：音频只当参考，模型自己发声，音色跟参考走、台词由提示词决定（默认）；锁定原声：音频原样进音轨，成片音轨就是这条音频、口型逐帧贴它；混音重绘：保留音频结构再按强度重画。不挂音频时自动走模型自己生成声音。"
         }
       }
     },
@@ -170,6 +190,26 @@
           "step": 1,
           "default": -1,
           "hint": "−1 = 每次随机；填正数可复现同一段画面"
+        },
+        "c_audio_lock": {
+          "label": "声音处理",
+          "type": "select",
+          "options": [
+            {
+              "value": "off",
+              "label": "参考音色（不锁）"
+            },
+            {
+              "value": "lock",
+              "label": "锁定原声"
+            },
+            {
+              "value": "remix",
+              "label": "混音重绘"
+            }
+          ],
+          "default": "lock",
+          "hint": "口型模板默认锁定原声：源音频原样进音轨，口型逐帧贴它；参考音色：音频只当线索，模型自己发声，台词由提示词决定但口型不保证；混音重绘：保留音频结构再按强度重画。不挂音频时自动走模型自己生成。"
         }
       }
     },
@@ -220,6 +260,26 @@
           "step": 1,
           "default": -1,
           "hint": "−1 = 每次随机；填正数可复现同一段画面"
+        },
+        "c_audio_lock": {
+          "label": "声音处理",
+          "type": "select",
+          "options": [
+            {
+              "value": "off",
+              "label": "参考音色（不锁）"
+            },
+            {
+              "value": "lock",
+              "label": "锁定原声"
+            },
+            {
+              "value": "remix",
+              "label": "混音重绘"
+            }
+          ],
+          "default": "lock",
+          "hint": "口播锚点模板默认锁定原声：源音频原样进音轨，口型与锚点接缝都贴着它；参考音色：音频只当线索，模型自己发声，口型不保证。不挂音频时自动绕开。"
         }
       },
       "request": {
@@ -233,6 +293,55 @@
             "direct": true,
             "title": "接续源视频"
           }
+        }
+      }
+    },
+    {
+      "id": "builtin/h3-continuum",
+      "ship": true,
+      "label": "整曲唱段 · Continuum 模型内接续",
+      "short": "整曲接续",
+      "kind": "video-h3",
+      "workflow": "canvas/WF-17-h3-continuum.json",
+      "note": "长视频专用：整条音频一次提交，工作流内部按 5s 块推进，块间模型内接续（不是分段拼接）。",
+      "description": "H3 Continuum V39：首帧 + 整曲音频 + 提示词，chunks×5s 一次成片，音轨即驱动音连续版。配合长视频编排（配方 h3-song-continuum）跑整曲，口型衔接质量优于分段锚点方案（2026-12-07 15s 实测验收）。",
+      "tags": [
+        "H3",
+        "长视频",
+        "整曲"
+      ],
+      "purpose": "lipsync",
+      "capabilities": {
+        "ref_slots": {
+          "image": 3,
+          "video": 0,
+          "audio": 1
+        },
+        "lipsync": true
+      },
+      "params": {
+        "prompt": {
+          "label": "演唱提示词",
+          "type": "text",
+          "hint": "整曲的演唱描述；参考图用 <Picture 1> 这类占位符引用"
+        },
+        "duration_seconds": {
+          "label": "分块数（每块 5 秒）",
+          "type": "number",
+          "min": 1,
+          "max": 16,
+          "step": 1,
+          "default": 3,
+          "hint": "工作流内部按 5s 一块推进：3 块 = 15 秒。长视频编排会按音频实长自动换算，画布单跑时手动给"
+        },
+        "seed": {
+          "label": "随机种子",
+          "type": "number",
+          "min": 0,
+          "max": 9007199254740991,
+          "step": 1,
+          "default": 0,
+          "hint": "0 = 每次随机；填正数可复现同一段画面"
         }
       }
     },
@@ -877,6 +986,200 @@
         }
       },
       "rev": "2026-11-29",
+      "recommended": true
+    },
+    {
+      "id": "builtin/upscale-kandinsky-sr2",
+      "ship": true,
+      "label": "图像超分 · 细节重建（1/2/4 倍）",
+      "short": "超分重建",
+      "kind": "upscale",
+      "tool": "image",
+      "workflow": "canvas/IMG-Upscale-KandinskySR2.json",
+      "note": "把已有图片放大 1/2/4 倍并重绘细节；只在图片节点上用。",
+      "description": "单节点扩散式超分：原图直接进超分节点，按 1/2/4 倍输出并重建纹理与边缘。节点自带 VAE，不要提示词、也不要底图以外的素材。权重走占位符映射，换模型改 SIMPLE_MODEL_MAP。",
+      "tags": [
+        "超分",
+        "放大",
+        "细节重建",
+        "Kandinsky",
+        "本地"
+      ],
+      "mode": "image",
+      "capabilities": {
+        "ref_slots": {
+          "image": 1,
+          "video": 0,
+          "audio": 0
+        }
+      },
+      "params": {
+        "c_upscale_factor": {
+          "label": "放大倍数",
+          "type": "select",
+          "options": [
+            {
+              "value": "1",
+              "label": "1 倍（只重建细节，不放大）"
+            },
+            {
+              "value": "2",
+              "label": "2 倍"
+            },
+            {
+              "value": "4",
+              "label": "4 倍"
+            }
+          ],
+          "default": "4",
+          "hint": "相对原图的放大倍数：1 倍只重建细节不放大，4 倍最费显存也最容易出细节"
+        },
+        "c_creativity": {
+          "label": "创意强度",
+          "type": "number",
+          "min": 0,
+          "max": 8,
+          "step": 1,
+          "default": 4,
+          "hint": "0 最保守（只补边），8 最能加纹理；4 是模型自己的标定默认值"
+        }
+      },
+      "rev": "2026-12-08",
+      "default": false,
+      "recommended": false,
+      "inputs": {
+        "images": {
+          "label": "要放大的图片",
+          "max": 1,
+          "accept": "image",
+          "slots": [
+            "input_image"
+          ]
+        }
+      }
+    },
+    {
+      "id": "builtin/vsr-kandinsky-sr2",
+      "ship": true,
+      "label": "视频超分（2/4 倍）",
+      "short": "视频超分",
+      "kind": "upscale",
+      "tool": "video",
+      "workflow": "canvas/VID-Upscale-KandinskyVSR2.json",
+      "aliases": [
+        "builtin/vsr-kandinsky-sr2-x2",
+        "builtin/vsr-kandinsky-sr2-x4"
+      ],
+      "note": "把已有视频放大 2 倍或 4 倍并重绘细节，音轨原样带过去；只在视频节点上用。",
+      "description": "官方视频超分节点包（kandinsky6-sr）的独立超分链：源视频拆成帧、音频与帧率 → latent 放大器 + 超分 DiT 分块重绘 → 重新合成带音轨的视频。不需要提示词，也不需要生成模型与文本编码器。放大倍数是一个参数（2 档输出约 2.25 倍，4 档输出 4 倍），提交时同时落到 latent 放大器档位与超分节点收尾倍数两处，两处永远配套。权重走占位符映射；节点包与权重要自己装（ComfyUI Manager 搜 kandinsky6-sr）。",
+      "tags": [
+        "超分",
+        "放大",
+        "视频",
+        "细节重建",
+        "本地"
+      ],
+      "mode": "video",
+      "capabilities": {
+        "ref_slots": {
+          "image": 0,
+          "video": 1,
+          "audio": 0
+        }
+      },
+      "params": {
+        "c_scale_factor": {
+          "label": "放大倍数",
+          "type": "select",
+          "options": [
+            {
+              "value": "2",
+              "label": "2 倍（输出约 2.25 倍）"
+            },
+            {
+              "value": "4",
+              "label": "4 倍"
+            }
+          ],
+          "default": "2",
+          "hint": "相对原视频的放大倍数；2 档最快，4 档最费显存"
+        },
+        "c_tiles_batch_size": {
+          "label": "分块批大小",
+          "type": "number",
+          "min": 1,
+          "max": 16,
+          "step": 1,
+          "default": 1,
+          "hint": "一次同时跑几块：调大更快也更吃显存，显存不够就调回 1"
+        }
+      },
+      "rev": "2026-12-13",
+      "default": false,
+      "recommended": false,
+      "inputs": {
+        "videos": {
+          "label": "要放大的视频",
+          "max": 1,
+          "accept": "video",
+          "slots": [
+            "source_video"
+          ]
+        }
+      }
+    },
+    {
+      "id": "builtin/krea2-character",
+      "ship": true,
+      "label": "KREA2人物资产流",
+      "short": "KREA2-人物",
+      "kind": "image",
+      "workflow": "canvas/IMG-Krea2-character.json",
+      "note": "参考图人物资产流：保身材与风格双 LoRA 链，竖版 9:16 出人物立绘。",
+      "description": "Krea2 raw 底模 + turbo 采样，天魔-身材 / 风情万种-风格 LoRA + 文本融合 LoRA，最多 5 张参考图喂人物特征，末段 SeedVR2 高清修复。",
+      "tags": [
+        "生图",
+        "Krea2",
+        "人物",
+        "参考图"
+      ],
+      "mode": "image",
+      "capabilities": {
+        "ref_slots": {
+          "image": 5,
+          "video": 0,
+          "audio": 0
+        }
+      },
+      "rev": "2026-12-13",
+      "default": false,
+      "recommended": true
+    },
+    {
+      "id": "builtin/krea2-scene",
+      "ship": true,
+      "label": "KREA2场景资产流",
+      "short": "KREA2-场景",
+      "kind": "image",
+      "workflow": "canvas/IMG-Krea2-scene.json",
+      "note": "参考图场景资产流：MJ 风格滤镜 + Afterlight 氛围链，宽幅 16:9 出场景图。",
+      "description": "Krea2 raw 底模 + turbo 采样，MJ-风格滤镜 / Afterlight LoRA + 文本融合 LoRA，最多 5 张参考图喂场景特征，末段 SeedVR2 高清修复。",
+      "tags": [
+        "生图",
+        "Krea2",
+        "场景",
+        "参考图"
+      ],
+      "mode": "image",
+      "capabilities": {
+        "ref_slots": {
+          "image": 5,
+          "video": 0,
+          "audio": 0
+        }
+      },
+      "rev": "2026-12-13",
+      "default": false,
       "recommended": true
     }
   ]

@@ -20,6 +20,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from . import app_exec, audio_segment, comfy, config, diag, media, media_tools
 
@@ -92,18 +93,24 @@ async def api_view(filename: str, type: str = "input", subfolder: str = "",
 
 
 @router.get("/api/media-preview")
-def media_preview(url: str, w: int = 512):
+def media_preview(url: str, w: str = "512"):
     """缩略图。**同步 def**：preview_path 里是 PIL 解码 + 视频还要 ffmpeg 抽帧，
     写成 async def 会在事件循环里同步跑，首屏几十张图能把整站拖到几百毫秒
     （实测 17 张未缓存预览并发时，一个 3ms 的接口被拖到 653ms）。同步 def 由
-    FastAPI 丢线程池，与同文件 /api/media/frame 一致。"""
+    FastAPI 丢线程池，与同文件 /api/media/frame 一致。
+
+    ``w`` 除了数字档位，还认 ``auto``：按源图长边出图（1K 源就是 1K，2K/4K 源等比），
+    画布卡片默认走这一档 —— 一律压到 640 时高分辨率素材放大后发糊。
+    实际使用的长边放在 ``X-Preview-Width`` 上，排障时不用再猜。
+    """
     path = media.resolve_local_media(url)
     if not path or not path.is_file():
         raise HTTPException(status_code=404, detail="媒体文件不存在")
     preview = media.preview_path(path, w)
     if not preview:
         raise HTTPException(status_code=415, detail="无法生成预览图（缺 ffmpeg 或格式不支持）")
-    return FileResponse(preview, media_type="image/webp")
+    return FileResponse(preview, media_type="image/webp",
+                        headers={"X-Preview-Width": str(media.preview_width(path, w))})
 
 
 @router.get("/api/media-size")
@@ -457,6 +464,57 @@ def _comfy_name_of(url: str, path: Path) -> str:
     return path.name
 
 
+def _push_to_comfy(local_name: str, target: Path, targets: list) -> str:
+    """把刚落盘的素材转投到执行端 input（线程池里跑，别堵事件循环，见 R7）。
+
+    逐台分发由 `comfy.upload_multi_scope` 绑定目标、`upload_path` 内部并行发。
+    """
+    with comfy.upload_multi_scope(targets or None):
+        return comfy.upload_path(local_name, target, media.content_type_for(target))
+
+
+async def _store_one(item: UploadFile, targets: list) -> Optional[dict]:
+    """落一个文件 + 转投执行端，返回给前端的那一行；落盘失败返回 None（整批里跳过它）。
+
+    转投失败不算上传失败：文件已经落盘，comfy_ready=false 让前端知道「能存画布，
+    但这张参考图暂时喂不进生成任务」。
+    """
+    original = item.filename or "upload.bin"
+    ext = os.path.splitext(original)[1].lower() or ".bin"
+    if ext not in config.MEDIA_EXTS:
+        ext = mimetypes.guess_extension(item.content_type or "") or ext
+    local_name = _unique_name(f"{os.path.splitext(original)[0]}{ext}")
+    target = media.media_path_for_save(local_name, "input")
+    size = await _save_upload(item, target)
+    if not size:
+        target.unlink(missing_ok=True)
+        return None
+    comfy_name = local_name
+    comfy_ready = False
+    # 文档/文本只是给人看的附件，不进 ComfyUI input：转投大文件既慢又会
+    # 在聊天框里产生无意义的失败日志（ComfyUI 不认 .pdf/.docx）。
+    if config.GENERATION_ENABLED and config.kind_of(local_name) in ("image", "video", "audio"):
+        try:
+            # 转投是**同步 httpx + 逐台网络往返**（R7）：直接在 async 路由里调会
+            # 把事件循环摁住到整批传完 —— 实测 6MB 上传 2.96 秒期间，并发的
+            # 轻接口全被拖住（最慢 2.82 秒）。画布同时有轮询/多个参考图上传时
+            # 请求互相排队，就会出现「请求超时 20s：/api/upload/ensure」
+            # （2026-12-12 用户实测）。放线程池，事件循环继续服务别的请求。
+            comfy_name = await run_in_threadpool(_push_to_comfy, local_name, target, targets)
+            comfy_ready = True
+        except comfy.ComfyError as exc:
+            diag.note("upload.comfy", exc, detail=local_name)
+    return {
+        "comfy_name": comfy_name,
+        "name": original,
+        "filename": local_name,
+        "url": media.output_url(local_name, "input"),
+        "kind": config.kind_of(local_name),
+        "size": size,
+        "comfy_ready": comfy_ready,
+    }
+
+
 @router.post("/api/upload/ensure")
 def upload_ensure(payload: dict = Body(default={})):
     """把画布里的素材转投到 ComfyUI input（幂等），返回 ComfyUI 侧文件名。
@@ -533,37 +591,9 @@ async def upload(files: list[UploadFile] = File(default=[]),
         targets = []
     results = []
     for item in incoming:
-        original = item.filename or "upload.bin"
-        ext = os.path.splitext(original)[1].lower() or ".bin"
-        if ext not in config.MEDIA_EXTS:
-            ext = mimetypes.guess_extension(item.content_type or "") or ext
-        local_name = _unique_name(f"{os.path.splitext(original)[0]}{ext}")
-        target = media.media_path_for_save(local_name, "input")
-        size = await _save_upload(item, target)
-        if not size:
-            target.unlink(missing_ok=True)
-            continue
-        comfy_name = local_name
-        comfy_ready = False
-        # 文档/文本只是给人看的附件，不进 ComfyUI input：转投大文件既慢又会
-        # 在聊天框里产生无意义的失败日志（ComfyUI 不认 .pdf/.docx）。
-        if config.GENERATION_ENABLED and config.kind_of(local_name) in ("image", "video", "audio"):
-            try:
-                with comfy.upload_multi_scope(targets or None):
-                    comfy_name = comfy.upload_path(
-                        local_name, target, media.content_type_for(target))
-                comfy_ready = True
-            except comfy.ComfyError as exc:
-                diag.note("upload.comfy", exc, detail=local_name)
-        results.append({
-            "comfy_name": comfy_name,
-            "name": original,
-            "filename": local_name,
-            "url": media.output_url(local_name, "input"),
-            "kind": config.kind_of(local_name),
-            "size": size,
-            "comfy_ready": comfy_ready,
-        })
+        row = await _store_one(item, targets)
+        if row:
+            results.append(row)
     if not results:
         raise HTTPException(status_code=400, detail="上传内容为空")
     return {"files": results}

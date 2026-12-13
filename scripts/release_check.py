@@ -108,12 +108,100 @@ def check_hardcode() -> dict:
     return item("hardcode", "硬编码门禁", OK, last or "无新增")
 
 
+def check_imports() -> dict:
+    code, last = _run("import_lint.py", "--check")
+    if code != 0:
+        return item("imports", "导入结构门禁", FAIL, last or "检查未通过",
+                    "python scripts/import_lint.py 看是哪条边；公共小块下沉到叶子模块，或由调用方注入")
+    return item("imports", "导入结构门禁", OK, last or "没有变差")
+
+
+def check_frontend() -> dict:
+    code, last = _run("frontend_audit.py", "--check")
+    if code != 0:
+        return item("frontend", "前端重复实现", FAIL, last or "检查未通过",
+                    "python scripts/frontend_audit.py 看是哪一处；新页面复用已有出口，不要再抄一份")
+    return item("frontend", "前端重复实现", OK, last or "没有变多")
+
+
+def check_size() -> dict:
+    code, last = _run("size_audit.py", "--check")
+    if code != 0:
+        return item("size", "模块与函数体量", FAIL, last or "检查未通过",
+                    "python scripts/size_audit.py 看是哪一项；新代码按 R11（≤400 行 / ≤60 行）来")
+    return item("size", "模块与函数体量", OK, last or "没有变差")
+
+
+def check_guide() -> dict:
+    code, last = _run("guide_check.py")
+    if code != 0:
+        return item("guide", "引导目标契约", FAIL, last or "检查未通过",
+                    "python scripts/guide_check.py 看是哪一步；界面改了给新元素加 data-guide 或改 locate")
+    return item("guide", "引导目标契约", OK, last or "目标定位器全命中")
+
+
+def check_gen_matrix() -> dict:
+    """目录默认值 + 尺寸落点矩阵：不占 GPU，也不要求本机有 ComfyUI。
+
+    两条事故的共同根因——“改了比例但不生效”“默认指向退役模型”——都发生在
+    请求发出之前。发版门禁必须在假执行器之外再守一层，否则测试全绿用户还是
+    撞墙。
+    """
+    code, last = _run("live_comfy_check.py", "--matrix")
+    if code != 0:
+        return item("gen_matrix", "默认模型与尺寸落点矩阵", FAIL, last or "检查未通过",
+                    "python scripts/live_comfy_check.py --matrix 看哪个工具改了没落点")
+    return item("gen_matrix", "默认模型与尺寸落点矩阵", OK, last or "矩阵通过")
+
+
 def check_open_source() -> dict:
     code, last = _run("open_source_check.py", "--tier", "release")
     if code != 0:
         return item("opensource", "开源合规", FAIL, last or "检查未通过",
                     "python scripts/open_source_check.py --tier release 看明细")
     return item("opensource", "开源合规", OK, last or "通过")
+
+
+def check_live_comfy() -> dict:
+    """真实 ComfyUI 体检：模板里的节点与权重，这台机器上到底有没有。
+
+    2026-12-01 的教训：目录里一条模型退役了，全套自测（都是假 ComfyUI）照样全绿，
+    用户点生成才撞上「目录里没有」。假货保证「请求发得对」，保证不了「真能跑」；
+    这条门禁把每个内置模板拿去问真的 /object_info。几秒钟，不占 GPU。
+    （`--gen` 真跑一张图要占 GPU 几十秒，留给 `scripts/live_comfy_check.py --gen`。）
+    """
+    code, last = _run("live_comfy_check.py")
+    if code == 0:
+        return item("live_comfy", "真实 ComfyUI 体检", OK, last or "模板全部可跑")
+    if code == 2:
+        return item("live_comfy", "真实 ComfyUI 体检", SKIP, "ComfyUI 离线，跳过",
+                    "起 ComfyUI 后重跑：python scripts/live_comfy_check.py")
+    return item("live_comfy", "真实 ComfyUI 体检", FAIL, last or "模板跑不起来",
+                "python scripts/live_comfy_check.py 看哪个模板缺节点/缺权重；"
+                "改过生成效果再跑 --effect 真验产物")
+
+
+def check_live_all() -> dict:
+    """打包前把内置工作流逐条真跑一遍（2026-12-01 用户拍板）。
+
+    wf_matrix 只组装、live_comfy 默认档只查 /object_info，都到不了「这台机器真能
+    出产物」这一层。发出去的安装包带的是这 14 条模板，打包前必须全部真跑通过：
+    产物存在、类型正确。占 GPU 十几分钟，所以 --full 才跑；平时用 --quick。
+    """
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "live_all_check.py")],
+                          cwd=str(ROOT), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=3600)
+    lines = (proc.stdout or proc.stderr or "").strip().splitlines()
+    tail = next((ln for ln in reversed(lines) if ln.strip()), "")
+    if proc.returncode == 0:
+        return item("live_all", "内置工作流全量真跑", OK, tail or "14 条全部通过")
+    if proc.returncode == 2 or "连不上 ComfyUI" in tail:
+        return item("live_all", "内置工作流全量真跑", FAIL, "ComfyUI 离线，打包前必须先真跑",
+                    "起 ComfyUI 后重跑：python scripts/live_all_check.py")
+    bad = [ln for ln in lines if "FAIL" in ln]
+    return item("live_all", "内置工作流全量真跑", FAIL,
+                bad[0] if bad else tail or "有模板真跑失败",
+                "python scripts/live_all_check.py 看哪条挂了；产物留档在 data/tmp/live-all-*/")
 
 
 def check_workflow_matrix() -> dict:
@@ -369,8 +457,12 @@ def check_updater() -> dict:
 # --------------------------------------------------------------------------
 def run(full: bool = False) -> dict:
     items = [check_version(), check_declarations(), check_builtin_apps(), check_third_party(),
-             check_updater(), check_hardcode(), check_open_source(),
+             check_updater(), check_hardcode(), check_imports(), check_frontend(), check_size(),
+             check_guide(), check_gen_matrix(), check_open_source(), check_live_comfy(),
              check_workflow_matrix(), check_backend(full), check_installer()]
+    if full:
+        # 打包前硬门禁（2026-12-01 用户口径）：内置工作流逐条真跑，产物核对。
+        items.insert(3, check_live_all())
     level = FAIL
     if not any(i["status"] == FAIL for i in items):
         level = WARN if any(i["status"] == WARN for i in items) else OK

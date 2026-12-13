@@ -3,7 +3,7 @@ NOTICE · 版权与第三方组件归属
 
 听音
 Copyright 2026 沈听音 (tingyin-canvas contributors)
-作者：沈听音（抖音同名）· 体验站：https://demo.oneops.top
+作者：沈听音（抖音同名）
 
 本产品包含由 tingyin-canvas contributors 开发的软件，
 按 Apache License 2.0 授权，许可全文见同目录 `LICENSE`。
@@ -29,6 +29,8 @@ Copyright 2026 沈听音 (tingyin-canvas contributors)
   pillow             MIT-CMU (HPND)
   httpx              BSD-3-Clause
   mcp                MIT（官方 MCP Python SDK）
+
+
   pytest             MIT（仅测试，不进运行时）
 
 传递依赖（starlette、anyio、h11、pydantic 等）以安装时的包元数据为准。

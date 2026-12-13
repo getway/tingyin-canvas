@@ -61,7 +61,7 @@ def scan() -> list[dict]:
             problems.append({"where": page.name, "path": m.group("path"),
                              "ver": m.group("ver"), "why": "literal-html",
                              "detail": "HTML 里写死了版本号，出口已统一注入"})
-    for script in sorted((STATIC / "js").glob("*.js")):
+    for script in sorted(list((STATIC / "js").glob("*.js")) + list((STATIC / "js" / "lib").glob("*.js"))):
         text = script.read_text(encoding="utf-8", errors="replace")
         for m in JS_LITERAL.finditer(text):
             problems.append({"where": f"js/{script.name}", "path": m.group("path"),

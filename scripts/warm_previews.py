@@ -12,8 +12,8 @@ key = 源文件 + 宽度 + mtime）。没预热时首次打开一张 160 节点�
     python scripts/warm_previews.py --widths 420,640
     python scripts/warm_previews.py --dry           # 只统计不生成
 
-宽度来源：前端 `thumbUrlFor(url, w)` 的调用点（88/96/260/420/640）。
-默认值可用环境变量 `SIMPLE_PREVIEW_WIDTHS="88,96,260,420,640"` 覆盖，
+宽度来源：前端 `thumbUrlFor(url, w)` 的调用点（卡片四档 96/200/400/800）。
+默认值可用环境变量 `SIMPLE_PREVIEW_WIDTHS="96,200,400,800"` 覆盖，
 脚本 `--widths` 优先级最高 —— 档位是产品参数，不该埋死在代码里。
 """
 from __future__ import annotations
@@ -44,8 +44,13 @@ def widths_from_env() -> tuple[int, ...]:
     return tuple(out) or DEFAULT_WIDTHS
 
 
-def collect_urls(canvas_id: str = "") -> list[str]:
-    """画布里所有图片产物 url（视频首帧要 ffmpeg，成本高，不在预热范围）。"""
+def collect_urls(canvas_id: str = "", video: bool = True) -> list[str]:
+    """画布里所有会被缩略图接口请求的媒体 url。
+
+    图片来自 output 卡的 `images[]`，视频来自 minimax 卡的 `segments[].result(s)[]`。
+    视频首帧要 ffmpeg，但 `media.preview_path` 现在按源文件只抽一次帧、各档位共用
+    （key 由源文件 + mtime 决定），235 个视频一次预热约 40 秒，不再排除。
+    """
     urls: list[str] = []
     files = ([Path(config.CANVAS_DIR) / f"{canvas_id}.json"] if canvas_id
              else sorted(Path(config.CANVAS_DIR).glob("*.json")))
@@ -64,6 +69,14 @@ def collect_urls(canvas_id: str = "") -> list[str]:
                 u = item.get("url") if isinstance(item, dict) else item
                 if isinstance(u, str) and u.startswith("/assets/"):
                     urls.append(u)
+            if not video:
+                continue
+            for seg in (n.get("segments") or []):
+                picks = [seg.get("result")] + list(seg.get("results") or [])
+                for item in picks:
+                    u = item.get("url") if isinstance(item, dict) else item
+                    if isinstance(u, str) and u.startswith("/assets/"):
+                        urls.append(u)
     return list(dict.fromkeys(urls))
 
 
@@ -94,11 +107,12 @@ def main() -> int:
     ap.add_argument("--widths", default="")
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--jobs", type=int, default=8)
+    ap.add_argument("--no-video", action="store_true", help="只预热图片，跳过视频首帧")
     args = ap.parse_args()
 
     widths = (tuple(int(x) for x in args.widths.replace(" ", "").split(",") if x.isdigit())
               if args.widths else widths_from_env())
-    urls = collect_urls(args.canvas)
+    urls = collect_urls(args.canvas, video=not args.no_video)
     total_tasks = len(urls) * len(widths)
     print(f"[warm] 画布 {'全部' if not args.canvas else args.canvas} | 图片 {len(urls)} 张"
           f" | 宽度 {widths} | 任务 {total_tasks}{'（dry）' if args.dry else ''}")

@@ -25,7 +25,7 @@ import json
 import os
 import re
 import tempfile
-from typing import Any
+from typing import Any, Optional
 
 from . import config, provider_store
 # 确认卡的剪枝上限只有一处定义：配置里的 gate 与模型现给的 ui.ask 共用同一套，
@@ -247,11 +247,52 @@ def save(data: dict[str, Any]) -> None:
 # --------------------------------------------------------------- 引擎解析
 
 def _providers() -> dict[str, dict[str, Any]]:
-    return {str(row.get("id")): row for row in provider_store.providers()}
+    """厂商表：云端「模型接入」+ 本地 ComfyUI。
+
+    为什么要把本地那条也并进来：流程配置的 `provider` 是「换一家不换代码」的旋钮，
+    而本地导入的工作流（`custom/*`、`builtin/*`）全都挂在 `comfy-local` 下，只查
+    `provider_store` 会让它们在配置页里「不存在」——用户想在流水线里用满血 H3，
+    填进去就报「厂商还没登记」，等于把这半个模型目录关在门外。
+    """
+    rows = {str(r.get("id")): r for r in provider_store.providers()}
+    try:
+        from . import gen_catalog
+
+        for row in gen_catalog.providers():
+            rows.setdefault(str(row.get("id")), row)
+    except Exception:                   # noqa: BLE001 - 目录读不出来只少几条可选项，别打挂配置页
+        pass
+    return rows
 
 
 def _models() -> list[dict[str, Any]]:
-    return provider_store.gen_models()
+    """可用模型：云端目录 + 本地/导入目录，按 id 去重。
+
+    两边形状不同（云端表带 `needs_config`，生成目录带 `source_kind`），这里统一成
+    `resolve_engine` 用得到的那几个键。云端在前的顺序保持不变——`_pick_model`
+    取第一个，不能让"自动挑选"突然从云端换成本地。
+    """
+    rows = [dict(r) for r in provider_store.gen_models()]
+    seen = {str(r.get("id") or "") for r in rows}
+    try:
+        from . import gen_catalog
+
+        for row in gen_catalog.models():
+            mid = str(row.get("id") or "")
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            rows.append({
+                "id": mid,
+                "provider": str(row.get("provider") or ""),
+                "label": str(row.get("label") or mid),
+                "capability": str(row.get("capability") or ""),
+                "needs_config": bool(row.get("needs_config")),
+                "provider_label": str(row.get("vendor_label") or row.get("provider") or ""),
+            })
+    except Exception:                   # noqa: BLE001
+        pass
+    return rows
 
 
 def _pick_model(provider_id: str, capability: str) -> dict[str, Any] | None:
@@ -280,10 +321,22 @@ def resolve_engine(step: dict[str, Any], defaults: dict[str, Any]) -> dict[str, 
 
     三级回退，每一级都要能说清来源——否则用户看到「用的是 A」却不知道
     自己什么时候选的 A，出了问题只能猜。
+
+    文本步是个例外：它的「引擎」不是生成模型厂商，而是一个 AI 助手
+    （`deepseek-a9915a` 这类）。同一列两种语义，是因为对用户来说都是
+    「这一步用什么来跑」，分成两列反而要解释「为什么这步不能填厂商」。
     """
     capability = _text(step.get("capability"), 20) or "image"
     step_provider = _text(step.get("provider"), 60)
     step_model = _text(step.get("model"), 120)
+    agent = _agent_of(step_provider) if capability == "text" else None
+    if agent:
+        models = [str(m) for m in (agent.get("models") or []) if str(m).strip()]
+        return {"provider": step_provider,
+                "model": step_model or (models[0] if models else ""),
+                "model_label": str(agent.get("name") or step_provider),
+                "source": "step", "source_label": ENGINE_SOURCE["step"],
+                "capability": capability}
     if step_provider or step_model:
         provider, model, source = step_provider, step_model, "step"
     elif defaults.get("provider") or defaults.get("model"):
@@ -342,9 +395,25 @@ def _known_skill(data: dict[str, Any]) -> set[str]:
     return {str(s.get("id") or "") for s in data.get("skills") or []}
 
 
+def _agent_of(provider_id: str) -> Optional[dict[str, Any]]:
+    """按助手 id 取配置；不是助手 id 就返回 None。
+
+    文本步的 `provider` 填的是助手 id（生成步填厂商 id）。这层映射只在这里做一次，
+    校验与解析都走它，免得两处各写一遍「先试助手、再试厂商」。
+    """
+    if not provider_id:
+        return None
+    try:
+        from . import agent_store
+
+        return agent_store.get_agent(provider_id, raw=True)
+    except Exception:                   # noqa: BLE001 - 助手表读不出来只影响解析文案
+        return None
+
+
 def _check_engine(step: dict[str, Any], provs: dict[str, dict[str, Any]]) -> None:
     provider = _text(step.get("provider"), 60)
-    if provider and provider not in provs:
+    if provider and provider not in provs and not _agent_of(provider):
         raise ConfigError(f"厂商 {provider} 还没在模型接入里登记")
     if not provider and _text(step.get("model"), 120):
         raise ConfigError("填了模型却没填厂商，换一家厂商后这个模型 id 可能不存在")

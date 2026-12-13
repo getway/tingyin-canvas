@@ -11,12 +11,22 @@
  * 数据边界不变：真源仍是 `data/channels.json`，全部走 /api/exec-channels；
  * 组件自己不落盘任何东西，也不认环境变量。
  *
+ * 一栏一事（2026-12-09 用户口径「不要台混用」）：这份清单的后端投影还含
+ * external / browser 行（画布执行源与应用层要用三档），但组件只渲染
+ * protocol === 'comfyui' 的行——外部 API 归「外部 API」栏，豆包归「本机浏览器」栏，
+ * 各栏只放自己的东西。
+ *
  * 用法：
- *   window.__execPool.mount(hostEl, { intro, foot, toast, onData })
+ *   window.__execPool.mount(hostEl, { intro, foot, toast, onData, title, countUnit })
  *     intro   —— 画顶部说明 + 三段计数（独立页用）
  *     foot    —— 画底部口径说明（独立页用）
  *     toast   —— (msg, bad) 提示；不传就用自带的浮层
  *     onData  —— (data) 每次刷新后回调，页面拿同一份数据更新自己的顶栏 / 摘要
+ *     title   —— 列表头那行字（默认「ComfyUI 执行端」；/comfy-simple 嵌在「执行端」
+ *                页签里，同名三层没意义，传「机器」）
+ *     countUnit —— 计数单位（默认「个」；传「台」）
+ *     compactNodes —— 节点行只写一遍完整地址（默认 false：主机名一行 + 完整 URL 一行）。
+ *                /comfy-simple 把卡片压成行，两行地址在那里是重复的。
  *   返回 { refresh() }
  */
 (function () {
@@ -26,24 +36,9 @@
 
   var PH_URL = 'http://主机:8188 或云端镜像地址';
 
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
 
-  async function api(path, method, body) {
-    var res = await fetch(path, {
-      method: method || 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
-      cache: 'no-store'
-    });
-    var text = await res.text();
-    var data;
-    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
-    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-    return data;
-  }
+  async function api(path, method, body) { return window.TingyinAPI.json(path, method, body); }
 
   /* ------------------------------- 地址工具 ------------------------------- */
 
@@ -66,14 +61,6 @@
   function gb(mb) { return (Number(mb || 0) / 1024).toFixed(1) + ' GB'; }
 
   /* ------------------------------- 表单 ------------------------------- */
-
-  /* 外部 API 厂商已经搬到「模型接入」：这里只新建 ComfyUI 执行端。
-     老数据里的 external 行仍然渲染（只读 + 删除），但不再提供新建入口——
-     同一个厂商在两个页面各登记一次，正是 4.20 重新规划要消掉的东西。 */
-  function externalMovedNote() {
-    return '<p class="ch-hint">外部 API 厂商（根地址 + Key + 其下模型）统一在 ' +
-      '<a href="/model-providers">模型接入</a> 登记；这里只管 ComfyUI 执行端。</p>';
-  }
 
   function newRowHtml(r) {
     return '<div class="ch-node-row" data-row>' +
@@ -127,48 +114,15 @@
         '填多台就自动分发到最闲的一台；已有应用不用改，跟随全局的会自动用上新默认渠道。</p>';
   }
 
-  function externalFields(f) {
-    var none = f.auth_type === 'none';
-    return '<div class="ch-field"><label>渠道 id（英文，留空自动生成）</label>' +
-        '<input id="chProviderId" maxlength="40" placeholder="自动：foo-cloud" value="' +
-        esc(f.provider || '') + '"' + (f.mode === 'edit' ? ' disabled' : '') + '></div>' +
-      '<div class="ch-field"><label>API 根地址</label>' +
-        '<input id="chBase" placeholder="https://api.foo.com" value="' + esc(f.base || '') + '"></div>' +
-      '<div class="ch-field-row">' +
-        '<div class="ch-field"><label>认证类型</label><select id="chAuthType">' +
-          '<option value="bearer"' + (f.auth_type === 'bearer' ? ' selected' : '') + '>Bearer Token（最常见）</option>' +
-          '<option value="raw"' + (f.auth_type === 'raw' ? ' selected' : '') + '>自定义前缀</option>' +
-          '<option value="none"' + (none ? ' selected' : '') + '>不需要认证</option></select></div>' +
-        '<div class="ch-field"><label>API Key' +
-          (f.mode === 'edit' ? '（留空＝不改）' : '') + '</label>' +
-          '<input id="chKey" type="password" autocomplete="new-password"' +
-          ' placeholder="直接粘贴 sk-xxxx，或填 env:FOO_API_KEY"></div>' +
-      '</div>' +
-      '<div class="ch-field-row"' + (none ? ' hidden' : '') + ' id="chAuthAdv">' +
-        '<div class="ch-field"><label>请求头 Key（一般不用改）</label>' +
-          '<input id="chHeader" value="' + esc(f.auth_header || 'Authorization') + '"></div>' +
-        '<div class="ch-field"><label>前缀</label>' +
-          '<input id="chPrefix" value="' + esc(f.auth_prefix || (f.auth_type === 'raw' ? '' : 'Bearer ')) + '"></div>' +
-      '</div>' +
-      '<div class="ch-inline-act"><button class="btn ghost ch-test" type="button" data-act="test-base">测试地址</button>' +
-        '<small>只验地址通不通，不校验 Key。</small></div>' +
-      '<p class="ch-hint">Key 直接粘贴即可：明文只写进本机运行数据目录（0600，不入版本库），配置里只留引用；' +
-        '也可以填 <code>env:变量名</code> 让值留在环境变量里。建好渠道后，到「AI 应用 → 接入外部 API」登记模型。</p>';
-  }
-
   function formHtml(state) {
     var f = state.form;
     var isEdit = f.mode === 'edit';
-    var isExternal = f.protocol === 'external';
-    return '<div class="ch-form"><h3>' + (isEdit ? (isExternal ? '编辑外部 API 渠道（已迁出）' : '编辑执行端')
-        : '新建执行端') + '</h3>' +
-      (isExternal ? '' : externalMovedNote()) +
+    return '<div class="ch-form"><h3>' + (isEdit ? '编辑执行端' : '新建执行端') + '</h3>' +
       '<div class="ch-field"><label>渠道名称' +
-        (!isEdit && !isExternal ? '（可留空）' : '') + '</label>' +
-        '<input id="chName" maxlength="40" placeholder="' +
-        (isExternal ? '例如：Foo 云' : '留空就用地址命名，例如 8.140.1.2:8188') +
+        (!isEdit ? '（可留空）' : '') + '</label>' +
+        '<input id="chName" maxlength="40" placeholder="留空就用地址命名，例如 8.140.1.2:8188' +
         '" value="' + esc(f.name) + '"></div>' +
-      (isExternal ? externalFields(f) : comfyFields(state.data, f)) +
+      comfyFields(state.data, f) +
       (!isEdit ? '<label class="ch-check"><input id="chDefault" type="checkbox"' +
         (f.set_default ? ' checked' : '') + '> 同时设为全局默认渠道</label>' : '') +
       '<div class="ch-form-acts">' +
@@ -181,55 +135,77 @@
 
   /* --------------------------------- 卡片 --------------------------------- */
 
-  function extBody(c) {
-    var models = c.models || [];
-    var head = '<p class="ch-hint">' + esc(c.base || c.note || '') +
-      (c.configured ? ' · <span class="ch-ok">Key 已配置</span>'
-                    : ' · <span class="ch-warn">还没配 Key</span>') + '</p>';
-    if (!models.length) {
-      return head + '<p class="ch-hint">还没有登记模型。外部 API 厂商与模型已统一到「模型接入」，' +
-        '这里只保留历史的只读视图。</p>';
-    }
-    return head + '<div class="ch-models">' + models.map(function (m) {
-      return '<span class="ch-model"><b>' + esc(m.label || m.id) + '</b>' +
-        '<small>' + esc(m.capability || '') + '</small></span>';
-    }).join('') + '</div>';
-  }
-
+  /* 每个节点两件事：停用/启用（改了立刻参与或退出派单与上传）、释放显存。
+     停用的机器留在池子里但那三处过滤（渠道展开 / 应用勾选 / 上传目标）都不再含它，
+     所以必须还能看见、还能启用回来 —— 这里按钮文案跟着 enabled 走。 */
   function nodeActs(n) {
+    var on = n.enabled !== false;
     return '<div class="ch-node-acts">' +
-      '<button class="btn ghost ch-vram-btn" type="button" data-act="vram" data-node="' +
+      '<button class="btn ghost ch-toggle" type="button" data-act="node-toggle" data-node="' +
+        esc(n.key) + '" data-next="' + (on ? '0' : '1') + '">' +
+        (on ? '停用' : '启用') + '</button>' +
+      (on ? '<button class="btn ghost ch-vram-btn" type="button" data-act="vram" data-node="' +
         esc(n.key) + '">释放显存</button>' +
-      '<span class="ch-vram" data-vram="' + esc(n.key) + '"></span></div>';
+        '<span class="ch-vram" data-vram="' + esc(n.key) + '"></span>' : '') +
+      '</div>';
   }
 
-  function cardHtml(c) {
-    var isExternal = c.protocol === 'external';
+  function cardHtml(c, opts) {
     var nodes = c.live_nodes || [];
-    return '<article class="ch-card' + (c.is_default ? ' is-default' : '') +
-        (isExternal ? ' is-external' : '') + '">' +
+    var off = c.off_nodes || [];
+    var compact = !!(opts && opts.compactNodes);
+    return '<article class="ch-card' + (c.is_default ? ' is-default' : '') + '">' +
       '<div class="ch-card-top"><b>' + esc(c.name) + '</b>' +
-        '<span class="ch-tag' + (isExternal ? ' ext' : '') + '">' +
-          (isExternal ? '外部 API' : 'ComfyUI') + '</span>' +
-        '<span class="ch-tag">' + (isExternal ? esc(c.model_count || 0) + ' 个模型'
-                                             : esc(c.node_count) + ' 个节点') + '</span>' +
+        '<span class="ch-tag">ComfyUI</span>' +
+        '<span class="ch-tag">' + esc(c.node_count) + ' 个节点</span>' +
         (c.is_default ? '<span class="ch-tag default">全局默认</span>' : '') +
         (c.builtin ? '<span class="ch-tag">内置</span>' : '') +
-        (c.stale ? '<span class="ch-tag warn">有节点已失效</span>' : '') +
+        (c.stale ? '<span class="ch-tag warn">有节点已停用</span>' : '') +
         '<div class="ch-card-acts">' +
-          (isExternal ? '' : (!c.is_default ? '<button class="btn ghost" type="button" data-act="default" data-cid="' +
-            esc(c.id) + '">设为全局默认</button>' : '')) +
-          (isExternal ? '<a class="btn ghost" href="/model-providers">去模型接入</a>' : '') +
-          (isExternal ? '' : '<button class="btn ghost" type="button" data-act="edit" data-cid="' + esc(c.id) + '">编辑</button>') +
+          (c.is_default
+            ? '<button class="btn ghost" type="button" data-act="default-reset" data-cid="' +
+              esc(c.id) + '" title="不再钉这一条：回到按执行端配置自动调度">改回自动调度</button>'
+            : '<button class="btn ghost" type="button" data-act="default" data-cid="' +
+              esc(c.id) + '">设为全局默认</button>') +
+          '<button class="btn ghost" type="button" data-act="edit" data-cid="' + esc(c.id) + '">编辑</button>' +
           (!c.builtin ? '<button class="btn ghost" type="button" data-act="del" data-cid="' +
             esc(c.id) + '">删除</button>' : '') +
         '</div></div>' +
-      (isExternal ? extBody(c)
-        : (nodes.length ? '<div class="ch-nodes">' + nodes.map(function (n) {
-            return '<div class="ch-node"><b>' + esc(hostOf(n.url)) + tokenTag(n.has_token) +
-              '</b><small>' + esc(n.url) + '</small>' + nodeActs(n) + '</div>';
-          }).join('') + '</div>' : '<p class="ch-hint">这个渠道还没有可用节点。</p>')) +
+      (nodes.length ? '<div class="ch-nodes">' + nodes.map(function (n) {
+            /* 紧凑档：主机名与完整地址是同一件事，只留后者（协议 + 端口一屏读完）。
+               Token 徽标放 b 外面，否则 b 变 flex 容器、地址没法做省略号。 */
+            var head = compact
+              ? '<b title="' + esc(n.url) + '">' + esc(n.url) + '</b>' + tokenTag(n.has_token)
+              : '<b>' + esc(hostOf(n.url)) + tokenTag(n.has_token) + '</b><small>' + esc(n.url) + '</small>';
+            return '<div class="ch-node">' + head + nodeActs(n) + '</div>';
+          }).join('') + '</div>' : '') +
+      (off.length ? '<div class="ch-nodes is-off">' + off.map(function (n) {
+            return '<div class="ch-node is-off">' +
+              '<b>' + esc(hostOf(n.url)) + '</b>' +
+              '<small>已停用 · 不派单、不传素材</small>' + nodeActs(n) + '</div>';
+          }).join('') + '</div>' : '') +
+      (!nodes.length && !off.length ? '<p class="ch-hint">这个渠道还没有可用节点。</p>' : '') +
       '</article>';
+  }
+
+  /* 没挂到任何渠道的节点：计数里有、卡片里没有——过期云端实例就藏在这个缝里。
+     它们仍可能被「不限端点」的调度用到（画布的随机可用走全池），所以要能停。 */
+  function unassignedHtml(rows, opts) {
+    if (!rows || !rows.length) return '';
+    var compact = !!(opts && opts.compactNodes);
+    return '<section class="ch-unassigned">' +
+      '<div class="ch-list-head"><div class="ch-head-main"><b>没挂到渠道的节点</b>' +
+        '  <span class="ch-count">' + rows.length + ' 台</span></div></div>' +
+      '<p class="ch-hint">这些机器在执行池里，但没有任何渠道引用它们。启用中的仍会被' +
+        '「随机可用」的调度用到；用完的云实例先停用，别再让它吃上传带宽。</p>' +
+      '<div class="ch-nodes">' + rows.map(function (n) {
+        var head = compact
+          ? '<b title="' + esc(n.url) + '">' + esc(n.url) + '</b>'
+          : '<b>' + esc(hostOf(n.url)) + tokenTag(n.has_token) + '</b><small>' + esc(n.url) + '</small>';
+        return '<div class="ch-node' + (n.enabled === false ? ' is-off' : '') + '">' +
+          head + (n.enabled === false ? '<small>已停用 · 不派单、不传素材</small>' : '') +
+          nodeActs(n) + '</div>';
+      }).join('') + '</div></section>';
   }
 
   /* --------------------------------- 说明块 --------------------------------- */
@@ -237,10 +213,11 @@
   function introHtml() {
     return '<div class="ch-intro"><div>' +
       '<h2>粘一个地址就能用：本机 ComfyUI 已经是默认执行端。</h2>' +
-      '<p>执行端只回答一件事：<b>任务往哪台机器发</b>。一组 ComfyUI 节点可以填多个地址，' +
-      '自动分发到最闲的一台。外部 API 厂商（根地址 + Key + 其下模型）不在这一页登记，统一去 ' +
-      '<a href="/model-providers">模型接入</a>——那里是模型与协议的唯一边界。' +
-      '应用默认跟随全局执行端；只有想让某个应用单独跑在指定机器上时，才去「AI 应用」页给它选。</p>' +
+      '<p>执行端只回答一件事：<b>画图出片的任务往哪台 ComfyUI 机器发</b>。一组节点可以填多个地址，' +
+      '自动分发到最闲的一台。这一栏只管 ComfyUI：外部 API 模型去' +
+      '<a href="/model-providers">「外部 API」</a>登记，豆包这类网页出片去「本机浏览器」管理——' +
+      '各栏只放各栏的东西。应用默认跟随全局执行端；只有想让某个应用单独跑在指定机器上时，' +
+      '才去「AI 应用」页给它选。</p>' +
       '</div><div class="ch-stat">' +
       '<div><b data-stat="channels">0</b><span>执行端</span></div>' +
       '<div><b data-stat="nodes">0</b><span>ComfyUI 节点</span></div>' +
@@ -251,7 +228,6 @@
   function footHtml() {
     return '<p class="ch-foot">ComfyUI 执行端的节点地址保存在内置 ComfyUI 插件的执行池里；' +
       '节点 Token 需要口令时才填，明文只写在本机运行数据目录（0600），配置里只留文件名引用。' +
-      '历史上在这里建过的「外部 API 渠道」现在只读展示，模型与 Key 一律在「模型接入」维护。' +
       '需要改并发、调度策略、四档超时，去「高级调参」。</p>';
   }
 
@@ -273,25 +249,6 @@
     floatToast._t = setTimeout(function () { el.hidden = true; }, 4200);
   }
 
-  /* ------------------------------- 生成并发 ------------------------------- */
-  /* 并发属于「执行端」的能力：这台服务同时往几台机器压任务。所以控件跟着组件走，
-     两处挂载（ComfyUI 设置 / 渠道页）都有，不各写一份表单（AGENTS 9.5）。
-     真源在 app/gen_concurrency.py：模式只有 serial / parallel，serial 恒等于 1 条。 */
-  function concHtml() {
-    return '<div class="ch-conc">' +
-      '<div class="ch-conc-row"><span class="ch-conc-key">生成并发</span>' +
-        '<div class="ch-conc-seg">' +
-          '<button class="ch-conc-btn" type="button" data-conc-mode="serial">串行</button>' +
-          '<button class="ch-conc-btn" type="button" data-conc-mode="parallel">并发</button>' +
-        '</div>' +
-        '<input class="ch-conc-num" data-conc-num type="number" min="1" max="32" step="1"' +
-          ' value="1" aria-label="同时生成的条数">' +
-        '<span class="ch-conc-unit">条同时跑</span>' +
-        '<span class="ch-conc-state" data-conc-state>—</span>' +
-      '</div>' +
-      '<p class="ch-conc-note" data-conc-note>读取中…</p></div>';
-  }
-
   /* -------------------------------- 一个实例 -------------------------------- */
 
   function create(host, opts) {
@@ -309,105 +266,33 @@
     host.classList.add('ch-pool');
     host.innerHTML = ''
       + (opts.intro ? introHtml() : '')
-      + concHtml()
-      + '<div class="ch-list-head"><div class="ch-head-main"><b>全部执行端</b>'
+      + '<div class="ch-list-head"><div class="ch-head-main"><b>'
+      + esc(opts.title || 'ComfyUI 执行端') + '</b>'
       + '  <span class="ch-count"></span></div>'
       + '  <button class="btn primary" type="button" data-act="new">＋ 新建执行端</button></div>'
       + '<div class="ch-form-host"></div>'
       + '<div class="ch-list"><div class="ch-empty">读取中…</div></div>'
       + (opts.foot ? footHtml() : '');
 
-    /* ------------------------------ 并发控件 ------------------------------ */
-    var conc = { mode: 'serial', limit: 1, last: 1, max: 32,
-                 running: 0, waiting: 0, loaded: false };
-
-    function textOf(sel, v) {
-      var el = q(sel);
-      if (el) el.textContent = v;
-    }
-
-    function concNote() {
-      if (conc.mode === 'serial') {
-        return '一次只跑一条，后面的在自己队列里等。最稳；16G 单卡建议就用这个。';
-      }
-      var nodes = ((state.data && state.data.nodes) || []).length;
-      if (nodes <= 1) {
-        return '只有 1 个执行端还开 ' + conc.limit + ' 条：同一台 ComfyUI 会同时接 ' +
-          conc.limit + ' 条，显存不够时会一起 OOM。再接一台机器再调大更稳。';
-      }
-      return '最多同时往 ' + nodes + ' 个执行端压 ' + conc.limit +
-        ' 条，按「最闲优先」分发；每台各接几条仍看执行端自己的上限。';
-    }
-
-    function paintConc(d) {
-      conc.mode = d.mode === 'parallel' ? 'parallel' : 'serial';
-      conc.limit = Math.max(1, Number(d.limit || 1));
-      conc.last = Math.max(1, Number(d.last_parallel_limit || d.limit || 1));
-      conc.max = Math.max(1, Number(d.max_limit || 32));
-      conc.running = Number(d.running || 0);
-      conc.waiting = Number(d.waiting || 0);
-      conc.loaded = true;
-
-      qa('[data-conc-mode]').forEach(function (b) {
-        var on = b.getAttribute('data-conc-mode') === conc.mode;
-        b.className = 'ch-conc-btn' + (on ? ' on' : '');
-      });
-      var num = q('[data-conc-num]');
-      if (num) {
-        num.max = String(conc.max);
-        num.disabled = conc.mode !== 'parallel';
-        /* 轮询刷新时别抢用户正在输入的那个框 */
-        if (document.activeElement !== num) {
-          num.value = String(conc.mode === 'parallel' ? conc.limit : 1);
-        }
-      }
-      var st = q('[data-conc-state]');
-      if (st) {
-        var label = '在跑 ' + conc.running + '/' + conc.limit;
-        if (conc.waiting > 0) label += ' · 排队 ' + conc.waiting;
-        st.textContent = label;
-        st.className = 'ch-conc-state' +
-          (conc.waiting > 0 ? ' warn' : (conc.running > 0 ? ' ok' : ''));
-      }
-      textOf('[data-conc-note]', concNote());
-    }
-
-    async function loadConc() {
-      try { paintConc(await api('/api/gen-concurrency')); }
-      catch (e) { textOf('[data-conc-note]', '读不到并发设置：' + e.message); }
-    }
-
-    async function saveConc(mode, limit) {
-      try {
-        var d = await api('/api/gen-concurrency', 'PUT', { mode: mode, limit: limit });
-        paintConc(d);
-        toast(mode === 'parallel'
-          ? ('已切成并发 ' + d.limit + ' 条，之后提交的任务按这个上限放行')
-          : '已切成串行，一次只放一条');
-      } catch (e) {
-        toast('并发设置没存上：' + e.message, true);
-        await loadConc();     /* 退回服务器上的真值，别让界面显示一个没生效的数字 */
-      }
-    }
-
     function render() {
       var d = state.data;
       if (!d) return;
-      var rows = d.channels || [];
-      var ext = rows.filter(function (c) { return c.protocol === 'external'; });
+      /* 一栏一事：清单里的 external / browser 行是给画布执行源、应用层用的投影，
+         这份管理界面只管 ComfyUI 执行端，其余协议在此不渲染。 */
+      var rows = (d.channels || []).filter(function (c) {
+        return c.protocol === 'comfyui' || !c.protocol;
+      });
       stat('channels', rows.length);
       stat('nodes', (d.nodes || []).length);
       stat('default', d.default_name || '—');
       var cnt = q('.ch-count');
-      if (cnt) {
-        cnt.textContent = rows.length + ' 个' +
-          (ext.length ? '（含 ' + ext.length + ' 个已迁出的外部 API）' : '');
-      }
+      if (cnt) cnt.textContent = rows.length + ' ' + (opts.countUnit || '个');
       var list = q('.ch-list');
       if (list) {
-        list.innerHTML = rows.length
-          ? rows.map(cardHtml).join('')
-          : '<div class="ch-empty">还没有执行端，点「＋ 新建执行端」粘一个地址。</div>';
+        list.innerHTML = (rows.length
+          ? rows.map(function (c) { return cardHtml(c, opts); }).join('')
+          : '<div class="ch-empty">还没有执行端，点「＋ 新建执行端」粘一个地址。</div>') +
+          unassignedHtml(d.unassigned || [], opts);
       }
       var fh = q('.ch-form-host');
       if (fh) fh.innerHTML = state.form ? formHtml(state) : '';
@@ -415,8 +300,6 @@
         var policy = q('#chPolicy');
         if (policy) policy.value = state.form.advanced.load_policy || 'least_queue';
       }
-      /* 执行端数量变了，「只有一台还开 N 条」那句提醒要跟着变 */
-      if (conc.loaded) textOf('[data-conc-note]', concNote());
     }
 
     async function refresh() {
@@ -436,42 +319,25 @@
     function collectForm() {
       var f = state.form;
       f.name = (q('#chName') || {}).value || '';
-      if (f.protocol === 'external') {
-        f.provider = (q('#chProviderId') || {}).value || f.provider || '';
-        f.base = (q('#chBase') || {}).value || '';
-        f.auth_type = (q('#chAuthType') || {}).value || 'bearer';
-        f.auth_key = (q('#chKey') || {}).value || '';
-        f.auth_header = (q('#chHeader') || {}).value || 'Authorization';
-        f.auth_prefix = (q('#chPrefix') || {}).value || '';
-      } else {
-        f.rows = qa('[data-row]').map(function (row) {
-          var input = row.querySelector('.ch-node-url');
-          return {
-            key: row.getAttribute('data-key') || '',
-            url: input ? normalizeUrl(input.value) : (row.getAttribute('data-url') || ''),
-            token: rowValue(row, '.ch-node-token').trim()
-          };
-        });
-        f.advanced = {
-          load_policy: (q('#chPolicy') || {}).value || 'least_queue',
-          concurrency: Number((q('#chConcurrency') || {}).value || 2),
-          timeouts: { request: Number((q('#chReq') || {}).value || 30) }
+      f.rows = qa('[data-row]').map(function (row) {
+        var input = row.querySelector('.ch-node-url');
+        return {
+          key: row.getAttribute('data-key') || '',
+          url: input ? normalizeUrl(input.value) : (row.getAttribute('data-url') || ''),
+          token: rowValue(row, '.ch-node-token').trim()
         };
-      }
+      });
+      f.advanced = {
+        load_policy: (q('#chPolicy') || {}).value || 'least_queue',
+        concurrency: Number((q('#chConcurrency') || {}).value || 2),
+        timeouts: { request: Number((q('#chReq') || {}).value || 30) }
+      };
       var def = q('#chDefault');
       f.set_default = !!(def && def.checked);
       return f;
     }
 
     function payload(f) {
-      if (f.protocol === 'external') {
-        var out = { protocol: 'external', name: f.name.trim(), provider: (f.provider || '').trim(),
-                    base: f.base, auth_type: f.auth_type,
-                    auth_header: f.auth_header, auth_prefix: f.auth_prefix };
-        if ((f.auth_key || '').trim()) out.auth_key = f.auth_key.trim();
-        if (f.mode === 'create') out.set_default = f.set_default;
-        return out;
-      }
       var body = {
         protocol: 'comfyui', name: f.name.trim(),
         nodes: f.rows.filter(function (r) { return r.key; }).map(function (r) { return r.key; }),
@@ -503,63 +369,41 @@
 
     async function save() {
       var f = collectForm();
-      if (f.protocol === 'external') {
-        if (!f.name.trim()) { toast('给这个外部 API 渠道起个名字', true); return; }
-        if (!(f.base || '').trim()) { toast('API 根地址必填', true); return; }
-        if (f.mode === 'create' && f.auth_type !== 'none' && !(f.auth_key || '').trim()) {
-          toast('填一下 API Key（直接粘贴即可，也可以填 env:变量名）', true); return;
+      var news = f.rows.filter(function (r) { return !r.key && r.url; });
+      var pinned = f.rows.filter(function (r) { return r.key; });
+      if (!news.length && !pinned.length) { toast('填一个 ComfyUI 地址', true); return; }
+      if (news.length && !state.retry) {
+        toast('正在测试地址…');
+        var bad = await preflight(news);
+        if (bad.length) {
+          state.retry = true;
+          render();
+          toast('连不上：' + bad[0] + '（确认要存就再点一次「仍然保存」）', true);
+          return;
         }
-      } else {
-        var news = f.rows.filter(function (r) { return !r.key && r.url; });
-        var pinned = f.rows.filter(function (r) { return r.key; });
-        if (!news.length && !pinned.length) { toast('填一个 ComfyUI 地址', true); return; }
-        if (news.length && !state.retry) {
-          toast('正在测试地址…');
-          var bad = await preflight(news);
-          if (bad.length) {
-            state.retry = true;
-            render();
-            toast('连不上：' + bad[0] + '（确认要存就再点一次「仍然保存」）', true);
-            return;
-          }
-          toast('地址通，正在保存…');
-        }
+        toast('地址通，正在保存…');
       }
       try {
         var res = f.mode === 'create'
           ? await api('/api/exec-channels', 'POST', payload(f))
           : await api('/api/exec-channels/' + encodeURIComponent(f.cid), 'PUT', payload(f));
-        var wasExternal = f.protocol === 'external';
         state.form = null;
         state.retry = false;
         await refresh();
-        if (wasExternal) toast('外部 API 渠道已保存；到「AI 应用」里登记它的模型');
-        else {
-          var made = (res && res.channel) || '';
-          var hit = (state.data.channels || []).filter(function (c) { return c.id === made; })[0];
-          toast(hit ? '执行端「' + hit.name + '」已保存' : '执行端已保存');
-        }
+        var made = (res && res.channel) || '';
+        var hit = (state.data.channels || []).filter(function (c) { return c.id === made; })[0];
+        toast(hit ? '执行端「' + hit.name + '」已保存' : '执行端已保存');
       } catch (e) { toast('保存失败：' + e.message, true); }
     }
 
     function blankForm(protocol) {
       return { mode: 'create', protocol: protocol || 'comfyui', name: '',
-               rows: [], base: '', provider: '', auth_type: 'bearer', auth_key: '',
-               auth_header: 'Authorization', auth_prefix: 'Bearer ',
+               rows: [],
                advanced: { load_policy: 'least_queue', concurrency: 2,
                            timeouts: { request: 30 } }, set_default: false };
     }
 
     function editForm(c) {
-      if (c.protocol === 'external') {
-        var f = blankForm('external');
-        f.mode = 'edit'; f.cid = c.id; f.name = c.name;
-        f.provider = c.provider || ''; f.base = c.base || '';
-        f.auth_type = c.auth_type || 'bearer';
-        f.auth_header = c.auth_header || 'Authorization';
-        f.auth_prefix = c.auth_prefix || '';
-        return f;
-      }
       var g = blankForm('comfyui');
       g.mode = 'edit'; g.cid = c.id; g.name = c.name;
       g.rows = (c.live_nodes || []).map(function (n) {
@@ -596,11 +440,15 @@
       var box = btn.closest('.ch-node');
       var nameEl = box ? box.querySelector('b') : null;
       var name = nameEl ? String(nameEl.textContent || '').trim() : key;
-      var yes = window.confirm('释放「' + name + '」的显存？\n\n' +
+      var msg = '释放「' + name + '」的显存？\n\n' +
         '· 只卸载模型权重，执行缓存保留\n' +
         '· 下次生成要重新加载模型，会慢一些\n' +
         '· 队列里还有任务时会自动跳过，不会打断它\n\n' +
-        '这是整台机器级别的操作：如果还有别人在用这台 ComfyUI，会影响他们。');
+        '这是整台机器级别的操作：如果还有别人在用这台 ComfyUI，会影响他们。';
+      /* 站内深色确认框（canvas-dialog.js 的 siteConfirm）；没加载时回退原生 confirm */
+      var yes = window.siteConfirm
+        ? await window.siteConfirm({ title: '释放显存', message: msg, okText: '释放' })
+        : window.confirm(msg);
       if (!yes) return;
       var prev = btn.textContent;
       btn.disabled = true;
@@ -644,14 +492,6 @@
     }
 
     host.addEventListener('click', async function (ev) {
-      var seg = ev.target && ev.target.closest ? ev.target.closest('[data-conc-mode]') : null;
-      if (seg) {
-        var want = seg.getAttribute('data-conc-mode');
-        if (want === conc.mode) return;
-        /* 切回并发时用上次的数字，不让用户每次重填 */
-        await saveConc(want, want === 'parallel' ? conc.last : 1);
-        return;
-      }
       var btn = ev.target && ev.target.closest ? ev.target.closest('[data-act]') : null;
       if (!btn) return;
       var act = btn.getAttribute('data-act');
@@ -663,17 +503,6 @@
           render();
           var first = q('#chName');
           if (first) first.focus();
-        } else if (act === 'type') {
-          var proto = btn.getAttribute('data-proto');
-          collectForm();
-          if (state.form.protocol !== proto) {
-            var keep = { name: state.form.name, set_default: state.form.set_default };
-            state.form = blankForm(proto);
-            state.form.name = keep.name;
-            state.form.set_default = keep.set_default;
-          }
-          state.retry = false;
-          render();
         } else if (act === 'cancel') {
           state.form = null; state.retry = false; render();
         } else if (act === 'add-row') {
@@ -704,22 +533,31 @@
             btn.textContent = prev;
             btn.className = 'btn ghost ch-test';
           }, 2600);
-        } else if (act === 'test-base') {
-          var base = (q('#chBase') || {}).value || '';
-          if (!base.trim()) { toast('先填 API 根地址', true); return; }
-          var label = btn.textContent;
-          btn.textContent = '测试中…';
-          var res = await api('/api/exec-channels/test', 'POST',
-            { url: base.trim(), protocol: 'external' });
-          btn.textContent = label;
-          toast(res.url + ' · ' + res.detail + '（' + res.elapsed_ms + 'ms）', !res.ok);
         } else if (act === 'save') {
           await save();
         } else if (act === 'default') {
           await api('/api/exec-channels/' + encodeURIComponent(cid) + '/default', 'POST', {});
           await refresh(); toast('已设为全局默认，跟随全局的应用立即生效');
+        } else if (act === 'default-reset') {
+          /* 反悔：钉住之后只剩这一条能取消钉，界面不能只有「设为默认」没有退路。 */
+          await api('/api/exec-channels/default/reset', 'POST', {});
+          await refresh();
+          toast('已改回自动调度：按执行端配置挑在线机器');
         } else if (act === 'vram') {
           await freeVram(btn, btn.getAttribute('data-node') || '');
+        } else if (act === 'node-toggle') {
+          /* 停用 / 启用：后端改的是 exec_pool 端点的 enabled，三处过滤同时生效
+             （渠道展开、应用勾选、上传目标）。停用前不弹确认——它是可逆的，
+             而且卡片上有一条「已停用」行可以随时点回来。 */
+          var nkey = btn.getAttribute('data-node') || '';
+          var next = btn.getAttribute('data-next') === '1';
+          btn.disabled = true;
+          var rep = await api('/api/exec-channels/nodes/' +
+            encodeURIComponent(nkey) + '/enabled', 'POST', { enabled: next });
+          await refresh();
+          toast(rep && rep.enabled === false
+            ? '已停用：不再派单、不再传素材'
+            : '已启用：回到派单与上传里');
         } else if (act === 'edit') {
           var c = (state.data.channels || []).filter(function (x) { return x.id === cid; })[0];
           if (!c) return;
@@ -748,35 +586,7 @@
       if (el.classList.contains('ch-node-url') || el.classList.contains('ch-node-token')) resetRetry();
     });
 
-    host.addEventListener('change', function (ev) {
-      var el = ev.target;
-      if (!el || !el.classList) return;
-      if (el.hasAttribute && el.hasAttribute('data-conc-num')) {
-        /* 数量只在失焦 / 回车时提交：边打字边存会把「1→12」存成两次请求，
-           中间那次 limit=1 会把池子瞬间缩回一条。 */
-        var n = Math.round(Number(el.value) || 1);
-        n = Math.max(1, Math.min(conc.max, n));
-        el.value = String(n);
-        if (conc.mode === 'parallel' && n !== conc.limit) saveConc('parallel', n);
-        return;
-      }
-      if (el.id === 'chAuthType') {
-        var adv = q('#chAuthAdv');
-        if (adv) adv.hidden = el.value === 'none';
-      }
-    });
-
     (async function boot() {
-      loadConc().then(function () {
-        /* 在跑 / 排队要能自己变：只在页面可见时轮询，看不见就别空打接口 */
-        conc.timer = setInterval(function () {
-          if (document.hidden) return;
-          if (!document.body || !document.body.contains(host)) {
-            clearInterval(conc.timer); conc.timer = 0; return;
-          }
-          loadConc();
-        }, 5000);
-      });
       try { await refresh(); }
       catch (e) {
         var list = q('.ch-list');

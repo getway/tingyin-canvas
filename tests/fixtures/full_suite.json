@@ -1,0 +1,283 @@
+{
+  "schema": "full-suite/v1",
+  "version": "0.1",
+  "updated": "2026-12-11",
+  "doc": "tests/全功能测试规划.md",
+  "verdicts": ["PASS", "FAIL", "SKIP", "N/A"],
+  "ops": ["eq", "ne", "in", "contains", "match", "range", "exists"],
+  "envs": {
+    "E0": {"needs": "none", "probe": "git rev-parse --verify HEAD", "timeout": 30},
+    "E1": {"needs": "service", "probe": "GET /", "timeout": 60},
+    "E2": {"needs": "cdp", "probe": "GET /json/version", "timeout": 120},
+    "E3": {"needs": "comfyui", "probe": "GET /object_info", "timeout": 600},
+    "E4": {"needs": "vendor", "probe": "GET /v1/models", "timeout": 300},
+    "E5": {"needs": "disk", "probe": "free > 2GB", "timeout": 1200}
+  },
+  "cost_policy": {"per_case_money": 0.1, "per_round_money": 0.5},
+  "areas": [
+    {
+      "code": "STAT", "layer": "L0", "title": "仓库与构建卫生", "budget": 45, "state": "partial",
+      "cases": [
+        {"id": "FT-STAT-01", "entry": "cmd:python -c \"import compileall,sys; sys.exit(0 if compileall.compile_dir('app',quiet=1) else 1)\"",
+         "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "退出码 0，stdout 无 Traceback", "cost": {"sec": 8, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-STAT-01.txt", "auto": "existing:AGENTS §6 门禁"},
+        {"id": "FT-STAT-02", "entry": "cmd:python scripts/oss_export.py --check",
+         "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0},
+                    {"target": "stdout", "op": "contains", "value": "裸导入 0"},
+                    {"target": "stdout", "op": "contains", "value": "冒烟"}],
+         "judge": "剔除项数 = edition 清单长度；裸导入 0；冒烟段有 ok", "cost": {"sec": 45, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-STAT-02.txt", "auto": "existing:scripts/oss_export.py"},
+        {"id": "FT-STAT-03", "entry": "cmd:python scripts/hardcode_audit.py --check",
+         "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "baseline 只减不增；新增一处数据写死即红", "cost": {"sec": 6, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-STAT-03.txt", "auto": "existing:scripts/hardcode_audit.py"},
+        {"id": "FT-STAT-04", "entry": "cmd:python scripts/open_source_check.py",
+         "setup": "E0", "input": {},
+         "expect": [{"target": "stdout", "op": "contains", "value": "[P0] 0"},
+                    {"target": "stdout", "op": "contains", "value": "[P1] 0"}],
+         "judge": "P0/P1 全 0；有 P1 必须列文件名与行号", "cost": {"sec": 12, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-STAT-04.txt", "auto": "existing:scripts/open_source_check.py"}
+      ]
+    },
+    {
+      "code": "CANV", "layer": "L1", "title": "画布与资产", "budget": 40, "state": "covered",
+      "cases": [
+        {"id": "FT-CANV-01", "entry": "http:POST /api/canvases", "setup": "E1",
+         "input": {"json": {"title": "验收画布", "kind": "h3"}},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body.canvas.title", "op": "eq", "value": "验收画布"},
+                    {"target": "body.canvas.id", "op": "match", "value": "^[0-9a-f-]{8,}$"}],
+         "judge": "200 且 id 非空；同 title 再建一次得不同 id", "cost": {"sec": 1, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-CANV-01.json", "auto": "existing:tests/test_core.py::CanvasCrudTests"},
+        {"id": "FT-CANV-02", "entry": "http:DELETE /api/canvases/<from:FT-CANV-01.body.canvas.id>", "setup": "E1",
+         "chain": ["FT-CANV-01"], "input": {"path": {"id": "<from:FT-CANV-01.body.canvas.id>"}},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body.ok", "op": "eq", "value": true}],
+         "judge": "软删只回 ok；deleted_at 不在删除响应里（12-11 核对）", "cost": {"sec": 1, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-CANV-02.json", "auto": "existing:tests/test_core.py::CanvasCrudTests"},
+        {"id": "FT-CANV-03", "entry": "http:GET /api/canvases/trash", "setup": "E1",
+         "chain": ["FT-CANV-02"], "input": {},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body.retention_days", "op": "eq", "value": 30},
+                    {"target": "body.canvases[*].id", "op": "contains", "value": "<from:FT-CANV-01.body.canvas.id>"},
+                    {"target": "body.canvases[*].deleted_at", "op": "range", "value": [1700000000, 4102444800]}],
+         "judge": "回收站能查到刚删那条；deleted_at 是秒级时间戳（卡住「0 也算删过」）",
+         "cost": {"sec": 1, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-CANV-03.json",
+         "auto": "existing:tests/test_core.py::TrashTests"},
+        {"id": "FT-CANV-04", "entry": "http:GET /api/canvases", "setup": "E1", "input": {},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body.canvases", "op": "exists"},
+                    {"target": "body.corrupt", "op": "exists"}],
+         "judge": "列表除 canvases 外必须带 corrupt（读不出 JSON 的画布文件），坏画布不许静默消失",
+         "cost": {"sec": 1, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-CANV-04.json",
+         "auto": "existing:tests/test_canvas_index.py::CorruptCanvasTests"},
+        {"id": "FT-CANV-05", "entry": "http:POST /api/canvases/<from:FT-CANV-01.body.canvas.id>/repair", "setup": "E1",
+         "chain": ["FT-CANV-01"], "input": {"path": {"id": "<from:FT-CANV-01.body.canvas.id>"}},
+         "expect": [{"target": "status", "op": "eq", "value": 409}],
+         "judge": "文件是好的就必须 409：修复只对读不出 JSON 的画布动手，不许拿备份盖掉好画布",
+         "cost": {"sec": 1, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-CANV-05.json",
+         "auto": "existing:tests/test_canvas_index.py::CorruptCanvasTests"}
+      ]
+    },
+    {
+      "code": "GEN", "layer": "L1", "title": "生成目录与应用执行", "budget": 55, "state": "partial",
+      "cases": [
+        {"id": "FT-GEN-01", "entry": "http:GET /api/gen/models", "setup": "E1", "input": {},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body.total", "op": "range", "value": [1, 500]}],
+         "judge": "total 等于 models 长度；每条有 id/kind/ops；default 最多一个", "cost": {"sec": 2, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-GEN-01.json", "auto": "existing:tests/test_catalog_rank.py"},
+        {"id": "FT-GEN-02", "entry": "http:GET /api/gen/models?kind=image", "setup": "E1",
+         "input": {"query": {"kind": "image"}},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body.models[*].kind", "op": "eq", "value": "image"}],
+         "judge": "筛选契约：每条 kind 都是 image", "cost": {"sec": 2, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-GEN-02.json", "auto": "new"},
+        {"id": "FT-GEN-03", "entry": "http:POST /api/app-exec", "setup": "E1",
+         "input": {"json": {"modelId": "<from:FT-GEN-01.body.models[0].id>", "params": {}}},
+         "expect": [{"target": "status", "op": "in", "value": [200, 400, 409]},
+                    {"target": "body.detail", "op": "exists", "value": "app-exec"}],
+         "judge": "⌷ 字段待核对：无渠道时必须是 400/409 + 中文原因，不许 500", "cost": {"sec": 3, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-GEN-03.json", "auto": "new"}
+      ]
+    },
+    {
+      "code": "CHAN", "layer": "L1", "title": "渠道、厂商、网络、鉴权", "budget": 30, "state": "partial",
+      "cases": [
+        {"id": "FT-CHAN-01", "entry": "http:POST /api/exec-channels", "setup": "E1",
+         "input": {"json": {"kind": "comfyui", "baseUrl": "http://127.0.0.1:8199", "name": "验收渠道"}},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body.channel.id", "op": "match", "value": "^ch-"}],
+         "judge": "⌷ 未探测前状态必须是 unverified，不许直接 ok", "cost": {"sec": 1, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-CHAN-01.json", "auto": "new"},
+        {"id": "FT-CHAN-02", "entry": "http:POST /api/auth/config", "setup": "E1",
+         "input": {"json": {"enabled": true, "user": "验收", "password": "短"}},
+         "expect": [{"target": "status", "op": "in", "value": [200, 400]}],
+         "judge": "⌷ 默认必须关闭（R6 clone 即用）；密码过短必须 400，且响应不含明文/派生值",
+         "cost": {"sec": 1, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-CHAN-02.json",
+         "auto": "new"},
+        {"id": "FT-CHAN-03", "entry": "http:GET /api/auth/config", "setup": "E1", "input": {},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body", "op": "ne", "value": "contains:password"}],
+         "judge": "读状态不含密码、不含派生值（R6）", "cost": {"sec": 1, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-CHAN-03.json", "auto": "existing:tests/test_core.py"}
+      ]
+    },
+    {
+      "code": "PLUG", "layer": "L1", "title": "插件与节点包（本轮空白区）", "budget": 25, "state": "empty",
+      "cases": [
+        {"id": "FT-PLUG-01", "entry": "http:POST /api/channel-plugins/install", "setup": "E1",
+         "input": {"form": {"confirm": 0, "overwrite": 0},
+                   "file": "<先跑 python scripts/pack_plugin.py examples/plugins/vendor-demo 取它打印的 zip 路径>"},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body.installed", "op": "eq", "value": false},
+                    {"target": "body.preview", "op": "exists", "value": "appid"}],
+         "judge": "confirm=0 只回预览不落盘：data/plugins 下文件数不变", "cost": {"sec": 2, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-PLUG-01.json", "auto": "new"},
+        {"id": "FT-PLUG-02", "entry": "http:POST /api/channel-plugins/install", "setup": "E1",
+         "input": {"form": {"confirm": 1, "overwrite": 0}, "file": "<临时改坏的 zip：manifest 缺 contracts>"},
+         "expect": [{"target": "status", "op": "eq", "value": 400},
+                    {"target": "body.installed", "op": "ne", "value": true}],
+         "judge": "不合规包必须拒且不落盘；错误码是具体项，不是笼统 invalid", "cost": {"sec": 2, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-PLUG-02.json", "auto": "new"},
+        {"id": "FT-PLUG-03", "entry": "http:POST /api/canvas/node-type-pack/install", "setup": "E1",
+         "input": {"json": {"types": [{"id": "x-accept", "fields": []}]}},
+         "expect": [{"target": "status", "op": "in", "value": [200, 400]}],
+         "judge": "⌷ 字段待核对：合规装 / 不合规 400 且 detail.code 有具体项；不许升级内置类型",
+         "cost": {"sec": 2, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-PLUG-03.json",
+         "auto": "new"}
+      ]
+    },
+    {
+      "code": "AGENT", "layer": "L1", "title": "AI 助手、消息、技能包、MCP", "budget": 35, "state": "partial",
+      "cases": [
+        {"id": "FT-AGENT-01", "entry": "http:POST /api/agents/chat", "setup": "E1",
+         "input": {"json": {"vendor": "openai-http", "sessionId": "s-accept",
+                            "messages": [{"role": "user", "content": "回一个字：好"}]}},
+         "expect": [{"target": "status", "op": "in", "value": [200, 400, 501]}],
+         "judge": "无 key 必须 400/501 + 中文原因（不是 500）；有 key 则增量流式返回",
+         "cost": {"sec": 5, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-AGENT-01.json",
+         "auto": "new"},
+        {"id": "FT-AGENT-02", "entry": "http:GET /api/skill-packs", "setup": "E1", "input": {},
+         "expect": [{"target": "status", "op": "eq", "value": 200}],
+         "judge": "⌷ 空目录返回空数组不是 500；只装文本、分页读原文", "cost": {"sec": 2, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-AGENT-02.json", "auto": "existing:tests/test_skill_packs.py"}
+      ]
+    },
+    {
+      "code": "IO", "layer": "L1", "title": "导入导出、任务、更新、发布", "budget": 30, "state": "partial",
+      "cases": [
+        {"id": "FT-IO-01", "entry": "http:GET /api/canvases/<from:FT-CANV-01.body.canvas.id>/export", "setup": "E1",
+         "chain": ["FT-CANV-01"], "input": {"path": {"id": "<from:FT-CANV-01.body.canvas.id>"}},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body.format", "op": "eq", "value": "storyboard-canvas"}],
+         "judge": "format 与 sourceType 不得改名（R4）；空画布也能导出", "cost": {"sec": 2, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-IO-01.json", "auto": "existing:tests/test_core.py"},
+        {"id": "FT-IO-02", "entry": "http:GET /api/update", "setup": "E1", "input": {},
+         "expect": [{"target": "status", "op": "eq", "value": 200}],
+         "judge": "⌷ 未配更新源时返回空/禁用，不许 500；不许联网阻塞超 3s", "cost": {"sec": 3, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-IO-02.json", "auto": "new"},
+        {"id": "FT-IO-03", "entry": "http:GET /api/task-center/tasks", "setup": "E1", "input": {},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body", "op": "exists", "value": "tasks"}],
+         "judge": "任务中心走 /api/task-center/tasks（不是 /api/tasks）；空列表返 []",
+         "cost": {"sec": 2, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-IO-03.json",
+         "auto": "new"}
+      ]
+    },
+    {
+      "code": "FLOW", "layer": "L2", "title": "四条主链", "budget": 25, "state": "partial",
+      "cases": [
+        {"id": "FT-FLOW-01", "entry": "ui:/h3.html 建节点→写提示词→点 run→产物落节点→保存→刷新", "setup": "E2",
+         "chain": ["FT-CANV-01"],
+         "input": {"steps": ["双击画布空白建图节点", "写提示词", "点 run", "等产物卡出现", "Ctrl+S", "F5"]},
+         "expect": [{"target": "payload", "op": "exists", "value": "type|workflow_json"},
+                    {"target": "payload.filled", "op": "exists", "value": "aspect_ratio|width"},
+                    {"target": "dom", "op": "exists", "value": ".h3-node img[src^='/api/view']"},
+                    {"target": "console", "op": "eq", "value": "0 errors"}],
+         "judge": "抓包有这次提交 body（含 filled/params）；刷新后产物 URL 不变（R9）；截图留档",
+         "cost": {"sec": 60, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-FLOW-01/",
+         "auto": "existing:scripts/cdp_full_flow.py"},
+        {"id": "FT-FLOW-02", "entry": "cmd:python scripts/cdp_full_flow.py", "setup": "E2", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0},
+                    {"target": "report", "op": "contains", "value": "48/48"}],
+         "judge": "48 项逐 PASS；FAIL 先分清产品 bug 与探针过时", "cost": {"sec": 90, "gpu": false, "money": 0},
+         "evidence": "data/tmp/cdp-full-flow-<ts>/report.md", "auto": "existing:scripts/cdp_full_flow.py"}
+      ]
+    },
+    {
+      "code": "UI", "layer": "L3", "title": "页面与交互", "budget": 55, "state": "partial",
+      "cases": [
+        {"id": "FT-UI-01", "entry": "page:/canvas-list.html", "setup": "E2", "input": {"viewport": [1280, 720]},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "console", "op": "eq", "value": "0 errors"},
+                    {"target": "dom", "op": "exists", "value": ".brand-name"},
+                    {"target": "layout", "op": "eq", "value": "no_horizontal_overflow"}],
+         "judge": "无 JS 异常、无横向滚动、无元素重叠；侧栏品牌图形与其余 19 页一致",
+         "cost": {"sec": 6, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-UI-01.png",
+         "auto": "new"},
+        {"id": "FT-UI-02", "entry": "page:/", "setup": "E2", "input": {"style": "dusk", "size": "tall"},
+         "expect": [{"target": "dom", "op": "exists", "value": ".home-hero[data-style=dusk][data-size=tall]"}],
+         "judge": "预览不改首页，应用后刷新保留，取消恢复默认不写入，深链可上传本地图片",
+         "cost": {"sec": 15, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-UI-02.json",
+         "auto": "existing:tests/test_home_banner.py"},
+        {"id": "FT-UI-03", "entry": "cmd:python tests/test_canvas_zoom.py", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "大画布从近景退回全局时保留选中并暂停流光，节点增减可跨过优化阈值",
+         "cost": {"sec": 2, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-UI-03.json",
+         "auto": "existing:tests/test_canvas_zoom.py"}
+      ]
+    },
+    {
+      "code": "GPU", "layer": "L4", "title": "真机执行（占 GPU）", "budget": 18, "state": "covered",
+      "cases": [
+        {"id": "FT-GPU-01", "entry": "cmd:python scripts/live_comfy_check.py --matrix", "setup": "E3", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "默认工具唯一且存在；换画幅/清晰度后 filled 与工作流输入真变了",
+         "cost": {"sec": 30, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-GPU-01.txt",
+         "auto": "existing:scripts/live_comfy_check.py"},
+        {"id": "FT-GPU-02", "entry": "cmd:python scripts/live_comfy_check.py --effect", "setup": "E3", "input": {},
+         "expect": [{"target": "pixel_ratio", "op": "range", "value": [1.74, 1.80]}],
+         "judge": "同提示词同种子跑横竖两张，宽高比落在声明比例 ±2%", "cost": {"sec": 120, "gpu": true, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-GPU-02/", "auto": "existing:--effect"}
+      ]
+    },
+    {
+      "code": "ED", "layer": "L5", "title": "版本门与能力判据", "budget": 15, "state": "covered",
+      "cases": [
+        {"id": "FT-ED-01", "entry": "http:GET /api/edition/feature/doubao", "setup": "E1", "input": {},
+         "expect": [{"target": "status", "op": "eq", "value": 200},
+                    {"target": "body.feature", "op": "eq", "value": "doubao"},
+                    {"target": "body.available", "op": "eq", "value": true}],
+         "judge": "内部版 available=true；判据是 find_spec 查模块，不读 edition.json 开关",
+         "cost": {"sec": 1, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-ED-01.json",
+         "auto": "existing:tests/test_edition.py"},
+        {"id": "FT-ED-02", "entry": "page:/doubao.html", "setup": "E2", "input": {},
+         "expect": [{"target": "status", "op": "eq", "value": 200}],
+         "judge": "内部版渲染 doubao.html；模组缺席时渲染 internal.html 说明页（不 404）",
+         "cost": {"sec": 5, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-ED-02.png",
+         "auto": "existing:tests/test_edition.py"}
+      ]
+    },
+    {
+      "code": "DIST", "layer": "L5", "title": "构建与分发", "budget": 18, "state": "partial",
+      "cases": [
+        {"id": "FT-DIST-01", "entry": "cmd:python desktop/scripts/build_backend.py --edition open --out <temp>",
+         "setup": "E5", "input": {"env": {"SIMPLE_HOME": "<temp>/bb-open"}},
+         "expect": [{"target": "exit", "op": "eq", "value": 0},
+                    {"target": "files", "op": "ne", "value": "_internal/app/doubao"},
+                    {"target": "files", "op": "exists", "value": "_internal/static/h3.html"}],
+         "judge": "开源档 doubao/webchat/宿主全无，预览脚本与 /h3 仍引用", "cost": {"sec": 60, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-DIST-01/", "auto": "new"},
+        {"id": "FT-DIST-02", "entry": "cmd:python scripts/oss_export.py --check --worktree", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "当前树可导出、裸导入 0、冒烟起服务 ok", "cost": {"sec": 45, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-DIST-02.txt", "auto": "existing:scripts/oss_export.py"}
+      ]
+    }
+  ]
+}

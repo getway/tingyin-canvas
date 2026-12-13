@@ -23,11 +23,14 @@ function slice(startMark, endMark) {
 }
 
 const code = slice("'use strict';", '/* ------------------------------------------------------------ 提交体注入 */')
-  + slice('const warned = new Set();', '/* 包一层 fetch。');
+  + slice('const warned = new Set();', '/* 包一层 fetch。')
+  /* 画布控件段：只为了 patchNode（药丸挂不挂）。makeChip / openMenu 这些只定义不执行，
+     依赖的 toast / st 在定义期不会被求值。 */
+  + slice('function makeChip(n, rec) {', 'function sweep() {');
 
 const TPL = 'canvas/WF-15-h3-anchor-continuation.json';
 
-function boot(nodes) {
+function boot(nodes, docEl) {
   const byId = {};
   nodes.forEach((n) => { byId[n.id] = n; });
   const win = {
@@ -38,10 +41,13 @@ function boot(nodes) {
       uiSpec: () => ({ defaults: { anchor: { workflow: TPL, label: '段间接续', slot: '900.file' } } })
     }
   };
-  const doc = { getElementById: () => null };
+  const doc = {
+    getElementById: () => docEl || null,
+    createElement: () => ({ appendChild() {}, setAttribute() {}, querySelector: () => null })
+  };
   const api = new Function('window', 'document', 'fetch', 'location',
     code + '\n;return { patchBody, anchorSpec, anchorNode, anchorOf, setAnchor,'
-      + ' chainInfo, chainTag, pickCandidates };')(
+      + ' chainInfo, chainTag, pickCandidates, patchNode, SHOW_CHIP };')(
     win, doc, () => Promise.reject(new Error('探针不该真的发请求')),
     { origin: 'http://127.0.0.1:3200' });
   return { api, win, node: nodes[0] };
@@ -209,7 +215,33 @@ function body(type, over) {
     assert.strictEqual(got[0].chain, -1, '素材不是链上的一段');
   }
 
-  console.log('接续源补丁层 OK（builtin/h3-anchor 注入 / 旧通道 / 无锚点 / 模板不符 / 链深标注）');
+  // ---- 12. 药丸入口收起（2026-12-10 用户「底下这个接续源也不用了」）----
+  {
+    // 收起的是入口：每个视频节点原来都拖着一颗，比参数条还显眼。
+    // 执行期注入（上面 1–7 组）与节点上的 anchor 数据一概不动。
+    const n9 = { id: 'H3-C09', type: 'minimax', title: 'C09', segments: [],
+                 anchor: anchorNode.anchor };
+    const calls = { appended: 0, removed: 0 };
+    const have = { dataset: {}, remove() { calls.removed += 1; have.gone = true; } };
+    const el = {
+      appendChild() { calls.appended += 1; },
+      querySelector() { return have.gone ? null : have; }
+    };
+    const { api, win } = boot([n9], el);
+    assert.strictEqual(api.SHOW_CHIP, false, '接续源药丸应为收起状态');
+    api.patchNode('H3-C09');
+    assert.strictEqual(calls.appended, 0, '收起后不该再往节点上挂药丸');
+    assert.ok(calls.removed >= 1, '已经挂上去的旧药丸要顺手摘掉，不能等刷新');
+    // 入口收起 ≠ 接线拆掉：同一份节点仍要能拼出接续源文件
+    const out = await api.patchBody(body('builtin/h3-anchor',
+      { snapshot: { canvas_id: 'cv', node_id: 'H3-C09', label: 'C09' } }));
+    assert.ok(out, '药丸收起后提交体注入必须照旧');
+    assert.deepStrictEqual(JSON.parse(out).params['900'], { file: 'prev.mp4' });
+    assert.strictEqual(win.__saved || 0, 0, '这只是渲染，不该触发存盘');
+  }
+
+  console.log('接续源补丁层 OK（builtin/h3-anchor 注入 / 旧通道 / 无锚点 / 模板不符 /'
+    + ' 链深标注 / 药丸入口收起）');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

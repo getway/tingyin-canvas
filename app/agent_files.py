@@ -31,17 +31,12 @@ from pathlib import Path
 from typing import Any
 
 from . import diag, media, media_tools
+# 附件类型判定下沉到叶子模块（app/agent_kinds.py）：agent_vision 要用它，而它反过来
+# 要调本模块的抽帧。名字照旧从这里导出，老调用方一行不用改。
+from .agent_kinds import (AUDIO_KINDS, AUDIO_SUFFIXES, DOC_SUFFIXES, IMAGE_KINDS,  # noqa: F401
+                           IMAGE_SUFFIXES, TEXT_SUFFIXES, VIDEO_KINDS, VIDEO_SUFFIXES,
+                           kind_of)
 
-# 文本：直接读正文。上限不是磁盘限制，是上下文预算——一个 200KB 的日志塞进去，
-# 模型会把整轮注意力花在日志上，用户原本的问题反而没人回答。
-TEXT_SUFFIXES = {
-    ".txt", ".md", ".markdown", ".rst", ".log", ".csv", ".tsv", ".json", ".jsonl",
-    ".yaml", ".yml", ".toml", ".ini", ".cfg", ".xml", ".html", ".htm", ".css",
-    ".js", ".ts", ".py", ".sh", ".bat", ".sql", ".srt", ".vtt", ".ass", ".lrc",
-}
-# 文档：用户从 Word / WPS 里直接拖出来的稿子。剧本和提示词合集几乎都是 docx，
-# 只按纯文本处理等于「明明传了稿子，助手一个字没看到」。
-DOC_SUFFIXES = {".docx", ".doc", ".pdf"}
 MAX_TEXT_FILES = 24          # 只是防呆上限（一轮传几十个文件本身就反常）
 MIN_FILE_CHARS = 1_200       # 一个文件读到不足这么多字就没有「读它」的意义了
 MAX_FILE_CHARS = 4_000       # 没传预算时的兜底：单个纯文本文件
@@ -50,9 +45,6 @@ MAX_FILE_CHARS = 4_000       # 没传预算时的兜底：单个纯文本文件
 # 就按模型窗口分配，不再有固定上限。
 MAX_DOC_CHARS = 14_000
 MAX_TOTAL_TEXT_CHARS = 16_000  # 没传预算时的一轮合计兜底
-
-VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".flv", ".wmv", ".mpg", ".mpeg"}
-AUDIO_SUFFIXES = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma", ".amr"}
 
 # 抽帧：首 / 中 / 尾三帧足够回答「这镜头是什么景别、什么色调、有没有人物」，
 # 再多只是把同一段画面重复收费。
@@ -63,40 +55,6 @@ MAX_FRAMES = 3
 # 太大会直接撞网关的 body 上限（多数是 10MB，base64 还要膨胀 4/3）。
 AUDIO_FORMATS = {".wav": "wav", ".mp3": "mp3"}
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
-
-IMAGE_KINDS = ("image", "img", "picture", "photo")
-VIDEO_KINDS = ("video", "movie", "clip")
-AUDIO_KINDS = ("audio", "voice", "sound", "music")
-
-
-def kind_of(item: dict[str, Any]) -> str:
-    """这条附件到底是什么。前端给的 `kind` 优先，缺了才按后缀猜。
-
-    为什么不能只信 kind：老记录里 `kind` 是 "file"（上传接口的兜底值），
-    而文件名是 `.mp4`。信 kind 会把一段视频当「其它文件」处理，连抽帧都不做。
-    反过来只按后缀也不行：剪贴板粘进来的图有时没有扩展名。
-    """
-    raw = str((item or {}).get("kind") or "").strip().lower()
-    if raw in IMAGE_KINDS:
-        return "image"
-    if raw in VIDEO_KINDS:
-        return "video"
-    if raw in AUDIO_KINDS:
-        return "audio"
-    name = str((item or {}).get("name") or (item or {}).get("filename") or "")
-    suffix = Path(name).suffix.lower()
-    if suffix in VIDEO_SUFFIXES:
-        return "video"
-    if suffix in AUDIO_SUFFIXES:
-        return "audio"
-    if suffix in TEXT_SUFFIXES:
-        return "text"
-    if suffix in DOC_SUFFIXES:
-        return "doc"
-    if suffix in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}:
-        return "image"
-    return "file"
-
 
 def has_videos(attachments: Any) -> bool:
     """这一轮有没有视频（决定要不要为了抽帧去挑一个视觉模型）。"""

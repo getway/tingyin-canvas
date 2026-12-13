@@ -80,6 +80,20 @@ def _aspect_options(row: dict) -> list:
     return []
 
 
+def _aspect_text(item) -> tuple[str, str]:
+    """一个画幅选项拆成 (取值, 文案)。目录里的声明两种形态都有：
+    纯字符串 `"16:9"`，或 `{"value": "16:9", "label": "16:9 横屏"}`。
+    以前这里一律 `str(item)`，对象就变成 `"{'value': '16:9', 'label': '16:9 横屏'}"`
+    这串 Python repr 混进画布的比例网格（2026-12-10 用户截图：「怎么有 json」）。
+    """
+    if isinstance(item, dict):
+        value = str(item.get("value") or item.get("label") or "").strip()
+        label = str(item.get("label") or value).strip()
+        return value, label or value
+    text = str(item if item is not None else "").strip()
+    return text, text
+
+
 def aspects(rows: list[dict], fallback: list[str]) -> list[dict]:
     """画幅清单：取值来自目录里各工具声明的枚举，并集去重；没有声明的工具一律不贡献。
 
@@ -89,14 +103,30 @@ def aspects(rows: list[dict], fallback: list[str]) -> list[dict]:
     """
     out: list[dict] = []
     seen: set[str] = set()
+    by_value: dict[str, dict] = {}
     for row in rows:
         for item in _aspect_options(row):
-            label = str(item)
-            value = _short_label(label)
-            if not value or value in seen:
+            value_text, label_text = _aspect_text(item)
+            value = _short_label(value_text)
+            # 「自动」不是一个比例，是「不改网页设置」。它只属于声明式模型的参数面板
+            # （浏览器渠道这类），不能进画布的比例网格 —— H3 / 本地模板没有这个档，
+            # 摆出来一点就静默退回 16:9（2026-12-01 实测）。
+            if value == "自动":
+                continue
+            if not value:
+                continue
+            if value in seen:
+                # 同一比例可能一处声明短名、一处声明契约枚举全文（带括号）：
+                # 面板提交要的是全文，所以后到的更完整就覆盖文案，顺序无关。
+                hit = by_value.get(value)
+                if hit and "(" in label_text and "(" not in hit["label"]:
+                    hit["label"] = label_text
+                    hit["icon"] = _icon(value_text)
                 continue
             seen.add(value)
-            out.append({"value": value, "label": label, "icon": _icon(label)})
+            row_out = {"value": value, "label": label_text, "icon": _icon(value_text)}
+            by_value[value] = row_out
+            out.append(row_out)
     if not out:
         for value in fallback:
             if value and value not in seen:

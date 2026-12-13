@@ -1,3 +1,7 @@
+/* hardcode-audit: ui-form —— 任务台不再自带建助手表单：助手统一在
+   「设置 → AI 助手」里建（内置本地代理），网页版不进任务台
+   （2026-12-05 拍板：网页账号禁不起助手高频调用，会封号，
+   web 通道只留给提示词框的扩写 / 润色） */
 /* 全局 AI 助手（听音）：跨全部页面的右侧抽屉。
  *
  * 全局抽屉的前端 Agent 交互，落到听音现有契约上：
@@ -18,7 +22,11 @@
   var API = '/api';
   var CSS_HREF = '/static/css/global-agent.css?v=' + (window.__ASSET_V__ || '');
   var PREF_KEY = 'libtvs.global-agent.v1';
-  var MAX_ROUNDS = 5;
+  /* 工具轮次：每批最多连跑 MAX_ROUNDS 轮；到顶不再马上停下来问人，先自动再续
+     MAX_BATCHES 批（模型一次要读七八个东西是常态，5 轮就断等于逼用户当人肉
+     调度器）。整批全失败就不续了 —— 那不是轮次不够，是它卡住了。 */
+  var MAX_ROUNDS = 6;
+  var MAX_BATCHES = 3;
   var GLOBAL_SCOPE = '__global__';
   var ACCEPT = 'image/*,audio/*,video/*,.txt,.json,.csv,.srt,.vtt,.md,.pdf,' +
     '.doc,.docx,.xls,.xlsx,.ppt,.pptx';
@@ -44,6 +52,8 @@
     'node.focus': 1, 'node.generate': 1, 'node.delete': 1, 'node.set_params': 1,
     'node.copy': 1, 'node.generate_many': 1, 'node.group': 1, 'flow.batch': 1,
     'assets.save': 1, 'h3.lint': 1,
+    /* 技能包：读原文与列文件都不碰画布，转给 __cagent 走同一套接口 */
+    'skill.files': 1, 'skill.read': 1,
     /* 媒体工具：实现只在 canvas-media-tools / h3-canvas，同一套 __cagent 入口转发 */
     'media.op': 1, 'media.crop': 1, 'media.frame': 1, 'media.interpolate': 1,
     'media.upscale': 1,
@@ -100,12 +110,22 @@
        models 来自 /api/agents 的 model_options（名字 + 模态标签），空就说明这个
        助手还没关联任何模型，界面给一句「先到模型接入登记」。 */
     agents: [], models: [], model: '',
+    // 未测通的助手只在设置里可见，不进对话下拉；这里只记数量用来解释空态。
+    untested: 0,
     // 自动弹配置每个页面会话只做一次：用户关掉后不该每次开抽屉都被打断。
     autoSetupDone: false,
     attachments: [], search: '', searchResults: null, searchOpen: false,
-    // mention.mute：刚插入/刚按 Esc 的那个 @ 的下标，别让它一打字又弹回来
-    mention: { open: false, anchor: -1, mute: -1, query: '', items: [], active: 0, assets: [] },
-    refs: []
+    // mention.mute：刚插入/刚按 Esc 的那个 @（或 /）的下标，别让它一打字又弹回来
+    // mention.trigger：本轮候选是 `@` 引用（节点/素材）还是 `/` 菜单（已装技能包的技能）
+    mention: { open: false, anchor: -1, mute: -1, query: '', items: [], active: 0,
+      assets: [], trigger: '@' },
+    refs: [],
+    /* 已装技能包（null = 还没拉过）。`/` 菜单的候选来自这里，正文仍不进上下文：
+       选中只是把 pack + path 附在这一轮，读不读、读多少由助手自己 skill.read。 */
+    packs: null,
+    /* 浮窗几何：{x,y,w,h} 视口坐标，null = 还没挪过，用默认落点。
+       窄屏（<=720）不做浮窗，仍是贴右通高的抽屉。 */
+    rect: null
   };
   var el = {};
   var persistTimer = null;
@@ -122,14 +142,141 @@
           if (typeof raw.caps[k] === 'boolean') state.caps[k] = raw.caps[k];
         });
       }
+      if (raw.rect && typeof raw.rect === 'object') state.rect = raw.rect;
     } catch (e) { /* 坏偏好用默认值 */ }
   }
   function savePrefs() {
     try {
       localStorage.setItem(PREF_KEY, JSON.stringify({
-        mode: state.mode, caps: state.caps, model: state.model }));
+        mode: state.mode, caps: state.caps, model: state.model, rect: state.rect }));
     }
     catch (e) { /* 隐私模式写不了 localStorage，忽略 */ }
+  }
+
+  // ------------------------------ 浮窗几何 ------------------------------
+  /* 原来是一根贴右通高的抽屉：打开就压暗整个画布、点外面就关，想边看边改画布
+     也做不到。改成浮窗之后几何全在这里：拖标题栏移动、右下角缩放、位置存偏好。
+     窄屏（<=720）仍走抽屉——那里铺满才合理，浮窗会小到没法用。 */
+  var EDGE = 10, MIN_W = 340, MAX_W = 900, MIN_H = 320;
+  var FLOAT_TOP = 64, FLOAT_GAP = 32, FLOAT_MAX_H = 680;
+
+  function viewport() {
+    return { vw: Math.max(320, window.innerWidth), vh: Math.max(360, window.innerHeight) };
+  }
+  function floating() {
+    return window.innerWidth > 720;
+  }
+  function defaultRect() {
+    var v = viewport();
+    var w = Math.min(460, v.vw - FLOAT_GAP * 2);
+    var h = Math.max(MIN_H, Math.min(FLOAT_MAX_H, v.vh - FLOAT_TOP - FLOAT_GAP));
+    /* 默认落在画面中间：贴右的话，用户只会看到「它定死在右边」，哪怕其实能拖。 */
+    return { x: Math.round((v.vw - w) / 2), y: FLOAT_TOP, w: w, h: h };
+  }
+  /* 夹取：宽高有上限，位置始终完整留在视口里。宁可拖到边停住，也不让窗口探出去半截。 */
+  function clampRect(raw) {
+    var v = viewport();
+    var src = raw || defaultRect();
+    var w = Math.round(Math.min(Math.max(Number(src.w) || 0, MIN_W), Math.min(MAX_W, v.vw - EDGE * 2)));
+    var h = Math.round(Math.min(Math.max(Number(src.h) || 0, MIN_H), v.vh - EDGE * 2));
+    var x = Math.round(Math.min(Math.max(Number(src.x) || 0, EDGE), Math.max(EDGE, v.vw - w - EDGE)));
+    var y = Math.round(Math.min(Math.max(Number(src.y) || 0, EDGE), Math.max(EDGE, v.vh - h - EDGE)));
+    return { x: x, y: y, w: w, h: h };
+  }
+  function applyRect() {
+    if (!el.panel) return;
+    if (!floating()) {
+      el.panel.classList.remove('is-float');
+      ['left', 'top', 'width', 'height'].forEach(function (k) { el.panel.style[k] = ''; });
+      if (el.resize) el.resize.hidden = true;
+      return;
+    }
+    var rect = clampRect(state.rect || defaultRect());
+    state.rect = rect;
+    el.panel.classList.add('is-float');
+    el.panel.style.left = rect.x + 'px';
+    el.panel.style.top = rect.y + 'px';
+    el.panel.style.width = rect.w + 'px';
+    el.panel.style.height = rect.h + 'px';
+    if (el.resize) el.resize.hidden = false;
+  }
+  /* 标题栏空白处拖动 = 整扇窗跟着走。按钮 / 下拉 / 输入框照常点，别被拖动吃掉。 */
+  function bindMove() {
+    var head = el.panel.querySelector('.ga-head');
+    if (!head) return;
+    var drag = null;
+    var move = function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      var dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 4) {
+        drag.moved = true;
+        head.classList.add('is-drag');
+        document.body.classList.add('ga-dragging');
+      }
+      if (!drag.moved) return;
+      state.rect = clampRect({ x: drag.ox + dx, y: drag.oy + dy, w: drag.w, h: drag.h });
+      applyRect();
+    };
+    var up = function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      var done = drag; drag = null;
+      head.classList.remove('is-drag');
+      document.body.classList.remove('ga-dragging');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      try { head.releasePointerCapture(done.id); } catch (err) { /* 已释放 */ }
+      if (done.moved) savePrefs();
+    };
+    head.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || !floating()) return;
+      if (e.target.closest && e.target.closest('button, select, input, textarea, a, label')) return;
+      var rect = clampRect(state.rect || defaultRect());
+      drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY,
+        ox: rect.x, oy: rect.y, w: rect.w, h: rect.h, moved: false };
+      e.preventDefault();
+      try { head.setPointerCapture(e.pointerId); } catch (err) { /* 不支持就算了 */ }
+      /* move / up 挂在 window，不挂标题栏：指针捕获会丢（实测合成事件下按下后
+         第一步就丢），挂在元素上等于「指针一离开标题栏就断」。挂 window 稳。 */
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
+    });
+  }
+  /* 右下角缩放：同时改宽高。 */
+  function bindResize() {
+    var handle = el.resize;
+    if (!handle) return;
+    var drag = null;
+    var move = function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      state.rect = clampRect({ x: drag.x, y: drag.y,
+        w: drag.w + (e.clientX - drag.sx), h: drag.h + (e.clientY - drag.sy) });
+      applyRect();
+    };
+    var up = function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag = null;
+      handle.classList.remove('is-drag');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      try { handle.releasePointerCapture(e.pointerId); } catch (err) { /* 已释放 */ }
+      savePrefs();
+    };
+    handle.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || !floating()) return;
+      e.preventDefault(); e.stopPropagation();
+      var rect = clampRect(state.rect || defaultRect());
+      drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY,
+        x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+      handle.classList.add('is-drag');
+      try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 不支持就算了 */ }
+      /* 同 bindMove：挂 window，不靠指针捕获。 */
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
+    });
   }
 
   // ------------------------------ 上下文 ------------------------------
@@ -153,6 +300,20 @@
         }
       } catch (e) { /* 取画布快照失败不影响对话 */ }
     }
+    /* 生成会花钱，助手要先让用户挑模型；不给这份清单，它只能凭记忆编 id，
+       set_params 会一条条被「目录里没有」拒掉（2026-12-12 现场：六套衣服
+       建完节点就卡在生成前，用户问「怎么没让选择模型」）。清单与画布同一份
+       目录（__h3.imageModels 就是被目录替换过的那一份），不在这里另写型号表。 */
+    try {
+      var h3 = window.__h3 || {};
+      var ims = Array.isArray(h3.imageModels) ? h3.imageModels : [];
+      if (ims.length) {
+        parts.push('可用图片模型：' + ims.slice(0, 24).map(function (m) {
+          return String(m.key) + (m.default ? '（默认）' : '')
+            + (m.mode === 'edit' ? '[编辑]' : '');
+        }).join('、'));
+      }
+    } catch (e) { /* 模型清单读不到不影响对话 */ }
     return parts.join('\n');
   }
 
@@ -212,7 +373,9 @@
          全局页连绑都没法绑，想换代只能去画布页改绑定，改完回来说不清现在用的是谁。
          换助手＝换模型清单＋换会话记录（各助手各记），所以切换要连带重载线程。 */
       + '<div class="ga-agentbar"><span>助手</span>'
-      + '<select id="gaAgent" title="当前 AI 助手：换助手会一起换掉模型清单和会话记录"></select></div>'
+      + '<select id="gaAgent" title="当前 AI 助手：换助手会一起换掉模型清单和会话记录"></select>'
+      + '<button class="ga-icon" type="button" data-ga="setup-agent" '
+      + 'title="配置 / 新建 AI 助手（设置 → AI 助手）">＋</button></div>'
       + '<div class="ga-threadbar"><select id="gaThread" title="当前会话"></select>'
       + '<span class="ga-thread-scope" id="gaScope"></span></div>'
       + '<div class="ga-search" id="gaSearchBox" hidden>'
@@ -232,14 +395,16 @@
       + '<div class="ga-modelrow"><span>模型</span>'
       + '<select id="gaModel" class="ga-model" title="模型：只影响下一轮，这段对话继续在">'
       + '</select></div>'
-      + '<textarea id="gaText" rows="3" placeholder="问点什么；打 @ 引用画布节点或素材，也可拖入图片 / 音频 / 视频 / 文件"></textarea>'
+      + '<textarea id="gaText" rows="3" placeholder="问点什么；打 @ 引用画布节点或素材，打 / 点名技能包里的技能，也可拖入图片 / 音频 / 视频 / 文件"></textarea>'
       + '<div class="ga-row">'
       + '<button class="ga-icon ga-attach" type="button" data-ga="attach" title="添加附件">＋</button>'
-      + '<span class="ga-hint">Enter 发送 · Shift+Enter 换行 · @ 引用节点/素材</span>'
+      + '<span class="ga-hint">Enter 发送 · Shift+Enter 换行 · @ 引用节点/素材 · / 点名技能</span>'
       + '<button class="ga-stop" type="button" data-ga="stop" hidden>停止</button>'
       + '<button class="ga-primary" type="button" data-ga="send">发送</button></div>'
       + '<input id="gaFiles" type="file" multiple accept="' + ACCEPT + '" hidden>'
-      + '</div>';
+      + '</div>'
+      /* 右下角缩放手柄：只在浮窗里显示，窄屏抽屉用不上 */
+      + '<div class="ga-resize" id="gaResize" hidden></div>';
     document.body.appendChild(panel);
 
     el.launch = launch; el.veil = veil; el.panel = panel;
@@ -264,6 +429,7 @@
     el.mention = panel.querySelector('#gaMention');
     el.refs = panel.querySelector('#gaRefs');
     el.files = panel.querySelector('#gaFiles');
+    el.resize = panel.querySelector('#gaResize');
   }
 
   function syncPrefsUI() {
@@ -277,23 +443,43 @@
     var open = typeof force === 'boolean' ? force : !state.open;
     state.open = open;
     el.panel.hidden = !open;
-    el.veil.hidden = !open;
+    /* 浮窗不压暗画布：开着助手也能继续点节点、拖画布。窄屏仍是抽屉，保留遮罩。 */
+    el.veil.hidden = !open || floating();
     el.launch.classList.toggle('has-unread', false);
     if (open) {
+      applyRect();
       syncPrefsUI(); renderMessages(); el.text.focus();
+      /* `/` 菜单要有候选才叫「能用」：打开面板就拉一次已装技能包，
+         用户打字时不该再等一次往返。 */
+      ensurePacks();
       /* 每次打开都重读一次助手清单：用户可能刚在配置里建好，也可能在别的标签改过。
          确认没有可用助手时自动弹出配置（同一页面只弹一次）。 */
-      refreshAgentState().then(function (has) { if (!has) autoOpenSetup(); })
-        .catch(function () { /* 清单没读到就保留上次的引导卡，不拦对话 */ });
+      refreshAgentState().then(function (has) {
+        if (!has) { autoOpenSetup(); return; }
+        /* 本机 CLI 这类进程型助手：首轮要等 9.8s，第二轮 1.4s（实测）。
+           打开面板就把会话建好，用户真正开口时那 8 秒已经花在打字上了。 */
+        prewarm();
+      }).catch(function () { /* 清单没读到就保留上次的引导卡，不拦对话 */ });
     }
   }
 
-  // ------------------------------ 文本 / 富媒体渲染 ------------------------------
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
+  var prewarmSig = '';
+  function prewarm() {
+    if (!state.agentId || typeof fetch !== 'function') return;
+    /* 用 currentCanvasId()：与 chat 请求里的 canvas_id 同源，预热出的才是同一个进程 */
+    var canvas = currentCanvasId();
+    var sig = [canvas, state.agentId, state.model || ''].join('|');
+    if (sig === prewarmSig) return;
+    prewarmSig = sig;
+    fetch(API + '/agents/prewarm', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent_id: state.agentId, model: state.model || '',
+        canvas_id: canvas }),
+    }).catch(function () { /* 预热是加速手段，失败不打扰用户 */ });
   }
+
+  // ------------------------------ 文本 / 富媒体渲染 ------------------------------
+  function esc(s) { return window.TingyinDOM.escNoQuote(s); }
   function safeUrl(u) {
     var s = String(u || '').trim();
     if (/^(https?:\/\/|\/|data:image\/(png|jpeg|gif|webp);base64,)/i.test(s)) return s.replace(/"/g, '%22');
@@ -489,21 +675,43 @@
   var MENTION_MAX = 8;
   var MENTION_QUERY_MAX = 24;
 
-  /* 光标前正在输入的 @ 查询：返回 {start, query} 或 null。
-     只在 @ 位于行首 / 空白 / 中文标点之后时认 —— 邮箱 a@b、代码里的 obj@x
-     不该弹面板；换行与超长一律按普通文字处理。 */
-  function mentionQueryAt(text, caret) {
+  /* 光标前正在输入的触发符查询：返回 {start, query, trigger} 或 null。
+     `@` 只在行首 / 空白 / 中文标点之后认 —— 邮箱 a@b、代码里的 obj@x 不该弹面板。
+     `/` 更严：只认行首或空白之后，否则一句「/api/gen/models 那个接口」里最后那个
+     斜杠就会把菜单弹出来，吞掉用户正在打的路径。 */
+  function mentionQueryAt(text, caret, trigger) {
+    var mark = trigger === '/' ? '/' : '@';
     var s = String(text == null ? '' : text);
     var end = typeof caret === 'number' && caret >= 0 ? Math.min(caret, s.length) : s.length;
-    var at = s.lastIndexOf('@', end - 1);
+    var at = s.lastIndexOf(mark, end - 1);
     if (at < 0) return null;
-    if (at > 0 && !/[\s（(【\[，,。；;：:、"'「]/.test(s.charAt(at - 1))) return null;
+    if (at > 0) {
+      var prev = s.charAt(at - 1);
+      if (mark === '/') {
+        if (!/\s/.test(prev)) return null;
+      } else if (!/[\s（(【\[，,。；;：:、"'「]/.test(prev)) {
+        return null;
+      }
+    }
     var query = s.slice(at + 1, end);
-    // 空白 = 这个 @ 已经写完了：用户要么已经点完候选，要么在往下写句子。
+    // 空白 = 这个触发符已经写完了：用户要么已经点完候选，要么在往下写句子。
     // 继续弹面板只会挡住正文，而且 query 会把整句都吞进去（匹配必然为空）。
     if (/\s/.test(query)) return null;
+    // 技能 token 形如 `/包/技能`，中间那个斜杠不该把菜单再弹一次
+    if (mark === '/' && query.indexOf('/') >= 0) return null;
     if (query.length > MENTION_QUERY_MAX) return null;
-    return { start: at, query: query };
+    return { start: at, query: query, trigger: mark };
+  }
+
+  /* 两个触发符各试一次，取离光标更近的那个（同一位置只会有一个成立）。 */
+  function mentionHitAt(text, caret, muted) {
+    var best = null;
+    ['@', '/'].forEach(function (mark) {
+      var hit = mentionQueryAt(text, caret, mark);
+      if (!hit || hit.start === muted) return;
+      if (!best || hit.start > best.start) best = hit;
+    });
+    return best;
   }
 
   /* 正文里还留着 token 才算数；同一对象重复 @ 只留一条（工具参数只该有一个 id）。 */
@@ -528,7 +736,8 @@
     (items || []).forEach(function (it) {
       if (!it) return;
       var name = String(it.name || it.id || '').toLowerCase();
-      var hay = [name, it.id, it.type, it.assetKind, it.prompt, it.extra].join(' ').toLowerCase();
+      var hay = [name, it.id, it.type, it.assetKind, it.prompt, it.extra, it.desc]
+        .join(' ').toLowerCase();
       if (hay.indexOf(q) < 0) return;
       scored.push({ it: it, s: name.indexOf(q) === 0 ? 0 : (name.indexOf(q) > 0 ? 1 : 2) });
     });
@@ -690,6 +899,53 @@
   }
   function mentionPool() { return canvasNodeItems().concat(assetMentionItems()); }
 
+  /* `/` 菜单的候选：已装技能包里的每一个技能（含总控与其子技能）。
+     包本身不占候选位 —— 用户要的是「按哪套规则做」，是技能而不是包。
+     路径由后端给的 `path` 原样带走，前端不拼、不猜（拼错了就白点名）。 */
+  function skillMentionItems() {
+    var out = [];
+    (state.packs || []).forEach(function (p) {
+      (p.skills || []).forEach(function (s) {
+        out.push({
+          kind: 'skill', pack: String(p.id || ''), path: String(s.path || ''),
+          name: String(s.name || s.path || ''),
+          version: String(s.version || ''),
+          desc: String(s.desc || ''),
+          /* 包的入口技能（`pack.entry`，就是那一份总控）排最前：候选有上限，
+             一个包 11 个技能时先被截掉的必须是子技能，不能是总控。 */
+          rank: s.path && s.path === p.entry ? 0 : 1,
+          extra: [p.id, (s.files || 0) + ' 文件'].join(' · ')
+        });
+      });
+    });
+    return out.filter(function (it) { return it.pack && it.path; })
+      .sort(function (a, b) { return a.rank - b.rank; });
+  }
+
+  /* 已装包清单：面板打开时拉一次就够；只用于 `/` 候选，失败不打扰对话。
+     **空清单不算「拉过了」**：`[]` 在 JS 里是真值，光看 `if (state.packs)` 会把
+     「一个包都没装」永久缓存下来 —— 用户在设置里装完包、回到这里打 `/` 还是
+     「还没有装技能包」，得刷新页面才好，看着像功能坏了。空结果给 1.5 秒冷却，
+     既不让人等，也不会每敲一个字就发一次请求。 */
+  var packFetchAt = 0;
+  function ensurePacks(force) {
+    if (state.packs && state.packs.length && !force) return Promise.resolve(state.packs);
+    if (!force && Date.now() - packFetchAt < 1500) return Promise.resolve(state.packs);
+    packFetchAt = Date.now();
+    return fetch(API + '/prompt-skills/packs').then(function (r) {
+      return r.ok ? r.json() : { packs: [] };
+    }).then(function (box) {
+      state.packs = (box && box.packs) || [];
+      if (state.mention.open && state.mention.trigger === '/') {
+        state.mention.items = matchMentions(skillMentionItems(), state.mention.query);
+        renderMention();
+      }
+      return state.packs;
+    }).catch(function () {
+      state.packs = state.packs || [];
+    });
+  }
+
   /* 素材检索走 /api/assets（与素材库同一份查询），空查询就给最近更新的几条。 */
   function loadMentionAssets(query) {
     clearTimeout(mentionAssetTimer);
@@ -713,18 +969,38 @@
     el.mention.hidden = !m.open;
     if (!m.open) return;
     if (!m.items.length) {
-      el.mention.innerHTML = '<div class="ga-mi-empty">'
-        + (m.query ? '没有匹配「' + esc(m.query) + '」的节点或素材'
-          : '这个页面没有画布节点，素材库里也没有东西可引用') + '</div>';
+      /* 「还没装」不能是死路一条：这里直接给一个入口，点了就落到设置那一屏。
+         用户已经站在输入框里了，再让他自己去找「设置 → 技能包」是白费一步。 */
+      var none = m.trigger === '/' && !m.query && !(state.packs || []).length;
+      if (none) {
+        el.mention.innerHTML = '<div class="ga-mi-empty">还没有装技能包 ·'
+          + '<button type="button" class="ga-mi-link" data-skills="1">去装一个</button></div>';
+        return;
+      }
+      var empty = m.trigger === '/'
+        ? (m.query ? '没有匹配「' + esc(m.query) + '」的技能，删几个字再试'
+          : (state.packs === null ? '正在读已装技能包…'
+            : (state.packs === undefined ? '正在读已装技能包…' : '这个技能包里没有技能')))
+        : (m.query ? '没有匹配「' + esc(m.query) + '」的节点或素材'
+          : '这个页面没有画布节点，素材库里也没有东西可引用');
+      el.mention.innerHTML = '<div class="ga-mi-empty">' + empty + '</div>';
       return;
     }
     el.mention.innerHTML = m.items.map(function (it, i) {
-      var badge = typeLabel(it.kind === 'node' ? it.type : it.assetKind);
-      var sub = [it.id, it.xy ? '(' + it.xy + ')' : '', it.extra, it.prompt]
-        .filter(Boolean).join(' · ').slice(0, 90);
+      var isSkill = it.kind === 'skill';
+      /* 徽标只写「技能」：把版本塞进徽标会被 12 字截断，`v8.2.0-SLIM` 显示成
+         `v8.2.0-SL`，看着像打错了。版本挪到副标题（副标题本来就截断）与
+         悬浮提示里，主行留给「包 · 文件数 · 用途」。 */
+      var badge = isSkill ? '技能' : typeLabel(it.kind === 'node' ? it.type : it.assetKind);
+      var sub = (isSkill
+        ? [(it.version ? 'v' + it.version : ''), it.extra, it.desc].filter(Boolean).join(' · ')
+        : [it.id, it.xy ? '(' + it.xy + ')' : '', it.extra, it.prompt]
+          .filter(Boolean).join(' · ')).slice(0, 90);
       var thumb = (it.kind === 'asset' && it.assetKind === 'image' && safeUrl(it.url))
         ? '<img class="ga-mi-thumb" src="' + safeUrl(it.url) + '" alt="" loading="lazy">' : '';
-      return '<div class="ga-mi' + (i === m.active ? ' on' : '') + '" data-mi="' + i + '" role="option">'
+      var tip = isSkill ? ' title="' + esc('包 ' + it.pack + ' · ' + it.path
+        + (it.version ? ' · v' + it.version : '')) + '"' : '';
+      return '<div class="ga-mi' + (i === m.active ? ' on' : '') + '" data-mi="' + i + '" role="option"' + tip + '>'
         + thumb
         + '<span class="ga-mi-badge">' + esc(String(badge).slice(0, 12)) + '</span>'
         + '<span class="ga-mi-main"><b>' + esc(it.name || it.id) + '</b><em>' + esc(sub) + '</em></span>'
@@ -749,25 +1025,33 @@
   function syncMention() {
     if (!el.text) return;
     var value = el.text.value;
-    // 被静音的那个 @ 已经不在原位（用户删掉了 token）：解除静音，
+    // 被静音的那个触发符已经不在原位（用户删掉了 token）：解除静音，
     // 否则「全选删除再打一个 @」会怎么点都不弹。
-    if (state.mention.mute >= 0 && value.charAt(state.mention.mute) !== '@') {
+    if (state.mention.mute >= 0
+      && !/[@/]/.test(value.charAt(state.mention.mute) || '')) {
       state.mention.mute = -1;
     }
-    var hit = mentionQueryAt(value, el.text.selectionStart);
-    if (!hit || hit.start === state.mention.mute) {
+    var hit = mentionHitAt(value, el.text.selectionStart, state.mention.mute);
+    if (!hit) {
       if (state.mention.open) closeMention();
       return;
     }
     var same = state.mention.open && state.mention.anchor === hit.start
-      && state.mention.query === hit.query;
+      && state.mention.query === hit.query && state.mention.trigger === hit.trigger;
     state.mention.open = true;
     state.mention.anchor = hit.start;
     state.mention.query = hit.query;
     if (!same) {
-      state.mention.items = matchMentions(mentionPool(), hit.query);
+      state.mention.trigger = hit.trigger;
       state.mention.active = 0;
-      loadMentionAssets(hit.query);
+      if (hit.trigger === '/') {
+        /* 技能候选来自后端清单，第一层先给已缓存的（可能为空），拉到之后自己重画 */
+        state.mention.items = matchMentions(skillMentionItems(), hit.query);
+        ensurePacks();
+      } else {
+        state.mention.items = matchMentions(mentionPool(), hit.query);
+        loadMentionAssets(hit.query);
+      }
     }
     renderMention();
   }
@@ -779,13 +1063,22 @@
   }
   /* 记一条引用。token 是正文里的锚点，id 才是给工具用的；
      image 是「这张图在哪」，后端拿它取像素——没有它，@ 一个图片节点等于只
-     @ 了一个名字，助手照样看不见画面。 */
+     @ 了一个名字，助手照样看不见画面。
+     技能引用多带 pack + path：这两个正是 `skill.read` 的必填参数，后端照抄进
+     清单，前端不拼路径。token 用 `/包/技能`，与 WorkBuddy 那种斜杠点名同形。 */
   function addRef(item) {
-    var token = '@' + String(item.name || item.id);
-    var ref = { kind: item.kind, id: item.id, name: item.name, token: token,
+    var isSkill = item.kind === 'skill';
+    var token = isSkill ? ('/' + item.pack + '/' + String(item.name || item.path))
+      : ('@' + String(item.name || item.id));
+    var ref = {
+      kind: item.kind,
+      id: isSkill ? (item.pack + '/' + item.path) : item.id,
+      name: item.name, token: token,
       type: item.type || '', assetKind: item.assetKind || '',
       url: item.url || '', image: item.image || '', xy: item.xy || '',
-      prompt: item.prompt || '' };
+      prompt: item.prompt || '',
+      pack: isSkill ? item.pack : '', path: isSkill ? item.path : ''
+    };
     state.refs = liveRefs(state.refs.concat([ref]), el.text.value);
   }
   function pickMention(index) {
@@ -796,7 +1089,9 @@
     var start = state.mention.anchor;
     var caret = ta.selectionStart;
     if (start < 0 || start > Math.min(caret, value.length)) start = caret;
-    var insert = '@' + String(item.name || item.id) + ' ';
+    var isSkill = item.kind === 'skill';
+    var insert = (isSkill ? ('/' + item.pack + '/' + String(item.name || item.path))
+      : ('@' + String(item.name || item.id))) + ' ';
     ta.value = value.slice(0, start) + insert + value.slice(caret);
     var pos = start + insert.length;
     ta.setSelectionRange(pos, pos);
@@ -804,7 +1099,9 @@
     addRef(item);
     renderRefs();
     ta.focus();
-    status(item.kind === 'node' ? '已引用节点 ' + item.id : '已引用素材 ' + String(item.name || item.id));
+    status(isSkill ? ('已点名技能 ' + String(item.name || item.path))
+      : (item.kind === 'node' ? '已引用节点 ' + item.id
+        : '已引用素材 ' + String(item.name || item.id)));
   }
   /* 定位是**视图跳转**，不是写操作：用户亲手点的，不该被「写」权限勾选挡住。 */
   function focusNode(id) {
@@ -821,8 +1118,11 @@
     state.refs = liveRefs(state.refs, el.text ? el.text.value : '');
     el.refs.hidden = !state.refs.length;
     el.refs.innerHTML = state.refs.map(function (r, i) {
-      var label = r.kind === 'node' ? '节点' : '素材';
-      var tip = r.kind === 'node' ? '点击在画布定位' : '点击在素材库打开';
+      var label = r.kind === 'node' ? '节点' : (r.kind === 'skill' ? '技能' : '素材');
+      var tip = r.kind === 'node' ? '点击在画布定位'
+        : (r.kind === 'skill'
+          ? '本轮点名的技能：助手会先读它原文再动手（' + (r.pack || '') + '）'
+          : '点击在素材库打开');
       // 「带图」要显式标出来：@ 一个图片节点 = 这张图会发到云端模型，这是
       // 隐式发生的付费 + 出网动作，用户有权在发之前看见。
       var pic = !!r.image;
@@ -862,13 +1162,32 @@
   /* 步骤行：一行一个，高度固定，点开才看参数。
      以前每步是一张卡 + 一段 `JSON.stringify(args)`，9 步就能铺满两屏，
      用户真正的诉求是「知道跑到哪了」，不是「读一遍入参」。 */
-  var STEP_STATE = { wait: '等待', running: '进行中', done: '已完成', fail: '失败' };
+  var STEP_STATE = { wait: '等待', running: '进行中', done: '已完成', fail: '失败',
+    skip: '未执行' };
 
   function stepStateOf(step) {
     if (step.status === 'done') return 'done';
     if (step.status === 'fail' || step.decision === 'decline') return 'fail';
     if (step.status === 'running') return 'running';
+    /* skip 必须有独立终态：以前它落进 `return 'wait'`，界面上显示「等待」，
+       而流早就结束了 —— 用户看到的是一张永远不动的卡，比报错更让人无从下手。 */
+    if (step.status === 'skip') return 'skip';
     return 'wait';
+  }
+
+  /* 把还没执行的步骤落成终态。`declared` 只在「流还没结束」时有意义；
+     流一结束它就没有任何东西会来推进它了，留在界面上就是一个假进度。
+     `includeRunning` 用于「用户点了停止」：那一步的 Promise 可能永远不 resolve
+     （连接已断），留着「进行中」比留着「等待」更让人以为还在跑。 */
+  function settleSteps(msg, reason, includeRunning) {
+    var hit = 0;
+    (msg.steps || []).forEach(function (s) {
+      if (s.status !== 'declared' && !(includeRunning && s.status === 'running')) return;
+      s.status = 'skip';
+      s.brief = reason || s.brief;
+      hit += 1;
+    });
+    return hit;
   }
 
   function stepHtml(step, key) {
@@ -917,6 +1236,16 @@
       + '<span class="ga-tr-s">' + esc(sub) + '</span></summary>'
       + '<div class="ga-trace-body">' + body + '</div></details>';
   }
+  /* 推理模型的思考过程：默认收起成一行，流式期间展开。纯文本渲染、不过 md ——
+     思考内容常带未闭合的符号，走 md 会渲染出怪东西，每帧重跑一遍也是白花的开销。
+     data-k 让 renderLast 的「展开态保留」认得它（与执行过程同一套机制）。 */
+  function thinkHtml(m, mi) {
+    var live = state.busy && m === state.messages[state.messages.length - 1];
+    return '<details class="ga-think" data-k="th:' + mi + '"' + (live ? ' open' : '') + '>'
+      + '<summary><span class="ga-think-t">思考过程</span></summary>'
+      + '<div class="ga-think-body">' + esc(m.thinking || '') + '</div></details>';
+  }
+
   function approvalHtml(msg) {
     var ap = msg.approval;
     if (!ap || ap.decision) return '';
@@ -1005,6 +1334,7 @@
         (m.text ? highlightMentions(md(m.text)) : '<span class="ga-muted">仅附件</span>') + '</div>';
       body += attachmentsHtml(m.attachments);
     } else {
+      if (m.thinking) body += thinkHtml(m, mi);
       var split = splitConclusion(m.text || '');
       var conclusion = m.conclusion || split.conclusion;
       if (conclusion) {
@@ -1020,6 +1350,13 @@
          下一轮模型读到自己上一次的报错，还会照着往下接（2026-11-26 改）。 */
       if (m.err) body += errHtml(m);
       if (m.stopped) body += '<div class="ga-stopped">已停止 · 已生成的部分保留在上面</div>';
+      /* 提示行只进界面、不进历史（persistMessages 不读 m.hint）：它是给用户看
+         「为什么停在这」，不该被下一轮当成助手说过的话回喂给模型。 */
+      if (m.hint) {
+        body += '<div class="ga-hint">' + esc(m.hint.text || '')
+          + (m.hint.act ? '<button class="ga-errbtn primary" type="button" data-err="'
+            + esc(m.hint.act) + '">继续跑</button>' : '') + '</div>';
+      }
       body += attachmentsHtml(m.attachments);
       body += traceHtml(m, mi);
       if (m.approval) body += approvalHtml(m);
@@ -1100,6 +1437,10 @@
   }
   function doErrAction(k) {
     if (k === 'retry') { retryLast(); return; }
+    /* 轮次到上限时的「继续跑」：不当成重发（重发会把整轮从头再做一遍，
+       已经执行过的工具会重复改画布），只补一句「继续」，让模型接着往下做。
+       预算由 send() 重置（!opts.results 即新的一轮）——不重置的话这里点了也白点。 */
+    if (k === 'goon') { if (state.busy) { status('这一轮还没结束'); return; } send('继续'); return; }
     if (k === 'models') { openModelSetup(); return; }
     if (k === 'new') { newThread(); return; }
     if (k === 'pick-model') { flashPick(el.model, '选一个这个助手支持的模型，再点重试'); return; }
@@ -1145,16 +1486,12 @@
      非画布页没有画布助手配置弹窗，就只给模型入口并说明要去画布页建助手——
      不在这里造第二套配置界面。 */
   function setupHintHtml(compact) {
-    var onCanvas = !!currentCanvasId();
-    var path = onCanvas
-      ? '在画布上的 AI 助手面板点齿轮新建助手，再到助手设置里关联「设置 → 模型接入」登记的文本模型。'
-      : '先到任意画布页的 AI 助手面板点齿轮新建助手，再到「设置 → 模型接入」登记文本模型并关联。';
-    var btns = '<button class="ga-setup-btn primary" type="button" data-ga="setup-models">去模型接入</button>';
-    if (onCanvas && window.__agent && typeof window.__agent.openConfig === 'function') {
-      btns = '<button class="ga-setup-btn primary" type="button" data-ga="setup-agent">配置 AI 助手</button>' + btns;
-    }
+    var path = state.untested
+      ? '有 ' + state.untested + ' 个助手还没测通。到「设置 → AI 助手」点「测试」，成功后才会出现在这里。'
+      : '到「设置 → AI 助手」选一家 LLM 厂商，填 Key、拉取模型并测试；测通后才会在对话里可用。';
+    var btns = '<button class="ga-setup-btn primary" type="button" data-ga="setup-agent">配置 AI 助手</button>';
     return '<div class="ga-setup-card' + (compact ? ' compact' : '') + '">'
-      + '<div class="ga-setup-title">还没有配置可用的 AI 助手</div>'
+      + '<div class="ga-setup-title">' + (state.untested ? '助手还没测通' : '还没有配置可用的 AI 助手') + '</div>'
       + '<div class="ga-setup-note">' + esc(path) + '</div>'
       + '<div class="ga-setup-btns">' + btns + '</div></div>';
   }
@@ -1168,10 +1505,12 @@
     el.setup.dataset.rendered = '1';
   }
   function openAgentSetup() {
+    /* LLM 厂商在「设置 → AI 助手」里选，不再先去「模型接入」绕一圈。 */
+    var s = window.__settingsModal;
+    if (s && typeof s.open === 'function') { s.open('pipelines'); return; }
     var a = window.__agent;
     if (a && typeof a.openConfig === 'function') { a.openConfig(); return; }
-    openModelSetup();
-    status('请到画布页的 AI 助手设置里新建助手');
+    location.href = '/settings?tab=pipelines';
   }
   function openModelSetup() {
     var s = window.__settingsModal;
@@ -1183,9 +1522,8 @@
   function autoOpenSetup(force) {
     if (state.hasAgent || (state.autoSetupDone && !force)) return;
     state.autoSetupDone = true;
-    if (currentCanvasId()) openAgentSetup();
-    else openModelSetup();
-    status('已打开配置入口，配好后再发消息');
+    openAgentSetup();
+    status('已打开 AI 助手配置，测通后再发消息');
   }
   function renderMessages() {
     if (!el.msgs) return;
@@ -1233,8 +1571,11 @@
     el.agent.innerHTML = list.map(function (a) {
       var n = String(a.name || a.id || '');
       var cnt = (a.model_options || []).length;
+      /* 进程型接法（本机 CLI）不声明模型，但有自己的默认档：服务端会回
+         model_default_label，别一律写成「未关联模型」。 */
       return '<option value="' + esc(a.id) + '">' + esc(n) +
-        (cnt ? ' · ' + cnt + ' 个模型' : ' · 未关联模型') + '</option>';
+        (cnt ? ' · ' + cnt + ' 个模型'
+          : ' · ' + esc(a.model_default_label || '未关联模型')) + '</option>';
     }).join('');
     if (state.agentId) el.agent.value = state.agentId;
   }
@@ -1272,6 +1613,8 @@
       var cnt = (a.model_options || []).length;
       status('已切到「' + (a.name || id) + '」' + (cnt ? '，' + cnt + ' 个模型可选' : '，还没关联模型'));
       savePrefs();
+      /* 换助手同样换 warm key（agent_id 在签名里），补一次预热避免冷启动首轮。 */
+      prewarm();
     }).catch(function (e) {
       state.agentId = prev;
       applyModels(); renderAgents();
@@ -1320,10 +1663,22 @@
     return fetch(API + '/agents/state?canvas_id=' + encodeURIComponent(state.scope))
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (data) {
-        var agents = (data.agents || []).filter(function (a) { return a && a.id; });
+        var all = (data.agents || []).filter(function (a) { return a && a.id; });
+        /* 没测通的不进对话：设置里还能看到并点「测试」，避免用户对着一个
+           注定 401 的下拉反复重试。之前测通、最近一次失败仍保留，带失败态提示。
+           网页版（`<站点>-web`）不进任务台的助手下拉：2026-12-05 拍板，网页账号
+           禁不起助手高频调用（会封号），web 模型只在提示词框的扩写 / 润色里可选。
+           过滤只有这一处，与 canvas-agent.js 的 panelAgents 同口径。 */
+        var agents = all.filter(function (a) {
+          if (String(a.type || '').slice(-4) === '-web') return false;
+          return !!a.tested_at && a.last_test_ok !== false;
+        });
+        state.untested = all.length - agents.length;
         state.agents = agents;
         state.hasAgent = agents.length > 0;
-        state.agentId = String(data.agent_id || (agents[0] && agents[0].id) || '');
+        var bound = String(data.agent_id || '');
+        var boundOk = agents.some(function (a) { return a.id === bound; });
+        state.agentId = boundOk ? bound : String((agents[0] && agents[0].id) || '');
         applyModels();
         renderAgents();
         renderSetup();
@@ -1349,6 +1704,9 @@
     var hit = (state.agents || []).filter(function (a) { return a.id === state.agentId; })[0]
       || (state.agents || [])[0] || {};
     state.models = hit.model_options || [];
+    /* 进程型接法（本机 CLI）不声明模型，模型由它自己挑默认档：服务端给了
+       model_default_label 就照它显示，别让用户看到「没有可用模型」这种假空态。 */
+    state.modelDefault = hit.model_default_label || '';
     var names = state.models.map(function (m) { return String(m.name || ''); });
     if (state.model && names.indexOf(state.model) < 0) state.model = '';
     renderModels();
@@ -1362,10 +1720,18 @@
     var rows = state.models || [];
     el.model.disabled = !rows.length;
     if (!rows.length) {
-      el.model.innerHTML = '<option value="">（没有可用模型：先到 设置 → 模型接入 登记）</option>';
+      /* 有自己的默认档（本机 CLI 这类）就不是「没配」：给一句实话，别指去拉模型。 */
+      if (state.modelDefault) {
+        el.model.disabled = false;
+        el.model.innerHTML = '<option value="">自动 · ' + esc(state.modelDefault) + '</option>';
+        return;
+      }
+      el.model.innerHTML = '<option value="">（没有可用模型：到 设置 → AI 助手 拉取并测通）</option>';
       return;
     }
-    var head = '<option value="">自动 · ' + esc(modelLabel(rows[0])) + '</option>';
+    /* 「自动」写的是「不选时用哪个」：有默认档的接法（本机 CLI）就照它写，
+       没有默认档的接口型才退回清单第一项。 */
+    var head = '<option value="">自动 · ' + esc(state.modelDefault || modelLabel(rows[0])) + '</option>';
     el.model.innerHTML = head + rows.map(function (m) {
       return '<option value="' + esc(m.name) + '">' + esc(modelLabel(m)) + '</option>';
     }).join('');
@@ -1397,9 +1763,11 @@
     var text = String(row.text || row.content || '');
     // 老会话只存了带附件摘要的 content；展示时把那段机器说明拿掉。
     text = text.replace(/【用户本次上传的附件】[\s\S]*?(?=\n\n|$)/, '').trim() || String(row.content || '');
+    /* 已经被旧版本写进 content 的轨迹块：读回来就摘掉，别让历史会话一直显示它。 */
+    text = scrub(text);
     return { role: row.role, text: text, attachments: row.attachments || [],
       conclusion: row.conclusion || '', steps: row.steps || [], time: row.time || 0,
-      refs: row.refs || [] };
+      refs: row.refs || [], thinking: String(row.thinking || '') };
   }
   function loadThread(tid) {
     if (!tid || !state.agentId) return Promise.resolve(null);
@@ -1427,22 +1795,31 @@
     }).catch(function () { status('新建会话失败'); });
   }
   function persistMessages() {
-    if (!state.agentId || !state.threadId) return;
+    /* 空 threadId 也要发：首次会话后端保存时会顺手建一条线程并把 id 交回来
+       （见 save_messages / current_id）。以前这里直接 return，等于「第一次
+       开口的话不落盘」—— 只要列表接口不再预建空线程，这个分支就必须补上。 */
+    if (!state.agentId) return;
     clearTimeout(persistTimer);
     persistTimer = setTimeout(function () {
       var rows = state.messages.filter(function (m) {
         return (m.role === 'user' || m.role === 'assistant') &&
           ((m.text && m.text.trim()) || (m.attachments && m.attachments.length) || m.ask);
       }).map(function (m) {
-        return { role: m.role, text: m.text || '', content: historyText(m),
+        /* content 是回喂/落盘用的正文：**不带轨迹**（withTrace=false）。
+           轨迹只在发请求那一刻拼进 history，带进落盘就会显示在对话里。 */
+        return { role: m.role, text: m.text || '', content: historyText(m, false),
           attachments: m.attachments || [], refs: m.refs || [], conclusion: m.conclusion || '',
+          /* thinking 单独存：回看用。回喂模型走 historyText(m)，那里只有正文，
+             推理过程不会跟着下一轮发出去。 */
+          thinking: m.thinking || '',
           steps: (m.steps || []).slice(-20), ask: m.ask || null, time: m.time || 0 };
       });
       fetch(API + '/agents/session', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ canvas_id: state.scope, agent_id: state.agentId,
           thread_id: state.threadId, messages: rows })
-      }).then(function () {
+      }).then(function (r) { return r.json(); }).then(function (box) {
+        if (!state.threadId && box && box.thread_id) state.threadId = box.thread_id;
         state.threads.forEach(function (t) {
           if (t.id === state.threadId) { t.count = rows.length; t.title = rows.length && rows[0].text ?
             rows[0].text.slice(0, 24) : t.title; }
@@ -1556,9 +1933,59 @@
        那种会过期的前端缓存。 */
     return state.agentId || '';
   }
-  function historyText(m) {
-    var base = String(m.text || '');
-    var blocks = [mentionSummary(m.refs), attachmentSummary(m.attachments)].filter(Boolean);
+  /* 上游把安全判定块（<ds_safety>…</ds_safety>）混在正文里发过来：原样显示会变成
+     「结论」里的一段乱码，回喂模型还会让它照着模仿（2026-12-13 现场）。流式、落盘、
+     回喂三处都过这一遍。 */
+  var SAFETY_BLOCK = /<[a-z_]*safety>[\s\S]*?(?:<\/[a-z_]*safety>|$)/gi;
+  /* 轨迹块是给模型看的机器说明，绝不能出现在正文里：有一个版本把它一起落盘了，
+     读回会话时正文就多出这一段（2026-12-13 现场）。清洗时顺手摘掉。 */
+  var TRACE_BLOCK = /【这一轮你已经执行过的工具[^\n]*】\n?(?:[ \t]*\d+\.[^\n]*\n?)*/g;
+  function scrub(text) {
+    return String(text == null ? '' : text).replace(SAFETY_BLOCK, '').replace(TRACE_BLOCK, '')
+      .replace(/\n{3,}/g, '\n\n').trim();
+  }
+  function compact(value, limit) {
+    if (value == null || value === '') return '';
+    var text;
+    try { text = JSON.stringify(value); } catch (e) { text = String(value); }
+    limit = limit || 600;
+    return text.length > limit ? text.slice(0, limit) + '…已截断' : text;
+  }
+  /* 一轮里已经跑过的工具（入参 + 结果摘要）必须跟着历史回喂。
+     以前只回喂正文，模型下一轮看不到自己读过什么，于是反复重读、反复说
+     「上一轮结果没回来」——整段空转就是这么来的。 */
+  var TRACE_MESSAGES = 8;      // 只给最近几条带轨迹，再早的正文够了
+  var TRACE_CHARS = 1200;      // 单条消息的轨迹总长上限
+  var TRACE_STEP_CHARS = 320;  // 单步结果摘要上限
+  function traceText(m) {
+    var steps = (m.steps || []).filter(function (s) {
+      return s && s.tool && (s.status === 'done' || s.status === 'fail');
+    });
+    if (!steps.length) return '';
+    var lines = [];
+    var used = 0;
+    steps.forEach(function (s, i) {
+      if (used > TRACE_CHARS) return;
+      var bits = [(i + 1) + '. ' + s.tool + ' · ' + (s.status === 'fail' ? '失败' : '成功')];
+      if (s.args) bits.push('入参 ' + String(s.args).slice(0, 160));
+      if (s.brief) bits.push(String(s.brief).slice(0, 120));
+      if (s.result) bits.push('数据 ' + String(s.result).slice(0, TRACE_STEP_CHARS));
+      /* 入参和结果都没存下来（老会话读回来的）：不能装作「已经读过」。
+         2026-12-13 现场就是这么卡住的 —— 模型把「读另一个节点」当成重读，直接收尾。 */
+      if (!s.args && !s.result) {
+        bits.push('（入参与结果没存下来，不确定当时读的是哪个：要确认就照常再读一次）');
+      }
+      var line = bits.join('｜');
+      used += line.length;
+      lines.push(line);
+    });
+    return '【这一轮你已经执行过的工具（结果仍在上下文里；同一个工具 + 同一个入参不要重读，' +
+      '要读别的对象照常调用）】\n' + lines.join('\n');
+  }
+  function historyText(m, withTrace) {
+    var base = scrub(m.text);
+    var blocks = [mentionSummary(m.refs), attachmentSummary(m.attachments),
+      withTrace === false ? '' : traceText(m)].filter(Boolean);
     if (!blocks.length) return base;
     var tail = blocks.join('\n');
     return base ? base + '\n\n' + tail : tail;
@@ -1583,6 +2010,14 @@
     var msg = { role: 'assistant', text: '', steps: [], approval: null, time: Date.now() };
     state.messages.push(msg);
     if (!opts.results) {
+      /* 工具预算按「用户这一轮」算：凡是自动喂回来的工具结果都不重置，其余
+         （新消息 / 错误卡上的重试 / 轮次到顶的「继续跑」）都算新的一轮。
+         以前只在 submit() 里重置，而「继续跑」走 doErrAction → send('继续')，
+         绕过了 submit：点一次仍是 5/5，模型再声明一遍、步骤再落一次「未执行」，
+         按钮看着像坏的（2026-12-12 现场：连点三次都没跑去生成）。 */
+      state.hops = 0;
+      state.batches = 0;
+      state.lastAllFailed = false;
       state.lastSend = { text: text, attachments: (opts.attachments || []).slice(),
         refs: (opts.refs || []).slice() };
     }
@@ -1591,7 +2026,11 @@
 
     var history = state.messages.slice(0, -1).filter(function (m) {
       return (m.role === 'user' || m.role === 'assistant') && historyText(m).trim();
-    }).slice(-24).map(function (m) { return { role: m.role, content: historyText(m) }; });
+    }).slice(-24).map(function (m, i, all) {
+      /* 工具轨迹只给最近 TRACE_MESSAGES 条：再早的轮次正文已经够用，
+         全量带上会把上下文撑大，反而挤掉用户真正说过的话。 */
+      return { role: m.role, content: historyText(m, i >= all.length - TRACE_MESSAGES) };
+    });
 
     var payload = {
       message: text, messages: history,
@@ -1600,7 +2039,18 @@
       model: state.model || '',
       permission: { mode: state.mode, capabilities: state.caps },
       attachments: opts.attachments || [],
-      mentions: opts.refs || []
+      /* mentions 的契约只有节点与素材（agent_mentions 只认这两种）；技能走
+         skills 一条独立字段，别让视觉/清单那两条腿读到第三种 kind。 */
+      mentions: (opts.refs || []).filter(function (r) {
+        return r && r.kind !== 'skill';
+      }),
+      /* `/` 点名的技能：只带 pack + path，正文一个字都不带 —— 后端拼一句
+         「先读原文再动手」的清单，读多少页由助手自己 skill.read 决定。 */
+      skills: (opts.refs || []).filter(function (r) {
+        return r && r.kind === 'skill' && r.pack && r.path;
+      }).map(function (r) {
+        return { pack: r.pack, path: r.path, name: r.name || '' };
+      })
     };
     if (opts.results) payload.tool_results = opts.results;
 
@@ -1655,13 +2105,19 @@
   function handleEvent(ev, msg) {
     var t = ev.type;
     if (t === 'text') {
-      msg.text += (ev.delta != null ? ev.delta : (ev.choices && ev.choices[0] && ev.choices[0].delta && ev.choices[0].delta.content) || '');
+      msg.raw = (msg.raw || '') + ((ev.delta != null ? ev.delta : (ev.choices && ev.choices[0] && ev.choices[0].delta && ev.choices[0].delta.content) || ''));
+      msg.text = scrub(msg.raw);
     } else if (t === 'step') {
       msg.steps.push({ tool: ev.tool, label: ev.label, brief: ev.brief, args: ev.args, status: 'declared' });
     } else if (t === 'step_done') {
       var s = msg.steps.filter(function (x) { return x.tool === ev.tool && x.status !== 'done' && x.status !== 'fail'; }).pop();
       if (s) { s.status = ev.ok ? 'done' : 'fail'; s.brief = ev.note || s.brief; }
       else msg.steps.push({ tool: ev.tool, brief: ev.note, status: ev.ok ? 'done' : 'fail' });
+    } else if (t === 'thinking') {
+      /* 推理模型的思考增量：单独成块，**不进正文** —— 拼进 text 会被 persistMessages
+         写回历史、下一轮又发给模型，模型会把自己上次的推理过程当成对话内容。 */
+      msg.thinkingRaw = (msg.thinkingRaw || '') + String(ev.delta || '');
+      msg.thinking = scrub(msg.thinkingRaw);
     } else if (t === 'ask') {
       // 确认卡：助手把「要你拍板的事」一次问全，不再边做边回头问
       msg.ask = { id: ev.id || '', title: ev.title || '', note: ev.note || '',
@@ -1685,7 +2141,7 @@
 
   function finish(msg) {
     state.busy = false; state.controller = null; status(''); syncSendBtn();
-    var split = splitConclusion(msg.text || '');
+    var split = splitConclusion(scrub(msg.text || ''));
     msg.conclusion = split.conclusion;
     persistMessages();
     renderMessages();
@@ -1695,7 +2151,16 @@
     var todo = msg.steps.filter(function (s) {
       return s.status === 'declared' && s.tool && CANVAS_TOOLS[s.tool] && !SERVER_TOOLS[s.tool];
     });
-    if (todo.length && state.hops < MAX_ROUNDS) {
+    /* 到顶先别停：还有步骤要跑、且上一批不是整批全失败，就自动再续一批。
+       整批全失败说明它卡住了，再续只是把同一个错再犯一遍。 */
+    var over = (state.hops || 0) >= MAX_ROUNDS;
+    var auto = over && (state.batches || 0) < MAX_BATCHES - 1 && !state.lastAllFailed;
+    if (todo.length && (!over || auto)) {
+      if (auto) {
+        state.batches = (state.batches || 0) + 1;
+        state.hops = 0;
+        status('自动续跑第 ' + (state.batches + 1) + ' 批…');
+      }
       state.hops = (state.hops || 0) + 1;
       var chain = Promise.resolve([]);
       /* 每步执行前后各刷一次：以前是整串跑完才 render，界面上那几秒
@@ -1706,6 +2171,8 @@
           renderMessages();
           return execCanvasTool(s.tool, s.args).then(function (r) {
             s.status = r.ok ? 'done' : 'fail'; s.brief = r.summary || s.brief;
+            /* 结果留一份紧凑版：跟着历史回喂模型，也落盘给回看用。 */
+            s.result = compact(r.data, 600);
             renderMessages();
             acc.push({ tool: s.tool, ok: r.ok, summary: r.summary || '', data: r.data });
             return acc;
@@ -1714,9 +2181,28 @@
       });
       chain.then(function (results) {
         renderMessages(); persistMessages();
+        state.lastAllFailed = !!results.length && results.every(function (r) { return !r.ok; });
         if (results.length) send('', { results: results });
       });
+      return;   // 交给续跑链，别在下面再判一次「还有没有没执行的」
     }
+    /* 走到这里说明「有步骤要跑，但跑不了」。以前这里什么都不做：步骤永远停在
+       declared，界面显示「等待」，而流已经结束 —— 助手刚说完「结果回来后我会贴出
+       终稿」，然后永远没有然后。三种来路都要落终态 + 说人话：
+         ① 工具轮次到顶（MAX_ROUNDS）—— 模型还想接着做，预算没了；
+         ② 步骤声明的工具前端没有实现（既不在 CANVAS_TOOLS 也不在 SERVER_TOOLS），
+            结果永远不会回来；
+         ③ 用户点了停止 —— 上面 `if (msg.stopped) return;` 已拦住，stopRun 里另行落终态。 */
+    if (todo.length) {
+      settleSteps(msg, '自动连跑 ' + MAX_BATCHES + ' 批（每批 ' + MAX_ROUNDS + ' 轮）已到上限，这一步没执行');
+      msg.hint = { text: '已自动连跑 ' + MAX_BATCHES + ' 批工具（每批 ' + MAX_ROUNDS + ' 轮），先停在这里。'
+        + '点「继续跑」接着做，或直接说下一步。', act: 'goon' };
+      status('轮次到上限，等你说继续');
+    } else if (settleSteps(msg, '这一步前端没有实现，未执行')) {
+      msg.hint = { text: '这一步没有可执行的实现，结果不会回来。换个说法，或到画布页用画布助手重试。' };
+      status('有步骤没跑成');
+    }
+    renderMessages(); persistMessages();
   }
 
   /* 忙的时候多发一个「停止」：上游 120s 才超时，原来这段时间用户只能干等，
@@ -1733,7 +2219,13 @@
        常常是**正常 resolve 成 done**、而不是 reject AbortError（实测 2026-11-26）。
        等 catch 去识别，就会出现「确实停住了，但界面说它跑完了」。 */
     var last = state.messages[state.messages.length - 1];
-    if (last && last.role === 'assistant') last.stopped = true;
+    if (last && last.role === 'assistant') {
+      last.stopped = true;
+      /* 喊停之后这些步骤不会再有结果：落成「未执行」而不是继续显示「等待」，
+         否则用户停完再看，界面上还挂着一排在等。正在跑的那一步也一起落，
+         它的 Promise 可能因为连接断开永远不 resolve。 */
+      settleSteps(last, '已停止，未执行', true);
+    }
     var c = state.controller;
     state.controller = null;
     state.busy = false; syncSendBtn();
@@ -1781,7 +2273,23 @@
   function bind() {
     el.launch.addEventListener('click', function () { toggle(); });
     el.veil.addEventListener('click', function () { toggle(false); });
+    bindMove(); bindResize();
+    /* 窗口变了先夹几何：不然拖到右下的窗会跟着屏幕一起「出界」；
+       宽度掉到 720 以下时切回抽屉，遮罩也要跟着回来。 */
+    window.addEventListener('resize', function () {
+      if (!state.open) return;
+      applyRect();
+      el.veil.hidden = floating();
+    });
     el.panel.addEventListener('click', function (e) {
+      /* 空态的「去装一个」：直接落到设置那一屏。面板不关 —— 装完回来接着打 `/`，
+         技能候选会自己重拉（ensurePacks 不缓存空清单）。 */
+      var toSkills = e.target.closest && e.target.closest('[data-skills]');
+      if (toSkills) {
+        closeMention();
+        if (window.__settingsModal) window.__settingsModal.open('skills');
+        return;
+      }
       var rm = e.target.closest && e.target.closest('[data-rm]');
       if (rm) { state.attachments.splice(Number(rm.getAttribute('data-rm')), 1); renderDraft(); return; }
       var askBtn = e.target.closest && e.target.closest('[data-ask]');
@@ -1849,6 +2357,10 @@
         state.model = el.model.value;
         savePrefs();
         status(state.model ? '下一轮用 ' + state.model : '');
+        /* 常驻 CLI 进程按「画布+助手+模型」分键：换模型后原进程复用不上，
+           不补预热的话下一轮是冷启动（首轮多等几秒）。prewarm 内部有签名去重，
+           与打开面板时的那次不会重复发。 */
+        prewarm();
       });
     }
     el.search.addEventListener('input', function () {
@@ -1919,10 +2431,18 @@
     });
     el.mode.addEventListener('change', function () {
       var next = el.mode.value;
-      if (next === 'full' && !window.confirm('完全访问将不再逐项确认写操作，确定开启吗？')) {
-        el.mode.value = state.mode; return;
+      if (next !== 'full') { state.mode = next; savePrefs(); return; }
+      var msg = '完全访问将不再逐项确认写操作，确定开启吗？';
+      /* 站内深色确认框；弹层没加载时回退原生 confirm（异步回来再落状态） */
+      var apply = function (ok) {
+        if (!ok) { el.mode.value = state.mode; return; }
+        state.mode = next; savePrefs();
+      };
+      if (window.siteConfirm) {
+        window.siteConfirm({ title: '开启完全访问', message: msg, danger: true }).then(apply);
+      } else {
+        apply(window.confirm(msg));
       }
-      state.mode = next; savePrefs();
     });
     [['capRead', 'read'], ['capWrite', 'write'], ['capDelete', 'delete']].forEach(function (pair) {
       el[pair[0]].addEventListener('change', function () {
@@ -1941,7 +2461,8 @@
     var attached = state.attachments.slice();
     state.attachments = [];
     renderDraft();
-    state.hops = 0;   // 新一轮用户消息：重置多工具执行预算（回喂不重置）
+    /* 工具预算的重置在 send() 里（唯一一处）：submit / 继续跑 / 重试都走那条路，
+       在这里再写一遍就是两份来源，将来只改一处必然又漏（2026-12-12）。 */
     state.messages.push({ role: 'user', text: text, attachments: attached, refs: refs,
       steps: [], time: Date.now() });
     renderMessages(); persistMessages();
@@ -1975,7 +2496,11 @@
     doSearch: doSearch, newThread: newThread, md: md, splitConclusion: splitConclusion,
     stopRun: stopRun, switchAgent: switchAgent, retryLast: retryLast,
     classifyError: classifyError,
+    /* 步骤收尾（回归用）：流结束时把没执行的步骤落成「未执行」，别留假「等待」 */
+    settleSteps: settleSteps, renderMessages: renderMessages,
     mentionQueryAt: mentionQueryAt, matchMentions: matchMentions, liveRefs: liveRefs,
     mentionSummary: mentionSummary, canvasNodeItems: canvasNodeItems,
+    /* 浮窗几何（vm 回归用）：默认落点 / 夹取 / 是否浮窗 */
+    defaultRect: defaultRect, clampRect: clampRect, floating: floating,
     syncMention: syncMention, pickMention: pickMention, renderRefs: renderRefs };
 })();

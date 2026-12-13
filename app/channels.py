@@ -3,8 +3,8 @@
 
 用户心智只有两层：渠道 → 应用（选一个渠道）。渠道有两种协议：
 
-  - ``comfyui``：一组 ComfyUI 节点（多台机器并发）。节点是 ``exec_pool`` 端点的
-    引用（``"<pid>:<endpoint_id>"``），接在 exec_pool 上，调度 / 闸门 / 四档超时
+  - ``comfyui``：一组 ComfyUI 节点（多台分流，排队在 ComfyUI 里）。节点是 ``exec_pool`` 端点的
+    引用（``"<pid>:<endpoint_id>"``），接在 exec_pool 上，选机 / 四档超时
     / 同机链路全部复用，不另造执行引擎。
   - ``external``：一个外部 REST API 服务商（API 根地址 + 认证 + 其下登记的模型）。
     数据仍落 ``data/external_models.json``（模型映射、密钥文件、任务适配器都依赖
@@ -27,11 +27,21 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import urlsplit
 
-from . import config, diag, exec_pool, node_secrets, plugin_spec
+from . import config, diag, domains, edition, exec_pool, node_secrets, plugin_spec
+# 「是不是本机地址」下沉到叶子模块（app/url_kinds.py）：workflow_models 也要它，
+# 而它不能 import 本模块。名字照旧从这里导出，老调用方不用改。
+from .url_kinds import is_local_url  # noqa: F401 - 对外沿用
 
 VERSION = 2
 DEFAULT_PID = "builtin.comfyui"
 LOCAL_ID = "ch-local"
+BROWSER_ID = "ch-doubao"
+# 浏览器渠道这一行**没有节点**，可用性看「账号登没登」，状态与入口由它自己的
+# 后端提供。渠道行只写这两个地址，前端照字段去拉 / 去跳，不认「豆包」这个名字——
+# 以后再加一家浏览器渠道，给得出同样的 status（connected + accounts[].ready）
+# 就能直接接进应用页和画布，不用在四处补 if。
+BROWSER_STATUS_API = "/api/doubao/status"
+BROWSER_MANAGE_URL = "/doubao"
 AUTO = "auto"
 # 「随机可用」的通道值（见 app_exec.ANY）：不属于任何渠道，展开就是**全部启用端点**，
 # 提交时交给执行池按负载挑。别和 AUTO 混用 —— 那边是「跟随全局默认渠道」。
@@ -85,37 +95,47 @@ def _pids() -> list[str]:
     return out
 
 
-def available_nodes() -> list[dict]:
-    """当前所有可用节点（端点）：渠道页与应用页共用，实时解析不写死 URL。"""
+def all_nodes() -> list[dict]:
+    """执行池里的**全部**端点，含已停用的。
+
+    停用只是 ``enabled=false`` 标记，机器还在池子里。管理界面必须能看见它 ——
+    否则用户停了一台之后，界面上这台就彻底消失，既没法确认停对了、也没法再启用
+    （2026-12-12：4 台过期云实例在池里但不在任何渠道，渠道卡片只渲染渠道节点，
+    于是「5 个 ComfyUI 节点」看得见数字、看不到是哪 5 台）。
+    """
     out = []
     for pid in _pids():
         cfg = exec_pool.load(pid)
         for ep in cfg["endpoints"]:
-            if not ep["enabled"]:
-                continue
             out.append({"key": f"{pid}:{ep['id']}", "pid": pid,
                         "endpoint_id": ep["id"], "label": ep["label"],
                         "url": ep["url"], "concurrency": ep["concurrency"],
+                        "enabled": bool(ep.get("enabled", True)),
                         "has_token": bool(ep.get("token_env") or ep.get("token_file")),
                         "plugin": cfg.get("pid") or pid})
     return out
 
 
+def available_nodes() -> list[dict]:
+    """当前所有可用节点（端点）：渠道页与应用页共用，实时解析不写死 URL。"""
+    return [n for n in all_nodes() if n["enabled"]]
+
+
+def unassigned_nodes(reg: Optional[dict] = None,
+                     every: Optional[list[dict]] = None) -> list[dict]:
+    """没挂在任何渠道里的端点：数量能在计数里看到，却没有任何卡片列出来。
+
+    这批机器仍可能被「不限端点」的调度用到（画布的「随机可用」走的就是全池），
+    所以要单独列出来让用户能停用 —— 过期云端实例留在池里只会拖上传与派单。
+    """
+    reg = reg or load()
+    every = all_nodes() if every is None else every
+    used = {str(k) for c in reg.get("channels") or [] for k in (c.get("nodes") or [])}
+    return [n for n in every if n["key"] not in used]
+
+
 def available_keys() -> set[str]:
     return {n["key"] for n in available_nodes()}
-
-
-def is_local_url(url: str) -> bool:
-    """URL 是否指向本机（回环地址）。"""
-    raw = str(url or "").strip()
-    if not raw:
-        return False
-    try:
-        host = (urlsplit(raw if "//" in raw else f"//{raw}").hostname or "")
-    except ValueError:
-        return False
-    host = host.strip("[]").lower()
-    return host in ("localhost", "::1", "0.0.0.0") or host.startswith("127.")
 
 
 def local_key() -> str:
@@ -178,7 +198,9 @@ def external_rows(used: Optional[set[str]] = None) -> list[dict]:
     for item in models:
         grouped.setdefault(str(item.get("provider") or ""), []).append(
             {"id": item["id"], "label": item["label"],
-             "capability": item.get("capability"), "enabled": item.get("enabled") is not False})
+             "capability": item.get("capability"),
+             "capability_label": domains.label_of(item.get("capability")),
+             "enabled": item.get("enabled") is not False})
     taken = set(used or ())
     out = []
     for p in provs:
@@ -200,6 +222,60 @@ def external_rows(used: Optional[set[str]] = None) -> list[dict]:
                     or str(p.get("auth_type") or "") == "none",
                     "models": rows[:40], "model_count": len(rows)})
     return out
+
+
+def browser_rows(used: Optional[set[str]] = None) -> list[dict]:
+    """浏览器渠道（豆包）投影成渠道行：只读视图，写回仍走豆包那份连接状态。
+
+    为什么也做成「渠道」：用户的执行来源只有渠道这一层心智。豆包跑在用户自己
+    电脑上已登录的浏览器里，本质和「另一台机器上的 ComfyUI」一样是执行来源；
+    单独开一页会多出第二个入口，模型菜单里也没法标「这条走谁」。
+
+    和外部 API 渠道的区别：它没有节点、没有 Key，可用性看浏览器里账号登没登；
+    所以行的 ``protocol`` 是 ``browser``，``configured`` 恒为真（连不上由状态行说）。
+
+    开源包里没有这一套（``app/doubao/`` 构建期就剔掉了），此时**返回空清单**。
+
+    为什么不返回一行「锁定」占位：渠道清单的每一个消费者（画布执行源、节点
+    vendor 页签、模型菜单、应用执行渠道）都把 `enabled` 当可用性用，占位行要么
+    被它们全过滤掉（等于没有），要么得逐处加 `locked` 判断（四处分支换一行灰字）。
+    「这一版没有」这件事已经在入口上说清楚了：``/doubao`` 由路由改渲染
+    `internal.html`，设置页「本机浏览器」栏嵌的是同一页，见 `app/edition.py`。
+    """
+    if BROWSER_ID in set(used or ()) or not edition.available("doubao"):
+        return []
+    try:
+        from .doubao import catalog as doubao_catalog
+        rows = doubao_catalog.rows()
+    except Exception as exc:  # noqa: BLE001 - 豆包包坏不该让渠道页 500
+        diag.note("channels.doubao", exc)
+        return []
+    if not rows or BROWSER_ID in set(used or ()):
+        return []
+    models = []
+    for row in rows:
+        cap = "video" if row.get("kind") == "video-generic" else "image"
+        models.append({"id": str(row["id"]), "label": str(row["label"]),
+                       "capability": cap, "capability_label": domains.label_of(cap),
+                       "enabled": True})
+    # 名字只写「豆包」：卡片上紧跟着就有个「本机浏览器」标签，标题里再括一遍
+    # 是同一句话说两次；而在模型菜单、应用列表里，「豆包」本身已经足够认。
+    # status 是轻量摘要（connected / ready / accounts）：清单接口被画布 2.5s 轮询，
+    # 拿不了会探端口的完整状态；账号明细仍走 status_api。
+    try:
+        from .doubao import runtime as doubao_runtime
+        status = doubao_runtime.brief()
+    except Exception as exc:  # noqa: BLE001 - 豆包包坏了不该让渠道清单 500
+        diag.note("channels.doubao.status", exc)
+        status = {}
+    return [{"id": BROWSER_ID, "name": "豆包", "protocol": "browser",
+             "source": "browser", "nodes": [], "builtin": False, "enabled": True,
+             "note": "用本机浏览器里已登录的豆包账号出片；连接状态看这一行",
+             "provider": "doubao", "configured": True,
+             # 界面拿这两个字段去显示状态、给入口（应用页 / 画布弹层同一套）
+             "status": status,
+             "status_api": BROWSER_STATUS_API, "manage_url": BROWSER_MANAGE_URL,
+             "models": models, "model_count": len(models)}]
 
 
 def load() -> dict:
@@ -236,10 +312,20 @@ def load() -> dict:
     # 内置的「本机 ComfyUI」始终占 ch-local，外部渠道撞名时由 _ext_id 自动加前缀。
     # 注意外部渠道不占 MAX_CHANNELS 名额，也不写进 channels.json（写回仍走 external_api）。
     clean.extend(external_rows({c["id"] for c in clean}))
+    clean.extend(browser_rows({c["id"] for c in clean}))
     default = str(raw.get("default") or LOCAL_ID)
     if default not in {c["id"] for c in clean}:
         default = LOCAL_ID
+    # default_explicit 区分「用户点过设为默认」与「种子里的 ch-local」：
+    # 前者钉住那一个渠道，后者表示还没表态 —— 那时默认跟随执行端配置（见 expand）。
+    # 老盘没有这个字段时**一律按没表态**：旧语义里 default 只表示「跟随全局上次落在
+    # 哪条」，既可能来自用户点过「设为默认」，也可能来自配置恢复 / 建渠道时顺手写入
+    # （2026-12-12 现场就是恢复配置写成了 ch-1），从数据上分不开。当成表态会让升级后
+    # 行为悄悄退回「只走某一台」，而用户要的正是跟随配置。要钉住就在新界面重新点一次
+    # 「设为默认」——那条路径会写 explicit，之后才不再漂移。
+    explicit = bool(raw.get("default_explicit"))
     return {"version": VERSION, "default": default,
+            "default_explicit": explicit,
             "updated_at": float(raw.get("updated_at") or 0),
             "channels": clean}
 
@@ -252,7 +338,8 @@ def _write(reg: dict) -> dict:
     """
     reg = dict(reg)
     reg["channels"] = [c for c in (reg.get("channels") or [])
-                       if isinstance(c, dict) and c.get("source") != "external"]
+                       if isinstance(c, dict)
+                       and c.get("source") not in ("external", "browser")]
     reg["version"] = VERSION
     reg["updated_at"] = time.time()
     _atomic(reg)
@@ -289,15 +376,22 @@ def _health_of(live: list[dict], status: dict[str, dict]) -> dict:
 
 
 def _decorate(reg: dict, probe: bool = False,
-              status: Optional[dict] = None) -> list[dict]:
-    nodes = {n["key"]: n for n in available_nodes()}
+              status: Optional[dict] = None,
+              every: Optional[list[dict]] = None) -> list[dict]:
+    every = all_nodes() if every is None else every
+    nodes = {n["key"]: n for n in every if n["enabled"]}
+    allmap = {n["key"]: n for n in every}
     out = []
     for c in reg["channels"]:
         live = [nodes[k] for k in c["nodes"] if k in nodes]
+        # 挂在渠道上但被停用的：计数里算「有节点已停用」，卡片上要能看见是哪台、
+        # 也要能一键启用回来（否则停用＝从界面消失，用户不敢点）。
+        off = [allmap[k] for k in c["nodes"] if k in allmap and not allmap[k]["enabled"]]
         out.append({**c, "node_count": len(c["nodes"]),
-                    "live_nodes": live,
+                    "live_nodes": live, "off_nodes": off,
                     "stale": len(live) != len(c["nodes"]),
-                    "is_default": c["id"] == reg["default"]})
+                    "is_default": bool(reg.get("default_explicit"))
+                    and c["id"] == reg["default"]})
     if probe:
         # 一次并发问完所有节点（串行问 3 台就是 3 个超时叠一起）；listing 已经把
         # 全池探过一遍时直接复用那份结果，别为渠道再探第二轮。
@@ -356,6 +450,19 @@ def _any_summary(nodes: list[dict], status: dict[str, dict], reg: dict) -> dict:
     return health
 
 
+def _default_label(reg: dict) -> str:
+    """「跟随全局」在界面上叫什么。
+
+    没显式设过默认时，默认不是某一条渠道，而是按执行端配置自动调度——名字
+    必须如实说出来，否则界面写着「本机 ComfyUI」、任务却跑在云端，就是
+    静默漂移（``local_key()`` 的注释里已经踩过一次）。台数由 ``nodes`` 那份
+    清单自己带，标签不重复一遍。
+    """
+    if not reg.get("default_explicit"):
+        return "自动调度"
+    return (find(reg, reg["default"]) or {}).get("name", "")
+
+
 def listing(probe: bool = False) -> dict:
     """渠道列表。
 
@@ -366,34 +473,47 @@ def listing(probe: bool = False) -> dict:
     """
     reg = load()
     data: dict = {}
+    every = all_nodes()          # 一次读盘：渠道行、可用清单、未挂清单一起来自这份
+    nodes = [n for n in every if n["enabled"]]
     if probe:
-        nodes = available_nodes()
         status = exec_pool.status_many([n["key"] for n in nodes])
-        rows = _decorate(reg, probe=True, status=status)
+        rows = _decorate(reg, probe=True, status=status, every=every)
         data["any"] = _any_summary(nodes, status, reg)
     else:
-        rows = _decorate(reg)
+        rows = _decorate(reg, every=every)
     data.update({"channels": rows, "default": reg["default"],
-                 "default_name": (find(reg, reg["default"]) or {}).get("name", ""),
-                 "nodes": available_nodes(), "total": len(rows),
+                 "default_name": _default_label(reg),
+                 "default_auto": not reg.get("default_explicit"),
+                 "nodes": nodes, "unassigned": unassigned_nodes(reg, every),
+                 "total": len(rows),
                  "counts": {"comfyui": sum(1 for r in rows if r.get("protocol") == "comfyui"),
-                            "external": sum(1 for r in rows if r.get("protocol") == "external")}})
+                            "external": sum(1 for r in rows if r.get("protocol") == "external"),
+                            "browser": sum(1 for r in rows if r.get("protocol") == "browser")}})
     return data
 
 
 def expand(cid: str = "") -> list[str]:
     """渠道 → 本次允许的执行端 key 列表；失效节点自动过滤并回落本机。
 
+    空 ``cid``（「跟随全局」）= 用户没表态时**跟随执行端配置**：候选就是池里
+    所有启用端点，由池子按在线/负载挑（本机没开就落到云端那台）。以前这里
+    固定解析成 ``ch-local``（指向回环地址），执行端页明明配了云机器，默认却
+    只往没启动的本机派，用户看到的就是「怎么都是本机的」。
+    显式点过「设为默认」之后才钉住那一个渠道（``default_explicit``）。
+
     外部 API 渠道没有 ComfyUI 节点（它的执行走 tasks_external），这里返回本机，
     避免「全局默认设成外部渠道」把所有 ComfyUI 应用一起带崩。
     """
     reg = load()
-    if str(cid or "").strip() == ANY:
+    wanted = str(cid or "").strip()
+    if wanted == ANY:
         # 随机可用：不认渠道，池里所有启用端点都是候选（调度再按负载挑）
         return sorted(available_keys())
-    ch = find(reg, str(cid or "")) or find(reg, reg["default"]) \
+    if not wanted and not reg.get("default_explicit"):
+        return sorted(available_keys())
+    ch = find(reg, wanted) or find(reg, reg["default"]) \
         or find(reg, LOCAL_ID)
-    if ch and ch.get("protocol") == "external":
+    if ch and ch.get("protocol") in ("external", "browser"):
         key = local_key()
         return [key] if key else sorted(available_keys())[:1]
     valid = available_keys()
@@ -411,7 +531,8 @@ def by_provider(provider_id: str) -> Optional[dict]:
         return None
     reg = load()
     hit = next((c for c in reg["channels"] if c.get("provider") == pid), None)
-    return {**hit, "is_default": hit["id"] == reg["default"]} if hit else None
+    return {**hit, "is_default": bool(reg.get("default_explicit"))
+            and hit["id"] == reg["default"]} if hit else None
 
 
 def channel_name(cid: str) -> str:
@@ -690,6 +811,8 @@ def create(payload: dict) -> dict:
     proto = str(payload.get("protocol") or "").strip().lower()
     if proto == "external":
         return _create_external(payload)
+    if proto == "browser":
+        raise ChannelError("浏览器渠道（豆包）只有内置的一条，不用新建")
     if proto and proto not in PROTOCOMS:
         raise ChannelError("渠道类型只能是 comfyui / external")
     reg = load()
@@ -729,6 +852,8 @@ def update(cid: str, payload: dict) -> dict:
         raise ChannelError(f"渠道不存在：{cid}")
     if hit.get("source") == "external":
         return _update_external(hit, payload)
+    if hit.get("source") == "browser":
+        raise ChannelError("豆包渠道的开关与登录在渠道卡片上操作，这里不改它")
     if hit["builtin"] and payload.get("protocol") == "external":
         raise ChannelError("内置渠道不能改成外部 API 渠道")
     if "name" in payload:
@@ -767,8 +892,25 @@ def set_default(cid: str) -> dict:
     if find(reg, cid) is None:
         raise ChannelError(f"渠道不存在或已停用：{cid}")
     reg["default"] = cid
+    # 用户表态了才钉：之后 expand("") 只用这个渠道，不再跟随执行端配置。
+    reg["default_explicit"] = True
     _write(reg)
     return {"ok": True, "default": cid, "channels": _decorate(reg)}
+
+
+def clear_default() -> dict:
+    """取消钉住的全局默认，退回「跟随执行端配置」。
+
+    点过「设为默认」之后 ``expand("")`` 只走那一条，而这条路径是唯一的反悔口：
+    把表态标记清掉，默认重新按池里全部启用端点展开（``_default_label`` 跟着变回
+    「自动调度」）。渠道与节点一个不动，只改「全局默认」这一件事。
+    """
+    reg = load()
+    reg["default_explicit"] = False
+    _write(reg)
+    return {"ok": True, "default": reg["default"], "default_auto": True,
+            "default_name": _default_label(reg), "channels": _decorate(reg)}
+
 
 
 def delete(cid: str) -> dict:
@@ -780,6 +922,8 @@ def delete(cid: str) -> dict:
         raise ChannelError("内置渠道不能删除")
     if hit.get("source") == "external":
         return _delete_external(hit)
+    if hit.get("source") == "browser":
+        raise ChannelError("豆包渠道是内置的浏览器渠道，不能删除；不用就在画布上换别的模型")
     reg["channels"] = [c for c in reg["channels"] if c["id"] != cid]
     if reg["default"] == cid:
         reg["default"] = LOCAL_ID
@@ -787,6 +931,39 @@ def delete(cid: str) -> dict:
     # 不删应用数据：引用了它的应用下一次 resolve 自动回落全局默认（R2）。
     return {"ok": True, "removed": cid, "default": reg["default"],
             "channels": _decorate(reg)}
+
+
+def set_node_enabled(key: str, enabled: bool) -> dict:
+    """停用 / 启用执行池里的一个端点（``<插件 id>:<端点 id>``）。
+
+    「停用」是**不给它派单、也不给它传素材**：``available_keys()`` 会把它滤掉，
+    渠道展开、应用勾选、上传目标三处读的都是这份过滤结果，所以没有第二条真相源。
+
+    两条拒绝，都是为了不让用户把自己的路堵死：
+
+    * 本机（回环地址）不能停 —— 它是 ``local_key()`` 的兜底，停了之后渠道回落会
+      落到云端机器上，用户点「在本机跑」却跑在别人的实例里；
+    * 池里最后一台启用中的不能停 —— 停完就没有执行端了，报错比「生成按钮全灭」好懂。
+    """
+    pid, _, eid = str(key or "").strip().partition(":")
+    if not pid or not eid:
+        raise ChannelError("执行端格式应为 <插件 id>:<端点 id>")
+    cfg = exec_pool.load(pid)
+    row = next((ep for ep in cfg["endpoints"] if str(ep.get("id")) == eid), None)
+    if row is None:
+        raise ChannelError(f"执行端不存在：{key}")
+    want = bool(enabled)
+    if not want:
+        if is_local_url(str(row.get("url") or "")):
+            raise ChannelError("本机 ComfyUI 是兜底执行端，不能停用；"
+                              "不想用它就把应用/画布改到别的渠道上")
+        rest = [ep for ep in cfg["endpoints"]
+                if ep.get("enabled", True) and str(ep.get("id")) != eid]
+        if not rest:
+            raise ChannelError("这是最后一台启用中的机器，停用后就没有执行端可用了")
+    row["enabled"] = want
+    exec_pool.save(pid, cfg)
+    return {"ok": True, "key": key, "enabled": want}
 
 
 def test_url(url: str, protocol: str = "comfyui", token: str = "") -> dict:

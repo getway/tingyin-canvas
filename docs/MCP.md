@@ -1,6 +1,6 @@
 # MCP / CLI / Skill
 
-仓库自带接入桥 `scripts/listening_bridge.py`：把画布能力交给本地 Agent（Claude Desktop、Cursor、WorkBuddy 等）。MCP 走官方 Python SDK 承载 stdio，业务调用仍走现有 REST；不需要 npm 或前端构建链。
+仓库自带接入桥 `scripts/listening_bridge.py`：把画布能力交给本地 Agent（Claude Desktop、Cursor 等 MCP 客户端）。MCP 走官方 Python SDK 承载 stdio，业务调用仍走现有 REST；不需要 npm 或前端构建链。
 
 ---
 
@@ -57,7 +57,7 @@ REST 调用不跟随重定向。内置 Skill 在 `examples/skills/canvas-ops/`�
 在内存 state 上执行，改完立刻在屏幕上看见：
 
 ```text
-WorkBuddy / MCP / CLI ──POST /api/live/tool（带令牌）──▶ 服务器
+MCP 客户端 / CLI ──POST /api/live/tool（带令牌）──▶ 服务器
                                                        │  挑一屏在线页面
                                                        ▼
                                          SSE event: tool_call
@@ -105,13 +105,36 @@ WorkBuddy / MCP / CLI ──POST /api/live/tool（带令牌）──▶ 服务�
   `python scripts\service.py` 管：`install` 装登录自启、`run` 后台起、`stop` 停、
   `status` 看端口 / 进程 / 自启项。也可以用 `start-service.bat` 手动起。
 
-接进 WorkBuddy 一条命令（写 `~/.workbuddy/mcp.json`，已有条目不动，自动备份）：
+接进本机任意 MCP 客户端（不要额外的连接器包，也没有「某家专用」的安装步骤）：
 
 ```bat
-python scripts\install_workbuddy_connector.py
-python scripts\live_tools.py status        :: 自检：桥连了几屏
+python scripts\listening_bridge.py config     :: 打印可粘贴的 mcpServers JSON
+python scripts\listening_bridge.py mcp        :: stdio server（客户端自己起这条命令）
+python scripts\live_tools.py status           :: 自检：桥连了几屏
 ```
 
-连接器包（市场元信息 / 图标 / Skill 说明）在 `connectors/workbuddy/`。
+`config` 打出的 JSON 直接粘进客户端的配置文件（Claude Desktop 的
+`claude_desktop_config.json`、Cursor 的 `mcp.json` 等），把 `command` 换成本机的
+Python 解释器即可；想连 HTTP 那条就用设置页给的地址与令牌（见上表）。
 机制为页面连 SSE、服务端推 `tool_call`、页面执行后回传；桥并进 FastAPI 进程，
 不单起 Node 服务，少一条跨进程连接和一套跨域令牌。
+
+### 画布自己的助手：内置本地代理
+
+画布侧栏「AI 助手」里的对话**不依赖外部客户端**：模型走 OpenAI 兼容接口（云端厂商
+或本机 Ollama），工具循环在画布进程里跑，读画布 / 建节点 / 触发生成这些动作下给
+页面执行，跑完立刻在屏幕上看见。
+
+运行方式有两种（「设置 → AI 助手」里建）：
+
+- **OpenAI 接口**：模型走 OpenAI 兼容接口，原生 function calling 下发画布工具；
+- **本机 CLI**：把本机装好的命令行 agent（如 `codebuddy`）当对话引擎，画布工具仍走
+  `agent-tool` 围栏在页面执行——CLI 不带任何工具，详见
+  [CLI-AGENT.md](CLI-AGENT.md)（含常驻会话与预热：首字 9.8s → 1.9s）。
+
+- **先探在线再聊**：助手管理界面（画布页侧栏齿轮，或任意页面「设置 → AI 助手」）的
+  「测试连接」会真的发一轮最小对话，把模型名与延迟写在结果里；没测通的助手不出现在
+  对话下拉里。
+- **审批卡长在对话流里**：三层权限（全局模式 → 能力勾选 → 三按钮审批卡），
+  写操作受「画布操作权限」勾选约束；决策只在本机生效，不往任何外部服务转发。
+- **和 MCP 桥互不依赖**：关掉 MCP 开关不影响内置助手，反过来也一样。

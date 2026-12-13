@@ -26,15 +26,19 @@
     keyFor: '',           // 正在设 Key 的 provider id
     open: {},             // 展开的连接
     preview: null,        // {pid, name, data}
-    /* 目录型号的勾选（按连接 id 存）：重渲染不丢。默认「全选未导入」，
-       保留一键添加的手感；不想全加的用户取消几个即可。 */
-    adoptPicked: {}
+    /* 目录型号的勾选（按连接 id 存）：重渲染不丢。默认只勾「推荐」那几条
+       （后端按「低价 + 声明档位」挑的），没有推荐项才退回全选未导入。 */
+    adoptPicked: {},
+    /* 目录富条目（说明 / 起价 / 推荐），展开连接时向后端要一次：
+       型号可能四五百个，塞进列表汇总会让「打开接入页」变慢（见 catalog_rank）。 */
+    entries: {},
+    entriesBusy: {},
+    /* 「＋ 添加」的自动识别：最近一次草稿 + 请求序号（旧响应不许盖新输入）。 */
+    draft: null,
+    draftSeq: 0
   };
 
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
   function $(id) { return document.getElementById(id); }
 
   /* 改 / 删模型时 URL 里必须放 id 的后半段（slug），不是显示名。
@@ -68,19 +72,7 @@
     toast._t = setTimeout(function () { el.hidden = true; }, bad ? 7000 : 4200);
   }
 
-  async function api(path, method, body) {
-    var res = await fetch(path, {
-      method: method || 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
-      cache: 'no-store'
-    });
-    var text = await res.text();
-    var data;
-    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
-    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-    return data;
-  }
+  async function api(path, method, body) { return window.TingyinAPI.json(path, method, body); }
 
   /* ------------------------------------------------------------ 数据 */
 
@@ -207,6 +199,12 @@
     var open = !!state.open[p.id];
     var tags = [];
 
+    /* 厂商角标（「低价渠道」…）排在最前：这条连接值不值得先用，一眼要看得到。
+       角标由 `vendor_preset.badges` 声明，后端按 order 把常用厂商排在前面。 */
+    ((p.vendor || {}).badges || []).forEach(function (x) {
+      tags.push('<span class="mp-tag" data-tone="' + esc(x.tone || 'info') + '">' +
+        esc(x.label) + '</span>');
+    });
     tags.push('<span class="mp-tag info">' + esc((policyOf(p.policy_id) || {}).label || p.policy_id) + '</span>');
     if (auth.mode === 'none') {
       tags.push('<span class="mp-tag">免鉴权</span>');
@@ -251,7 +249,7 @@
           : '') +
         (p.notes ? '<div class="mp-kv"><span>备注</span><code>' + esc(p.notes) + '</code></div>' : '') +
         (catalog.warning ? '<p class="mp-note">' + esc(catalog.warning) + '</p>' : '') +
-        adoptPanel(p, catalog.models || []) +
+        adoptPanel(p) +
         keyPanel(p) +
         modelsPanel(p, models) +
         '</div>';
@@ -267,18 +265,53 @@
           '<button class="btn ghost" type="button" data-act="key" data-id="' + esc(p.id) + '">设置 Key</button>' +
           '<button class="btn ghost" type="button" data-act="test" data-id="' + esc(p.id) + '">测连接</button>' +
           '<button class="btn ghost" type="button" data-act="catalog" data-id="' + esc(p.id) + '">拉目录</button>' +
+          '<button class="btn ghost" type="button" data-act="export" data-id="' + esc(p.id) + '">导出插件</button>' +
           '<button class="btn ghost" type="button" data-act="edit" data-id="' + esc(p.id) + '">编辑</button>' +
           '<button class="btn ghost danger" type="button" data-act="del" data-id="' + esc(p.id) + '">删除</button>' +
         '</div>' +
       '</div>' + body + '</div>';
   }
 
+  /* 目录行：优先后端给的富条目（说明 / 起价 / 推荐），没拉到时退回裸名。
+     裸名也能用——只是没有说明，勾选手感与以前一致。 */
+  function adoptRows(p) {
+    var rows = state.entries[p.id];
+    if (rows && rows.length) return rows;
+    return ((p.catalog && p.catalog.models) || []).map(function (name) {
+      return { name: String(name) };
+    });
+  }
+
+  /* 展开连接时拉一次条目：说明与推荐由后端按插件声明算，前端不再自己猜。 */
+  async function loadEntries(id) {
+    if (state.entries[id] || state.entriesBusy[id]) return;
+    state.entriesBusy[id] = true;
+    try {
+      var r = await api(API + '/' + encodeURIComponent(id) + '/catalog/entries', 'GET');
+      state.entries[id] = r.entries || [];
+      if (state.open[id]) renderList();
+    } catch (e) {
+      /* 条目拉不到不该挡住勾选：退回裸名列表，用户照样能导入。 */
+      state.entries[id] = [];
+    } finally {
+      delete state.entriesBusy[id];
+    }
+  }
+
   /* 目录里哪些型号被勾上了。
-     默认全选「未导入」的（保留原来一键添加的手感），用户取消勾选后按他改的来。
+     默认只勾后端标的 `suggested`（每种产物按价格取前几条，见 catalog_rank）；
+     没有建议项时退回「全选未导入」，保留原来一键添加的手感。用户取消勾选后
+     按他改的来。条目还没到手时先不定默认（返回空），等条目回来再勾——否则会
+     先按裸名把「全部」定下来，建议就永远勾不上了。
      目录刷新后型号可能变，已不在目录里的名字就地丢掉，不会拿幽灵名字去请求。 */
-  function adoptPicked(p, pending) {
+  function adoptPicked(p, pending, rows) {
+    var loaded = Object.prototype.hasOwnProperty.call(state.entries, p.id);
     if (!state.adoptPicked[p.id]) {
-      state.adoptPicked[p.id] = pending.slice();
+      if (!loaded && pending.length) return [];
+      var rec = (rows || []).filter(function (row) {
+        return row.suggested && !row.has;
+      }).map(function (row) { return row.name; });
+      state.adoptPicked[p.id] = (rec.length ? rec : pending).slice();
       return state.adoptPicked[p.id];
     }
     state.adoptPicked[p.id] = state.adoptPicked[p.id].filter(function (name) {
@@ -311,29 +344,49 @@
     return names;
   }
 
-  function adoptPanel(p, listed) {
-    if (!listed || !listed.length) return '';
+  function adoptPanel(p) {
+    var rows = adoptRows(p);
+    if (!rows.length) return '';
     var mine = {};
     (state.models || []).forEach(function (m) {
       if (m.provider === p.id) mine[String(m.name || m.id).toLowerCase()] = m.id;
     });
-    var pending = listed.filter(function (name) { return !mine[String(name).toLowerCase()]; });
-    var added = listed.length - pending.length;
-    var picked = adoptPicked(p, pending);
+    var items = rows.map(function (row) {
+      var name = row.name;
+      return {
+        name: name, description: row.description || '', price: row.price || '',
+        recommended: !!row.recommended, has: !!mine[String(name).toLowerCase()]
+      };
+    });
+    var pending = items.filter(function (item) { return !item.has; })
+      .map(function (item) { return item.name; });
+    var added = items.length - pending.length;
+    var picked = adoptPicked(p, pending, items);
     /* 已添加的也列出来（灰掉、带「已添加」），用户才知道目录总貌；
-       只列未导入的话，刷新后型号变少会让人以为目录被拉残了。 */
-    var rows = listed.map(function (name) {
-      var has = !!mine[String(name).toLowerCase()];
-      var on = !has && picked.indexOf(name) >= 0;
+       只列未导入的话，刷新后型号变少会让人以为目录被拉残了。
+       顺序就是后端给的顺序：低价在前、推荐在上，同价看声明档位。 */
+    var html = items.map(function (item) {
+      var has = item.has;
+      var on = !has && picked.indexOf(item.name) >= 0;
+      var tags = '';
+      if (item.recommended && !has) tags += '<span class="mp-tag ok">推荐</span>';
+      if (item.price) tags += '<span class="mp-tag">' + esc(item.price) + '</span>';
+      if (has) tags += '<span class="mp-tag">已添加</span>';
       return '<label class="mp-adopt-row' + (has ? ' is-has' : '') + '">' +
-        '<input class="mp-adopt-pick" type="checkbox" data-adopt-name="' + esc(name) + '"' +
+        '<input class="mp-adopt-pick" type="checkbox" data-adopt-name="' + esc(item.name) + '"' +
           (on ? ' checked' : '') + (has ? ' disabled' : '') + '>' +
-        '<code>' + esc(name) + '</code>' +
-        (has ? '<span class="mp-tag">已添加</span>' : '') +
+        '<span class="mp-adopt-main">' +
+          '<code>' + esc(item.name) + '</code>' +
+          (item.description
+            ? '<span class="mp-adopt-desc" title="' + esc(item.description) + '">' +
+              esc(item.description) + '</span>'
+            : '') +
+        '</span>' +
+        '<span class="mp-adopt-tags">' + tags + '</span>' +
         '</label>';
     }).join('');
     return '<div class="mp-adopt" data-adopt-card="' + esc(p.id) + '">' +
-      '<div class="mp-adopt-head"><b>厂商目录：' + listed.length + ' 个型号</b>' +
+      '<div class="mp-adopt-head"><b>厂商目录：' + items.length + ' 个型号</b>' +
         '<span class="mp-adopt-count">' +
           (pending.length ? '未导入 ' + pending.length + ' 个' : '已全部添加') + '</span>' +
         '<span class="mp-adopt-acts">' +
@@ -348,11 +401,16 @@
             : '<span class="mp-tag ok">已全部添加</span>') +
         '</span>' +
       '</div>' +
-      '<p class="mp-hint">勾选要导入的型号，再点「导入选中」。默认全选未导入的，' +
-        '不想加的直接取消勾选。型号名会转成合法 id（Image 2.5 Sunburst → image-2.5-sunburst）；' +
-        '分类与动作先按名字推导，加完可以再改。' +
+      '<p class="mp-hint">按「低价优先、同价看档位」排好序；默认勾了推荐的低价型号，' +
+        '没有可推荐的会全选未导入。每行的灰字是型号说明（能干什么 · 参数 · 起价），' +
+        '来自厂商插件或目录声明。' +
         (added ? ' 已加的 ' + added + ' 个会自动跳过。' : '') + '</p>' +
-      (pending.length ? '<div class="mp-adopt-list">' + rows + '</div>' : '') +
+      /* 目录动辄四五百个：给一个按名字筛的框，只切显隐，不动勾选。 */
+      (items.length > 12
+        ? '<input class="mp-adopt-q" data-adopt-q="' + esc(p.id) + '"' +
+          ' placeholder="在 ' + items.length + ' 个型号里按名字筛…">'
+        : '') +
+      (pending.length ? '<div class="mp-adopt-list">' + html + '</div>' : '') +
       '</div>';
   }
 
@@ -372,21 +430,49 @@
       '</div></div>';
   }
 
-  /* 动作徽标要说清「这句话从哪来」：用户写的、内置画像给的、按契约推断的、按能力推导的。
-     四者混成一个「已声明」会让排查时无从下手——推出来的值和核对过的值不该长得一样。 */
+  /* 动作徽标要说清「这句话从哪来」：用户写的、厂商插件按文档声明的、内置画像给的、
+     按契约推断的、按能力推导的。混成一个「已声明」会让排查时无从下手——
+     推出来的值和核对过的值不该长得一样。 */
   var OPS_SOURCE = {
+    plugin: { suffix: ' ·按文档', cls: '', title: '来自厂商插件声明，按厂商文档的模式与参考图上限核对' },
     profile: { suffix: ' ·内置', cls: '', title: '来自内置能力画像（workflows/_spec/capability_profiles.json），已核对' },
     contract: { suffix: ' ·按契约', cls: ' warn', title: '按工作流契约暴露的标准变量推断，没人核对过；点「协议」可以改成明确动作' },
     derived: { suffix: ' ·推导', cls: ' warn', title: '按「能力」分类推导，没经过声明；点「协议」可以改成明确的动作' },
     user: { suffix: '', cls: '', title: '已声明' }
   };
 
+  /* 动作名 → 中文：词表（后端 /vocab 的 types）是唯一来源，拿不到才退回原始 op 名。
+     卡片上直接印 `image.t2i` 等于让人背枚举（2026-12-10 截图里就是这样）。 */
+  function opLabel(name) {
+    var list = typeList();
+    for (var i = 0; i < list.length; i++) if (list[i].op === name) return list[i].label;
+    return name;
+  }
+
   function opsTag(m) {
     var ops = m.ops || [];
     if (!ops.length) return '';
     var meta = OPS_SOURCE[m.ops_source || (m.ops_declared === false ? 'derived' : 'user')] || OPS_SOURCE.user;
+    var text = (m.ops_label && m.ops_label.length ? m.ops_label : ops.map(opLabel)).join(' / ');
     return '<span class="mp-tag' + meta.cls + '" title="' + esc(meta.title) + '">' +
-      esc(ops.join(' / ')) + esc(meta.suffix) + '</span>';
+      esc(text) + esc(meta.suffix) + '</span>';
+  }
+
+  /* 参考素材上限：同一批「参考生图 / 参考生视频」型号之间唯一真实的差别。
+     不显示它，用户只能靠试错知道「这家能挂 3 张还是 10 张」。三类分开数：
+     视频型号常常是「9 张图 + 3 段视频 + 3 条音频」，只写一个总张数会把后两样藏掉。 */
+  function refLimitTag(m) {
+    var caps = m.capabilities || {};
+    var parts = [];
+    var img = Number(caps.maxImageReferences || 0);
+    var vid = Number(caps.maxVideoReferences || 0);
+    var aud = Number(caps.maxAudioReferences || 0);
+    if (img > 0) parts.push(img + ' 张');
+    if (vid > 0) parts.push(vid + ' 视频');
+    if (aud > 0) parts.push(aud + ' 音频');
+    if (!parts.length) return '';
+    return '<span class="mp-tag io" title="参考素材上限（厂商文档给的张数）">参考 ≤' +
+      parts.join(' · ') + '</span>';
   }
 
   /* 窗口的显示口径：128000 → 128K。只显示用户/目录填过的值；没填就交给后端
@@ -416,12 +502,16 @@
       (kinds ? '<span class="mp-tag dom" title="' +
         (chatOnly ? '能理解：文本 / 图片 / 音频' : '能产出：文本 / 图片 / 音频 / 视频') + '">' +
         esc(kinds) + '</span>' : '') +
-      (m.io_label ? '<span class="mp-tag io" title="吃什么素材 → 出什么产物">' +
-        esc(m.io_label) + '</span>' : '') +
+      /* 有动作清单时不再单独印「文→图」：动作中文名（文生图 / 图生图 / 参考生图）
+         已经把输入讲得更准，两个徽标并排只是重复。没声明动作时才拿它兜底。 */
+      (!(m.ops || []).length && m.io_label
+        ? '<span class="mp-tag io" title="吃什么素材 → 出什么产物">' + esc(m.io_label) + '</span>'
+        : '') +
       (ctxText(m.context_window)
         ? '<span class="mp-tag" title="上下文窗口（token）：AI 助手按它算读多少字">上下文 ' +
           esc(ctxText(m.context_window)) + '</span>' : '') +
       ((m.ops || []).length ? opsTag(m) : '') +
+      refLimitTag(m) +
       '<span class="mp-tag' + (modeCls ? ' ' + modeCls : '') + '">' + esc(mode) + '</span>' +
       (m.billing && m.billing !== 'unknown' ? '<span class="mp-tag">' + esc(m.billing) + '</span>' : '') +
       (m.enabled === false ? '<span class="mp-tag bad">停用</span>' : '') +
@@ -650,7 +740,7 @@
     return '<div class="mp-form" id="mpModelForm">' +
       '<h3>' + (isEdit ? '编辑模型协议' : '添加模型') + ' · ' + esc(f.pid) + '</h3>' +
       '<div class="mp-field-row">' +
-        '<div class="mp-field"><label>模型名（英文，接口里传的那个）</label>' +
+        '<div class="mp-field"><label>模型名（英文，接口里传的那个；填完下面自动配好）</label>' +
           '<input id="mpName" value="' + esc(row.name || '') + '" placeholder="例如：flux-dev"' +
           (isEdit ? ' disabled' : '') + '></div>' +
         '<div class="mp-field"><label>显示名</label>' +
@@ -688,9 +778,11 @@
         (usesNow.indexOf('generate') < 0 ? ' hidden' : '') + '>' +
         '<label>可调用类型（生成用途的细一级；不勾＝按能力推导）</label>' +
         '<div class="mp-chips mp-chips-block" id="mpTypePick">' + typeChips(state.types) + '</div>' +
-        '<span class="mp-hint">类型比能力细一级：文生图和图生图同属图片、两个类型。' +
-          '横跨两个能力的勾选就是「多模态」。对话用途用不到这一块。</span></div>' +
+        '<span class="mp-hint">类型比能力细一级：图片分文生图 / 图生图 / 参考生图，视频分文生 / 图生 / 首尾帧 / 参考生。' +
+          '按厂商文档勾齐它真支持的，横跨两个能力的勾选就是「多模态」。对话用途用不到这一块。' +
+          '插件按文档预填过一遍，改这里会覆盖它的声明（标记变成「已声明」）。</span></div>' +
       (isEdit ? '' :
+        '<details class="mp-adv"><summary>协议与预设（已按同族型号填好，一般不用动）</summary>' +
         '<div class="mp-field"><label>从预设起稿（只填模板，不会发请求）</label>' +
           '<div style="display:flex;gap:8px">' +
             '<select id="mpPreset" style="flex:1">' + presetOpts + '</select>' +
@@ -708,6 +800,7 @@
           '<div class="mp-field"><label>预览用的参数（JSON）</label>' +
             '<input id="mpCtxParams" value=\'' + DEFAULT_PARAMS + '\'></div>' +
         '</div>' +
+        (isEdit ? '' : '</details>') +
         '<div class="mp-form-acts">' +
           '<button class="btn ghost" type="button" data-act="p-validate">校验协议</button>' +
           '<button class="btn ghost" type="button" data-act="p-preview">本地预览</button>' +
@@ -761,6 +854,9 @@
       return;
     }
     box.innerHTML = rows.map(providerCard).join('');
+    /* 展开的连接一律补一次富条目：说明与推荐只来自后端，裸名版只是过渡。
+       已加载 / 加载中会被 loadEntries 自己挡掉，重复 render 不会重复请求。 */
+    rows.forEach(function (p) { if (state.open[p.id]) loadEntries(p.id); });
   }
 
   /* ------------------------------------------------------------ 动作 */
@@ -1020,6 +1116,7 @@
     if (actName === 'toggle') {
       state.open[id] = !state.open[id];
       renderList();
+      if (state.open[id]) loadEntries(id);
       return;
     }
 
@@ -1101,9 +1198,42 @@
         var r = await api(API + '/' + encodeURIComponent(id) + '/catalog/refresh', 'POST', {});
         var c = r.catalog || {};
         state.open[id] = true;
+        /* 目录换了：说明 / 起价 / 推荐全要重算，默认勾选也跟着重来。 */
+        delete state.entries[id];
+        delete state.adoptPicked[id];
         await load();
         if (c.source === 'remote') toast('已从厂商拉到 ' + (c.models || []).length + ' 个型号');
         else toast('没能拉到目录：' + (c.warning || '原因不明') + '（界面已按策略标注来源，不会当成已验证）', true);
+      }).then(function () { el.disabled = false; });
+      return;
+    }
+
+    if (actName === 'export') {
+      /* 把这条跑通的连接打成插件包：协议、厂商条目、型号能力全在里面，凭据一条不带。
+         导出前先问一次 plan，是为了把「这条指向本机地址，别人装了连不通」这类
+         话当面说清——导出一个别人用不了的包，比不导出更糟。 */
+      el.disabled = true;
+      act(async function () {
+        var plan = await api(API + '/' + encodeURIComponent(id) + '/export/plan', 'GET');
+        if (!plan.models) {
+          toast('这条连接下还没有型号，导出的包里没有可选项', true);
+          return;
+        }
+        if (plan.warning) {
+          var go = await ask({
+            title: '导出插件包', message: plan.warning,
+            note: '仍然导出吗？', okText: '继续导出'
+          });
+          if (!go) return;
+        }
+        var name = plan.plugin_id || 'plugin';
+        var a = document.createElement('a');
+        a.href = API + '/' + encodeURIComponent(id) + '/export?plugin_id=' + encodeURIComponent(name);
+        a.download = name + '-plugin.zip';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        toast('已导出 ' + plan.models + ' 个型号；装上后「新建连接」里会多出这家，Key 由用的人自己填');
       }).then(function () { el.disabled = false; });
       return;
     }
@@ -1112,18 +1242,25 @@
       var target = null;
       state.providers.forEach(function (p) { if (p.id === id) target = p; });
       var name = (target && (target.label || target.id)) || id;
+      /* 连接下的模型连坐删掉，不再让用户先一个个摘：台数当面说清，一次请求删完。 */
+      var under = modelsOf(id);
       act(async function () {
         var ok = await ask({
           title: '删除连接',
-          message: '删除连接「' + name + '」？',
-          note: '它下面的模型要先单独删除；Key 会一起清掉。',
-          okText: '删除', danger: true
+          message: '删除连接「' + name + '」？' +
+            (under.length ? '\n\n它下面的 ' + under.length + ' 个模型会一起删掉。' : ''),
+          note: under.length
+            ? '模型从「模型接入」里摘掉，画布与任务里用到它们的地方会失效；Key 会一起清掉。'
+            : 'Key 会一起清掉。',
+          okText: under.length ? ('删除连接与 ' + under.length + ' 个模型') : '删除',
+          danger: true
         });
         if (!ok) return;
-        var r = await api(API + '/' + encodeURIComponent(id), 'DELETE');
+        var r = await api(API + '/' + encodeURIComponent(id) + (under.length ? '?cascade=1' : ''), 'DELETE');
         delete state.open[id];
         await load();
-        toast(r.had_key ? '连接已删除（Key 一并清除）' : '连接已删除');
+        var cut = (r && r.removed_models) || 0;
+        toast('连接已删除' + (cut ? '，同时摘掉 ' + cut + ' 个模型' : '') + (r && r.had_key ? '（Key 一并清除）' : ''));
       });
       return;
     }
@@ -1147,12 +1284,15 @@
         var ok = await ask({
           title: '导入选中的型号',
           message: '将添加 ' + todo.length + ' 个模型：\n\n' + lines.join('\n') + more,
-          note: '分类与动作是按型号名推导的（界面上会标「推导」），不对的话在「协议」里改。',
+          note: '分类与动作只按声明落：插件写的 kinds / 动作、上游端点类型、连接声明的领域。都没声明的才标「推导」并兜成最常用那一类，不对的话在「协议」里改。',
           okText: '导入'
         });
         if (!ok) return;
         var done = await api(path, 'POST', { names: chosen, apply: true });
         state.open[id] = true;
+        /* 导完「已添加」与推荐位都变了，条目重算一遍。 */
+        delete state.entries[id];
+        delete state.adoptPicked[id];
         await load();
         var failed = done.failed || [];
         toast('已添加 ' + (done.added || []).length + ' 个模型' +
@@ -1176,16 +1316,17 @@
     }
 
     if (actName === 'm-new') {
-      state.types = [];
-      /* 从哪一组点「＋ 添加」就默认落在哪一组：点「对话」进来却默认成生成，
-         用户得自己发现要改用途，改漏了就是「加了但助手下拉里没有」。 */
-      var use = el.getAttribute('data-use') || 'generate';
-      state.modelForm = { pid: id, mode: 'new', use: use,
-                          row: { billing: 'unknown', uses: [use] } };
-      state.providerForm = null; state.keyFor = ''; state.preview = null;
-      state.open[id] = true;
-      renderAll();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      /* 加型号走**新建连接那个弹窗**（同一个卡片、同一份型号行列表、同一个类型筛选），
+         只是跳过第一步与连接信息（2026-12-12 用户：「这个模型添加要和刚接入的时候那个样式」）。
+         不再另开一张要手填协议的表单：那张表只有编辑已有协议时才该出现。 */
+      var who = null;
+      state.providers.forEach(function (row) { if (row.id === id) who = row; });
+      if (!who) return;
+      if (window.__providerWizardOpen) {
+        window.__providerWizardOpen({ provider: who });
+        return;
+      }
+      toast('向导没加载出来，刷新页面再试', true);
       return;
     }
 
@@ -1250,6 +1391,21 @@
       var p = policyOf(ev.target.value);
       var hint = $('mpPolicyHint');
       if (hint && p) hint.textContent = p.label;
+    }
+  });
+
+  document.addEventListener('input', function (ev) {
+    /* 目录筛选用例：四五百个型号，靠肉眼找等于没有。只切显隐——重渲染会把
+       用户刚点的复选框连同滚动位置一起丢掉。 */
+    if (ev.target && ev.target.classList && ev.target.classList.contains('mp-adopt-q')) {
+      var box = ev.target.closest('[data-adopt-card]');
+      if (!box) return;
+      var q = String(ev.target.value || '').trim().toLowerCase();
+      Array.prototype.forEach.call(box.querySelectorAll('.mp-adopt-row'), function (row) {
+        var code = row.querySelector('code');
+        var name = code ? String(code.textContent || '').toLowerCase() : '';
+        row.hidden = !!q && name.indexOf(q) < 0;
+      });
     }
   });
 

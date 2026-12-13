@@ -45,6 +45,7 @@
         "kind": "identity"
       },
       "kind": "slot",
+      "required": true,
       "slot": {
         "kind": "image",
         "loader": "LoadImage",

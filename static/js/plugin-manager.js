@@ -10,25 +10,9 @@
   var $ = function (sel) { return document.querySelector(sel); };
   var state = { plugins: [], selected: '', defaultId: '', ready: false, zip: null, preview: null };
 
-  function esc(value) {
-    return String(value == null ? '' : value)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(value) { return window.TingyinDOM.esc(value); }
 
-  async function api(path, method, body) {
-    var res = await fetch(path, {
-      method: method || 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
-      cache: 'no-store'
-    });
-    var text = await res.text();
-    var data;
-    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
-    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-    return data;
-  }
+  async function api(path, method, body) { return window.TingyinAPI.json(path, method, body); }
 
   function toast(message, bad) {
     var box = $('#toast');
@@ -67,6 +51,47 @@
     }).join('');
   }
 
+  /* 角标：「低价渠道」这类标记由插件自己声明（vendor_preset.badges），
+     主程序只管按 tone 上色；没声明就一个都不画。 */
+  function badgesHtml(list) {
+    if (!list || !list.length) return '';
+    return '<span class="pm-brand-badges">' + list.map(function (x) {
+      return '<i class="pm-badge pm-brand-badge" data-tone="' + esc(x.tone || 'info') + '">'
+        + esc(x.label) + '</i>';
+    }).join('') + '</span>';
+  }
+
+  /* 品牌区：图标 + 厂商身份 + 三个入口（控制台 / 邀请码 / 文档）。
+     这些全部来自插件自己的 vendor_preset，主程序不按厂商名分支；
+     没带品牌区（非厂商插件）就整块不渲染。 */
+  function brandBlock(p) {
+    var b = p.brand || {};
+    if (!b.label && !b.icon && !b.console && !b.docs) return '';
+    var logo = b.icon
+      ? '<span class="pm-brand-logo"><img src="' + esc(b.icon) + '" alt=""'
+        + ' onerror="this.parentNode.classList.add(\'is-empty\')"></span>'
+      : '<span class="pm-brand-logo is-empty">' + esc(b.abbr || '') + '</span>';
+    var links = [];
+    if (b.console) {
+      links.push('<a class="btn ghost" href="' + esc(b.console) +
+        '" target="_blank" rel="noreferrer noopener">控制台</a>');
+    }
+    if (b.signup) {
+      links.push('<a class="btn ghost" href="' + esc(b.signup) +
+        '" target="_blank" rel="noreferrer noopener">注册 / 邀请码</a>');
+    }
+    if (b.docs) {
+      links.push('<a class="btn ghost" href="' + esc(b.docs) +
+        '" target="_blank" rel="noreferrer noopener">接口文档</a>');
+    }
+    return '<div class="pm-brand">' + logo + '<div class="pm-brand-main">'
+      + '<b>' + esc(b.label || p.name) + '</b>'
+      + badgesHtml(b.badges)
+      + (b.desc ? '<small>' + esc(b.desc) + '</small>' : '')
+      + (links.length ? '<div class="pm-brand-links">' + links.join('') + '</div>' : '')
+      + '</div></div>';
+  }
+
   function renderDetail() {
     var host = $('#pluginDetail');
     var p = current();
@@ -79,7 +104,7 @@
       ['类型', (p.builtin ? '内置执行端' : '导入插件') + ' · ' + esc(p.protocol)],
       ['分类', esc(p.group) + ' · ' + esc(p.capability_label) + ' · ' + p.models + ' 项模型'],
       ['能力', (p.capabilities || []).join(' / ') || '未声明'],
-      ['状态', esc(p.label) + ' · ' + (p.configured ? '设置已填' : '待配置') +
+      ['状态', esc(p.label) + ' · ' + (p.configured ? '设置已填' : '设置待填') +
         ' · ' + (p.verified ? '连接已验证' : '连接待验证')],
       ['适配器', esc(p.driver || '—')]
     ];
@@ -102,15 +127,15 @@
     }
     var openLink = '';
     if (Number(p.version) >= 2 && !p.builtin && p.entry) {
-      openLink = '<a class="btn ghost pm-default-link" href="/plugin/' +
-        encodeURIComponent(p.appid || p.id) + '/">打开插件界面</a>';
+      openLink = '<button class="btn ghost pm-default-link" type="button" data-act="open-ui">' +
+        '打开插件界面</button>';
     }
     var appsLink = Number(p.version) >= 2 && !p.builtin ?
       '<a class="btn ghost pm-default-link" href="/apps?source=plugin">查看插件提供的 AI 应用</a>' : '';
     // 渠道页管「哪几台机器」，应用页管「这个应用用哪个渠道」。
     var rootsLink = p.protocol === 'comfyui' ?
       '<a class="btn ghost pm-default-link" href="/channels">渠道与节点</a>' : '';
-    host.innerHTML = '<h3>' + esc(p.name) + '<em class="pm-state ' + esc(p.state) + '">' +
+    host.innerHTML = brandBlock(p) + '<h3>' + esc(p.name) + '<em class="pm-state ' + esc(p.state) + '">' +
       esc(p.label) + '</em></h3><dl class="pm-meta">' + meta + '</dl>' +
       '<p class="pm-desc">' + esc(p.description || '这个插件没有写说明。') + '</p>' +
       defaultLink + openLink + appsLink + rootsLink;
@@ -273,6 +298,27 @@
   }
 
   // ---------------------------------------------------------------- 弹层
+
+  /* 插件界面在页内抽屉里开：详情点「打开插件界面」不再整页跳走，
+     宿主页 /plugin/<appid>/ 自己再套 sandbox iframe（两层都同源，X-Frame 放行）。
+     关掉时把 src 清空 —— 插件界面自己会轮询，留着白烧请求。 */
+  function openUi() {
+    var p = current();
+    if (!p) return;
+    var appid = p.appid || p.id;
+    var url = '/plugin/' + encodeURIComponent(appid) + '/';
+    $('#uiTitle').textContent = (p.name || appid) + ' · 插件界面';
+    $('#uiOpen').href = url;
+    $('#uiFrame').src = url;
+    $('#uiMask').hidden = false;
+    $('#uiPanel').hidden = false;
+  }
+
+  function closeUi() {
+    $('#uiMask').hidden = true;
+    $('#uiPanel').hidden = true;
+    $('#uiFrame').src = 'about:blank';
+  }
 
   function closeModals() {
     ['#previewMask', '#previewModal', '#settingsMask', '#settingsModal'].forEach(function (sel) {
@@ -455,6 +501,7 @@
       renderList(); renderDetail(); renderActions();
     });
     $('#pluginDetail').addEventListener('click', function (e) {
+      if (e.target.closest('[data-act="open-ui"]')) { openUi(); return; }
       var btn = e.target.closest('[data-act="default"]');
       if (btn) setDefault();
     });
@@ -475,11 +522,17 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-act="close"]'), function (btn) {
       btn.addEventListener('click', closeModals);
     });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-act="close-ui"]'), function (btn) {
+      btn.addEventListener('click', closeUi);
+    });
+    $('#uiMask').addEventListener('click', closeUi);
     ['#previewMask', '#settingsMask'].forEach(function (sel) {
       $(sel).addEventListener('click', closeModals);
     });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') closeModals();
+      if (e.key !== 'Escape') return;
+      closeModals();
+      closeUi();
     });
   }
 

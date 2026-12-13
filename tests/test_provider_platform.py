@@ -10,12 +10,14 @@
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -32,10 +34,11 @@ if not os.environ.get("SIMPLE_DATA_DIR"):
     os.environ["SIMPLE_ASSET_DIR"] = str(_TEMP_ROOT / "assets")
     os.environ["SIMPLE_LOG_DIR"] = str(_TEMP_ROOT / "logs")
 
-from app import (agent_events, agent_store, agent_threads, config,  # noqa: E402
-                 domains, http_guard, mcp_server, model_protocol, provider_policies,
-                 provider_store, routes_provider_wizard as provider_wizard,
-                 secrets_store, vendor_catalog)
+from app import (agent_events, agent_store, agent_threads, channel_plugins,  # noqa: E402
+                 config, domains, error_hints, gen_catalog, http_guard, mcp_server,
+                 media, model_draft, model_protocol, plugin_spec, provider_export,
+                 provider_policies, provider_store,
+                 routes_provider_wizard as provider_wizard, secrets_store, vendor_catalog)
 
 
 # 假 Key 用拼接写：`open_source_check.py` 的 sk- 正则会按行扫字面量，
@@ -130,6 +133,44 @@ class ProviderStoreTests(Base):
             provider_store.upsert_provider({"id": "x", "base": "https://a.com",
                                             "policy_id": "nope"})
 
+    def test_cost_estimate_survives_save_and_reaches_catalog(self):
+        """估价要能存下来、并且出现在目录行里。
+
+        两处曾经都漏了：`_row` 的白名单没有 `cost_estimate`（插件声明的牌价采纳时
+        直接丢），`gen_models()` 拼目录行时也没带（存下来也传不出去）。结果界面
+        永远「厂商未提供预估」，只能靠 `gen_catalog` 事后按 id 精确匹配插件声明兜底，
+        id 被 40 字上限截断（`…-layer-decomposition-lowprice`）就彻底补不上。
+        """
+        provider_store.upsert_provider({"id": "demo", "base": "https://api.demo.com"})
+        est = {"currency": "CNY", "unit": "次", "rules": [
+            {"amount": 0.2875, "per": "duration", "when": {"tier": "480p"},
+             "label": "480p · 按秒"},
+            {"amount": 1.4375, "label": "默认（480p · 按 5 秒估算）"}]}
+        row = provider_store.upsert_model({"provider": "demo", "name": "seedance-x",
+                                            "uses": ["generate"], "kinds": ["video"],
+                                            "cost_estimate": est})
+        self.assertEqual(row["cost_estimate"]["rules"][0]["amount"], 0.2875)
+        # 重新读盘也要在：不能只在返回值里有
+        self.assertEqual(provider_store.model_of("demo/seedance-x")["cost_estimate"]["rules"][1]["amount"],
+                         1.4375)
+        catalog_row = next(r for r in provider_store.gen_models()
+                           if r["id"] == "demo/seedance-x")
+        self.assertIsNotNone(catalog_row["cost_estimate"], "目录行没带上估价")
+        hit = http_guard.evaluate_cost(catalog_row["cost_estimate"], {"duration": "10"}, {"duration"})
+        self.assertEqual(hit["amount"], 1.4375, "时长有值时应按兜底固定价算（该档没有按秒规则）")
+
+    def test_bad_cost_estimate_does_not_block_saving(self):
+        """估价结构坏了就别存，不能连参数一起 400。
+
+        估价只是门面信息，模型本身能跑才是要紧事：老数据带进来一条残缺估价时，
+        抛 `StoreError` 会让整个 PUT 失败，用户连改分辨率都改不了。
+        """
+        provider_store.upsert_provider({"id": "demo", "base": "https://api.demo.com"})
+        row = provider_store.upsert_model({"provider": "demo", "name": "t2i",
+                                            "cost_estimate": {"rules": "not-a-list"}})
+        self.assertIsNone(row["cost_estimate"])
+        self.assertEqual(row["params"], {})
+
     def test_model_id_forced_prefix(self):
         provider_store.upsert_provider({"id": "demo", "base": "https://api.demo.com"})
         row = provider_store.upsert_model({"provider": "demo", "name": "t2i"})
@@ -152,6 +193,62 @@ class ProviderStoreTests(Base):
         provider_store.remove_model("demo/t2i")
         provider_store.remove_provider("demo")
         self.assertEqual(provider_store.providers(), [])
+
+    def test_delete_provider_cascade_removes_models(self):
+        """删连接时可以把下面的模型一起清空（界面确认框写明台数，一次删完）。"""
+        provider_store.upsert_provider({"id": "demo", "base": "https://api.demo.com"})
+        provider_store.upsert_model({"provider": "demo", "name": "t2i"})
+        provider_store.upsert_model({"provider": "demo", "name": "t2v"})
+        out = provider_store.remove_provider("demo", cascade=True)
+        self.assertEqual(out["removed_models"], 2)
+        self.assertEqual(sorted(out["models"]), ["demo/t2i", "demo/t2v"])
+        self.assertEqual(provider_store.models(), [])
+        self.assertEqual(provider_store.providers(), [])
+
+    def test_broken_file_is_reported_not_silently_emptied(self):
+        """文件读不出来时必须报错：静默返回空骨架 + 随后写盘 = 把用户数据抹掉（R2）。
+
+        2026-12-11 两次「连接一夜之间全没了」都是这个形状：文件被占用 / 中途替换，
+        `_load` 拿到异常就当「没有数据」，下一次加模型或改 Key 把空骨架写回磁盘。
+        """
+        provider_store.upsert_provider({"id": "demo", "base": "https://api.demo.com"})
+        file = provider_store.path()
+        file.write_text("{ 这不是 JSON", encoding="utf-8")
+        with self.assertRaises(provider_store.StoreError):
+            provider_store.providers()
+        with self.assertRaises(provider_store.StoreError):
+            provider_store.upsert_provider({"id": "ghost", "base": "https://x.example"})
+        self.assertEqual(file.read_text(encoding="utf-8"), "{ 这不是 JSON",
+                         "坏文件被当成空配置写回了，原内容丢了")
+
+    def test_missing_file_is_a_clean_first_run(self):
+        """文件不存在仍是合法首启：空配置，不报错。"""
+        file = provider_store.path()
+        if file.is_file():
+            file.unlink()
+        self.assertEqual(provider_store.providers(), [])
+        self.assertEqual(provider_store.models(), [])
+
+    def test_empty_write_is_refused_while_data_exists(self):
+        """写盘最后一道闸：磁盘上还有东西时，不许用空表覆盖（R2）。
+
+        `_load()` 只挡「读不出来」；这条挡「读得出来，但这次要写的恰好是空的」——
+        2026-12-11 三次 `providers.json` 变成 57 字节都是这个形状（某个调用方拿着
+        空骨架照样落盘），日志里一句错话都没有，用户只看到「连接全没了」。
+        正常删除仍要能清空，所以那两处（remove_provider / remove_model）显式传了
+        `allow_empty=True`，不能靠这道闸自己猜。
+        """
+        provider_store.upsert_provider({"id": "demo", "base": "https://api.demo.com"})
+        provider_store.upsert_model({"provider": "demo", "name": "t2i"})
+        file = provider_store.path()
+        before = file.read_text(encoding="utf-8")
+        with self.assertRaises(provider_store.StoreError):
+            provider_store._atomic({"providers": [], "models": []})
+        self.assertEqual(file.read_text(encoding="utf-8"), before,
+                         "空表把已有连接冲掉了")
+        provider_store.remove_provider("demo", cascade=True)
+        self.assertEqual(provider_store.providers(), [],
+                         "显式删除必须还能清空")
 
     def test_key_never_in_summary(self):
         provider_store.upsert_provider({"id": "demo", "base": "https://api.demo.com"})
@@ -340,6 +437,34 @@ class StarterContractTests(Base):
         self.assertEqual(starter["protocol"]["submit"]["path"], "/chat/completions")
         self.assertEqual(list(starter["params"]), ["prompt"])
 
+    # ---- `"*"` 只兜同族产物（2026-12-09 火山方舟全系文本型号被套成 Seedance）
+
+    STAR_PROVIDER = {"base": "https://ark.example.com/api/v3",
+                     "protocols": {"image": "rest-async", "*": "openai-videos"}}
+
+    def test_star_fallback_covers_video_models(self):
+        """同族照旧兜：中转站把视频形状写成 `"*"` 时，没单独声明 video 也要吃到。"""
+        starter = model_protocol.starter_contract(
+            "openai-compatible", "m-video", self.STAR_PROVIDER, capability="video")
+        self.assertEqual(starter["protocol"]["submit"]["path"], "/v1/videos")
+
+    def test_star_fallback_does_not_reach_text_models(self):
+        """文本走 messages，形状与图像/视频不同族：借视频契约就是把对话发到出片端点。
+
+        火山方舟 `protocols` 里 `"*"` 指向 Seedance，一键采纳目录把 glm / qwen /
+        embedding 全系 39 条都套成了 `/contents/generations/tasks`，用户点任何一个
+        都是「404 地址或模型名不对」。没有显式 `text` 时应当落回策略默认的对话契约。
+        """
+        starter = model_protocol.starter_contract(
+            "openai-compatible", "glm-5-4", self.STAR_PROVIDER, capability="text")
+        self.assertEqual(starter["protocol"]["submit"]["path"], "/chat/completions")
+        self.assertEqual(list(starter["params"]), ["prompt"])
+
+    def test_explicit_capability_key_beats_star(self):
+        starter = model_protocol.starter_contract(
+            "openai-compatible", "m-image", self.STAR_PROVIDER, capability="image")
+        self.assertEqual(starter["protocol"]["submit"]["path"], "/v1/generate")
+
     def test_unknown_model_is_not_empty_shell(self):
         starter = model_protocol.starter_contract("openai-compatible", "Image 99", self.BASE)
         proto = model_protocol.validate(starter["protocol"], self.BASE)
@@ -476,6 +601,672 @@ class RenderTests(Base):
         self.assertNotIn("sk-", json.dumps(out["request"], ensure_ascii=False))
         self.assertIn("********", out["request"]["headers"]["Authorization"])
 
+    # ---- 结构化数组（火山方舟的 content）与参数类型归一
+
+    EACH_BODY = {
+        "model": "{{params.model}}",
+        "content": [
+            {"type": "text", "text": "{{prompt}}"},
+            {"$each": "refs.images", "$limit": 1,
+             "$as": {"type": "image_url", "image_url": {"url": "{{item}}"},
+                     "role": "first_frame"}},
+        ],
+        "duration": "{{params.duration}}",
+        "watermark": "{{params.watermark}}",
+    }
+
+    def test_each_expands_structured_items(self):
+        out = model_protocol.render(self.EACH_BODY, {
+            "prompt": "猫", "params": {},
+            "refs": {"images": ["https://a/1.png", "https://a/2.png"]}})
+        # $limit=1：只取第一张，且每个元素被包成上游要的对象
+        self.assertEqual(out["content"][1], {
+            "type": "image_url", "image_url": {"url": "https://a/1.png"},
+            "role": "first_frame"})
+        self.assertEqual(len(out["content"]), 2)
+
+    def test_each_disappears_when_source_empty(self):
+        # 源为空 → 整个元素消失，同一份模板退化成纯文生视频，不需要第二份契约
+        out = model_protocol.render(self.EACH_BODY, {
+            "prompt": "猫", "params": {}, "refs": {"images": []}})
+        self.assertEqual(out["content"], [{"type": "text", "text": "猫"}])
+        omitted = model_protocol._omitted_paths(
+            self.EACH_BODY, {"prompt": "猫", "params": {}, "refs": {"images": []}})
+        self.assertTrue(any("$each" in row for row in omitted))
+
+    def test_each_only_array_is_omitted_when_empty(self):
+        """整段都由 `$each` 组成、素材又没挂 → 整个字段省掉，不发 `[]`。
+
+        `image_with_roles: []` / `audio_with_roles: []` 会被严格校验的接口拒掉；
+        而只要数组里还有静态元素（火山方舟的 `content` 那段文本），就不能省。
+        """
+        body = {"image_with_roles": [
+            {"$each": "refs.images", "$as": {"url": "{{item}}", "role": "reference_image"}}]}
+        ctx = {"prompt": "猫", "params": {}, "refs": {"images": [], "videos": [], "audios": []}}
+        self.assertEqual(model_protocol.render(body, ctx), {})
+
+    def test_each_must_be_array_element(self):
+        # 写在对象值里会被渲染成一个无意义的键，保存时就该拦
+        proto = {"version": 2,
+                 "submit": {"method": "POST", "path": "/x", "pathMode": "append",
+                            "headers": {}, "body": {"a": {"$each": "refs.images",
+                                                          "$as": {}}}},
+                 "response": {"mode": "sync", "urls": "data.url"}}
+        with self.assertRaises(model_protocol.ProtocolError):
+            model_protocol.validate(proto, "https://api.demo.com")
+
+    def test_param_types_are_coerced(self):
+        # duration 声明 int、watermark 声明 bool → 发数字与布尔，不是字符串
+        model = {"protocol": {"version": 2,
+                              "submit": {"method": "POST", "path": "/x", "pathMode": "append",
+                                         "headers": {}, "body": {"duration": "{{params.duration}}",
+                                                                 "watermark": "{{params.watermark}}",
+                                                                 "seconds": "{{params.seconds}}"}},
+                              "response": {"mode": "sync", "urls": "data.url"}},
+                 "params": {"duration": {"type": "int"}, "watermark": {"type": "bool"},
+                            "seconds": {"type": "text"}}}
+        req = model_protocol.build(self.provider(), model,
+                                   {"prompt": "猫", "params": {
+                                       "duration": "5", "watermark": "true", "seconds": "5"}}, "k")
+        self.assertEqual(req["json"]["duration"], 5)
+        self.assertIs(req["json"]["watermark"], True)
+        # text 声明不动：有的厂商明确要字符串时长
+        self.assertEqual(req["json"]["seconds"], "5")
+
+
+# ---------------------------------------------- 插件参数的标准面（param_standard）
+
+class ParamStandardTests(Base):
+    """插件型号的参数必须长成标准面（`param_standard.json`）的样子。
+
+    同一件事在三个包里叫三个名字（`seconds` / `resolution` 档位词 / 「画幅」），
+    画布上就是三种控件；`size` 与 `prompt` 更会和派生尺寸、节点提示词框撞车。
+    装包时统一，运行期不再加工。
+    """
+
+    def test_standard_facet_fills_label_and_options(self):
+        from app import param_std
+        out = param_std.apply("video", {
+            "aspect_ratio": {"default": "9:16"},
+            "tier": {"options": [{"value": "480p"}, {"value": "720p"}]},
+            "duration": {"min": 4, "max": 15},
+        }, "t")
+        # 中文名与档位表来自标准面，不从包里抄
+        self.assertEqual(out["aspect_ratio"]["label"], "画面比例")
+        self.assertEqual(out["tier"]["label"], "分辨率")
+        self.assertEqual(out["duration"]["label"], "时长（秒）")
+        self.assertEqual([o["value"] for o in out["tier"]["options"]], ["480p", "720p"])
+        self.assertEqual(out["aspect_ratio"]["default"], "9:16")
+        self.assertEqual((out["duration"]["min"], out["duration"]["max"]), (4, 15))
+        # 面板顺序按标准面排，不按包的书写顺序
+        self.assertEqual(list(out), ["aspect_ratio", "tier", "duration"])
+
+    def test_unknown_tier_and_private_without_label_are_rejected(self):
+        from app import param_std
+        with self.assertRaises(ValueError) as ctx:
+            param_std.apply("video", {"tier": {"options": [{"value": "4k"}]}}, "t")
+        self.assertIn("不在标准表里", str(ctx.exception))
+        # 私有开关（厂商独有）允许，但必须自带中文名：裸英文键就是「没标准化」
+        with self.assertRaises(ValueError) as ctx:
+            param_std.apply("video", {"watermark": {"type": "bool"}}, "t")
+        self.assertIn("必须自带中文 label", str(ctx.exception))
+        ok = param_std.apply("video", {"watermark": {"type": "bool", "label": "AI 水印"}}, "t")
+        self.assertEqual(ok["watermark"]["label"], "AI 水印")
+
+    def test_derived_and_prompt_are_not_knobs(self):
+        from app import param_std
+        for name in ("size", "prompt", "first_frame", "ref_images"):
+            with self.assertRaises(ValueError, msg=name):
+                param_std.apply("video", {name: {"type": "text"}}, "t")
+
+    def test_model_overrides_inherit_contract_and_may_only_narrow(self):
+        from app import param_std
+        base = param_std.apply("video", {
+            "tier": {"default": "720p",
+                     "options": [{"value": "480p"}, {"value": "720p"}, {"value": "1080p"}]},
+        }, "contract")
+        out = param_std.apply("video", {"tier": {"options": [{"value": "480p"},
+                                                            {"value": "720p"}]}},
+                              "model", base=base)
+        self.assertEqual([o["value"] for o in out["tier"]["options"]], ["480p", "720p"])
+        self.assertEqual(out["tier"]["label"], "分辨率")
+        # 型号覆盖的默认值必须在它自己的档位里
+        with self.assertRaises(ValueError) as ctx:
+            param_std.apply("video", {"tier": {"default": "1080p"}}, "model", base=out)
+        self.assertIn("不在它自己的档位里", str(ctx.exception))
+
+    def _pack_paths(self):
+        """仓库里所有的包：示例（随仓库走）+ 已装（本机，data/ 不入库）。
+
+        **自动发现**，不再手列清单：手列的后果是新增一家厂商忘了加，它的包怎么写都
+        绿——`data/plugins/official.vendor-zzai` 当初就是这么漏掉的（契约还写着
+        `ratio`，而同一份清单里的 ark / toapis 已经改成 `aspect_ratio`）。
+        """
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        paths = sorted((root / "examples" / "plugins").glob("*/manifest.json"))
+        paths += sorted((root / "data" / "plugins").glob("official.*/manifest.json"))
+        return root, paths
+
+    def test_shipped_packs_are_standardized(self):
+        """仓库自带的包必须过同一口径：示例包是第三方照抄的模板，不能自己先乱。"""
+        import json
+        from app import plugin_spec, gen_catalog, param_std
+        root, paths = self._pack_paths()
+        self.assertTrue(paths, "没找到任何插件包")
+        checked = 0
+        for path in paths:
+            rel = path.relative_to(root).as_posix()
+            mf = plugin_spec.validate_manifest(json.loads(path.read_text(encoding="utf-8")))
+            checked += 1
+            for name, contract in mf["contracts"].items():
+                for key, decl in contract["params"].items():
+                    self.assertTrue(str(decl.get("label") or "").strip(),
+                                    f"{rel} 的 {name}.{key} 没有中文名")
+                    self.assertNotIn(key, param_std.LEGACY,
+                                     f"{rel} 的 {name}.{key} 还是上游字段名")
+                    if key == "resolution" and str(contract.get("capability") or "") == "image":
+                        # 生图允许 `resolution`：那是「虚拟尺寸」（一个值装比例+档位），
+                        # 不是档位词冒充像素。**发送形态有两种，都是实测过的**：
+                        #   tier   上游只认 1k/2k/4k 档位词（zzai / seedream 系）；
+                        #   pixels 上游只收 WIDTHxHEIGHT，档位只是计价口径（A2A Fans）。
+                        # 把这里写成「必须是 tier」会把按像素收的那类厂商判死；
+                        # 反过来不写 send 才是真错——那等于把像素值当档位词发出去。
+                        self.assertIn(str(decl.get("send") or "").strip().lower(),
+                                      ("tier", "pixels"), rel)
+                        self.assertTrue(any(o.get("aspect_value")
+                                            for o in decl.get("options") or []), rel)
+                    if key == "resolution" and str(contract.get("capability") or "") == "video":
+                        # 视频的 `resolution` 是**上游档位词**（768P / 2K / 4k），不是
+                        # 「比例 × 档位」的虚拟尺寸：视频标准面（`tiers.video`）只有
+                        # 480p / 720p / 1080p，装不下这类站的真实档位，所以由包自己列。
+                        # 这里只钉两件必须成立的事：有选项、而且**不是像素**——
+                        # 像素属于生图那套虚拟尺寸，混进视频会直接把 WIDTHxHEIGHT
+                        # 当档位词发给只认档位词的上游。
+                        values = [str(o.get("value") or "") for o in decl.get("options") or []]
+                        self.assertTrue(values, f"{rel} 的 {name}.resolution 没有档位", )
+                        self.assertFalse([v for v in values if "x" in v.lower()],
+                                         f"{rel} 的 {name}.resolution 混进了像素值，视频请写档位词")
+            # 模式与参考上限也要经得起校验：自造词（image.i2i / video.multi）会被
+            # 装包时拒掉，而不是运行时静默丢成「文生图」。
+            for model in mf["models"]:
+                ops = (model.get("capabilities") or {}).get("ops") or []
+                self.assertTrue(ops, f"{rel} 的 {model['id']} 没声明任何模式")
+                self.assertLessEqual(int((model.get("capabilities") or {})
+                                         .get("maxImageReferences", 0)), 64)
+            # 出口面板也要是统一的：每条型号都有场景、标准参数进通用段、
+            # 私有开关进自定义段，可调项数与控件数同源。
+            for model in mf["vendor_models"]:
+                declared = ((mf["contracts"].get(model.get("contract") or "") or {})
+                            .get("params") or {})
+                row = {**model, "provider": model["id"].split("/", 1)[0],
+                       "capability": (model.get("outputs") or ["image"])[0],
+                       "params": {**declared, **(model.get("params") or {})},
+                       "source_kind": "external"}
+                out = gen_catalog.enrich(row)
+                panel = out.get("param_panel") or {}
+                self.assertTrue(panel.get("scene", {}).get("label"),
+                                f"{rel} 的 {model['id']} 没有场景（ops 与产物类别不匹配？）")
+                self.assertEqual(out["param_count"], panel.get("count"),
+                                 f"{rel} 的 {model['id']} 可调项数与控件数不同源")
+                for field in panel.get("fields") or []:
+                    if field["group"] == "custom":
+                        # 自定义段只放厂商私有开关：标准名落进这里说明场景表漏了它，
+                        # 同一个旋钮在别的包是通用、在这个包是自定义。
+                        self.assertNotIn(field["name"], param_std.LEGACY, rel)
+        self.assertGreaterEqual(checked, 2, "至少要有示例包与 zzai 包")
+
+    def test_install_rejects_upstream_param_names_but_reading_tolerates(self):
+        """新装包字段名必须标准；已装好的老包仍能读（否则升级一次就「配置损坏」）。"""
+        import copy
+        import json
+        from app import plugin_spec
+        root, paths = self._pack_paths()
+        demo = next(p for p in paths if p.parent.name == "vendor-demo")
+        raw = json.loads(demo.read_text(encoding="utf-8"))
+        bad = copy.deepcopy(raw)
+        bad["contracts"]["demo-image"]["params"]["ratio"] = {
+            "options": [{"value": "1:1"}, {"value": "16:9"}]}
+        with self.assertRaises(plugin_spec.PluginError) as ctx:
+            plugin_spec.validate_manifest(bad)
+        self.assertIn("请改用标准名 aspect_ratio", str(ctx.exception))
+        # 读路径（strict=False）放行：老包的 `{{params.ratio}}` 与声明是配套的，
+        # 替作者改名等于让请求体丢值。
+        plugin_spec.validate_manifest(bad, strict=False)
+
+    def test_install_rejects_wrong_bucket_and_typo(self):
+        import copy
+        import json
+        from app import plugin_spec
+        root, paths = self._pack_paths()
+        demo = next(p for p in paths if p.parent.name == "vendor-demo")
+        raw = json.loads(demo.read_text(encoding="utf-8"))
+        for inputs, needle in (({"image": {"max": 2}}, "只能用 images"),
+                               ({"images": {"max_ref": 2}}, "未知字段")):
+            bad = copy.deepcopy(raw)
+            bad["models"][0]["inputs"] = inputs
+            with self.assertRaises(plugin_spec.PluginError) as ctx:
+                plugin_spec.validate_manifest(bad)
+            self.assertIn(needle, str(ctx.exception))
+
+    def test_install_rejects_capability_mismatch(self):
+        """音频型号挂「画面比例」是按视频模板批量登记的标志：装包就该拦。"""
+        import copy
+        import json
+        from app import plugin_spec
+        root, paths = self._pack_paths()
+        raw = json.loads((root / "examples/plugins/vendor-zzai/manifest.json")
+                         .read_text(encoding="utf-8"))
+        bad = copy.deepcopy(raw)
+        audio = copy.deepcopy(bad["models"][0])
+        audio.update({"id": "zzai/tts-probe", "kinds": ["audio"], "outputs": ["audio"],
+                      "capabilities": {"ops": ["audio.tts"]},
+                      "params": {"aspect_ratio": {"options": [{"value": "1:1"}]}}})
+        bad["models"].append(audio)
+        with self.assertRaises(plugin_spec.PluginError) as ctx:
+            plugin_spec.validate_manifest(bad)
+        self.assertIn("参数与产物类别不符", str(ctx.exception))
+
+    def test_unknown_model_op_is_rejected_at_install(self):
+        """装包时就拦：只校验形状的话，`image.i2i` 能装进来、运行时被静默丢掉。"""
+        import json
+        import copy
+        from pathlib import Path
+        from app import plugin_spec
+        root = Path(__file__).resolve().parent.parent
+        raw = json.loads((root / "examples/plugins/vendor-zzai/manifest.json")
+                         .read_text(encoding="utf-8"))
+        bad = copy.deepcopy(raw)
+        bad["models"][0]["capabilities"]["ops"] = ["video.t2v", "image.i2i"]
+        with self.assertRaises(plugin_spec.PluginError) as ctx:
+            plugin_spec.validate_manifest(bad)
+        self.assertIn("不认识的动作", str(ctx.exception))
+
+    def test_model_ref_limit_survives_install(self):
+        import json
+        from pathlib import Path
+        from app import plugin_spec
+        root = Path(__file__).resolve().parent.parent
+        raw = json.loads((root / "examples/plugins/vendor-zzai/manifest.json")
+                         .read_text(encoding="utf-8"))
+        raw["models"][0]["capabilities"]["maxImageReferences"] = 7
+        mf = plugin_spec.validate_manifest(raw)
+        self.assertEqual(mf["models"][0]["capabilities"]["maxImageReferences"], 7)
+
+    def test_align_renames_control_and_reference_together(self):
+        """改名必须成对：只改控件键，`{{params.ratio}}` 就取不到值、整字段被省略。"""
+        from app import param_std
+        params = {"prompt": {"type": "text"},
+                  "ratio": {"type": "select", "options": [{"value": "16:9"}]},
+                  "seconds": {"type": "text"}}
+        protocol = {"submit": {"path": "/v1/videos",
+                               "body": {"prompt": "{{prompt}}",
+                                        "size": "{{params.aspect_ratio}}",
+                                        "ratio": "{{params.ratio}}",
+                                        "seconds": "{{params.seconds}}"}}}
+        out_params, out_proto, mapping = param_std.align(params, protocol)
+        self.assertEqual(mapping, {"ratio": "aspect_ratio", "seconds": "duration"})
+        self.assertEqual(list(out_params), ["prompt", "aspect_ratio", "duration"])
+        body = out_proto["submit"]["body"]
+        self.assertEqual(body["ratio"], "{{params.aspect_ratio}}")
+        self.assertEqual(body["seconds"], "{{params.duration}}")
+        # 上游真正要的键名（`ratio` / `seconds`）一个字都不能动
+        self.assertEqual(sorted(body), ["prompt", "ratio", "seconds", "size"])
+
+    def test_align_never_overwrites_existing_standard_name(self):
+        """两条声明并存时不改名：覆盖等于把用户自己写的那条参数弄丢。"""
+        from app import param_std
+        params = {"ratio": {"type": "select"}, "aspect_ratio": {"type": "select"}}
+        out, proto, mapping = param_std.align(params, {"submit": {"body": {
+            "ratio": "{{params.ratio}}"}}})
+        self.assertEqual(mapping, {})
+        self.assertEqual(sorted(out), ["aspect_ratio", "ratio"])
+        self.assertEqual(proto["submit"]["body"]["ratio"], "{{params.ratio}}")
+
+    def test_build_survives_snapshot_mismatch(self):
+        """模板与声明来自不同年份快照：老模板引用也要取到值，不能静默少字段。"""
+        import copy
+        proto = copy.deepcopy(model_protocol.presets()["openai-videos"])
+        proto["submit"]["body"] = {"model": "kling",
+                                   "ratio": "{{params.ratio}}",
+                                   "seconds": "{{params.seconds}}"}
+        model = {"params": {"aspect_ratio": {"type": "select"},
+                            "duration": {"type": "int"}},
+                 "protocol": proto}
+        provider = {"id": "demo", "base": "https://api.demo.com", "auth": {"mode": "none"}}
+        built = model_protocol.build(provider, model, {"params": {
+            "aspect_ratio": "16:9", "duration": 5}})
+        self.assertEqual(built["json"]["ratio"], "16:9")
+        self.assertEqual(built["json"]["seconds"], 5)
+
+    def test_saving_a_registered_model_keeps_control_and_template_in_step(self):
+        """写盘那一处也要成对改：否则用户在接入页存一次，请求体就静默丢参数。"""
+        provider_store.upsert_provider({"id": "demo", "base": "https://api.demo.com",
+                                        "policy_id": "openai-compatible"})
+        row = provider_store.upsert_model({
+            "provider": "demo", "name": "kling-probe",
+            "params": {"ratio": {"type": "select"}, "seconds": {"type": "text"}},
+            "protocol": {"version": 2,
+                         "submit": {"path": "/v1/videos", "pathMode": "append",
+                                    "body": {"ratio": "{{params.ratio}}",
+                                             "seconds": "{{params.seconds}}"}}}})
+        self.assertEqual(sorted(row["params"]), ["aspect_ratio", "duration"])
+        body = row["protocol"]["submit"]["body"]
+        self.assertEqual(body["ratio"], "{{params.aspect_ratio}}")
+        self.assertEqual(body["seconds"], "{{params.duration}}")
+
+    def test_registered_rows_carry_no_upstream_param_names(self):
+        """存量数据（跑过 `scripts/param_migrate.py` 之后）不该再有老字段名。"""
+        import json
+        from app import param_std
+        file = ROOT / "data" / "providers.json"
+        if not file.is_file():
+            self.skipTest("没有本机数据文件")
+        rows = json.loads(file.read_text(encoding="utf-8")).get("models") or []
+        left = [(r.get("id"), name) for r in rows
+                for name in (r.get("params") or {}) if name in param_std.LEGACY]
+        self.assertEqual(left, [], "存量的上游字段名还没迁移：scripts/param_migrate.py --apply")
+
+
+# --------------------------------------------------- 素材上限跟着模式走
+
+class VendorDemoTests(Base):
+    """示例包是第三方照抄的模板：它必须真能打包、真能出正确的模式，否则文档教错人。
+
+    两件事分开锁：
+    ① 打包自检（`scripts/pack_plugin.build` 与服务端 `inspect_zip` 同源）；
+    ② 目录出口后的模式与素材上限（`gen_catalog.enrich` 真正消费的那一层）。
+    """
+
+    def _manifest(self):
+        import json
+        from pathlib import Path
+        from app import plugin_spec
+        root = Path(__file__).resolve().parent.parent
+        raw = json.loads((root / "examples/plugins/vendor-demo/manifest.json")
+                         .read_text(encoding="utf-8"))
+        return plugin_spec.validate_manifest(raw)
+
+    def test_示例包能打包并通过服务端自检(self):
+        import sys
+        import tempfile
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        sys.path.insert(0, str(root / "scripts"))
+        try:
+            import pack_plugin
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "vendor-demo.zip"
+            summary = pack_plugin.build(root / "examples/plugins/vendor-demo", out)
+        self.assertEqual(summary["profile"], "vendor")
+        self.assertEqual(summary["vendor"], "example")
+        self.assertEqual(summary["contracts"], 2)
+        self.assertEqual(summary["vendor_models"], 2)
+        self.assertEqual(summary["appid"], "demo.vendor-example")
+        self.assertLessEqual(summary["files"], 12, "最小包不该长成一堆文件")
+
+    def test_图片三档与视频四档都落到界面(self):
+        """文档写的是「图片三档 / 视频四档」，示例包自己先要占对位。"""
+        from app import gen_catalog
+        rows = {}
+        for model in self._manifest()["vendor_models"]:
+            row = dict(model)
+            row["provider"] = model["id"].split("/", 1)[0]
+            row["capability"] = (model.get("outputs") or ["image"])[0]
+            rows[model["id"]] = gen_catalog.enrich(row)
+        image = rows["example/example-image-1"]
+        self.assertEqual(image["ops_label"], ["文生图", "图生图", "参考生图"])
+        self.assertEqual(image["inputs"]["images"]["max"], 4)
+        self.assertEqual(image["source_kind"], "external")
+        video = rows["example/example-video-1"]
+        self.assertEqual(video["ops_label"],
+                         ["文生视频", "图生视频", "首尾帧视频", "参考生视频"])
+        self.assertEqual(video["inputs"]["images"]["max"], 4)
+        self.assertEqual(video["inputs"]["videos"]["max"], 2)
+        self.assertEqual(video["inputs"]["audios"]["max"], 2)
+
+    def test_示例包的两份契约都声明了异步必需的字段(self):
+        """异步协议缺 taskId 或 poll.path 里没有 {{task_id}}，运行时才会炸；
+        示例包不能给读者一个「装得上但跑不通」的样子。"""
+        for name, contract in self._manifest()["contracts"].items():
+            proto = contract["protocol"]
+            self.assertEqual(proto["response"]["mode"], "async", name)
+            self.assertTrue(proto["response"]["taskId"], name)
+            self.assertIn("{{task_id}}", proto["poll"]["path"], name)
+            self.assertTrue(proto["response"]["urls"], name)
+
+
+class InputsFromOpsTests(Base):
+    """画布只按 `inputs` 决定能挂几张素材：声明了参考生图却没给上限，
+    第二张参考图会被静默丢掉（`imageSlotCount` 兜底成 1）。
+
+    反过来也锁住：**本地工作流与纯推导的动作一律不补**。补了会让一条纯文生图模板
+    长出上传位，还会被资源层当成「它吃参考图」→ 推成只会编辑。
+    """
+
+    @staticmethod
+    def _row(ops, caps=None, **kw):
+        capabilities = {"ops": list(ops)}
+        capabilities.update(caps or {})
+        return dict({"source_kind": "external", "capabilities": capabilities}, **kw)
+
+    def test_fills_image_limit_from_capabilities(self):
+        row = self._row(["image.t2i", "image.r2i"], {"maxImageReferences": 10},
+                        inputs={"images": {"slots": []}})
+        gen_catalog._fill_inputs_from_ops(row)
+        self.assertEqual(row["inputs"]["images"]["max"], 10)
+
+    def test_falls_back_to_required_slots(self):
+        row = self._row(["video.t2v", "video.r2v"], inputs={})
+        gen_catalog._fill_inputs_from_ops(row)
+        # 只数必填素材：r2v 要 subject（图片）一路，t2v 不要素材。
+        # 可选角色不数——按可选数会凭空多出上传位（见下面那条纯文生图用例）。
+        self.assertEqual(row["inputs"]["images"]["max"], 1)
+        self.assertNotIn("videos", row["inputs"])
+
+    def test_optional_roles_alone_do_not_create_slots(self):
+        """纯文生图的云端型号：没声明参考图上限，就不给它装参考槽。"""
+        row = self._row(["image.t2i"], inputs={})
+        gen_catalog._fill_inputs_from_ops(row)
+        self.assertEqual(row["inputs"], {})
+
+    def test_declared_video_audio_limits_survive(self):
+        """视频 / 音频参考在动作里全是可选的：声明了张数就得补出来。"""
+        row = self._row(["video.t2v", "video.r2v"], {"maxVideoReferences": 3,
+                                                     "maxAudioReferences": 2}, inputs={})
+        gen_catalog._fill_inputs_from_ops(row)
+        self.assertEqual(row["inputs"]["videos"]["max"], 3)
+        self.assertEqual(row["inputs"]["audios"]["max"], 2)
+
+    def test_declared_slots_win(self):
+        row = self._row(["video.i2v"], {"maxImageReferences": 9},
+                        inputs={"images": {"slots": ["first_frame"]}})
+        gen_catalog._fill_inputs_from_ops(row)
+        self.assertEqual(row["inputs"]["images"]["slots"], ["first_frame"])
+        self.assertNotIn("max", row["inputs"]["images"])
+
+    def test_text_model_gets_no_generation_slot(self):
+        row = self._row(["text.chat"], inputs={})
+        gen_catalog._fill_inputs_from_ops(row)
+        self.assertEqual(row["inputs"], {})
+
+    def test_local_workflow_never_gets_inputs(self):
+        """本地能吃几张图由契约槽位说，不按动作补（补了文生图模板会长出上传位）。"""
+        row = self._row(["image.t2i", "image.r2i"], {"maxImageReferences": 10},
+                        source_kind="imported", inputs={})
+        gen_catalog._fill_inputs_from_ops(row)
+        self.assertEqual(row["inputs"], {})
+
+    def test_derived_ops_do_not_grow_inputs(self):
+        """动作是猜的（capabilities 里没写），就不拿它规定张数。"""
+        row = {"source_kind": "external", "ops": ["image.t2i"],
+               "capabilities": {}, "inputs": {}}
+        gen_catalog._fill_inputs_from_ops(row)
+        self.assertEqual(row["inputs"], {})
+
+
+# --------------------------------------------------- 计费档位（1k/2k/4k）
+
+class NativeResolutionTests(Base):
+    """界面上的像素档要换成上游认的计费档，否则 400「resolution must be 1k...」。
+
+    zzai 的图片站点只收 `1k/2k/4k`；目录里却按「比例 × 档位」给了像素值
+    （1536x864），直接发就被拒。哪些渠道要换由模型自己声明（`send: tier`），
+    不要按厂商名写死——a2afans 的 `size` 就吃像素值。
+    """
+
+    PARAMS = {"resolution": {
+        "type": "select", "default": "1024x1024", "send": "tier",
+        "options": [
+            {"value": "864x1536", "tier": "1K", "mp": 1.32, "aspect_value": "9:16"},
+            {"value": "1024x1024", "tier": "1K", "mp": 1.05, "aspect_value": "1:1"},
+            {"value": "1536x864", "tier": "1K", "mp": 1.33, "aspect_value": "16:9"},
+            {"value": "2048x2048", "tier": "2K", "mp": 4.19, "aspect_value": "1:1"},
+        ]}}
+
+    def test_pixel_choice_becomes_tier_and_ratio(self):
+        out = model_protocol.native_values(
+            {"params": self.PARAMS}, {"resolution": "1536x864"})
+        self.assertEqual(out["resolution"], "1k")
+        self.assertEqual(out["ratio"], "16:9")
+
+    def test_custom_size_does_not_invent_ratio(self):
+        out = model_protocol.native_values(
+            {"params": self.PARAMS}, {"resolution": "1234x1000"})
+        self.assertEqual(out["resolution"], "1k")
+        self.assertNotIn("ratio", out)
+
+    def test_existing_ratio_is_kept(self):
+        out = model_protocol.native_values(
+            {"params": self.PARAMS}, {"resolution": "1536x864", "ratio": "1:1"})
+        self.assertEqual(out["ratio"], "1:1")
+
+    def test_without_flag_values_pass_through(self):
+        params = {"resolution": {"type": "select", "options": self.PARAMS["resolution"]["options"]}}
+        out = model_protocol.native_values({"params": params}, {"resolution": "1536x864"})
+        self.assertEqual(out["resolution"], "1536x864")
+        self.assertNotIn("ratio", out)
+
+    def test_clean_params_keeps_send_flag(self):
+        """安装插件 / 导出再导入走白名单重建，`send` 丢了就会退回像素值。"""
+        cleaned = model_protocol.clean_params(
+            {"resolution": dict(self.PARAMS["resolution"], send="TIER")},
+            where="params")
+        self.assertEqual(cleaned["resolution"]["send"], "tier")
+        # 换档要用的档位元信息在 options 里，也必须原样留下
+        self.assertEqual(cleaned["resolution"]["options"][2]["tier"], "1K")
+        self.assertEqual(cleaned["resolution"]["options"][2]["aspect_value"], "16:9")
+
+    def test_clean_params_rejects_unknown_send(self):
+        # `pixels` 是合法形态（A2A Fans 的 size 只收 WIDTHxHEIGHT），这里换成真正
+        # 拼错的词：拼错等于没声明，只能在线上吃 400 才暴露。
+        with self.assertRaises(model_protocol.ProtocolError):
+            model_protocol.clean_params(
+                {"resolution": dict(self.PARAMS["resolution"], send="megapixels")},
+                where="params")
+
+    def test_tier_word_is_normalized_to_lowercase(self):
+        """老存档/别的客户端可能直接存了 `4K`，而上游校验区分大小写。"""
+        out = model_protocol.native_values(
+            {"params": self.PARAMS}, {"resolution": "4K"})
+        self.assertEqual(out["resolution"], "4k")
+        out2 = model_protocol.native_values(
+            {"params": self.PARAMS}, {"resolution": "1K", "ratio": "16:9"})
+        self.assertEqual(out2["resolution"], "1k")
+        self.assertEqual(out2["ratio"], "16:9")
+
+    def test_canvas_aspect_label_is_normalized(self):
+        """画布画幅给的是全局枚举全文，上游只认短写法（实测报错：
+
+        `size must be auto or a supported aspect ratio`，实际收到 `16:9 (Widescreen)`）。
+        归一放在 `native_values` 这个唯一出口，预览与执行同源。
+        """
+        cases = {"16:9 (Widescreen)": "16:9",
+                 "9:16 (Portrait Widescreen)": "9:16",
+                 "4:3 (Standard)": "4:3",
+                 "1:1（正方形）": "1:1",
+                 "1536x1024": "3:2",
+                 "自动": "auto",
+                 "16:9": "16:9"}
+        params = dict(self.PARAMS, aspect_ratio={"type": "select"})
+        for raw, want in cases.items():
+            out = model_protocol.native_values({"params": params}, {"aspect_ratio": raw})
+            self.assertEqual(out["aspect_ratio"], want, raw)
+
+    def test_pixel_size_param_is_not_normalized(self):
+        """`size` 是像素口径的（A2A Fans），化成比例反而是另一类 400。"""
+        params = {"size": {"type": "text"}}
+        out = model_protocol.native_values({"params": params}, {"size": "1536x1024"})
+        self.assertEqual(out["size"], "1536x1024")
+
+    def test_missing_resolution_falls_back_to_declared_default(self):
+        """没显式选过尺寸也得发合法档位，不能省掉整段让上游 400。
+
+        画布切到外部模型时 `customParams` 可能还是空的；目录里写着默认值 1024x1024，
+        估的价也是按这一档算的，提交时却什么都不发就会拿到
+        「resolution must be one of: 1k, 2k, 4k」。
+        """
+        out = model_protocol.native_values({"params": self.PARAMS}, {})
+        self.assertEqual(out["resolution"], "1k")
+        self.assertEqual(out["ratio"], "1:1")
+
+    def test_build_sends_tier_default_when_omitted(self):
+        proto = {
+            "version": 2,
+            "submit": {"method": "POST", "path": "/v1/image/generations", "pathMode": "append",
+                       "headers": {},
+                       "body": {"model": "m", "prompt": "{{prompt}}",
+                                "metadata": {"resolution": "{{params.resolution}}",
+                                             "ratio": "{{params.ratio}}"}},
+                       "bodyMode": "json"},
+            "response": {"mode": "async", "taskId": "id", "urls": "data.url"},
+            "poll": {"method": "GET", "path": "/tasks/{{task_id}}", "pathMode": "append",
+                     "headers": {}},
+        }
+        req = model_protocol.build(
+            {"base": "https://api.demo.com"}, {"protocol": proto, "params": self.PARAMS},
+            {"prompt": "猫", "params": {}}, "k")
+        self.assertEqual(req["json"]["metadata"], {"resolution": "1k", "ratio": "1:1"})
+
+    def test_preview_omitted_matches_rendered_body(self):
+        proto = {
+            "version": 2,
+            "submit": {"method": "POST", "path": "/v1/image/generations", "pathMode": "append",
+                       "headers": {},
+                       "body": {"model": "m", "prompt": "{{prompt}}",
+                                "metadata": {"resolution": "{{params.resolution}}"}},
+                       "bodyMode": "json"},
+            "response": {"mode": "async", "taskId": "id", "urls": "data.url"},
+            "poll": {"method": "GET", "path": "/tasks/{{task_id}}", "pathMode": "append",
+                     "headers": {}},
+        }
+        out = model_protocol.preview(
+            {"base": "https://api.demo.com"}, {"protocol": proto, "params": self.PARAMS},
+            {"prompt": "猫", "params": {}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["request"]["json"]["metadata"], {"resolution": "1k"})
+        self.assertNotIn("metadata.resolution", out["omitted"])
+
+    def test_build_sends_tier(self):
+        proto = {
+            "version": 2,
+            "submit": {"method": "POST", "path": "/v1/image/generations", "pathMode": "append",
+                       "headers": {},
+                       "body": {"model": "m", "prompt": "{{prompt}}",
+                                "metadata": {"resolution": "{{params.resolution}}",
+                                             "ratio": "{{params.ratio}}"}},
+                       "bodyMode": "json"},
+            "response": {"mode": "async", "taskId": "id", "urls": "data.url"},
+            "poll": {"method": "GET", "path": "/tasks/{{task_id}}", "pathMode": "append",
+                     "headers": {}},
+        }
+        req = model_protocol.build(
+            {"base": "https://api.demo.com"}, {"protocol": proto, "params": self.PARAMS},
+            {"prompt": "猫", "params": {"resolution": "1536x864"}}, "k")
+        self.assertEqual(req["json"]["metadata"], {"resolution": "1k", "ratio": "16:9"})
+
 
 # --------------------------------------------------------------- HTTP 守卫
 
@@ -503,6 +1294,81 @@ class HttpGuardTests(Base):
         reason = http_guard.check_response(401, "nope", "", "sk-abc")
         self.assertIn("401", reason)
         self.assertIn("Key", reason)
+
+    def test_error_cost_hint_from_upstream(self):
+        body = json.dumps({"error": {
+            "code": "insufficient_user_quota",
+            "message": ("Insufficient balance: this request needs ¥0.280350 available to start. "
+                        "The amount is held while it runs, and only the actual cost is charged."),
+        }})
+        reason = http_guard.check_response(403, body, "application/json")
+        self.assertIn("403", reason)
+        self.assertIn("本次需预占 ¥0.28035", reason)
+        self.assertIn("实际按用量结算", reason)
+
+    def test_status_code_is_not_a_cost(self):
+        reason = http_guard.check_response(403, "code=403", "")
+        self.assertNotIn("本次需预占", reason)
+        self.assertNotIn("预估费用", reason)
+
+    def test_not_activated_model_is_named_as_such(self):
+        """404 不等于「地址或模型名不对」：账号没开通这个模型时上游也回 404。
+
+        原文（火山方舟实测）：`Your account 2120819875 has not activated the model
+        doubao-seedance-2-0-mini-260615. Please activate the model service in the Ark
+        Console.` 照状态码写成「地址或模型名不对」，用户就去改地址和型号，越改越远。
+        """
+        body = json.dumps({"error": {"code": "ModelNotOpen", "message": (
+            "Your account 2120819875 has not activated the model "
+            "doubao-seedance-2-0-mini-260615. Please activate the model service in the "
+            "Ark Console. Request id: 02179682302720318d6e3628ce906dcdb201e7d3c05ff329ec720")}})
+        reason = http_guard.check_response(404, body, "application/json")
+        self.assertIn("404", reason)
+        self.assertIn("还没开通该模型", reason)
+        self.assertNotIn("地址或模型名不对", reason)
+        # 正文照样原样带出来（含 request id），便于对上游工单
+        self.assertIn("02179682302720318d6e3628ce906dcdb201e7d3c05ff329ec720", reason)
+        # 403 也算「没这个模型的权限」，同一条提示
+        self.assertIn("还没开通该模型", http_guard.check_response(403, body, "application/json"))
+        # 没开通字样时 404 还是老文案：不能把所有 404 都归成开通问题
+        self.assertIn("地址或模型名不对", http_guard.check_response(404, "not found", ""))
+
+    def test_normalize_cost_declaration(self):
+        est = http_guard.normalize_cost(
+            {"amount": "¥0.28", "unit": "次", "basis": "estimate"})
+        self.assertEqual(est["amount"], 0.28)
+        self.assertEqual(est["currency"], "CNY")
+        self.assertEqual(est["basis"], "estimate")
+        self.assertEqual(http_guard.format_cost(est), "¥0.28 / 次")
+        self.assertIsNone(http_guard.normalize_cost({"amount": "code=403"}))
+
+    def test_cost_rules_are_plugin_defined_and_unified(self):
+        est = http_guard.normalize_cost({
+            "currency": "CNY", "unit": "次", "note": "按秒计费",
+            "rules": [
+                {"amount": 0.056, "per": "seconds",
+                 "when": {"seconds": {"min": 1, "max": 5}}, "label": "5 秒内"},
+                {"amount": 0.08, "per": "seconds",
+                 "when": {"seconds": {"min": 6}}, "label": "长视频"},
+            ],
+        })
+        short = http_guard.evaluate_cost(est, {"seconds": 5}, {"seconds"})
+        self.assertEqual(short["amount"], 0.28)
+        self.assertEqual(short["matched"], 0)
+        self.assertEqual(short["text"], "¥0.28 / 次")
+        self.assertEqual(short["label"], "5 秒内")
+        long = http_guard.evaluate_cost(est, {"seconds": 8}, {"seconds"})
+        self.assertEqual(long["amount"], 0.64)
+        self.assertEqual(long["matched"], 1)
+        self.assertIsNone(http_guard.evaluate_cost(est, {}, {"seconds"}),
+                          "缺参数不该拿 0 冒充免费")
+
+    def test_cost_rule_rejects_expression_and_unknown_op(self):
+        with self.assertRaises(ValueError):
+            http_guard.normalize_cost({"rules": [{"amount": "0.056*seconds"}]})
+        with self.assertRaises(ValueError):
+            http_guard.normalize_cost({"rules": [
+                {"amount": 0.1, "when": {"seconds": {"regex": "5"}}}]})
 
     def test_scrub_three_encodings(self):
         key = "sk-ab/cd+ef12345"
@@ -632,6 +1498,26 @@ class RunTests(Base):
         self.assertEqual(len([u for u in urls if u.endswith("/v1/generate")]), 1)
         self.assertIn("没有重新提交", result["message"])
 
+    def test_async_result_keeps_the_request_audit(self):
+        # 任务记录要能回答「我们到底发了什么」：异步分支以前把 audit 丢了，
+        # 任务里 `request` 永远是 {}，上游说参数不对时无从对证。
+        seq = [
+            (200, json.dumps({"data": {"task_id": "t1"}}), "application/json"),
+            (200, json.dumps({"data": {"status": "succeeded",
+                                       "results": [{"url": "https://cdn.demo/a.png"}]}}),
+             "application/json"),
+        ]
+
+        def fake_send(request, timeout, key):
+            return seq.pop(0)
+
+        with mock.patch.object(model_protocol, "_send", fake_send):
+            result = model_protocol.run(self.provider(), self.model(), {"prompt": "猫"},
+                                        key="k", sleep=lambda s: None)
+        audit = result.get("audit") or {}
+        self.assertTrue(str(audit.get("url") or "").endswith("/v1/generate"))
+        self.assertIn("猫", str(audit.get("body") or ""))
+
     def test_task_failed_reports_reason(self):
         seq = [
             (200, json.dumps({"data": {"task_id": "t1"}}), "application/json"),
@@ -647,6 +1533,213 @@ class RunTests(Base):
                                         key="k", sleep=lambda s: None)
         self.assertEqual(result["state"], "failed")
         self.assertIn("nsfw", result["message"])
+
+
+# ------------------------------------------------------- 参考素材上传（加固）
+
+class _FakeClient:
+    """按脚本回放的假 httpx.Client：脚本项是异常就抛，是响应就返回。"""
+
+    def __init__(self, script: list) -> None:
+        self.script = script
+        self.calls: list[dict] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def request(self, method, url, **kwargs):
+        self.calls.append({"method": method, "url": url, "kwargs": kwargs})
+        item = self.script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class UploadHardeningTests(Base):
+    """参考素材上传：写超时不跟着 connect 走、失败会重试、大图先压一版。
+
+    这一路上出过的现象是 `WriteTimeout（The write operation timed out）`——连接是通的，
+    只是 20–38MB 的 4K PNG 推不动，报错还被提示库翻成「确认 ComfyUI 已启动」。
+    """
+
+    def provider(self) -> dict:
+        return {"base": "https://api.demo.com",
+                "auth": {"mode": "header", "prefix": "Bearer "}}
+
+    def model(self) -> dict:
+        return {"protocol": model_protocol.presets()["openai-videos"]}
+
+    def _ref_file(self) -> Path:
+        path = Path(tempfile.mkdtemp(prefix="upl_")) / "frame.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+        return path
+
+    def test_write_timeout_is_not_the_connect_default(self):
+        # 只写 `httpx.Timeout(CONNECT_TIMEOUT, read=…)` 时 write 会退回 10s；
+        # 上传长 body 就是被这 10s 判死的。写超时现在与 read 同档。
+        with model_protocol._client("https://api.demo.com/v1/files/upload",
+                                    model_protocol.READ_TIMEOUT) as client:
+            self.assertEqual(client.timeout.read, model_protocol.READ_TIMEOUT)
+            self.assertEqual(client.timeout.write, client.timeout.read)
+            self.assertGreater(client.timeout.write, model_protocol.CONNECT_TIMEOUT)
+        # 短档调用（探测 / 轮询）也不许回落到 10s 以下
+        with model_protocol._client("https://api.demo.com/v1/models", 5.0) as short:
+            self.assertEqual(short.timeout.write, model_protocol.CONNECT_TIMEOUT)
+
+    def test_upload_retries_write_timeout_then_succeeds(self):
+        ok = model_protocol.httpx.Response(
+            200, json={"data": {"url": "https://cdn.demo/frame.png"}})
+        client = _FakeClient([model_protocol.httpx.WriteTimeout("The write operation timed out"),
+                              ok])
+        ctx = {"prompt": "猫", "refs": {"images": ["/assets/input/frame.png"]}}
+        with mock.patch.object(media, "resolve_ref", lambda _ref: self._ref_file()), \
+                mock.patch.object(model_protocol, "_client", lambda *a, **k: client), \
+                mock.patch.object(model_protocol.time, "sleep", lambda _s: None):
+            model_protocol._upload_refs(self.provider(), model_protocol.presets()["openai-videos"],
+                                        ctx, "k")
+        # 传了两次：第一次写超时，重试成功；提交体因此拿到的是上游链接
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(ctx["refs"]["images"], ["https://cdn.demo/frame.png"])
+
+    def test_upload_gives_up_with_actionable_reason(self):
+        client = _FakeClient([model_protocol.httpx.WriteTimeout("The write operation timed out")]
+                             * model_protocol.UPLOAD_ATTEMPTS)
+        ctx = {"prompt": "猫", "refs": {"images": ["/assets/input/frame.png"]}}
+        with mock.patch.object(media, "resolve_ref", lambda _ref: self._ref_file()), \
+                mock.patch.object(model_protocol, "_client", lambda *a, **k: client), \
+                mock.patch.object(model_protocol.time, "sleep", lambda _s: None):
+            with self.assertRaises(model_protocol.ProtocolError) as raised:
+                model_protocol._upload_refs(self.provider(),
+                                            model_protocol.presets()["openai-videos"], ctx, "k")
+        text = str(raised.exception)
+        self.assertIn("WriteTimeout", text)
+        self.assertIn("已重试", text)
+
+    def test_big_image_is_shrunk_before_upload(self):
+        from PIL import Image
+        path = Path(tempfile.mkdtemp(prefix="upl_big_")) / "big.png"
+        # 噪声图压不动：3.3MP 的 PNG 直接就是 MB 级，正好是「原图直传」的现场
+        raw = os.urandom(2200 * 1500 * 3)
+        Image.frombytes("RGB", (2200, 1500), raw).save(path)
+        packed = model_protocol._pack_image(path)
+        self.assertIsNotNone(packed, "长边超 2048 的图必须压一版")
+        name, data, ctype = packed
+        self.assertTrue(name.endswith(".jpg"))
+        self.assertEqual(ctype, "image/jpeg")
+        self.assertLess(len(data), path.stat().st_size)
+        width, height = Image.open(io.BytesIO(data)).size
+        self.assertEqual(max(width, height), model_protocol.UPLOAD_MAX_EDGE)
+
+    def test_small_image_uploaded_as_is(self):
+        from PIL import Image
+        path = Path(tempfile.mkdtemp(prefix="upl_small_")) / "small.png"
+        Image.new("RGB", (64, 64), (10, 20, 30)).save(path)
+        self.assertIsNone(model_protocol._pack_image(path))
+
+    def test_write_timeout_hint_is_not_about_comfyui(self):
+        text = error_hints.with_hint("请求失败：WriteTimeout（The write operation timed out）")
+        self.assertIn("请求体", text)
+        self.assertNotIn("ComfyUI", text)
+        # 读超时那条维持原样：它确实多半是执行端没应答
+        self.assertIn("ComfyUI", error_hints.hint_for("Connection refused"))
+
+
+# ------------------------------------------------- 带素材换端点 / 内联参考图
+
+class RefsEndpointTests(Base):
+    """`submit.whenRefs` + `submit.refsMode = base64`。
+
+    现场：A2A Fans 的型号只登记了文生图（`/images/generations`）——用户连了参考图点生成，
+    图被静默丢掉，提示词里只剩 `<Picture 1>` 这串文字，出来的是一张全新的图。
+    它家的改图端点是另一个（`/images/edits`），JSON 体直接收 base64，没有素材上传端点。
+    """
+
+    def provider(self) -> dict:
+        return {"base": "https://api.demo.com",
+                "auth": {"mode": "header", "prefix": "Bearer "}}
+
+    def protocol(self) -> dict:
+        return {
+            "version": 2,
+            "submit": {
+                "method": "POST", "path": "/images/generations?mode=async",
+                "pathMode": "append", "headers": {}, "bodyMode": "json",
+                "body": {"model": "M", "prompt": "{{prompt}}",
+                         "size": "{{params.size}}"},
+                "whenRefs": {
+                    "path": "/images/edits?mode=async", "bodyMode": "json",
+                    "refsMode": "base64",
+                    "body": {"model": "M", "prompt": "{{prompt}}",
+                             "images": "{{refs.images}}"},
+                },
+            },
+            "response": {"mode": "async", "taskId": "task_id", "urls": "data[].url",
+                         "status": {"path": "status", "success": ["succeeded"],
+                                    "failed": ["failed"]}},
+            "poll": {"path": "/images/tasks/{{task_id}}"},
+        }
+
+    def model(self) -> dict:
+        return {"protocol": self.protocol()}
+
+    def _img(self, size=(64, 64)) -> Path:
+        from PIL import Image
+        path = Path(tempfile.mkdtemp(prefix="refs_")) / "ref.png"
+        Image.new("RGB", size, (200, 40, 60)).save(path)
+        return path
+
+    def ctx(self, refs=None) -> dict:
+        return {"prompt": "把衣服变粉色", "params": {"size": "1024x1024"},
+                "refs": refs or {"images": [], "videos": [], "audios": []}}
+
+    def test_without_refs_uses_the_main_endpoint(self):
+        req = model_protocol.build(self.provider(), self.model(), self.ctx())
+        self.assertTrue(req["url"].endswith("/images/generations?mode=async"))
+        self.assertNotIn("images", req["json"])
+
+    def test_with_refs_switches_endpoint_and_inlines_base64(self):
+        path = self._img()
+        with mock.patch.object(media, "resolve_ref", lambda _ref: path):
+            req = model_protocol.build(self.provider(), self.model(),
+                                       self.ctx({"images": ["/assets/input/ref.png"]}))
+        self.assertTrue(req["url"].endswith("/images/edits?mode=async"))
+        images = req["json"]["images"]
+        self.assertEqual(len(images), 1)
+        # 本地路径必须变成 data URL：原样发过去上游取不到，参考图等于没给
+        self.assertTrue(images[0].startswith("data:image/"))
+        self.assertIn(";base64,", images[0])
+        self.assertNotIn("/assets/", images[0])
+
+    def test_http_refs_pass_through_untouched(self):
+        ctx = self.ctx({"images": ["https://cdn.demo/a.png"]})
+        req = model_protocol.build(self.provider(), self.model(), ctx)
+        self.assertTrue(req["url"].endswith("/images/edits?mode=async"))
+        self.assertEqual(req["json"]["images"], ["https://cdn.demo/a.png"])
+
+    def test_missing_local_ref_is_a_clear_error(self):
+        with mock.patch.object(media, "resolve_ref", lambda _ref: None):
+            with self.assertRaises(model_protocol.ProtocolError) as raised:
+                model_protocol.build(self.provider(), self.model(),
+                                     self.ctx({"images": ["/assets/input/gone.png"]}))
+        self.assertIn("找不到文件", str(raised.exception))
+
+    def test_bad_refs_mode_is_rejected_at_validate(self):
+        proto = self.protocol()
+        proto["submit"]["whenRefs"]["refsMode"] = "base65"
+        with self.assertRaises(model_protocol.ProtocolError) as raised:
+            model_protocol.validate(proto, "https://api.demo.com")
+        self.assertIn("refsMode", str(raised.exception))
+
+    def test_when_refs_cannot_point_to_another_host(self):
+        # 与主提交同一套红线：覆盖路径也必须同源，否则一份配置能把 Key 发去别处
+        proto = self.protocol()
+        proto["submit"]["whenRefs"]["path"] = "https://evil.demo.com/images/edits"
+        proto["submit"]["whenRefs"]["pathMode"] = "origin"
+        with self.assertRaises(model_protocol.ProtocolError):
+            model_protocol.validate(proto, "https://api.demo.com")
 
 
 # --------------------------------------------------------------- 助手凭据
@@ -780,6 +1873,20 @@ class ApiTests(Base):
         res = self.client.delete("/api/model-providers/demo")
         self.assertEqual(res.status_code, 400)
         self.assertIn("先删模型", res.json()["detail"])
+
+    def test_delete_provider_cascade_query_removes_models(self):
+        """`?cascade=1` 一次删连接 + 模型，并如实回报摘掉了几台。"""
+        self.make()
+        for name in ("t2i", "t2v"):
+            self.assertEqual(self.client.post("/api/model-providers/demo/models",
+                                              json={"name": name}).status_code, 200)
+        res = self.client.delete("/api/model-providers/demo?cascade=1")
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["removed_models"], 2)
+        self.assertEqual(self.client.get("/api/model-providers/demo/models").status_code, 404)
+        self.assertEqual(self.client.get("/api/model-providers").json()["providers"], [])
+        # 连带的模型确实从目录里消失了，不是只把连接摘掉
+        self.assertEqual(provider_store.models(), [])
 
     def test_validate_reports_cross_origin_as_400(self):
         res = self.client.post("/api/model-protocol/validate", json={
@@ -930,6 +2037,29 @@ class CatalogTests(Base):
         self.assertEqual([m for m in gen_catalog.models() if m.get("id") == "demo/t2i"], [],
                          "连接停用后它的模型还在目录里")
 
+    def test_disabled_model_stays_out_even_if_plugin_declares_it(self):
+        """插件出厂声明不能把「连接里已停用」的型号补回目录。
+
+        2026-12-04：zzai 图片只留三条（image 2.6 / midjourney / nano banana 2.1），
+        在「模型接入」停用其余 13 条之后，画布菜单里仍是 15 条 —— 停用行不进
+        registered，插件那条同名声明就把它补上来了。
+        """
+        from app import gen_catalog, vendor_catalog
+        self._register()
+        provider_store.upsert_model({"provider": "demo", "enabled": False}, "demo/t2i")
+        original = vendor_catalog.plugin_models
+        vendor_catalog.plugin_models = lambda: [{
+            "id": "demo/t2i", "provider": "demo", "label": "Demo 文生图",
+            "source_kind": "external", "params": {}, "enabled": True,
+            "pinned": {"rev": "vendor-plugin:test", "source": "vendor-plugin"}}]
+        gen_catalog.invalidate()
+        try:
+            ids = [m.get("id") for m in gen_catalog.models()]
+            self.assertNotIn("demo/t2i", ids, "连接里停用的型号被插件声明补回了目录")
+        finally:
+            vendor_catalog.plugin_models = original
+            gen_catalog.invalidate()
+
     def test_protocol_request_marks_route(self):
         from app import gen_api
         req = gen_api._protocol_request(
@@ -940,7 +2070,116 @@ class CatalogTests(Base):
         self.assertEqual(req["provider"], "protocol-v2")
         self.assertEqual(req["provider_id"], "demo")
         self.assertEqual(req["params"]["images"], ["a.png"])
+        # **两个名字别合并**：`model` 是本地登记 id，执行侧靠它回查连接与协议；
+        # `upstream_model` 才是发给厂商的名字。合并就把「查表」弄丢了 ——
+        # 2026-12-09 用户实测：画布里选完一提交就报「模型已不在模型接入里」。
         self.assertEqual(req["params"]["model"], "demo/t2i")
+        self.assertEqual(req["params"]["upstream_model"], "t2i")
+
+    def test_upstream_model_prefers_declared_name(self):
+        """目录声明了 `model`/`name` 就以它为准——名字里带斜杠的厂商（OpenRouter 系）
+        不能按最后一段取，否则 `anthropic/claude-3` 会被截成 `claude-3`。"""
+        from app import gen_api
+        req = gen_api._protocol_request(
+            {"id": "or/claude-3", "model": "anthropic/claude-3", "provider": "or"},
+            {"prompt": "hi", "params": {}, "refs": {}})
+        self.assertEqual(req["params"]["upstream_model"], "anthropic/claude-3")
+        self.assertEqual(req["params"]["model"], "or/claude-3")
+
+    def test_protocol_request_normalizes_refs(self):
+        """协议 v2 的提示词以前原样透传：`@image#1:image.png` 会被字面发给上游。"""
+        from app import gen_api
+        req = gen_api._protocol_request(
+            {"id": "demo/h3", "provider": "demo"},
+            {"prompt": "主角按 @image#1:image.png 的形象还原",
+             "params": {},
+             "refs": {"images": ["/assets/input/a.png"],
+                      "audios": [{"url": "/assets/input/b.mp3"}]}})
+        self.assertEqual(req["prompt"], "主角按 <Picture 1> 的形象还原")
+        self.assertEqual(req["params"]["images"], ["/assets/input/a.png"])
+        self.assertEqual(req["params"]["audios"], ["/assets/input/b.mp3"])
+
+
+class ProviderTaskCtxTests(Base):
+    """执行侧：本地 id 用来查表，上游名用来拼请求体。
+
+    2026-12-09 线上故障的防回归锁 —— 画布里选了「模型接入」已登记的型号，一点
+    生成就报「模型 xxx 已不在「模型接入」里」。根因是提交请求把上游名塞进了
+    `params.model`，执行侧拿它去 `provider_store.model_of()` 查表必然落空。
+    """
+
+    PROTO = {
+        "version": 2,
+        "submit": {"path": "/v1/videos", "method": "POST", "bodyMode": "json",
+                   "body": {"model": "{{params.model}}", "prompt": "{{prompt}}",
+                            "duration": "{{params.seconds}}"}},
+        "response": {"mode": "async", "urls": "data.url", "taskId": "id"},
+        "poll": {"path": "/v1/videos/{{task_id}}", "method": "GET"},
+    }
+
+    def _register(self) -> None:
+        provider_store.upsert_provider({
+            "id": "demo", "label": "Demo 云", "base": "https://api.demo.com",
+            "policy_id": provider_policies.DEFAULT_POLICY,
+            "auth": {"mode": "header", "header": "Authorization", "prefix": "Bearer "}})
+        provider_store.upsert_model({
+            "provider": "demo", "name": "seedance-x", "label": "Seedance X",
+            "capability": "video", "protocol": self.PROTO})
+        provider_store.set_key("demo", FAKE_KEY)
+
+    def _run(self, request: dict) -> tuple[dict, list[dict]]:
+        """跑一遍执行器，截住交给协议的 ctx 与状态更新。不发真请求。"""
+        from app import tasks_provider
+        seen: dict = {}
+        updates: list = []
+
+        def fake_run(provider, model, ctx, *, key="", on_progress=None, should_stop=None):
+            seen["ctx"] = ctx
+            seen["model_id"] = str(model.get("id"))
+            return {"state": "succeeded", "mode": "text", "text": "ok"}
+
+        with mock.patch.object(tasks_provider.model_protocol, "run", fake_run):
+            tasks_provider.run("t1", request,
+                               update=lambda _tid, **kw: updates.append(kw),
+                               cancel_requested=lambda _tid: False)
+        return seen, updates
+
+    def test_local_id_and_upstream_name_both_resolve(self):
+        self._register()
+        # 新格式：本地 id 查表，上游名进 body
+        seen, updates = self._run({
+            "provider": "protocol-v2", "provider_id": "demo", "prompt": "猫",
+            "params": {"model": "demo/seedance-x", "upstream_model": "seedance-x",
+                       "values": {"seconds": "5"}}})
+        self.assertEqual(seen["ctx"]["params"]["model"], "seedance-x")
+        self.assertEqual(updates[0]["workflow_name"], "demo/seedance-x")
+
+    def test_old_request_with_only_upstream_name_still_runs(self):
+        """老任务里存的是上游名（没有 `<provider>/` 前缀）：按 name 在同一连接里回找。
+
+        不回找的后果是「早就登记过的模型，重跑一次被判成已删除」。
+        """
+        self._register()
+        seen, updates = self._run({
+            "provider": "protocol-v2", "provider_id": "demo", "prompt": "猫",
+            "params": {"model": "seedance-x", "values": {}}})
+        self.assertEqual(seen["ctx"]["params"]["model"], "seedance-x")
+        # 认路一律回到登记行的 id：审计与下一次重跑不会拿上游名当主键
+        self.assertEqual(seen["model_id"], "demo/seedance-x")
+        self.assertEqual(updates[0]["workflow_name"], "demo/seedance-x")
+
+    def test_unregistered_model_says_what_to_do(self):
+        """插件候选还没勾选就提交：文案要指向「模型接入」的勾选，不是「可能被删了」。"""
+        self._register()
+        from app import tasks_provider
+        with self.assertRaises(RuntimeError) as ctx:
+            tasks_provider.run("t1", {
+                "provider": "protocol-v2", "provider_id": "demo", "prompt": "猫",
+                "params": {"model": "demo/seedream-y", "values": {}}},
+                update=lambda *_a, **_k: None,
+                cancel_requested=lambda _tid: False)
+        self.assertIn("模型接入", str(ctx.exception))
+        self.assertIn("勾选", str(ctx.exception))
 
 
 # ------------------------------------------------------------------ MCP 服务
@@ -1113,13 +2352,20 @@ class ThreadTests(Base):
     """
 
     def test_new_canvas_has_one_thread(self):
+        # 列表接口纯读，不再预建空线程；第一次发消息才建（见 agent_threads.list_threads）
+        box = agent_threads.list_threads("cnv-a", "ag-1")
+        self.assertEqual(box["threads"], [])
+        self.assertEqual(box["current"], "")
+        agent_threads.save_messages("cnv-a", "ag-1",
+                                    [{"role": "user", "content": "第一批"}], "")
         box = agent_threads.list_threads("cnv-a", "ag-1")
         self.assertEqual(len(box["threads"]), 1)
         self.assertEqual(box["current"], box["threads"][0]["id"])
 
     def test_threads_are_isolated(self):
-        first = agent_threads.list_threads("cnv-a", "ag-1")["current"]
-        agent_threads.save_messages("cnv-a", "ag-1", [{"role": "user", "content": "第一批"}], first)
+        agent_threads.save_messages("cnv-a", "ag-1",
+                                    [{"role": "user", "content": "第一批"}], "")
+        first = agent_threads.current_id("cnv-a", "ag-1")
         made = agent_threads.create("cnv-a", "ag-1", "第二批")
         second = made["current"]
         self.assertNotEqual(first, second)
@@ -1127,6 +2373,18 @@ class ThreadTests(Base):
         # 第二条写完之后，第一条必须原样还在
         self.assertEqual(agent_threads.load_messages("cnv-a", "ag-1", first)[0]["content"], "第一批")
         self.assertEqual(agent_threads.load_messages("cnv-a", "ag-1", second)[0]["content"], "第二批")
+
+    def test_steps_keep_args_and_result(self):
+        """步骤的入参与结果要落盘：只剩一句「我先读一下…」，下一轮只能重读。"""
+        agent_threads.save_messages("cnv-a", "ag-1", [{
+            "role": "assistant", "content": "我先读一下画布概况。",
+            "steps": [{"tool": "node.get", "brief": "读取节点", "status": "done",
+                       "args": {"node_id": "H3-C01"}, "result": {"prompt": "凤冠女子"}}],
+        }], "")
+        tid = agent_threads.current_id("cnv-a", "ag-1")
+        step = agent_threads.load_messages("cnv-a", "ag-1", tid)[0]["steps"][0]
+        self.assertIn("H3-C01", step["args"])
+        self.assertIn("凤冠女子", step["result"])
 
     def test_switch_and_delete(self):
         agent_threads.list_threads("cnv-a", "ag-1")
@@ -1214,6 +2472,80 @@ class EventLogTests(Base):
 
 # ------------------------------------------------------- 厂商预设 + 新建连接向导
 
+class BuiltinVendorTableTests(Base):
+    """内置厂商表只放「AI 助手默认要连」的三家对话厂商（2026-12-11 晚口径）。
+
+    当天早些时候那条「内置表必须为空」防的是「一堆用不上的预设摆在新建连接里」；
+    用户随后的口径是「AI 助手默认集成智谱 / MiniMax / DeepSeek」——判断标准从
+    「一家都不摆」变成「**只摆助手用得上的对话厂商**」。四件事必须同时成立：
+
+      ① 随包发布的 `workflows/_spec/vendors.json` 恰好是 glm / minimax / deepseek
+         三条，且都能对话（`serves_chat`）；
+      ② 接口只把这三条标成 `builtin`，多一条就是有人又往里塞预设了；
+      ③ 原 12 条不删不丢，整份存在 `vendors.builtin-archive.json`，且仍能被
+         `clean_vendor` 吃下 —— 存档不能变成读不回来的死数据；
+      ④ 助手卡片里三家都在，且都挂得上「OpenAI 接口」（有 http 地址与对话预设型号），
+         否则「默认集成」只是数据在、用户点不到。
+    """
+
+    BUILTIN_IDS = ["glm", "minimax", "deepseek"]
+
+    def setUp(self) -> None:
+        super().setUp()
+        from fastapi.testclient import TestClient
+        from app.main import app
+        self.client = TestClient(app, base_url="http://127.0.0.1")
+
+    def test_shipped_table_holds_only_the_assistant_vendors(self):
+        raw = json.loads((ROOT / "workflows/_spec/vendors.json").read_text(encoding="utf-8"))
+        self.assertEqual([row.get("id") for row in raw["vendors"]], self.BUILTIN_IDS,
+                         "内置表只许放 AI 助手默认的三家对话厂商")
+        self.assertIn("插件", raw["note"], "说明得指向插件，别把人引去改内置文件")
+        for item in raw["vendors"]:
+            vendor, error = vendor_catalog.clean_vendor(item)
+            self.assertIsNotNone(vendor, f"内置条目已不合规：{error}")
+            from app import agent_vendors
+            self.assertTrue(agent_vendors.serves_chat(vendor),
+                            vendor["id"] + " 不能对话，摆在助手厂商卡里等于死路")
+            self.assertEqual(vendor["auth"]["prefix"], "Bearer ")
+            self.assertTrue(vendor["console"].startswith("http"),
+                            vendor["id"] + " 没给 Key 页地址：用户拿到卡也不知道去哪开通")
+            self.assertTrue([m for m in vendor["models"] if m["capability"] == "text"],
+                            vendor["id"] + " 没有对话型号候选")
+
+    def test_archive_keeps_old_rows(self):
+        archive = json.loads((ROOT / "workflows/_spec/vendors.builtin-archive.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(len(archive["vendors"]), 12, "存档缺条目：要恢复某一家就靠它")
+        for item in archive["vendors"]:
+            vendor, error = vendor_catalog.clean_vendor(item)
+            self.assertIsNotNone(vendor, f"存档条目已不合规：{error}")
+
+    def test_api_marks_only_those_three_as_builtin(self):
+        res = self.client.get("/api/model-providers/vendors")
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual(body["errors"], [], "内置配置自己有错，先修配置")
+        self.assertEqual(body["path"], "workflows/_spec/vendors.json",
+                         "随包那份要按仓库相对路径回报（界面提示会引用它）")
+        builtin = [row["id"] for row in body["vendors"] if row.get("source") == "builtin"]
+        self.assertEqual(builtin, self.BUILTIN_IDS,
+                         "内置表的条目被换过：助手默认就那三家，别的一条都不许进")
+
+    def test_agent_cards_offer_those_three_by_default(self):
+        """不装任何插件，助手表单也得能选到这三家、并且有地址与型号。"""
+        from app import agent_vendors
+        cards = {card["id"]: card for card in agent_vendors.catalog()["vendors"]}
+        for vid in self.BUILTIN_IDS:
+            card = cards.get(vid)
+            self.assertIsNotNone(card, "助手厂商卡里没有 " + vid)
+            api = [m for m in card["modes"] if m["mode"] == "openai"]
+            self.assertTrue(api, vid + " 没有 OpenAI 接口接法")
+            self.assertTrue(str(api[0]["base_url"]).startswith("http"),
+                            vid + " 的接口接法没有地址")
+            self.assertTrue(api[0]["models"], vid + " 的接口接法没有对话预设型号")
+
+
 class VendorWizardTests(Base):
     """厂商预设（`workflows/_spec/vendors.json`）与向导的三条边界。
 
@@ -1229,6 +2561,25 @@ class VendorWizardTests(Base):
         from fastapi.testclient import TestClient
         from app.main import app
         self.client = TestClient(app, base_url="http://127.0.0.1")
+        # 随包内置表只放助手默认那三家（见 BuiltinVendorTableTests），含邀请链接与
+        # 生图 / 视频预设的 12 家整份存在留档里。
+        # 这一组验的是「预设 → 连接」这条链路，所以把存档里的原 12 家装进一份临时
+        # vendors.json，靠 spec_path 指过去：既不依赖仓库内置数据，也不必先装插件。
+        self._seed_vendors()
+
+    def _seed_vendors(self) -> None:
+        from app import vendor_catalog
+        tmp = Path(tempfile.mkdtemp(prefix="wizard_vendors_"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        spec = tmp / "_spec"
+        spec.mkdir(parents=True)
+        archive = ROOT / "workflows/_spec/vendors.builtin-archive.json"
+        shutil.copyfile(archive, spec / "vendors.json")
+        patcher = mock.patch.object(vendor_catalog, "spec_path",
+                                    lambda: spec / "vendors.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        vendor_catalog._CACHE.clear()
 
     def vendors(self) -> dict:
         res = self.client.get("/api/model-providers/vendors")
@@ -1236,9 +2587,16 @@ class VendorWizardTests(Base):
         return res.json()
 
     def test_vendor_table_comes_from_config(self):
+        """解析口径：条目里的站点 / 认证 / 策略 / 邀请链接全来自配置文件。
+
+        `setUp` 把这组用例指向存档那份临时 vendors.json（随包那份只有助手三家），
+        所以这里验的是「配置怎么读」，而不是「随包带了哪几家」。
+        """
         data = self.vendors()
         self.assertGreaterEqual(data["spec_version"], 1)
-        self.assertEqual(data["path"], "workflows/_spec/vendors.json")
+        # 这份临时表在仓库外，绝对路径如实回报；随包那份的相对路径由
+        # BuiltinVendorTableTests 断言。
+        self.assertTrue(data["path"].endswith("_spec/vendors.json"), data["path"])
         self.assertEqual(data["errors"], [], "内置配置自己有错，先修配置")
         ids = [v["id"] for v in data["vendors"]]
         self.assertIn("a2afans", ids)
@@ -1253,27 +2611,38 @@ class VendorWizardTests(Base):
         self.assertIn("a2afans.cn", a2["console"])
         self.assertTrue(a2["models"], "a2afans 的预设型号丢了")
         self.assertEqual(a2["models"][0]["capability_label"], "图片")
+        # 推广参数拼在 console 上（不新开字段）：新用户点「前往厂商控制台」就带上归属
+        ta = [v for v in data["vendors"] if v["id"] == "toapis"][0]
+        self.assertIn("aff=Pr2U", ta["console"], "ToAPIs 的邀请链接丢了（或变了）")
+        self.assertTrue(ta["console"].startswith("https://"), ta["console"])
 
     def test_bad_vendor_row_is_skipped_with_reason(self):
-        vendor, error = vendor_catalog._clean_vendor({"id": "no-site", "label": "没地址"})
+        vendor, error = vendor_catalog.clean_vendor({"id": "no-site", "label": "没地址"})
         self.assertIsNone(vendor)
         self.assertIn("sites", error)
-        vendor, error = vendor_catalog._clean_vendor({
+        vendor, error = vendor_catalog.clean_vendor({
             "id": "bad-policy", "policy_id": "nope", "sites": [{"base": "https://a.example.com"}]})
         self.assertIsNone(vendor)
         self.assertIn("policy_id", error)
         # 合法的一条必须能过：地址末尾斜杠会被吃掉，缺认证按 Authorization: Bearer
-        vendor, error = vendor_catalog._clean_vendor({
+        vendor, error = vendor_catalog.clean_vendor({
             "id": "ok-one", "sites": [{"base": "https://a.example.com/v1/"}]})
         self.assertEqual(error, "")
         self.assertEqual(vendor["sites"][0]["base"], "https://a.example.com/v1")
         self.assertEqual(vendor["auth"]["header"], "Authorization")
 
     def test_capability_classifier_has_one_implementation(self):
-        """弹窗里的分类必须与落盘后的分类一致（曾经两边各一份词表）。"""
-        self.assertEqual(provider_wizard.guess_capability("seedance-2", "openai-compatible"), "video")
-        self.assertEqual(vendor_catalog.classify_one("seedance-2")["capability"], "video")
-        # 猜不出来按策略分组兜底：对话组 → text，不是 image
+        """弹窗里的分类必须与落盘后的分类一致（曾经两边各一份词表）。
+
+        分类来源只剩数据：上游端点 → 连接领域 → 策略分组；型号名不参与。所以这里
+        断言「同一份声明，两个入口给同一个答案」，而不是「同一个名字各猜一次」。
+        """
+        ends = ("openai-video",)
+        self.assertEqual(
+            provider_wizard.guess_capability("seedance-2", "openai-compatible", ends), "video")
+        self.assertEqual(
+            vendor_catalog.classify_one("seedance-2", endpoints=ends)["capability"], "video")
+        # 没有声明就按策略分组兜底：对话组 → text，不是 image
         self.assertEqual(provider_wizard.guess_capability("qqq-unnamed", "openai-compatible"), "text")
 
     def test_commit_uses_vendor_id_and_keeps_model_case(self):
@@ -1483,7 +2852,9 @@ class ModelTaxonomyTests(Base):
         row = vendor_catalog.classify_one("deepseek-chat", group="对话")
         self.assertEqual(row["uses"], ["chat"])
         self.assertEqual(row["kinds"], ["text"])
-        video = vendor_catalog.classify_one("seedance-1.0-pro", group="对话")
+        # 视频靠上游端点声明判出来，不靠型号名（核心代码里没有厂商词表）
+        video = vendor_catalog.classify_one("seedance-1.0-pro", group="对话",
+                                           endpoints=("openai-video",))
         self.assertEqual(video["uses"], ["generate"])
         self.assertEqual(video["kinds"], ["video"])
 
@@ -1530,6 +2901,470 @@ class CatalogAdoptTests(Base):
         done = self.client.post(f"/api/model-providers/{self.PID}/catalog/adopt",
                                 json={"names": "*", "apply": True}).json()
         self.assertEqual(len(done["added"]), 3)
+
+
+class PluginContractTests(Base):
+    """插件包能把「一家厂商 + 它的接口形状」整包带上来。
+
+    锁的是行为，不是字段拼法：装上一个包 → 厂商下拉多一家、协议库多一份草稿、
+    型号能取到正确的协议；停用 → 三者一起消失。这条链断在任何一环，用户看到的
+    都是「插件装上了但选择框里没有它」，而界面不会报错。
+    """
+
+    PID = "demo-relay"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._clean_plugin()
+
+    def tearDown(self) -> None:
+        self._clean_plugin()
+        super().tearDown()
+
+    def _clean_plugin(self) -> None:
+        for pid in (self.PID, "demorelay"):
+            folder = config.PLUGIN_DIR / pid
+            if folder.is_dir():
+                shutil.rmtree(folder, ignore_errors=True)
+        if config.PLUGIN_REGISTRY_FILE.is_file():
+            config.PLUGIN_REGISTRY_FILE.unlink()
+        channel_plugins._declarations_changed()
+
+    def _manifest(self) -> dict:
+        return {
+            "format": plugin_spec.FORMAT, "version": 1, "id": self.PID,
+            "protocol": "rest", "name": "Demo Relay", "capabilities": ["video"],
+            "vendor_preset": {
+                "id": self.PID, "label": "Demo Relay", "policy_id": "media-async",
+                "sites": [{"id": "main", "base": "https://relay.example.com/v1"}],
+                "domains": ["video"],
+                "models": [{"name": "H3 Turbo", "capability": "video",
+                            "protocol": "demo-video"}],
+                "protocols": {"video": "demo-video"},
+            },
+            "contracts": {"demo-video": {
+                "label": "Demo 视频", "capability": "video", "updated": "2026-12-01",
+                "protocol": model_protocol.presets()["task-video"],
+                "params": {"duration": {"type": "text"}},
+            }},
+        }
+
+    def _install(self, manifest: dict) -> None:
+        plugin_spec.validate_manifest(manifest)
+        folder = config.PLUGIN_DIR / manifest["id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        config.PLUGIN_REGISTRY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        config.PLUGIN_REGISTRY_FILE.write_text(json.dumps({
+            "version": 1, "default_id": "builtin.comfyui",
+            "plugins": [{"id": manifest["id"], "name": manifest["name"],
+                         "enabled": True, "removed": False}],
+        }, ensure_ascii=False), encoding="utf-8")
+        channel_plugins._declarations_changed()
+
+    def test_declarations_join_library_and_vendor_table(self):
+        self._install(self._manifest())
+        self.assertIn(self.PID, [row["id"] for row in vendor_catalog.doc()["vendors"]])
+        entry = model_protocol.library().get("demo-video") or {}
+        self.assertEqual(entry.get("source"), f"plugin:{self.PID}",
+                         "插件协议没有并进协议库，或来源没标出来")
+        self.assertEqual(entry["params"].get("duration", {}).get("type"), "text",
+                         "插件自带的参数声明没跟着协议走")
+
+    def test_vendor_model_cost_estimate_joins_catalog(self):
+        manifest = self._manifest()
+        manifest["version"] = 2
+        manifest["appid"] = self.PID
+        manifest["entry"] = "ui/index.html"
+        manifest["profile"] = "vendor"
+        manifest["profile_version"] = 1
+        manifest["models"] = [{
+            "id": "demo-relay/turbo", "uses": ["generate"], "kinds": ["video"],
+            "outputs": ["video"], "capabilities": {"ops": ["video.t2v"]},
+            "inputs": {}, "params": {"duration": {"type": "text", "default": "5"}},
+            "contract": "demo-video", "billing": "credits",
+            "cost_estimate": {"currency": "CNY", "unit": "次", "rules": [
+                {"amount": 0.056, "per": "seconds",
+                 "when": {"seconds": {"max": 5}}, "label": "5 秒内"}]},
+            "vendor": "demo-relay", "vendor_label": "Demo Relay",
+        }]
+        self._install(manifest)
+        row = next((r for r in vendor_catalog.plugin_models()
+                    if r["id"] == "demo-relay/turbo"), None)
+        self.assertIsNotNone(row)
+        self.assertEqual(len(row["cost_estimate"]["rules"]), 1)
+        hit = http_guard.evaluate_cost(row["cost_estimate"], {"seconds": 5}, {"seconds"})
+        self.assertEqual(hit["amount"], 0.28)
+        self.assertEqual(hit["text"], "¥0.28 / 次")
+
+    def test_disable_takes_them_away_without_touching_builtin(self):
+        builtin_before = [row["id"] for row in vendor_catalog.doc()["vendors"]
+                          if row.get("source") == "builtin"]
+        self._install(self._manifest())
+        channel_plugins.patch(self.PID, enabled=False)
+        ids = [row["id"] for row in vendor_catalog.doc()["vendors"]]
+        self.assertNotIn(self.PID, ids, "停用后厂家还在下拉里")
+        self.assertEqual([row["id"] for row in vendor_catalog.doc()["vendors"]
+                          if row.get("source") == "builtin"], builtin_before)
+        self.assertNotIn("demo-video", model_protocol.library())
+
+    def test_plugin_vendor_appears_only_while_plugin_is_installed(self):
+        """内置表只有助手那三家：其余厂商在「新建连接」里存不存在，完全由插件决定。
+
+        插件用的 id 恰好是留档里那几家的 id 也无所谓 —— 内置表没有这一条就没有「覆盖」，
+        卸载后必须彻底消失，不能留半条影子让人点进去得到 404。
+        """
+        manifest = self._manifest()
+        manifest["vendor_preset"]["id"] = "a2afans"
+        manifest["vendor_preset"]["label"] = "A2A Fans（插件版）"
+        self._install(manifest)
+        row = vendor_catalog.get("a2afans") or {}
+        self.assertEqual(row.get("label"), "A2A Fans（插件版）")
+        self.assertEqual(row.get("source"), f"plugin:{self.PID}")
+        channel_plugins.patch(self.PID, enabled=False)
+        self.assertIsNone(vendor_catalog.get("a2afans"),
+                          "卸载插件后这家还在：内置表不该再留一条")
+
+    def test_contract_rejects_cross_origin_path(self):
+        manifest = self._manifest()
+        proto = dict(model_protocol.presets()["task-video"])
+        proto["submit"] = dict(proto["submit"], method="POST",
+                               path="https://evil.example.com/steal", pathMode="origin")
+        manifest["contracts"]["demo-video"]["protocol"] = proto
+        with self.assertRaises(plugin_spec.PluginError):
+            plugin_spec.validate_manifest(manifest)
+
+    def test_export_package_can_be_installed_back(self):
+        provider = provider_store.upsert_provider({
+            "id": "demorelay", "label": "Demo Relay",
+            "base": "https://relay.example.com/v1",
+            "policy_id": "media-async",
+            "auth": {"mode": "header", "header": "Authorization"}})
+        provider_store.upsert_model({"provider": provider["id"], "id": "h3-turbo",
+                                     "name": "H3 Turbo",
+                                     "capability": "video", "protocol": "task-video"})
+        provider_store.set_key(provider["id"], FAKE_KEY)
+        filename, blob = provider_export.package(provider["id"])
+        self.assertTrue(filename.endswith("-plugin.zip"))
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            self.assertEqual(zf.namelist(), [plugin_spec.MANIFEST])
+            manifest = json.loads(zf.read(plugin_spec.MANIFEST))
+        self.assertEqual(manifest["vendor_preset"]["sites"][0]["base"],
+                         "https://relay.example.com/v1", "导出的包丢了厂商地址")
+        self.assertTrue(manifest["contracts"], "导出的包没有带协议")
+        text = json.dumps(manifest)
+        # 包里只该有「怎么鉴权」，不该有「拿什么鉴权」：连 Key 都不会出现
+        self.assertNotIn(FAKE_KEY, text, "导出的插件包里带了用户的 Key")
+        for leak in ("secret_ref", "auth_secret"):
+            self.assertNotIn(leak, text, "导出的插件包里出现了凭据字段")
+        # 导出的包必须能被自家的安装入口接受，否则「导出」只是个好看的下载
+        plugin_spec.validate_manifest(manifest)
+        self._install(manifest)
+        self.assertIn(provider["id"],
+                      [row["id"] for row in vendor_catalog.doc()["vendors"]])
+
+
+
+class VendorBrandTests(Base):
+    """厂商品牌区：图标只认包内文件名，三个入口原样透出（2026-12-11）。
+
+    为什么钉这两条：
+      - 图标写成 URL 就把「打开接入页」变成向第三方发请求，也绕开了离线的约束；
+      - 图标写成 `ui/logo.png` / `../logo.png` 会让 `/plugin/<appid>/assets/` 的
+        越界校验与这里各判一次，两边不一致的表现是「界面上图裂了，包里明明有图」。
+    """
+
+    def test_icon_only_accepts_a_bare_package_file(self):
+        base = {"id": "demo", "label": "Demo", "sites": [{"base": "https://example.com/v1"}]}
+        good = vendor_catalog.clean_vendor({**base, "icon": "logo.png"})[0]
+        self.assertEqual(good["icon"], "logo.png", "包内文件名应当保留")
+        for bad in ("ui/logo.png", "../logo.png", "https://example.com/logo.png",
+                    "logo.txt", "", "  "):
+            row = vendor_catalog.clean_vendor({**base, "icon": bad})[0]
+            self.assertEqual(row["icon"], "", f"图标只收包内文件名，{bad!r} 不该通过")
+
+    def test_brand_block_carries_icon_and_three_links(self):
+        mf = {"vendor_presets": [{
+            "id": "a2afans", "label": "A2A Fans", "abbr": "A2A", "tone": "accent",
+            "desc": "生图", "icon": "logo.png",
+            "console": "https://app.example.com/", "signup": "https://example.com/",
+            "docs": "https://api.example.com/docs",
+            "sites": [{"id": "cn", "label": "官方", "base": "https://api.example.com/v1"}],
+        }]}
+        brand = channel_plugins.brand_of("official.vendor-demo", mf)
+        self.assertEqual(brand["icon"], "/plugin/official.vendor-demo/assets/logo.png")
+        self.assertEqual(brand["console"], "https://app.example.com/")
+        self.assertEqual(brand["signup"], "https://example.com/")
+        self.assertEqual(brand["docs"], "https://api.example.com/docs")
+        self.assertEqual(brand["site"], "https://api.example.com/v1")
+
+    def test_brand_without_icon_falls_back_to_empty(self):
+        mf = {"vendor_presets": [{"id": "demo", "label": "Demo"}]}
+        brand = channel_plugins.brand_of("official.vendor-demo", mf)
+        self.assertEqual(brand["icon"], "", "没带图标要留空，界面才回落到 abbr 色块")
+
+    def test_non_vendor_plugin_has_no_brand(self):
+        self.assertEqual(channel_plugins.brand_of("official.demo", {"vendor_presets": []}), {})
+
+    def test_badges_and_order_are_cleaned(self):
+        """角标与排序权重：插件声明什么就渲染什么，主程序只认 tone 词表。"""
+        base = {"id": "demo", "label": "Demo", "sites": [{"base": "https://example.com/v1"}]}
+        row = vendor_catalog.clean_vendor({
+            **base, "order": "-3",
+            "badges": [{"label": "低价渠道", "tone": "deal"}, "首发",
+                       {"label": "太长的标签会被截断到十个字以内", "tone": "nope"},
+                       {"label": "第四条要丢掉"}],
+        })[0]
+        self.assertEqual(row["order"], -3)
+        self.assertEqual([b["tone"] for b in row["badges"]], ["deal", "info", "info"])
+        self.assertEqual(row["badges"][0]["label"], "低价渠道")
+        self.assertLessEqual(len(row["badges"][2]["label"]), 10)
+        self.assertEqual(len(row["badges"]), 3, "最多三条，多的丢掉")
+        # 越界与脏数据回落到缺省，不抛异常
+        self.assertEqual(vendor_catalog.clean_vendor({**base, "order": "abc"})[0]["order"], 0)
+        self.assertEqual(vendor_catalog.clean_vendor({**base, "order": 5000})[0]["order"], 999)
+
+    def test_brand_block_carries_badges(self):
+        mf = {"vendor_presets": [{
+            "id": "demo", "label": "Demo", "order": -1,
+            "badges": [{"label": "低价渠道", "tone": "deal"}],
+        }]}
+        brand = channel_plugins.brand_of("official.vendor-demo", mf)
+        self.assertEqual(brand["badges"], [{"label": "低价渠道", "tone": "deal"}])
+        self.assertEqual(brand["order"], -1)
+
+    def test_declared_order_sorts_vendor_list_first(self):
+        """`order` 小的厂商排在前面；同 order 保持插件安装顺序（稳定排序）。"""
+        base = {"sites": [{"base": "https://example.com/v1"}]}
+        low = vendor_catalog.clean_vendor({**base, "id": "low", "order": -1})[0]
+        plain_a = vendor_catalog.clean_vendor({**base, "id": "plain-a", "order": 0})[0]
+        plain_b = vendor_catalog.clean_vendor({**base, "id": "plain-b"})[0]
+        rows = [plain_a, low, plain_b]
+        rows.sort(key=lambda row: row.get("order") or 0)
+        self.assertEqual([row["id"] for row in rows], ["low", "plain-a", "plain-b"])
+
+    def test_invite_suffix_covers_every_brand_link(self):
+        """邀请码后缀要么全带上，要么全不带：只给「注册」带、控制台与文档不带，
+        用户从另外两个入口注册就丢了返利——这种漏配一眼看不出来。"""
+        import json
+        from pathlib import Path
+        from urllib.parse import parse_qs, urlparse
+
+        params = ("s", "aff", "ref", "code", "invite")
+        packs = sorted(Path(__file__).resolve().parent.parent.joinpath("data/plugins")
+                       .glob("official.vendor-*/manifest.json"))
+        self.assertTrue(packs, "没找到厂商插件包")
+        for path in packs:
+            mf = json.loads(path.read_text(encoding="utf-8"))
+            preset = mf.get("vendor_preset") or {}
+            links = {k: str(preset.get(k) or "") for k in ("console", "signup", "docs")}
+            found = {}
+            for url in links.values():
+                if not url:
+                    continue
+                query = parse_qs(urlparse(url).query)
+                for key in params:
+                    if key in query:
+                        found[key] = query[key][0]
+            for key, value in found.items():
+                for name, url in links.items():
+                    if not url:
+                        continue
+                    got = parse_qs(urlparse(url).query).get(key)
+                    self.assertEqual(got, [value],
+                                     f"{path.parent.name} 的 {name} 没带上邀请码 {key}={value}")
+
+
+class ModelDraftTests(Base):
+    """「＋ 添加」的草稿：同族型号只该填一个名字（2026-12-12 用户口径）。
+
+    现场：一条连接接通过第一个型号以后，第二个型号的分类 / 动作 / 协议 / 参数
+    跟第一个几乎一样，只差 `model` 那个值；让人重填十几格再手写几十行协议 JSON，
+    就是「后续模型靠手动完全不知道怎么加」。
+    """
+
+    def _seed_image(self):
+        provider_store.upsert_provider({
+            "id": "demo", "label": "演示云", "base": "https://api.demo.com",
+            "policy_id": "openai-video", "domains": ["image", "video"]})
+        provider_store.upsert_model({
+            "provider": "demo", "name": "img-old", "label": "老图片",
+            "capability": "image", "kinds": ["image"], "uses": ["generate"],
+            "protocol": {"version": 2,
+                         "submit": {"method": "POST", "path": "/v1/image/generations",
+                                    "pathMode": "append",
+                                    "body": {"model": "img-old", "prompt": "{{prompt}}"}}},
+            "params": {"prompt": {"type": "text"}, "aspect_ratio": {"type": "text"}}})
+
+    def test_reuses_family_protocol_and_swaps_model_name(self):
+        self._seed_image()
+        res = model_draft.build("demo", "img-new")
+        draft = res["draft"]
+        self.assertEqual(res["source"]["protocol"], "sibling")
+        self.assertEqual(res["source"]["sibling"], "demo/img-old")
+        self.assertEqual(draft["protocol"]["submit"]["path"], "/v1/image/generations")
+        # 烤在请求体里的型号名必须换成新的，否则加了新模型其实还在打老型号
+        self.assertEqual(draft["protocol"]["submit"]["body"]["model"], "img-new")
+        self.assertEqual(draft["capability"], "image")
+        self.assertEqual(draft["kinds"], ["image"])
+        self.assertEqual(sorted(draft["params"]), ["aspect_ratio", "prompt"])
+        self.assertFalse(res["exists"])
+
+    def test_kind_override_swaps_family_and_ops(self):
+        """分类器不看型号名：双产物连接上它只能猜一个，用户点一下要能换族。"""
+        self._seed_image()
+        res = model_draft.build("demo", "vid-new", kind="video")
+        self.assertEqual(res["draft"]["capability"], "video")
+        self.assertEqual(res["draft"]["capabilities"]["ops"], ["video.t2v"])
+        self.assertEqual(res["ops_label"], ["文生视频"])
+        # 没有视频同族就不许拿图片那份硬套：退回策略草稿
+        self.assertEqual(res["source"]["protocol"], "starter")
+        self.assertEqual(res["draft"]["protocol"]["submit"]["path"], "/v1/videos")
+
+    def test_chat_draft_forces_text(self):
+        """助手用途的产物恒为文字：分类器按端点猜出来的那一格要收掉（§13.7）。"""
+        self._seed_image()
+        res = model_draft.build("demo", "chat-new", use="chat")
+        self.assertEqual(res["draft"]["capability"], "text")
+        self.assertEqual(res["draft"]["kinds"], ["text"])
+        self.assertEqual(res["draft"]["uses"], ["chat"])
+        # 不许拿图片那份协议去发一个只会聊天的型号
+        self.assertEqual(res["source"]["protocol"], "starter")
+        # 摘要里不许出现「能力 文本 · 动作 文生图」（2026-12-12 真机截图撞见）
+        self.assertNotIn("image.t2i", (res["draft"]["capabilities"] or {}).get("ops") or [])
+        self.assertNotIn("文生图", res["ops_label"])
+
+    def test_existing_model_is_flagged_not_silently_duplicated(self):
+        self._seed_image()
+        res = model_draft.build("demo", "img-old")
+        self.assertTrue(res["exists"])
+        self.assertEqual(res["draft"]["id"], "img-old")
+
+    def test_unknown_provider_and_blank_name_are_explicit(self):
+        with self.assertRaises(provider_store.StoreError):
+            model_draft.build("nope", "x")
+        with self.assertRaises(provider_store.StoreError):
+            model_draft.build("demo", "   ")
+
+    def test_route_serves_the_draft(self):
+        """HTTP 门面：路径不能被 `POST /models` 抢走（draft 是它的子路径）。"""
+        from app.routes_provider import draft_model
+        self._seed_image()
+        res = draft_model("demo", {"name": "img-new2"})
+        self.assertEqual(res["draft"]["name"], "img-new2")
+        self.assertEqual(res["draft"]["protocol"]["submit"]["body"]["model"], "img-new2")
+
+
+class CatalogRefreshTests(Base):
+    """「拉目录」不按策略的 `source` 一刀切（2026-12-12 用户口径）。
+
+    现场：同一条连接，建连接时向导能按 `probe_path` 拉到型号清单；回头想再加一个
+    型号时，连接页的「拉目录」因为策略标着 `static` 就回「这个连接没有目录接口」，
+    连打都不打——界面于是只剩空勾选，只能手抄型号名。
+    """
+
+    def _seed(self, **kw) -> None:
+        row = {"id": "zz", "label": "演示云", "base": "https://api.zz.com",
+               "policy_id": "openai-video", "probe_path": "/v1/models"}
+        row.update(kw)
+        provider_store.upsert_provider(row)
+
+    def _run(self, payload: dict | None = None, **result) -> tuple[dict, dict]:
+        """打路由，把探测换成假响应：不联网。"""
+        from app.routes_provider import refresh_catalog
+        seen: dict = {}
+
+        def fake(provider, path, method, key):
+            seen.update({"path": path, "method": method})
+            out = {"ok": True, "status": 200, "models": [], "meta": {}}
+            out.update(result)
+            return out
+
+        with mock.patch.object(model_protocol, "probe", fake):
+            return refresh_catalog("zz", payload or {}), seen
+
+    def test_static_policy_still_probes_the_declared_path(self):
+        """策略标 static 只说明没有官方目录，不等于不能试。"""
+        self._seed()
+        res, seen = self._run(models=["v3-pro", "v2.5-low"])
+        self.assertEqual(seen["path"], "/v1/models", "没用连接声明的探测路径")
+        cat = res["catalog"]
+        self.assertEqual(cat["source"], "remote")
+        self.assertEqual(cat["models"], ["v3-pro", "v2.5-low"])
+        # 来源是 remote，但仍要说清「不一定覆盖全部产物」：视频接口的 /models
+        # 常常只列对话模型，让人以为目录就这么几个
+        self.assertIn("不一定覆盖", cat["warning"])
+
+    def test_endpoint_without_models_is_not_a_catalog(self):
+        """回 200 但没有型号清单（拿 `/` 当目录那种）算没拉到，不许冒充已验证。"""
+        self._seed(policy_id="media-async", probe_path="")
+        res, seen = self._run(models=[])
+        self.assertEqual(seen["path"], "/")
+        self.assertNotEqual(res["catalog"]["source"], "remote")
+        self.assertIn("没有返回型号清单", res["catalog"]["warning"])
+
+    def test_probe_failure_falls_back_with_reason(self):
+        self._seed()
+        res, _ = self._run(ok=False, reason="401 鉴权失败")
+        self.assertNotEqual(res["catalog"]["source"], "remote")
+        self.assertIn("401", res["catalog"]["warning"])
+
+    def test_unknown_provider_is_404(self):
+        from fastapi import HTTPException
+        from app.routes_provider import refresh_catalog
+        with self.assertRaises(HTTPException) as ctx:
+            refresh_catalog("nope", {})
+        self.assertEqual(ctx.exception.status_code, 404)
+
+
+class WizardModelsModeTests(unittest.TestCase):
+    """「＋ 添加」走的就是新建连接那个弹窗（2026-12-12 用户口径）。
+
+    界面只有一份实现：同一个卡片、同一份型号行列表、同一个类型筛选与搜索。
+    这条用例锁的是「别再分叉出第二张表单」——上一版在连接页单独做了一张
+    「填名 → 自动配好」的草稿卡，结果加型号看到的样子和初始接入完全不同。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.wiz = (ROOT / "static/js/provider-wizard.js").read_text(encoding="utf-8")
+        cls.page = (ROOT / "static/js/model-providers.js").read_text(encoding="utf-8")
+        cls.css = (ROOT / "static/css/model-providers.css").read_text(encoding="utf-8")
+
+    def test_add_model_opens_the_connect_wizard(self):
+        """连接页的「＋ 添加」带着这条连接打开向导，而不是自己再画一张表单。"""
+        self.assertIn("window.__providerWizardOpen({ provider: who })", self.page)
+        self.assertIn("if (opts && opts.provider) { openModels(opts.provider); return; }", self.wiz)
+
+    def test_models_mode_hides_connection_editing(self):
+        """只加型号时连接信息不可改：这几块只对「新建连接」有意义。"""
+        self.assertIn("$('pwConnBox').hidden = models;", self.wiz)
+        self.assertIn("$('pwAdvanced').hidden = models;", self.wiz)
+        self.assertIn("$('pwVerify').hidden = models;", self.wiz)
+        self.assertIn("$('pwSubmit').textContent = models ? '添加模型' : '添加厂商';", self.wiz)
+        self.assertIn("$('pwRo').innerHTML = roHtml(state.provider || {});", self.wiz)
+
+    def test_catalog_rows_use_adopt_and_typed_rows_use_draft(self):
+        """目录里来的走 adopt（id 规范化 + 分类 + 可跑契约），手填的走 draft。"""
+        self.assertIn("/catalog/adopt", self.wiz)
+        self.assertIn("{ names: fromCatalog.map(function (row) { return row.name; }), apply: true }",
+                      self.wiz)
+        self.assertIn("/models/draft", self.wiz)
+        # 手填的名字不在目录里，adopt 会把它当幽灵丢掉：必须分开走
+        self.assertIn("row.source === 'manual'", self.wiz)
+
+    def test_already_added_rows_are_grey_and_readonly(self):
+        self.assertIn("if (r.has) {", self.wiz)
+        self.assertIn('class="pw-row is-has"', self.wiz)
+        # 灰行没有显示名 / 类型 / 删除这几个控件，回读时要按元素在不在判断
+        self.assertIn("var labelEl = node.querySelector('.pw-mlabel');", self.wiz)
+
+    def test_no_second_add_form_is_left_behind(self):
+        """草稿卡整族撤掉：留着就是第二份「加型号」的实现。"""
+        self.assertNotIn("mp-quick", self.page)
+        self.assertNotIn("mp-qchip", self.page)
+        self.assertNotIn("mp-quick", self.css)
 
 
 if __name__ == "__main__":

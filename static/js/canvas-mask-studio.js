@@ -16,10 +16,16 @@
  * 里换（2026-11-29 用户：「这种界面是联动的配置……同时用户可以换为自己的」）。
  *
  * 扩图画板的四边参数写的是契约里的 c_pad_left/right/top/bottom（百分比：
- * 左右按宽、上下按高），负值 = 向内裁 —— 与孤海外补画板节点的口径逐字一致。
- * 棋盘格 = 输出画布（总尺寸 = 原图 + 四边）：拖四条边改画布大小；拖图片本体
- * 则一增一减成对改对边 pad（left/right、top/bottom 的和不变），于是总尺寸
- * 不变、图片在固定画布里平移 —— 对应截图那句「拖拽图片调整位置」。
+ * 左右按宽、上下按高），负值 = 向内裁 —— 与孤海外补画板节点口径逐字一致。
+ * 棋盘格 = 输出画布（总尺寸 = 原图 + 四边），两种拖拽各管一件事：
+ *   拖**画布边/角**（外框两侧各 12px 带，含框线外侧那一圈）→ 改画布大小，
+ *     即改相邻那条边的 pad；角上两向一起改。
+ *   拖**图片内部** → 一增一减成对改对边 pad（左右和 / 上下和不变），于是总尺寸
+ *     不变、图片在固定棋盘格里平移 —— 对应「拖拽图片调整位置」。
+ * 命中判定、pad 增量、光标三件事都是纯函数（padHit / padDragPct / cursorFor），
+ * 挂到 API 上给回归用例验算，别在事件里现编几何（12-12 用户：「中间的图片要能
+ * 自己拖动位置，画布也能自己拖动大小」—— 原来是拖图不重算 g.ox/g.oy，画面上纹丝
+ * 不动；且可拖区只在图片边那 14px，画布外框根本抓不到）。
  *
  * 入口：图片节点右键 →「AI 图像工具」（canvas-img-context.js 调 __maskstudio.open）。
  * 执行渠道与画布节点同一口径（AGENTS 13.1）：默认跟随宿主节点 channelId，
@@ -28,7 +34,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026.11.28.1';
+  var VERSION = '2026.12.12.2';
 
   /* 模式表：只管界面语义（涂什么、说什么、产物叫什么）。**背后跑哪个应用不在这里**：
      2026-11-29 起归「设置 → 画布工具」（`workflows/_spec/tool_links.json` 的槽位
@@ -65,6 +71,18 @@
     { k: '3:2', label: '3:2', r: 3 / 2 }
   ];
   var MAXSIDE = { min: 512, max: 4096, def: 2048 };
+  /* 采样长边就是「模型真正看到的分辨率」：工作流的缩放节点会把外补后的画布缩到
+     这个长边再送进采样，出图后再还原成输出画布尺寸。低于画布长边 = 先缩小再放大，
+     缩得越多细节丢得越多（512 在 1873×2341 的画布上要放大 4.6 倍，脸和布纹全糊）。
+     建议值跟画布长边走，但不超过 2048：再往上显存和耗时涨得比画质快。 */
+  var MAXSIDE_TARGET = 2048;
+
+  function suggestMaxSide(total) {
+    var longest = Math.max((total && total.w) || 0, (total && total.h) || 0);
+    if (!longest) return MAXSIDE.def;
+    return Math.min(MAXSIDE_TARGET,
+      Math.max(MAXSIDE.min, Math.round(longest / 64) * 64));
+  }
 
   var modal = null;
   var st = null;
@@ -72,17 +90,24 @@
   /* ------------------------------ 小工具 ------------------------------ */
   function mt() { return window.__mt || null; }
   function h3() { return window.__h3 || null; }
+  /* snapshot 带画布号：任务账本按 canvas_id 查（canvas-task-recover 刷新回写、
+     任务中心过滤），缺了蒙版/扩图/选区任务在账本里「无主」，刷新后产物回不到画布。
+     基线没把 CANVAS_ID 出到 __h3，补丁层自己解析（同 canvas-task-recover.js）。 */
+  function canvasId() {
+    try {
+      var q = new URLSearchParams(location.search).get('id');
+      if (q) return q;
+      var m = location.pathname.match(/^\/h3\/([^/?#]+)/);
+      return m ? decodeURIComponent(m[1]) : '';
+    } catch (e) { return ''; }
+  }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
   function $(id) { return document.getElementById(id); }
   function toast(msg, bad) { if (mt() && mt().toast) mt().toast(msg, bad); }
   function rnd(n) { return Math.floor(Math.random() * n); }
 
   /* 渠道名来自本机配置，不能信它不带尖括号 */
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(s) { return window.TingyinDOM.esc(s); }
 
   /* ------------------------------ 执行渠道 ------------------------------
      图片工具与画布节点共用一套渠道口径（AGENTS 13.1.x）：
@@ -322,9 +347,10 @@
                 'title="本次生成打到哪台执行端；改这里不会改节点上的渠道"></select></div>' +
               '<div class="mks-sect">提示词</div>' +
               '<textarea class="mks-prompt" id="mksPrompt" spellcheck="false"></textarea>' +
-              '<div class="mks-row"><span>采样长边</span>' +
+              '<div class="mks-row"><span title="模型实际按这个长边生成，再放大回输出画布：越大越清晰，也越吃显存">采样长边</span>' +
                 '<input type="range" id="mksMaxSide" min="' + MAXSIDE.min + '" max="' + MAXSIDE.max +
                 '" step="64"><em id="mksMaxSideVal"></em></div>' +
+              '<div class="mks-hint" id="mksMaxSideHint"></div>' +
               '<div class="mks-field"><span>随机种子（留空 = 每次随机）</span>' +
                 '<input type="number" id="mksSeed" placeholder="随机" min="-1" step="1"></div>' +
             '</div>' +
@@ -353,8 +379,10 @@
       if (act) { doAction(act.getAttribute('data-mks-act')); return; }
     });
 
+    /* 拖拽监听挂在 wrap 上而不是 stage 上：画布外侧那一圈（stage 与 wrap 之间的
+       空隙）也该能抓到，否则「拖画布大小」只剩画布内 12px 带，手一抖就落空。 */
     var stage = $('mksStage');
-    stage.addEventListener('pointerdown', onDown);
+    $('mksWrap').addEventListener('pointerdown', onDown);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -373,17 +401,24 @@
     $('mksMaxSide').addEventListener('input', function () {
       if (!st) return;
       st.maxSide = Number(this.value) || MAXSIDE.def;
-      $('mksMaxSideVal').textContent = st.maxSide + 'px';
+      syncMaxSide();
     });
     ['Top', 'Bottom', 'Left', 'Right'].forEach(function (k) {
       $('mksPad' + k).addEventListener('input', function () {
         if (!st) return;
         var v = Number(this.value);
         st.pads[k.toLowerCase()] = isFinite(v) ? clamp(Math.round(v), -90, 300) : 0;
+        /* 手输也走同一道成对约束：把左、右都填 -90 等于把图裁没 */
+        var rx = clampPadPair(st.pads.left, st.pads.right);
+        var ry = clampPadPair(st.pads.top, st.pads.bottom);
+        st.pads = { left: rx[0], right: rx[1], top: ry[0], bottom: ry[1] };
         st.ratio = 'free';
         paintChips();
-        repaintPad();
-        syncInfo();
+        syncPadInputs();
+        /* 必须走 layout：改 pad 就是改画布尺寸，g.dw/g.dh/g.ox/g.oy 全要重算。
+           只 repaintPad 用的是旧几何，画面和读数会对不上（12-12 用户截图：
+           读数 左 189 / 右 -90，画布里图片却还完整居中 —— 就是这条路径）。 */
+        layout();
       });
     });
     $('mksFile').addEventListener('change', onMaskFile);
@@ -417,7 +452,8 @@
       pads: { left: 20, right: 20, top: 20, bottom: 20 },
       ratio: 'free', ops: [], busy: false, taskId: '',
       channelId: String(node.channelId || ''),
-      last: null, drag: null, lasso: null, rect: null,
+      last: null, drag: null, lasso: null, rect: null, hover: null,
+      raf: 0, pat: null, geomRect: null, edge: null,
       g: { scale: 1, ox: 0, oy: 0, dw: 0, dh: 0 },
       w: 0, h: 0
     };
@@ -431,7 +467,7 @@
     $('mksFeather').value = 0;
     $('mksFeatherVal').textContent = '关';
     $('mksMaxSide').value = st.maxSide;
-    $('mksMaxSideVal').textContent = st.maxSide + 'px';
+    syncMaxSide();
     ['Top', 'Bottom', 'Left', 'Right'].forEach(function (k) {
       $('mksPad' + k).value = st.pads[k.toLowerCase()];
     });
@@ -456,6 +492,9 @@
       st.mctx = mask.getContext('2d');
       st.mctx.lineCap = 'round';
       st.mctx.lineJoin = 'round';
+      /* 有了原图尺寸才能算建议值：默认落在「画布长边」（上限 2048），
+         等于用户不用懂这个参数，打开就是不糊的一档。 */
+      st.maxSide = suggestMaxSide(padTotal());
       layout();
       syncInfo();
     }).catch(function (err) {
@@ -467,6 +506,7 @@
     if (!modal) return;
     modal.hidden = true;
     if (st && st.busy) toast('任务在后台继续跑，好了会落到新节点');
+    if (st && st.raf) cancelAnimationFrame(st.raf);
     st = null;
   }
 
@@ -491,6 +531,8 @@
   /* ------------------------------- 模式 ------------------------------- */
   function setMode(mode) {
     if (!st || !MODES[mode]) return;
+    /* 用户主动换挡：把拖拽时钉住的画布放回居中（拖完保持钉着是为了不回弹） */
+    unpinStage();
     var prevDefault = MODES[st.mode].prompt;
     st.mode = mode;
     var txt = $('mksPrompt');
@@ -507,9 +549,11 @@
     if (padPane) padPane.hidden = !isPad;
     $('mksRun').textContent = MODES[mode].action;
     $('mksHeadNote').textContent = MODES[mode].note;
-    if (!isPad) {
-      $('mksNote').innerHTML = '左键涂抹 = 选中（红）· 右键/橡皮擦回 · <b>B</b> 画笔 <b>E</b> 橡皮 <b>[ ]</b> 调笔刷';
-    }
+    $('mksNote').innerHTML = isPad
+      ? '<b>拖动</b> = 移图 · <b>拖边/角</b> = 改画布 · 方向键微调'
+      : '左键涂抹 = 选中（红）· 右键/橡皮擦回 · <b>B</b> 画笔 <b>E</b> 橡皮 <b>[ ]</b> 调笔刷';
+    st.hover = null;
+    if (isPad) $('mksStage').style.cursor = 'default';
     st.ratio = st.ratio || 'free';
     paintChips();
     layout();
@@ -530,7 +574,8 @@
     if (!st || !st.img) return;
     var wrap = $('mksWrap');
     var availW = Math.max(200, wrap.clientWidth - 24);
-    var availH = Math.max(160, wrap.clientHeight - 24);
+    /* 顶部那条 26px 是提示条的位置（见 canvas-mask-studio.css 的 padding） */
+    var availH = Math.max(160, wrap.clientHeight - 40);
     var g = st.g;
 
     if (MODES[st.mode].kind === 'pad') {
@@ -560,14 +605,26 @@
     if (MODES[st.mode].kind === 'pad') repaintPad();
     else repaintMask();
     syncInfo();
+    /* 舞台屏幕矩形缓存一版：悬停判定每帧都要它，而 layout 刚写过 style，
+       直接 getBoundingClientRect 会逼浏览器同步重排（拖起来就是那种「迟一帧」） */
+    st.geomRect = stage.getBoundingClientRect();
   }
 
+  /* 背板尺寸只在真变化时重设：改 cv.width 会重新分配整块画布内存并清空，
+     拖边时每帧都改一次就是纯粹的浪费（大画布上直接掉帧）。
+     另外按面积封顶：画布拉到 300% 时 2dpr 的背板能到上亿像素，降一档更划算。 */
   function setCanvasSize(cv, w, h) {
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
-    cv.width = Math.max(1, Math.round(w * dpr));
-    cv.height = Math.max(1, Math.round(h * dpr));
-    cv.style.width = w + 'px';
-    cv.style.height = h + 'px';
+    var area = Math.max(1, w * h) * dpr * dpr;
+    if (area > 8e6) dpr = Math.max(1, Math.sqrt(8e6 / Math.max(1, w * h)));
+    var bw = Math.max(1, Math.round(w * dpr));
+    var bh = Math.max(1, Math.round(h * dpr));
+    if (cv.width !== bw || cv.height !== bh) {
+      cv.width = bw;
+      cv.height = bh;
+      cv.style.width = w + 'px';
+      cv.style.height = h + 'px';
+    }
     var ctx = cv.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     return ctx;
@@ -619,33 +676,33 @@
     var g = st.g;
     var ctx = $('mksImg').getContext('2d');
     ctx.clearRect(0, 0, g.dw, g.dh);
-    /* 外补区：灰底 + 斜纹，和节点里的「外补颜色 #808080」是同一个语义 */
+    /* 外补区：灰底 + 斜纹，和节点里的「外补颜色 #808080」是同一个语义。
+       斜纹做一次 pattern 平铺，别再每帧画上百条 line（拖起来每一帧都走这里） */
     ctx.fillStyle = 'rgba(128,128,128,.42)';
     ctx.fillRect(0, 0, g.dw, g.dh);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, g.dw, g.dh);
-    ctx.clip();
-    ctx.strokeStyle = 'rgba(255,255,255,.05)';
-    ctx.lineWidth = 1;
-    for (var x = -g.dh; x < g.dw; x += 14) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0); ctx.lineTo(x + g.dh, g.dh); ctx.stroke();
+    var pat = padPattern(ctx);
+    if (pat) {
+      ctx.fillStyle = pat;
+      ctx.fillRect(0, 0, g.dw, g.dh);
     }
-    ctx.restore();
 
     var iw = st.w * g.scale, ih = st.h * g.scale;
-    ctx.imageSmoothingQuality = 'high';
+    /* 拖拽中降一档平滑：每帧都要重采样这张大图，'high' 是纯浪费；
+       松手那一下 onUp 会再按高质量重绘一次 */
+    ctx.imageSmoothingQuality = st.drag ? 'low' : 'high';
     ctx.drawImage(st.img, g.ox, g.oy, iw, ih);
-    ctx.strokeStyle = 'rgba(120,220,255,.9)';
-    ctx.lineWidth = 1;
+    var hov = st.hover;
+    var moveHot = !!(hov && hov.kind === 'move');
+    ctx.strokeStyle = moveHot ? 'rgba(120,220,255,1)' : 'rgba(120,220,255,.85)';
+    ctx.lineWidth = moveHot ? 2 : 1;
     ctx.strokeRect(g.ox + .5, g.oy + .5, iw - 1, ih - 1);
 
-    /* 图片中心画一个四向拖拽手柄：告诉用户「图片可以拖」 */
+    /* 图片中心画一个四向拖拽手柄：告诉用户「图片可以拖」，hover 时放大 */
     var cx = g.ox + iw / 2, cy = g.oy + ih / 2;
+    var rr = moveHot ? 15 : 13;
     ctx.save();
-    ctx.fillStyle = 'rgba(0,0,0,.4)';
-    ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = moveHot ? 'rgba(20,60,90,.62)' : 'rgba(0,0,0,.4)';
+    ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,.92)';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -654,28 +711,95 @@
     ctx.stroke();
     ctx.restore();
 
+    /* 画布外框 + 把手：没有这圈线，画布边界在灰底斜纹里几乎看不出来 */
+    drawPadFrame(ctx, g);
+
     /* 四边数值：贴着画布边缘写，和截图里那块可视化画板一个读法 */
     var pad = st.pads;
+    var pl = Math.round(pad.left), pr = Math.round(pad.right);
+    var pt = Math.round(pad.top), pb = Math.round(pad.bottom);
     ctx.font = '11px system-ui, -apple-system, "Segoe UI", sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,.86)';
     ctx.textAlign = 'center';
-    if (g.oy > 14) ctx.fillText(pad.top + '%', g.dw / 2, Math.max(12, g.oy / 2));
+    if (g.oy > 14) ctx.fillText(pt + '%', g.dw / 2, Math.max(12, g.oy / 2));
     if (g.dh - (g.oy + ih) > 14) {
-      ctx.fillText(pad.bottom + '%', g.dw / 2, g.oy + ih + (g.dh - g.oy - ih) / 2 + 4);
+      ctx.fillText(pb + '%', g.dw / 2, g.oy + ih + (g.dh - g.oy - ih) / 2 + 4);
     }
     ctx.textAlign = 'left';
-    if (g.ox > 26) ctx.fillText(pad.left + '%', Math.max(3, g.ox / 2 - 10), g.oy + ih / 2);
+    if (g.ox > 26) ctx.fillText(pl + '%', Math.max(3, g.ox / 2 - 10), g.oy + ih / 2);
     ctx.textAlign = 'right';
     var rightW = g.dw - (g.ox + iw);
-    if (rightW > 26) ctx.fillText(pad.right + '%', g.dw - Math.max(3, rightW / 2 - 10), g.oy + ih / 2);
+    if (rightW > 26) ctx.fillText(pr + '%', g.dw - Math.max(3, rightW / 2 - 10), g.oy + ih / 2);
 
     var total = padTotal();
     var totalW = total.w, totalH = total.h;
     ctx.textAlign = 'right';
     ctx.fillStyle = 'rgba(255,255,255,.75)';
     ctx.font = '11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
-    ctx.fillText(totalW + ' × ' + totalH, g.dw - 8, g.dh - 8);
-    $('mksNote').innerHTML = '棋盘格 = 输出画布 · <b>拖图片调整位置</b> · 拖四边改画布大小';
+    /* 让开右下角的方点把手，别让读数压在手柄上 */
+    ctx.fillText(totalW + ' × ' + totalH, g.dw - 12, g.dh - 12);
+  }
+
+  /* 斜纹平铺块：一件 14px 见方的 45° 线，按 dpr 建一次，之后只是 fillRect。
+     dpr 折进 tile 尺寸，图案粗细与原来 1px 线一致。 */
+  function padPattern(ctx) {
+    if (st.pat) return st.pat;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var step = 14;
+    var tile = document.createElement('canvas');
+    tile.width = Math.max(1, Math.round(step * dpr));
+    tile.height = Math.max(1, Math.round(step * dpr));
+    var c = tile.getContext('2d');
+    if (!c) return null;
+    c.scale(dpr, dpr);
+    c.strokeStyle = 'rgba(255,255,255,.05)';
+    c.lineWidth = 1;
+    c.beginPath();
+    c.moveTo(-0.5, -0.5);
+    c.lineTo(step + 0.5, step + 0.5);
+    c.stroke();
+    try { st.pat = ctx.createPattern(tile, 'repeat'); } catch (e) { st.pat = null; }
+    return st.pat;
+  }
+
+  /* 画布外框线 + 四边中点短杠 + 四角方点；hover 哪条就亮哪条。
+     手柄贴框线内侧画，正好落在 padHit 的抓取带里。 */
+  function drawPadFrame(ctx, g) {
+    var hov = st.hover;
+    var hot = {};
+    var corner = Math.max(6, Math.min(CORNER_BAND, Math.floor(Math.min(g.dw, g.dh) / 5)));
+    if (hov && hov.kind === 'frame') {
+      (hov.keys || []).forEach(function (k) { hot[k] = true; });
+    }
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,.26)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(.5, .5, g.dw - 1, g.dh - 1);
+
+    var on = 'rgba(120,220,255,.98)';
+    var off = 'rgba(255,255,255,.6)';
+    /* 拖图片撞到这一边（图片只剩 15%）时画成暖色：明确告诉用户「到底了」 */
+    var edge = st.edge || {};
+    var warn = 'rgba(255,176,64,.95)';
+    var len = Math.max(8, Math.min(22, Math.round(Math.min(g.dw, g.dh) / 3)));
+    var th = 3;
+    var mx = Math.round(g.dw / 2), my = Math.round(g.dh / 2);
+    ctx.fillStyle = hot.top ? on : (edge.top ? warn : off);
+    ctx.fillRect(mx - len / 2, 1, len, th);
+    ctx.fillStyle = hot.bottom ? on : (edge.bottom ? warn : off);
+    ctx.fillRect(mx - len / 2, g.dh - th - 1, len, th);
+    ctx.fillStyle = hot.left ? on : (edge.left ? warn : off);
+    ctx.fillRect(1, my - len / 2, th, len);
+    ctx.fillStyle = hot.right ? on : (edge.right ? warn : off);
+    ctx.fillRect(g.dw - th - 1, my - len / 2, th, len);
+
+    var s = Math.max(4, Math.min(7, Math.round(corner * .45)));
+    [[0, 0, 'left', 'top'], [1, 0, 'right', 'top'],
+      [0, 1, 'left', 'bottom'], [1, 1, 'right', 'bottom']].forEach(function (c) {
+      ctx.fillStyle = (hot[c[2]] && hot[c[3]]) ? on : off;
+      ctx.fillRect(c[0] ? g.dw - s - 1 : 1, c[1] ? g.dh - s - 1 : 1, s, s);
+    });
+    ctx.restore();
   }
 
   /* ------------------------------ 蒙版操作 ------------------------------ */
@@ -770,7 +894,13 @@
     replay();
   }
 
-  /* 导出合成图：原图 + 选区 alpha=0（羽化按像素模糊 alpha 边） */
+  /* 导出合成图：原图 + 选区 alpha=0（羽化按像素模糊 alpha 边）。
+     **按底图原始像素烘焙，不要先缩**（12-12 试过一轮，又撤回）：
+     工作流的尺寸链是「输入图 → 裁切扩展（原像素）→ 缩到 ≤ 采样长边 → 采样 →
+     CropRestore 贴回接缝原尺寸」，产物尺寸跟着**输入图**走，不跟采样边长走
+     （实测：输入 944×1664 + 采样边长 512，产物仍是 944×1664）。
+     所以在前端先缩一档，只是把产物分辨率一起缩掉 —— 采样画质不会变好，
+     存下来的文件却不可逆地变小了。想让采样更轻，调面板上的「采样边长」。 */
   function exportComposite() {
     var m = mt();
     var c = document.createElement('canvas');
@@ -829,30 +959,269 @@
     };
   }
 
-  /* 拖图片本体的几何：屏幕位移 → 成对改对边 pad。
-     关键不变量：left+right 与 top+bottom 的和恒定 ⇒ 输出画布总尺寸不变，
-     g.ox/g.oy 随 left/top 移动 ⇒ 看起来就是图片在固定棋盘格里平移。
-     单边 clamp 时按「和」反推对边可用区间，保证对边也落在 [-90,300]。
-     纯函数，挂到 API 上供回归测试直接验算。 */
-  function padShift(pads, dxPx, dyPx, scale, w, h) {
-    var sx = pads.left + pads.right, sy = pads.top + pads.bottom;
-    var loX = Math.max(-90, sx - 300), hiX = Math.min(300, sx + 90);
-    var loY = Math.max(-90, sy - 300), hiY = Math.min(300, sy + 90);
-    var nl = clamp(Math.round(pads.left + dxPx / scale / w * 100), loX, hiX);
-    var nt = clamp(Math.round(pads.top + dyPx / scale / h * 100), loY, hiY);
-    return { left: nl, right: sx - nl, top: nt, bottom: sy - nt };
+  var MIN_VISIBLE = 15;
+
+  /* 一条轴上的两个留白要成对约束：图片在画布里的可见比例 =
+     1 - 左裁 - 右裁（负留白才是裁切，正留白只是把图往后推）。
+     各自夹到 -85 还不够 —— 左 -85 且右 -85 时图片一张都看不见，
+     画布宽度还是负的。这里按「两侧裁切量之和 ≤ 85%」收一次。
+     12-12 用户画板：左 189 / 右 -90 → 图只剩 10% 宽在画布右下角，
+     模型看到几乎全是外补灰，只好凭空重画一张（整张换场景）。 */
+  function clampPadPair(a, b) {
+    var cut = 100 - MIN_VISIBLE;
+    a = clamp(a, -cut, 300);
+    b = clamp(b, -cut, 300);
+    var used = Math.max(0, -a) + Math.max(0, -b);
+    if (used > cut + 1e-6) {
+      var k = cut / used;
+      if (a < 0) a = round1(a * k);
+      if (b < 0) b = round1(b * k);
+    }
+    return [a, b];
   }
 
+  /* 图片落在输出画布里的比例（0~1）。扩图最要紧的一条：
+     这个值太小，模型看到的主体就不够，它会自己编内容。 */
+  function padVisible(pads) {
+    var x = 1 - Math.max(0, -pads.left) / 100 - Math.max(0, -pads.right) / 100;
+    var y = 1 - Math.max(0, -pads.top) / 100 - Math.max(0, -pads.bottom) / 100;
+    return { x: Math.max(0, x), y: Math.max(0, y) };
+  }
+
+  /* 拖图片 = 纯平移：**左右和 / 上下和严格守恒** ⇒ 输出画布尺寸恒定。
+     这是手感的前提（12-12 用户：「很卡，一次只能一点点」）：
+     画布尺寸一变，视图就得重新适配/居中，画面于是「追不上手」、松手还回弹。
+     单边夹在 [-85, 300]：下界 = 图片至少留 15% 在画布里（旧实现放到 -90%，
+     等于允许把图裁成一条缝，用户就以为拖不动了）；上界是画布能拉多宽。 */
+  function padShift(pads, dxPx, dyPx, scale, w, h) {
+    var s = scale > 0 ? scale : 1;
+    var rx = shiftAxis(pads.left, pads.right, dxPx / s / Math.max(w, 1) * 100);
+    var ry = shiftAxis(pads.top, pads.bottom, dyPx / s / Math.max(h, 1) * 100);
+    return { left: rx[0], right: rx[1], top: ry[0], bottom: ry[1] };
+  }
+
+  /* 单轴：a = 左/上留白，b = 右/下留白，d > 0 = 内容往右/下移。
+     a 先动，b 用「和 - a」反推，和永远守恒（各自取整会每帧漂 0.1）。
+     进来先过 clampPadPair：旧画布可能存着「两侧都裁」的非法组合，
+     第一次拖动就把它修正掉。 */
+  function shiftAxis(a, b, d) {
+    var cut = 100 - MIN_VISIBLE;
+    var pair = clampPadPair(a, b);
+    a = pair[0];
+    b = pair[1];
+    var sum = a + b;
+    a = clamp(a + d, -cut, 300);
+    b = sum - a;
+    if (b < -cut || b > 300) {
+      b = clamp(b, -cut, 300);
+      a = sum - b;
+    }
+    var ra = round1(a);
+    return [ra, round1(sum - ra)];
+  }
+
+  function round1(v) { return Math.round(v * 10) / 10; }
+
   function shiftImage(dxPx, dyPx, base) {
+    if (!st) return;
     var g = st.g;
     st.pads = padShift(base || st.pads, dxPx, dyPx, g.scale, st.w, st.h);
     st.ratio = 'free';
+    /* 撞到画布边（图片只剩 15% 可见）时记一下：那一条框线画成暖色，
+       告诉用户「到底了」，而不是让他以为又卡住了 */
+    st.edge = {
+      right: dxPx > 0 && st.pads.right <= 0.05,
+      left: dxPx < 0 && st.pads.left <= 0.05,
+      bottom: dyPx > 0 && st.pads.bottom <= 0.05,
+      top: dyPx < 0 && st.pads.top <= 0.05
+    };
     paintChips();
-    ['Top', 'Bottom', 'Left', 'Right'].forEach(function (k) {
-      $('mksPad' + k).value = st.pads[k.toLowerCase()];
-    });
+    syncPadInputs();
+    /* 和守恒 ⇒ 画布总尺寸不变，但图片在画布里的位置变了：
+       g.ox/g.oy 必须就地重算，否则只改了读数、画面纹丝不动（12-12 的真 bug）。
+       pads 是「相对图宽的百分比」，换算成屏幕像素要 /100 * 图宽 * scale —— 
+       漏掉图宽时 ox 只有几像素，拖 400px 画面几乎不动（用户原话「一次只能一点点」）。 */
+    g.ox = Math.round(st.pads.left / 100 * st.w * g.scale);
+    g.oy = Math.round(st.pads.top / 100 * st.h * g.scale);
     repaintPad();
     syncInfo();
+  }
+
+  /* 拖拽命中：拖画布（边/角）改大小，拖图片内部平移。
+     画布外框的抓取带**包含框线外侧**那一圈 —— 用户习惯去拖最外那条线，而 stage
+     里只有 pad 那片灰区，不往外扩就永远抓不到。geom 全部是 stage 内屏幕坐标
+     （允许为负 = 点在画布外）。纯函数，挂到 API 上供回归用例验算。 */
+  var FRAME_BAND = 12;
+  var CORNER_BAND = 16;
+
+  function padHit(px, py, geom) {
+    var dw = Number(geom && geom.dw) || 0;
+    var dh = Number(geom && geom.dh) || 0;
+    if (dw <= 0 || dh <= 0) return null;
+    var dl = px, dr = dw - px, dt = py, db = dh - py;
+    var sideX = Math.abs(dl) <= Math.abs(dr) ? 'left' : 'right';
+    var sideY = Math.abs(dt) <= Math.abs(db) ? 'top' : 'bottom';
+    var cx = Math.min(Math.abs(dl), Math.abs(dr));
+    var cy = Math.min(Math.abs(dt), Math.abs(db));
+    /* 带宽跟着画布尺寸收缩：裁到只剩几十像素时满屏都是「角」，就拖不了单边了 */
+    var corner = Math.max(6, Math.min(CORNER_BAND, Math.floor(Math.min(dw, dh) / 5)));
+    var band = Math.max(4, Math.min(FRAME_BAND, Math.floor(Math.min(dw, dh) / 4)));
+    if (cx <= corner && cy <= corner) return { kind: 'frame', keys: [sideX, sideY] };
+    if (cx <= band) return { kind: 'frame', keys: [sideX] };
+    if (cy <= band) return { kind: 'frame', keys: [sideY] };
+    /* 画布内部的整块都算平移 —— 包括图片外那圈灰底。用户按在灰底上拖，
+       期望的是「挪这张图」，旧实现返回 null（完全不动），就被当成卡住了。 */
+    if (px >= 0 && px <= dw && py >= 0 && py <= dh) {
+      return { kind: 'move', keys: [] };
+    }
+    return null;
+  }
+
+  /* 拖动一条边/一个角 → pad 的增量（百分比）。
+     方向口径：右边界往右 = 右留白变大（画布变宽）；左边界往右 = 左留白变小
+     （画布变窄，从左边裁掉）。上下同理。纯函数。 */
+  function padDragPct(keys, dxs, dys, scale, w, h) {
+    var s = scale > 0 ? scale : 1;
+    var out = {};
+    (keys || []).forEach(function (k) {
+      var horizontal = (k === 'left' || k === 'right');
+      var d = horizontal ? dxs : dys;
+      var side = (k === 'left' || k === 'top') ? -d : d;
+      out[k] = side / s / (horizontal ? (w || 1) : (h || 1)) * 100;
+    });
+    return out;
+  }
+
+  function cursorFor(hit) {
+    if (!hit) return 'default';
+    if (hit.kind === 'move') return 'move';
+    var k = (hit.keys || []).join('+');
+    if (k === 'left' || k === 'right') return 'ew-resize';
+    if (k === 'top' || k === 'bottom') return 'ns-resize';
+    if (k === 'left+top' || k === 'right+bottom') return 'nwse-resize';
+    return 'nesw-resize';
+  }
+
+  function stageGeom() {
+    var g = st.g;
+    return {
+      dw: g.dw, dh: g.dh, ox: g.ox, oy: g.oy,
+      iw: st.w * g.scale, ih: st.h * g.scale
+    };
+  }
+
+  function syncPadInputs() {
+    if (!st) return;
+    ['Top', 'Bottom', 'Left', 'Right'].forEach(function (k) {
+      var el = $('mksPad' + k);
+      if (!el) return;
+      /* 只在真变了才写：拖拽时每帧写 4 个 input 会连带样式重算 */
+      var v = String(Math.round(st.pads[k.toLowerCase()]));
+      if (el.value !== v) el.value = v;
+    });
+  }
+
+  /* 采样长边的读数与建议。口径是「模型真正看到的长边」：
+     低于输出画布长边 = 先缩小再放大，缩得越多越糊；建议值 = 画布长边（≤2048）。
+     工作流侧还有一层 min(max(1024, 画布长边), 采样长边)，所以设 512 时它不会
+     被抬回 1024 —— 512 就是 512，脸和布料纹理直接消失。 */
+  function syncMaxSide() {
+    if (!st) return;
+    var el = $('mksMaxSide');
+    var val = $('mksMaxSideVal');
+    var hint = $('mksMaxSideHint');
+    if (el && Number(el.value) !== st.maxSide) el.value = st.maxSide;
+    if (!val) return;
+    var total = padTotal();
+    var longest = Math.max(total.w, total.h);
+    if (!longest) { val.textContent = st.maxSide + 'px'; return; }
+    var tip = suggestMaxSide(total);
+    /* 一半以下基本就是「放大截图」了：细节回不来，构图也容易跑 */
+    var low = st.maxSide < Math.round(longest * 0.5);
+    val.textContent = st.maxSide + 'px';
+    val.classList.toggle('low', low);
+    if (hint) {
+      hint.textContent = low
+        ? '低于画布长边一半（' + longest + 'px）会先缩小再放大，脸和纹理都会糊'
+        : '画布长边 ' + longest + 'px · 建议 ' + tip + 'px';
+      hint.classList.toggle('warn', low);
+    }
+  }
+
+  /* 指针事件比屏幕刷新快得多（高刷鼠标 1000Hz）：同一帧里可能来十几条，
+     每条都重绘一遍是纯浪费，而且会把手感拖成「迟一拍」。
+     指针只记最新位移，每帧最多落一次画面。 */
+  function queueDragFrame() {
+    if (!st || st.raf) return;
+    st.raf = requestAnimationFrame(function () {
+      if (!st) return;
+      st.raf = 0;
+      applyDragLive();
+    });
+  }
+
+  function applyDragLive() {
+    var d = st && st.drag;
+    if (!d) return;
+    if (d.kind === 'move') shiftImage(d.dx || 0, d.dy || 0, d.pads);
+    else applyPadDrag(d.dx || 0, d.dy || 0);
+  }
+
+  /* 拖拽期间把画布钉在当时的屏幕位置。
+     wrap 是 flex 居中：画布一变宽，整块就往左挪 —— 用户往右拖 160px、图片却只
+     前进几十像素，看起来就是「很卡，一次只能一点点」。钉住左上角后，画布变大
+     只向右/下长，手和画面才一一对应。松手复原（居中交给 flex）。 */
+  function pinStage() {
+    var wr = $('mksWrap'), stg = $('mksStage');
+    if (!wr || !stg) return;
+    var wrR = wr.getBoundingClientRect(), r0 = stg.getBoundingClientRect();
+    var cs = window.getComputedStyle(wr);
+    var pl = parseFloat(cs.paddingLeft) || 0, pt = parseFloat(cs.paddingTop) || 0;
+    st.pin = { left: stg.style.marginLeft, top: stg.style.marginTop };
+    wr.classList.add('mks-live');
+    stg.style.marginLeft = Math.max(0, Math.round(r0.left - wrR.left - pl)) + 'px';
+    stg.style.marginTop = Math.max(0, Math.round(r0.top - wrR.top - pt)) + 'px';
+  }
+
+  function unpinStage() {
+    var wr = $('mksWrap'), stg = $('mksStage');
+    if (!st || !wr || !stg) return;
+    wr.classList.remove('mks-live');
+    stg.style.marginLeft = (st.pin && st.pin.left) || '';
+    stg.style.marginTop = (st.pin && st.pin.top) || '';
+    st.pin = null;
+  }
+
+  /* 拖画布边/角：基准取按下时的 pads，增量按按下时的 scale 折回原图像素 */
+  function applyPadDrag(dx, dy) {
+    var d = st.drag;
+    if (!d) return;
+    var pct = padDragPct(d.keys, dx, dy, d.scale, st.w, st.h);
+    var raw = {};
+    ['left', 'right', 'top', 'bottom'].forEach(function (k) {
+      raw[k] = clamp(Math.round(d.pads[k] + (pct[k] || 0)), -90, 300);
+    });
+    /* 成对收：拖一条边不能把图片从对面那条边挤出去 —— 两侧一起裁到
+       「可见不足 15%」时，模型就看不到主体了（12-12 那次整张换场景）。 */
+    var rx = clampPadPair(raw.left, raw.right);
+    var ry = clampPadPair(raw.top, raw.bottom);
+    st.pads = { left: rx[0], right: rx[1], top: ry[0], bottom: ry[1] };
+    st.ratio = 'free';
+    paintChips();
+    syncPadInputs();
+    layout();
+  }
+
+  /* 拖边时比例锁着（否则画布跟着手一起缩放，手感像在追鼠标），画布变大就可能
+     超出可视区；松手后按需重算一次，让人看到完整画布。 */
+  function refitIfClipped() {
+    if (!st || !st.img) return;
+    var wrap = $('mksWrap');
+    var availW = Math.max(200, wrap.clientWidth - 24);
+    var availH = Math.max(160, wrap.clientHeight - 40);
+    var g = st.g;
+    if (g.dw > availW + 1 || g.dh > availH + 1) layout();
+    else repaintPad();
   }
 
   function paintChips() {
@@ -866,6 +1235,7 @@
     if (!st) return;
     var hit = ratioStops.filter(function (r) { return r.k === key; })[0];
     if (!hit) return;
+    unpinStage();
     st.ratio = key;
     paintChips();
     if (!hit.r) { repaintPad(); return; }
@@ -875,10 +1245,7 @@
     var pl = Math.round(extraW / 2 / W * 100);
     var pt = Math.round(extraH / 2 / H * 100);
     st.pads = { left: pl, right: pl, top: pt, bottom: pt };
-    ['Top', 'Bottom', 'Left', 'Right'].forEach(function (k) {
-      var v = st.pads[k.toLowerCase()];
-      $('mksPad' + k).value = v;
-    });
+    syncPadInputs();
     layout();
   }
 
@@ -889,14 +1256,28 @@
     if (MODES[st.mode].kind === 'pad') {
       var px = padPx();
       var total = padTotal();
-      info.textContent = '原图 ' + st.w + '×' + st.h + ' → ' + total.w + '×' + total.h;
+      var line = '原图 ' + st.w + '×' + st.h + ' → ' + total.w + '×' + total.h;
+      if (info.textContent !== line) info.textContent = line;
       var read = $('mksPadInfo');
       if (read) {
-        read.innerHTML =
+        /* 图片在输出画布里的可见比例：扩图最容易踩的坑 —— 边拖得越多、
+           图剩得越少，模型就只剩「编一张」这条路（12-12 整张换场景）。 */
+        var vis = padVisible(st.pads);
+        var visPct = Math.round(vis.x * 100) + '% × ' + Math.round(vis.y * 100) + '%';
+        var html =
           '<div><span>输出画布</span><b>' + total.w + ' × ' + total.h + '</b></div>' +
           '<div><span>上 / 下</span><b>' + px.top + ' / ' + px.bottom + ' px</b></div>' +
-          '<div><span>左 / 右</span><b>' + px.left + ' / ' + px.right + ' px</b></div>';
+          '<div><span>左 / 右</span><b>' + px.left + ' / ' + px.right + ' px</b></div>' +
+          '<div' + (Math.min(vis.x, vis.y) < 0.5 ? ' class="warn"' : '') + '>' +
+            '<span>图片可见</span><b>' + visPct + '</b></div>';
+        /* innerHTML 每帧重建三个 div 太贵，文本没变就跳过 */
+        if (read.getAttribute('data-sig') !== html) {
+          read.innerHTML = html;
+          read.setAttribute('data-sig', html);
+        }
       }
+      /* 画布尺寸变了，采样长边的建议值跟着走（提示只是文案，不动用户已选的值） */
+      syncMaxSide();
     } else {
       info.textContent = '原图 ' + st.w + '×' + st.h + ' · ' +
         (st.ops.length ? st.ops.length + ' 步选区' : '还没涂选区');
@@ -917,32 +1298,34 @@
     if (!st || !st.img || st.busy) return;
     if (ev.button !== 0) return;
     ev.preventDefault();
-    $('mksStage').setPointerCapture && ev.currentTarget.setPointerCapture(ev.pointerId);
+    if (ev.currentTarget && ev.currentTarget.setPointerCapture) {
+      ev.currentTarget.setPointerCapture(ev.pointerId);
+    }
+
+    var rect = $('mksStage').getBoundingClientRect();
+    var px = ev.clientX - rect.left, py = ev.clientY - rect.top;
 
     if (MODES[st.mode].kind === 'pad') {
-      var r = $('mksStage').getBoundingClientRect();
-      var g = st.g;
-      var px = ev.clientX - r.left, py = ev.clientY - r.top;
-      var iw = st.w * g.scale, ih = st.h * g.scale;
-      var near = 14;
-      var dL = Math.abs(px - g.ox), dR = Math.abs(px - (g.ox + iw));
-      var dT = Math.abs(py - g.oy), dB = Math.abs(py - (g.oy + ih));
-      var best = null, bestD = near;
-      if (dL < bestD) { best = 'left'; bestD = dL; }
-      if (dR < bestD) { best = 'right'; bestD = dR; }
-      if (dT < bestD) { best = 'top'; bestD = dT; }
-      if (dB < bestD) { best = 'bottom'; bestD = dB; }
-      /* 没碰到四边、但落在图片内部 → 拖图片在画布里平移（改四边 pad 的和不变） */
-      if (!best && px > g.ox && px < g.ox + iw && py > g.oy && py < g.oy + ih) {
-        best = 'image';
-      }
-      if (!best) return;
-      st.drag = { edge: best, x: ev.clientX, y: ev.clientY, scale: g.scale, pads: {
-        left: st.pads.left, right: st.pads.right, top: st.pads.top, bottom: st.pads.bottom } };
+      var hit = padHit(px, py, stageGeom());
+      if (!hit) return;
+      st.drag = {
+        kind: hit.kind, keys: hit.keys,
+        x: ev.clientX, y: ev.clientY, scale: st.g.scale,
+        pads: {
+          left: st.pads.left, right: st.pads.right,
+          top: st.pads.top, bottom: st.pads.bottom
+        }
+      };
+      st.hover = hit;
+      st.edge = null;
+      pinStage();
       $('mksStage').classList.add('panning');
+      $('mksStage').style.cursor = hit.kind === 'move' ? 'grabbing' : cursorFor(hit);
       return;
     }
 
+    /* 蒙版只在图片像素范围内涂：wrap 上多出来的空隙不是画布 */
+    if (px < 0 || px >= st.g.dw || py < 0 || py >= st.g.dh) return;
     var p = pointOf(ev);
     if (st.tool === 'brush' || st.tool === 'erase') {
       st.cur = { t: 'brush', pts: [p], size: st.size, erase: st.tool === 'erase' };
@@ -958,34 +1341,24 @@
 
   function onMove(ev) {
     if (!st || !st.img) return;
-    if (!st.drag && MODES[st.mode].kind === 'pad') {
-      /* 悬停在图片内部时给 move 光标，提示「这块可以拖」 */
-      var r0 = $('mksStage').getBoundingClientRect();
-      var g0 = st.g;
-      var hx = ev.clientX - r0.left, hy = ev.clientY - r0.top;
-      var inside = hx > g0.ox && hx < g0.ox + st.w * g0.scale &&
-        hy > g0.oy && hy < g0.oy + st.h * g0.scale;
-      $('mksStage').classList.toggle('mks-drag-image', !!inside);
-    }
     if (st.drag) {
-      var g = st.g;
-      var dx = (ev.clientX - st.drag.x) / g.scale;
-      var dy = (ev.clientY - st.drag.y) / g.scale;
-      var pads = st.drag.pads;
-      var key = st.drag.edge;
-      if (key === 'image') {
-        /* shiftImage 收屏幕增量（内部按 scale 折回原图像素），基准取按下时的 pads */
-        shiftImage(ev.clientX - st.drag.x, ev.clientY - st.drag.y, pads);
-        return;
+      st.drag.dx = ev.clientX - st.drag.x;
+      st.drag.dy = ev.clientY - st.drag.y;
+      queueDragFrame();
+      return;
+    }
+    if (MODES[st.mode].kind === 'pad') {
+      /* 悬停：画布边/角 → 拉伸光标；画布内 → move 光标；手柄跟着亮。
+         用 layout 缓存的矩形，别每帧读一次布局 */
+      var r0 = st.geomRect || $('mksStage').getBoundingClientRect();
+      var hit = padHit(ev.clientX - r0.left, ev.clientY - r0.top, stageGeom());
+      var sig = hit ? hit.kind + ':' + hit.keys.join('+') : '';
+      var cur = st.hover ? st.hover.kind + ':' + st.hover.keys.join('+') : '';
+      if (sig !== cur) {
+        st.hover = hit;
+        $('mksStage').style.cursor = cursorFor(hit);
+        repaintPad();
       }
-      var pct = key === 'left' || key === 'right'
-        ? dx / st.w * 100 * (key === 'left' ? -1 : 1)
-        : dy / st.h * 100 * (key === 'top' ? -1 : 1);
-      st.pads[key] = clamp(Math.round((pads[key] + pct) / 5) * 5, -90, 300);
-      st.ratio = 'free';
-      paintChips();
-      $('mksPad' + key.charAt(0).toUpperCase() + key.slice(1)).value = st.pads[key];
-      layout();
       return;
     }
     if (st.rect && st.rect.live) {
@@ -1013,7 +1386,22 @@
 
   function onUp() {
     if (!st) return;
-    if (st.drag) { st.drag = null; $('mksStage').classList.remove('panning'); syncInfo(); return; }
+    if (st.drag) {
+      /* 最后一帧还挂在 rAF 里就先落定，再收尾 —— 否则松手瞬间会少一截位移 */
+      if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0; }
+      applyDragLive();
+      var resized = st.drag.kind === 'frame';
+      st.drag = null;
+      st.edge = null;
+      $('mksStage').classList.remove('panning');
+      $('mksStage').style.cursor = cursorFor(st.hover);
+      unpinStage();
+      /* 拖边时比例锁着，松手把画布放回可视区；拖图片尺寸不变，原地重绘一版 */
+      if (resized) refitIfClipped();
+      else repaintPad();
+      syncInfo();
+      return;
+    }
     if (st.rect && st.rect.live) {
       var r = st.rect;
       st.rect = null;
@@ -1050,6 +1438,7 @@
   /* ------------------------------ 动作分发 ------------------------------ */
   function doAction(act) {
     if (!st) return;
+    if (act === 'pad-reset' || act === 'pad-symmetric' || act === 'pad-center') unpinStage();
     if (act === 'undo') undo();
     else if (act === 'invert') invertMask();
     else if (act === 'clear') clearMask();
@@ -1058,9 +1447,7 @@
     else if (act === 'pad-reset') {
       st.pads = { left: 20, right: 20, top: 20, bottom: 20 };
       st.ratio = 'free';
-      ['Top', 'Bottom', 'Left', 'Right'].forEach(function (k) {
-        $('mksPad' + k).value = st.pads[k.toLowerCase()];
-      });
+      syncPadInputs();
       paintChips();
       layout();
     } else if (act === 'pad-symmetric') {
@@ -1069,23 +1456,22 @@
       var tb = Math.max(st.pads.top, st.pads.bottom);
       st.pads = { left: lr, right: lr, top: tb, bottom: tb };
       st.ratio = 'free';
-      ['Top', 'Bottom', 'Left', 'Right'].forEach(function (k) {
-        $('mksPad' + k).value = st.pads[k.toLowerCase()];
-      });
+      syncPadInputs();
       paintChips();
       layout();
     } else if (act === 'pad-center') {
-      /* 居中：左右/上下和不变（画布大小不变），把图片放回正中 */
+      /* 居中：左右/上下和不变（画布大小不变），把图片放回正中。
+         和本身超过「可裁量」上限（旧画布留着的非法组合）时，居中会变成
+         「两侧都裁 85%」，所以同样过一遍成对约束。 */
       var sx = st.pads.left + st.pads.right, sy = st.pads.top + st.pads.bottom;
       var halfX = Math.floor(sx / 2), halfY = Math.floor(sy / 2);
-      st.pads = { left: halfX, right: sx - halfX, top: halfY, bottom: sy - halfY };
+      var cx = clampPadPair(halfX, sx - halfX);
+      var cy = clampPadPair(halfY, sy - halfY);
+      st.pads = { left: cx[0], right: cx[1], top: cy[0], bottom: cy[1] };
       st.ratio = 'free';
-      ['Top', 'Bottom', 'Left', 'Right'].forEach(function (k) {
-        $('mksPad' + k).value = st.pads[k.toLowerCase()];
-      });
+      syncPadInputs();
       paintChips();
-      repaintPad();
-      syncInfo();
+      layout();
     }
   }
 
@@ -1241,10 +1627,11 @@
       seed: seedValue(),
       c_max_size: st.maxSide
     };
-    /* 上传 / 轮询期间用户可能把弹窗关了（st 被置空）：先把宿主节点与渠道抓住，
-       结果回来照样能落成新节点，不会因为关闭而丢产物或丢用户刚选的渠道。 */
+    /* 提交成功就关弹窗（2026-12-12 用户：「点生成直接新扩一个节点，当前页面关闭即可」）：
+       宿主节点、渠道、输出像素这三样必须在关之前抓住 —— 占位卡的落点、卡框尺寸全靠它们。 */
     var host = st.node;
     var channelId = st.channelId || '';
+    var outPx = mode.kind === 'pad' ? padTotal() : { w: st.w, h: st.h };
 
     if (mode.kind === 'mask') {
       if (!maskHasInk()) { toast('先在图上涂出要处理的区域', true); return; }
@@ -1252,24 +1639,46 @@
       setStatus('<i class="mks-spin"></i>正在上传蒙版…', 'run');
       exportComposite()
         .then(function (blob) { return window.__mt.uploadBlob(blob, 'mask-' + Date.now() + '.png'); })
-        .then(function (file) { submit(mode, params, file.url, prompt, host, channelId, binding); })
+        .then(function (file) { submit(mode, params, file.url, prompt, host, channelId, binding, outPx); })
         .catch(fail);
     } else {
-      var sum = st.pads.left + st.pads.right + st.pads.top + st.pads.bottom;
+      /* 画板上是 0.1% 精度（拖起来才跟手），提交口径仍是整数百分比 */
+      var pads = {
+        left: Math.round(st.pads.left), right: Math.round(st.pads.right),
+        top: Math.round(st.pads.top), bottom: Math.round(st.pads.bottom)
+      };
+      var sum = pads.left + pads.right + pads.top + pads.bottom;
       if (!sum) { toast('至少给一边留出扩图空间（负值是向内裁）', true); return; }
-      params.c_pad_left = st.pads.left;
-      params.c_pad_right = st.pads.right;
-      params.c_pad_top = st.pads.top;
-      params.c_pad_bottom = st.pads.bottom;
+      /* 图被裁到只剩一角时别再花钱：模型看到的主体不够，会自己编一张
+         （12-12 实测：左 189 / 右 -90 → 输出整张换场景，沙发和人都没了） */
+      var vis = padVisible(pads);
+      if (vis.x * 100 < MIN_VISIBLE - 0.01 || vis.y * 100 < MIN_VISIBLE - 0.01) {
+        toast('图片只剩 ' + Math.round(vis.x * 100) + '% × ' + Math.round(vis.y * 100) +
+          '% 在画布内，主体不够模型会自己编。先把它拖回画布，或点「居中」再扩', true);
+        return;
+      }
+      params.c_pad_left = pads.left;
+      params.c_pad_right = pads.right;
+      params.c_pad_top = pads.top;
+      params.c_pad_bottom = pads.bottom;
       setBusy(true);
       setStatus('<i class="mks-spin"></i>正在准备底图…', 'run');
       ensureAssetUrl(st.url)
-        .then(function (assetUrl) { submit(mode, params, assetUrl, prompt, host, channelId, binding); })
+        .then(function (assetUrl) { submit(mode, params, assetUrl, prompt, host, channelId, binding, outPx); })
         .catch(fail);
     }
   }
 
-  function submit(mode, params, imageUrl, prompt, hostNode, channelId, binding) {
+  function submit(mode, params, imageUrl, prompt, hostNode, channelId, binding, outPx) {
+    /* 这一次点击属于哪个弹窗实例：POST 往返期间用户可能已经关掉它、又打开另一张图的
+       画板。收尾只允许关「自己那一份」，别把人家刚打开的面板一起关掉。 */
+    var mine = st;
+    /* 先落占位卡再提交（12-12 用户：「执行元素移除、局部重绘、扩图的时候，
+       原图的节点也跟着执行中显示」）—— 旧实现把 snapshot.node_id 指向宿主节点，
+       __cgp 按它画进度，原图就跟着转圈；占位卡反而只能停在「排队中」的假计时上。
+       现在任务一提交就挂在占位卡上：真实排队位/采样百分比长在产物卡，
+       原图从头到尾不动。占位卡建不出来（画布没准备好）才退回宿主，至少进度有地方落。 */
+    var holder = spawnPending(mode, '', hostNode, outPx);
     setStatus('<i class="mks-spin"></i>排队中…', 'run');
     var body = {
       model_id: (binding && binding.app && binding.app.id) || '',
@@ -1279,7 +1688,11 @@
       refs: { images: [{ slot: (binding && binding.ref_slot) || '', url: imageUrl }] },
       /* 空串 = 跟随全局默认（后端 app_exec.resolve_run 同一口径） */
       channel_id: channelId || '',
-      snapshot: { node_id: (hostNode && hostNode.id) || '', label: mode.label, seed: params.seed }
+      snapshot: {
+        node_id: (holder && holder.id) || (hostNode && hostNode.id) || '',
+        canvas_id: canvasId(),
+        label: mode.label, seed: params.seed
+      }
     };
     return fetch('/api/gen/tasks', {
       method: 'POST',
@@ -1292,63 +1705,58 @@
       });
     }).then(function (task) {
       if (!task || !task.task_id) throw new Error('提交没有返回任务号');
-      return poll(task.task_id);
-    }).then(function (row) {
-      return finish(row, mode, hostNode);
-    }).catch(fail);
-  }
-
-  function poll(id) {
-    return new Promise(function (resolve, reject) {
-      var tries = 0;
-      (function tick() {
-        fetch('/api/gen/tasks/' + encodeURIComponent(id))
-          .then(function (r) { return r.json(); })
-          .then(function (row) {
-            var status = row && row.status;
-            if (status === 'succeeded') return resolve(row);
-            if (status === 'failed' || status === 'cancelled') {
-              return reject(new Error((row && row.error) || '任务失败'));
-            }
-            var prog = row && row.progress;
-            var text = '生成中…';
-            if (prog && prog.state === 'queued' && prog.queue_position) {
-              text = '排队中 · 第 ' + prog.queue_position + ' 位';
-            } else if (prog && typeof prog.value === 'number') {
-              text = '生成中 · ' + Math.round(prog.value) + '%';
-            }
-            setStatus('<i class="mks-spin"></i>' + text, 'run');
-            if (++tries > 1200) return reject(new Error('等太久了，先去看看任务列表'));
-            setTimeout(tick, 1500);
-          })
-          .catch(function () {
-            if (++tries > 1200) return reject(new Error('拿不到任务进度'));
-            setTimeout(tick, 2500);
-          });
-      })();
-    });
-  }
-
-  function finish(row, mode, hostNode) {
-    var images = (row && row.result && row.result.images) || [];
-    var url = images[0] || '';
-    if (!url) throw new Error('任务成功但没有返回图片');
-    var m = mt();
-    return m.loadImage(url).then(function (img) {
-      var label = mode.resultLabel ||
-        (mode.label + ' · ' + (mode.kind === 'pad' ? '扩图' : '选区'));
-      var node = m.derive(hostNode || (st && st.node), { url: url, kind: 'image' }, label,
-        { w: img.naturalWidth, h: img.naturalHeight });
-      setBusy(false);
-      setStatus('已完成');
-      if (node) {
-        toast(label + '完成，已落到新节点');
-        close();
+      /* 交互口径（12-12 用户）：「点生成直接新扩一个节点，当前页面关闭即可」。
+         占位卡已经先摆好了，这里把任务号补上、弹窗立刻关 —— 进度长在卡上（__cgp），
+         产物回来由 __mt.trackPending 填进同一张卡，失败则留在卡上标红；刷新后 resumePending
+         接着轮询。弹窗不再留着干等，用户可以直接接着排下一张。 */
+      if (holder) {
+        var label = pendingLabel(mode);
+        holder.pending = { label: label, taskId: task.task_id, t0: Date.now(), kind: 'image' };
+        var hh = h3();
+        if (hh && hh.scheduleSave) { try { hh.scheduleSave(); } catch (e) { } }
+        mt().trackPending(holder, task.task_id, label, 'image');
       } else {
-        toast('图片已生成，但没能新建节点（画布可能还没就绪）', true);
+        spawnPending(mode, task.task_id, hostNode, outPx);
       }
-      return node;
+      if (st === mine) { setBusy(false); close(); }
+      return null;
+    }).catch(function (err) {
+      /* 提交没成：占位卡留在画布上标红（AGENTS 18.7），不静默撤卡 ——
+         撤掉等于把「刚点的那次怎么了」从画面上抹掉 */
+      if (holder) {
+        var m = mt();
+        if (m && m.markFailed) {
+          try { m.markFailed(holder, pendingLabel(mode), err && err.message || err); } catch (e) { }
+        }
+      }
+      fail(err);
     });
+  }
+
+  /* 占位卡的名字：spawnPending 与提交收尾共用一份（卡名就是「这次在做什么」） */
+  function pendingLabel(mode) {
+    return mode.resultLabel ||
+      (mode.kind === 'pad' ? mode.verb : mode.label + ' · 选区');
+  }
+
+  /* 先占坑：点生成的那一下新建节点（原节点不动），卡框按「提交出去的输出尺寸」预摆，
+     产物落地时同一比例 ⇒ 卡片不会跳一下。建不出节点不抛：任务已经在跑了，
+     顶多是画布上暂时看不见进度（任务列表里还在）。
+     taskId 传空串 = 占位先落、任务还没提交（submit 现在的顺序）；拿到任务号后
+     由 submit 把 taskId 补进 holder.pending 并接上 trackPending。 */
+  function spawnPending(mode, taskId, hostNode, px) {
+    var m = mt();
+    if (!m || !m.derive || !m.trackPending) return null;
+    var label = pendingLabel(mode);
+    var ph = m.derive(hostNode, { url: '', kind: 'image' }, label, px, { pending: true });
+    if (!ph) return null;
+    /* taskId 与 kind 一起写进节点：刷新后 resumePending 靠 kind 决定从 result.images 取产物 */
+    ph.pending = { label: label, taskId: taskId, t0: Date.now(), kind: 'image' };
+    if (h3() && h3().scheduleSave) { try { h3().scheduleSave(); } catch (e) { } }
+    /* 任务号有了才接跟踪：占位先落时（taskId 空）由 submit 拿到任务号后再接，
+       空号接上去只会让 waitTask 对着空串轮询 */
+    if (taskId) m.trackPending(ph, taskId, label, 'image');
+    return ph;
   }
 
   /* 蒙版存成节点：白 = 选区，黑 = 保留；给需要独立蒙版图的链路用 */
@@ -1383,6 +1791,18 @@
       e.preventDefault(); undo(); return;
     }
     if (typing) return;
+    /* 扩图画板：方向键微调图片位置（Shift = 5%），比拖准 */
+    if (MODES[st.mode].kind === 'pad' && String(e.key).indexOf('Arrow') === 0) {
+      var step = e.shiftKey ? 5 : 1;
+      var ax = e.key === 'ArrowLeft' ? -step : (e.key === 'ArrowRight' ? step : 0);
+      var ay = e.key === 'ArrowUp' ? -step : (e.key === 'ArrowDown' ? step : 0);
+      if (ax || ay) {
+        e.preventDefault();
+        var gg = st.g;
+        shiftImage(ax * st.w * gg.scale / 100, ay * st.h * gg.scale / 100);
+      }
+      return;
+    }
     var k = e.key.toLowerCase();
     if (k === 'b') setTool('brush');
     else if (k === 'e') setTool('erase');
@@ -1404,6 +1824,12 @@
       close: close,
       modes: Object.keys(MODES),
       padShift: padShift,
+      padHit: padHit,
+      padDragPct: padDragPct,
+      cursorFor: cursorFor,
+      clampPadPair: clampPadPair,
+      padVisible: padVisible,
+      suggestMaxSide: suggestMaxSide,
       channelOptions: channelOptions,
       upscale: upscaleViaLink
     };
@@ -1414,7 +1840,8 @@
     if (document.querySelector('link[data-mks-css]')) return;
     var link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = '/static/css/canvas-mask-studio.css';
+    /* 版本戳走服务端注入的那份（R16）：没有它，改完样式用户刷新还是旧 CSS */
+    link.href = '/static/css/canvas-mask-studio.css?v=' + (window.__ASSET_V__ || '');
     link.setAttribute('data-mks-css', '1');
     document.head.appendChild(link);
   }

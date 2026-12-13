@@ -106,6 +106,13 @@ function defaultImageModel() {
     || IMAGE_MODELS.find(m => !needsSourceOf(m))
     || IMAGE_MODELS[0] || {};   // hardcode-ok: 清单没声明默认时才取首项，这里不存在「指定了 id 却查不到」
 }
+/* 编辑类工具的默认项：判据与 defaultImageModel 同一套，只是把「要不要底图」反过来。
+   新建编辑节点、双击菜单都用它 —— 不写具体模型名，目录里换默认就自动跟着换。
+   以前这里写死 'krea2-edit'，Krea2 内置模板退役后新节点一建出来就绑着下架 id。 */
+function defaultEditImageModel() {
+  const needs = IMAGE_MODELS.filter(m => m && needsSourceOf(m));
+  return needs.find(m => m.default) || needs[0] || {};
+}
 /* 节点此刻的资源状态（模式 / 工具 / 冲突）由服务端算一份：/api/canvas/resources/resolve，
  * 补丁层 canvas-node-standard.js 把它存在 __nodeStd 里。卡片上的字必须跟着它说 ——
  * 「模型能干什么」是一回事，「这个节点现在在干什么、缺什么」是另一回事，自己按模型
@@ -532,7 +539,10 @@ function setFinalImage(n, url) {
   if (!n || !url) return;
   if (!imageVersions(n).some(v => v.url === url)) return;
   n.finalUrl = url;
-  n.finalPicked = true;   // 手动指定过就不让后续新版本顶掉
+  /* 手动选定只管「此刻显示哪一版」：下一次生成出新版本，最终版自动改指最新
+     （2026-12-10 用户：采纳过也要跟新版本换，否则采纳一次之后新出的图都不上卡）。
+     finalPicked 只留作「这张是手动选的」标记，不再阻止更新。 */
+  n.finalPicked = true;
   render();
   if (state.panelId === n.id) renderPanel();
   scheduleSave();
@@ -666,6 +676,58 @@ function promptRefUrls(n, kind) {
   }
 }
 function promptImageThumbs(n) { return promptRefUrls(n, 'picture'); }
+
+/* ---------------- 旧画布 {{Mixed N}} 的编号口径 ----------------
+ * 旧画布的 Mixed 编的是「本节点全部素材」的序号（图在前、音频/视频在后），
+ * 不是「第 N 张图」。2026-12-07 用户截图反馈「P5/P6 缺 2 份」就是这条：
+ * 一个 4 图 + 2 音频的节点，{{Mixed 5}} / {{Mixed 6}} 被当成第 5/6 张图，
+ * 而它们其实是两条音频（来源画布自己显示 A1 / A2）。
+ *
+ * 判据不写死任何一个值：导入时每个节点都带了来源素材表（`n.libtv.refTokens`：
+ * token 原文 → mediaType + nodeId），有这份数据就按它定类型，
+ * 再按 nodeId 落到本地连线上的同类型序号（用户后来改过连线也跟得上）；
+ * 没有数据（手写的老画布）才退回「Mixed = Picture」的老口径，行为与以前一致。 */
+const MEDIA_KIND_OF = {
+  image: 'picture', picture: 'picture', img: 'picture',
+  audio: 'audio', voice: 'audio', video: 'video'
+};
+function legacyMixedEntry(n, idx) {
+  const book = n && n.libtv && n.libtv.refTokens;
+  if (!book) return null;
+  const want = '{{mixed' + idx + '}}';
+  const keys = Object.keys(book);
+  for (let i = 0; i < keys.length; i++) {
+    // 数据是导入来的，空白/大小写不受我们控制：去空白再比；命中取值仍用原 key
+    if (String(keys[i]).replace(/\s+/g, '').toLowerCase() === want) return book[keys[i]] || null;
+  }
+  return null;
+}
+function mediaKindOf(entry) {
+  const raw = String((entry && (entry.mediaType || entry.kind)) || '').toLowerCase();
+  return MEDIA_KIND_OF[raw] || '';
+}
+function localRefIndex(n, kind, nodeId) {
+  if (!n || !nodeId) return 0;
+  try {
+    const hit = kind === 'video' || kind === 'audio'
+      ? (r => r.kind === kind)
+      : (r => r.kind !== 'video' && r.kind !== 'audio');
+    const at = upstreamRefList(n.id).filter(hit).findIndex(r => r.srcId === nodeId);
+    return at >= 0 ? at + 1 : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+/* 返回 { kind, idx }：kind 是本地口径（picture/video/audio），idx 是同类型序号 */
+function legacyRefTarget(n, tagName, idx) {
+  const name = String(tagName || '').toLowerCase();
+  const base = { kind: (PROMPT_REF_ALIAS[name] || 'Picture').toLowerCase(), idx };
+  if (name !== 'mixed') return base;
+  const entry = legacyMixedEntry(n, idx);
+  const kind = mediaKindOf(entry);
+  if (!kind) return base;
+  return { kind, idx: localRefIndex(n, kind, entry.nodeId) || base.idx };
+}
 /* 这段提示词里有几处引用是「悬空」的：编号超过节点实际接到的素材数。
  * 只数旧画布写法（{{Mixed N}} / (Mixed N)）—— <Picture 9> 是引擎原生语法，
  * 用户可能就想先写编号、稍后再接图，那种不该在这里被判成缺。 */
@@ -677,7 +739,7 @@ function refLackCount(n, text) {
     audio: promptRefUrls(n, 'audio')
   };
   let lack = 0;
-  promptTokens(text).forEach(tk => {
+  promptTokens(text, n).forEach(tk => {
     if (tk.text == null && tk.src && !(urls[tk.ref] || [])[tk.idx - 1]) lack++;
   });
   return lack;
@@ -694,6 +756,47 @@ function thumbUrlFor(url, w) {
     ? `/api/media-preview?url=${encodeURIComponent(url)}&w=${w}`
     : url;
 }
+/* 卡片缩略图的档位 = 「卡片在屏幕上的实际像素宽 × DPR」吸附到固定档。
+ *
+ * 2026-12-07 之前是「远景固定 96 / 近景固定 640」，再由 canvas-img-quality 的
+ * auto 档换成源图长边：332px 的卡片放到 4K 源上会要 4096 档，单张 396KB ——
+ * 而它 2 倍屏只需要 664 物理像素，800 档（49KB）就够，差 8 倍。
+ * 不预生成固定档位的缩略图，改为按需现取，于是改成
+ * 「按屏幕实际像素吸附档位」：远景 40px 卡自然落到 96 档，近景 332px 卡落到
+ * 800 档，中间的半景自己落到 200/400 —— 不需要再看缩放阈值硬分两档。
+ * 多留一档 96 是给整幅概览的：那时卡只有 40px，96 档 1~2KB 够看且最省。
+ */
+// hardcode-ok: 缩略图宽度档表（产品参数）。改档位只改这一行，前端全部从这里取。
+const THUMB_TIERS = [96, 200, 400, 800, 1600];
+/* DPR 上限 2：3 倍屏按 3 倍要图，单张再翻一倍体积，肉眼几乎看不出差别。 */
+const THUMB_DPR_MAX = 2;
+function thumbDpr() {
+  const d = Number(window.devicePixelRatio) || 1;
+  return Math.min(d, THUMB_DPR_MAX);
+}
+/* 屏幕像素 → 档位：取「不小于需求的最小档」，超上限取最大档。 */
+function thumbTierFor(px) {
+  const need = Math.max(1, Number(px) || 0) * thumbDpr();
+  for (let i = 0; i < THUMB_TIERS.length; i += 1) {
+    if (THUMB_TIERS[i] >= need) return THUMB_TIERS[i];
+  }
+  return THUMB_TIERS[THUMB_TIERS.length - 1];
+}
+/* 卡片档位：cssW 是卡片 CSS 宽，s 是画布缩放（不传则取当前视图）。
+   远景 96 / 近景 800 是这条公式的自然结果，不是特例分支。 */
+function thumbTierForCard(cssW, s) {
+  const z = s == null ? ((state.view && state.view.s) || 1) : s;
+  return thumbTierFor(cssW * z);
+}
+/* 唯一的真值出口：canvas-far-media.js 的远景阈值与最省档都从这里读，
+   否则会出现「基线按 96 生成、补丁层还按 640 去降」的错位。 */
+const FAR_THUMB_S = 0.26;
+const FAR_THUMB_W = THUMB_TIERS[0];
+window.__h3ThumbTier = { s: FAR_THUMB_S, w: FAR_THUMB_W };
+window.__h3ThumbFit = {
+  tiers: THUMB_TIERS, dpr: thumbDpr,
+  forPx: thumbTierFor, forCard: thumbTierForCard,
+};
 /* src 是这枚 chip 在用户原文里的写法（旧画布的 `{{Mixed 1}}`）。带上它以后，
  * 序列化时原样写回去 —— 转换只是「显示 + 提交」两件事，不该顺手改掉画布上的原文。 */
 function promptChipHtml(kind, index, url, src, missing) {
@@ -721,9 +824,11 @@ function promptChipHtml(kind, index, url, src, missing) {
 }
 /* 一次扫完两种写法：H3 的 <Picture 1>，以及旧画布的 {{Mixed 1}}（开关关掉时只认前者）。
    返回 [{text}] 与 [{ref, idx, src, raw}] 混排的数组，两个渲染入口共用，
-   免得「正则扫一遍」这件事在编辑器/粘贴两条路上各写一份、慢慢走样。 */
+   免得「正则扫一遍」这件事在编辑器/粘贴两条路上各写一份、慢慢走样。
+   第二个参数是节点：旧写法的 Mixed 编号要按导入时的素材表定类型（见 legacyRefTarget），
+   不给节点就退回「Mixed = Picture」的老口径。 */
 const PROMPT_TOKEN_RE = /<(Picture|Video|Audio)\s+(\d{1,3})>|\{\{\s*(Mixed|Image|Img|Picture|Ref|Video|Audio|Voice)\s*(\d{1,3})\s*\}\}|[（(]\s*(Mixed|Image|Img|Picture|Ref|Video|Audio|Voice)\s*(\d{1,3})\s*[)）]/gi;
-function promptTokens(text) {
+function promptTokens(text, n) {
   const src = typeof text === 'string' ? text : '';
   const conv = refConvertOn();
   const re = new RegExp(PROMPT_TOKEN_RE.source, 'gi');
@@ -739,10 +844,8 @@ function promptTokens(text) {
       const tagName = m[3] || m[5];
       const idx = Number(m[4] || m[6]);
       if (conv && tagName && idx >= 1 && idx <= 32) {
-        out.push({
-          ref: PROMPT_REF_ALIAS[tagName.toLowerCase()].toLowerCase(),
-          idx, src: raw, raw
-        });
+        const target = legacyRefTarget(n, tagName, idx);
+        out.push({ ref: target.kind, idx: target.idx, src: raw, raw });
       } else {
         out.push({ text: raw });      // 开关关掉 / 编号越界：原样留着
       }
@@ -813,7 +916,7 @@ function promptTextNodes(n, text) {
       if (part) nodes.push(document.createTextNode(part));
     });
   };
-  promptTokens(text).forEach(tk => {
+  promptTokens(text, n).forEach(tk => {
     if (tk.text != null) { pushText(tk.text); return; }
     const url = urls[tk.ref][tk.idx - 1];
     if (!url) { pushText(tk.raw); return; }
@@ -839,7 +942,7 @@ function renderPromptEditor(n, text) {
     audio: promptRefUrls(n, 'audio')
   };
   let html = '';
-  promptTokens(src).forEach(tk => {
+  promptTokens(src, n).forEach(tk => {
     if (tk.text != null) { html += esc(tk.text); return; }
     const url = urls[tk.ref][tk.idx - 1];
     if (url) html += promptChipHtml(tk.ref, tk.idx, url, tk.src);
@@ -1117,6 +1220,8 @@ function sized(n, w, h) {
 function cardKind(n) {
   if (!n) return 'image';
   if (isVideoGen(n)) return 'video';
+  /* 长视频节点按视频卡画（成片/进度都在卡片上），run 走 job 编排通道 */
+  if (n.type === 'longform') return 'video';
   if (isVoiceGen(n)) return 'audio';
   if (n.type === 'prompt') return 'text';
   const m = primaryMedia(n);
@@ -1128,6 +1233,13 @@ function cardKind(n) {
 /* 视频节点的成片来源：优先自己 segment 的结果，其次下游 output 节点 */
 function videoResultOf(n) {
   if (!n) return null;
+  /* 长视频节点：job 成片（finalUrl / images 里 kind=video 的那条）就是卡片主视频 */
+  if (n.type === 'longform') {
+    if (n.finalUrl) return { url: n.finalUrl, kind: 'video', name: '长片' };
+    const pool = Array.isArray(n.images) ? n.images : [];
+    const m = pool.find(i => i && (i.kind === 'video' || guessKind(i.url) === 'video'));
+    return m ? { url: m.url, kind: 'video', name: m.name || '长片' } : null;
+  }
   if (isVideoGen(n)) {
     const s = segOf(n, false);
     const r = s?.result || (Array.isArray(s?.results) ? s.results[0] : null);
@@ -1259,21 +1371,26 @@ const PROMPT_REF_ALIAS = {
 };
 /* 旧画布引用改写成 H3 写法。两种写法都认：
      {{Mixed 1}}（双花括号，旧画布原生）与 (Mixed 1) / （Mixed 1）（圆括号，
-     多半是粘贴时被转掉的）—— 语义一样，都是「第 N 张参考图」。 */
-function promptRefNormalize(text) {
+     多半是粘贴时被转掉的）—— 语义一样，都是「本节点第 N 份素材」。
+   类型与序号走 legacyRefTarget：Mixed 跨素材类型编号，指向音频的那几条
+   要写成 <Audio k> 而不是 <Picture 5>（否则引擎按第 5 张图去找，找不到就是缺图）。 */
+function promptRefNormalize(text, n) {
   if (typeof text !== 'string') return '';
   if (text.indexOf('{{') < 0 && text.indexOf('(') < 0 && text.indexOf('（') < 0) return text;
   const swap = (all, tag, num) => {
     const i = Number(num);
     if (!(i >= 1 && i <= 32)) return all;
-    return '<' + PROMPT_REF_ALIAS[String(tag).toLowerCase()] + ' ' + i + '>';
+    const target = legacyRefTarget(n, tag, i);
+    const out = target.kind === 'audio' ? 'Audio' : target.kind === 'video' ? 'Video' : 'Picture';
+    return '<' + out + ' ' + target.idx + '>';
   };
   return text
     .replace(/\{\{\s*(mixed|image|img|picture|ref|video|audio|voice)\s*(\d{1,3})\s*\}\}/gi, swap)
     .replace(/[（(]\s*(mixed|image|img|picture|ref|video|audio|voice)\s*(\d{1,3})\s*[)）]/gi, swap);
 }
 /* 「H3 转换」开关（面板工具栏上那颗按钮，记在本机）：
-   开 —— 提示框里 {{Mixed 1}} 显示成 P1 缩略图，提交给 ComfyUI 前改写成 <Picture 1>；
+   开 —— 提示框里 {{Mixed 1}} 显示成 P1 缩略图（指向音频的那几条显示成 A1），
+        提交给 ComfyUI 前改写成 <Picture 1> / <Audio 1>；
    关 —— 认不出也不改，原文一个字不动地进去。
    默认开：画布上多数提示词是从旧画布搬过来的，不转就是一堆 {{...}} 直送工作流。
    关掉是有正经用处的：外部接口模板里的 {{prompt}} / {{refs.images.0}} 长得像，
@@ -1285,10 +1402,11 @@ function refConvertOn() {
 function setRefConvert(on) {
   try { localStorage.setItem(REF_CONVERT_KEY, on ? '1' : '0'); } catch (e) { }
 }
-/* 提交前的唯一入口：开关关掉时一个字都不动 */
-function promptForEngine(text) {
+/* 提交前的唯一入口：开关关掉时一个字都不动。
+   带节点是为了让 Mixed → Picture/Audio 的类型判断与界面同一份（legacyRefTarget）。 */
+function promptForEngine(text, n) {
   const src = typeof text === 'string' ? text : '';
-  return refConvertOn() ? promptRefNormalize(src) : src;
+  return refConvertOn() ? promptRefNormalize(src, n) : src;
 }
 /* 面板脚注用：这段提示词里有几处待转换的旧画布引用 */
 function mixedRefCount(text) {
@@ -1299,8 +1417,8 @@ function mixedRefCount(text) {
   return (text.match(re) || []).length;
 }
 
-function h3RefUsage(text) {
-  const src = promptRefNormalize(text);
+function h3RefUsage(text, n) {
+  const src = promptRefNormalize(text, n);
   const pick = tag => {
     const out = [];
     const re = new RegExp('<' + tag + '\\s*(\\d+)>', 'gi');
@@ -1334,7 +1452,23 @@ async function uploadToComfy(url, n) {
 
 /* 节点上选的执行渠道；空 = 跟随全局默认渠道（与 app_exec.channel_keys 同口径）。 */
 function channelOf(n) {
-  return String((n && n.channelId) || '').trim();
+  /* 这个节点这次投给谁。三个来源，说得越具体越优先：
+       ① 节点钉了具体渠道（模型菜单里选了某一家）→ 就是它；
+       ② 节点钉的是「随机可用」（any）/「跟随默认」（auto）→ 看画布执行源：
+          顶栏弹层选了渠道，就收窄成「所选渠道里随机」。以前这里直接返回
+          `any`，后端 expand 会展开成**全部启用端点**（app/channels.py），
+          画布级 execChannel 等于没人看 —— 用户「右侧选了仙宫云，结果没用上」
+          就是这条路径，任务随机落到已关闭的本机或没装节点包的容器；
+       ③ 画布也没选 → 原值（any 仍全局随机，空仍跟随全局默认），
+          与 app_exec.channel_keys 同口径。
+     media 工具链（放大 / 截帧 / 局部重绘）走同一个函数：上传发生在建任务之前，
+     后端没法靠任务反推该传到哪台，只能靠这里给的 channel_id。 */
+  const own = String((n && n.channelId) || '').trim();
+  if (own && own !== 'any' && own !== 'auto') return own;
+  const s = (state.canvas && state.canvas.settings) || {};
+  const mine = String(s.execChannel || '').trim();
+  if (mine) return mine;
+  return own;
 }
 
 /* ---------------------------------- 渲染 ---------------------------------- */
@@ -1594,6 +1728,10 @@ let CATEGORY_MAP = {};
 function nodeTitle(n) {
   const custom = String(n.title || '').trim();
   if (custom) return custom.slice(0, 24);
+  /* 占位卡（放大 / 插帧这类「先落卡再跑」的派生节点）：标题就是它在干的事，
+     别退化成「图片节点」——空卡配一个通用名，用户分不清这是刚点的那条还是旧卡。 */
+  const pend = n.pending && n.pending.label ? String(n.pending.label).trim() : '';
+  if (pend) return pend.slice(0, 24);
   /* 素材卡：显示文件名而不是裸 id（img_mw75… 这种 id 对用户没意义），也不落「图片生成 N」 */
   if (isAssetNode(n)) {
     const pool = Array.isArray(n.images) ? n.images : [];
@@ -1726,6 +1864,15 @@ function stampImageSizes() {
 function nudgeVideoFrames() {
   requestAnimationFrame(() => {
     nodeLayer.querySelectorAll('video[data-nudge]').forEach(v => {
+      /* 播放条图标要在「任何来源的播放」下都跟着变：hover 静音预览是
+         canvas-node-dock 直接调 play() 的，不经过 playInline。这里挂一次
+         事件同步，渲染新建的 video 各自绑一份，on* 赋值不会叠加。 */
+      const card = v.closest('.h3-node');
+      if (card) {
+        v.onplay = () => syncPlayUI(card, v);
+        v.onpause = () => syncPlayUI(card, v);
+        syncPlayUI(card, v);
+      }
       if (v.dataset.nudged) return;
       v.dataset.nudged = '1';
       if (v.getAttribute('poster')) return;   // 有封面就不必再拉视频头去取首帧
@@ -1751,19 +1898,22 @@ function nodeHTML(n) {
     const verCount = isVideoGen(n) ? segVersions(n).length : 0;
     /* 封面用 webp 预览图（几十 KB），视频本身 preload="none"：
        一张画布动辄上百个镜头节点，全量拉 metadata 时每个 video 都要发一次 range 请求，
-       首屏能拖到三四秒；有了封面就不必先把所有视频的头部读一遍。 */
-    const poster = url ? thumbUrlFor(url, 420) : '';
+       首屏能拖到三四秒；有了封面就不必先把所有视频的头部读一遍。
+       档位同卡片图（见 thumbTierForCard）：近景按卡片屏幕像素吸附，远景 96，
+       高清值留 data-poster-lg 给放大时恢复。 */
+    const posterLg = url ? thumbUrlFor(url, thumbTierForCard(size.w, 1)) : '';
+    const poster = url ? thumbUrlFor(url, thumbTierForCard(size.w)) : '';
     body = `<div class="h3-card">
       <div class="h3-media" style="width:${size.w}px;height:${size.h}px">
         ${url ? `<div class="h3-fit-bg" style="background-image:url(&quot;${esc(poster || url)}&quot;)"></div>` : ''}
-        ${url ? `<video src="${esc(url)}"${poster && poster !== url ? ` poster="${esc(poster)}"` : ''} loop playsinline preload="none" data-nudge></video>`
+        ${url ? `<video src="${esc(url)}"${poster && poster !== url ? ` poster="${esc(poster)}"${posterLg !== poster ? ` data-poster-lg="${esc(posterLg)}"` : ''}` : ''} loop playsinline preload="none" data-nudge></video>`
         : `<div class="h3-ph">${ICON.video}<span>待生成视频</span></div>`}
         <span class="h3-tag tl">${esc(aspectOf(n))}</span>
         <span class="h3-tag tr">${esc(dims || '—')}</span>
         ${verCount > 0 ? `<button class="h3-tag br h3-ver-badge${verCount > 1 ? '' : ' single'}" data-hist="${esc(n.id)}" title="${verCount > 1 ? `查看 ${verCount} 个版本` : '当前 1 个版本，再出片会自动保留为新版本'}">${verCount} 版</button>` : ''}
         ${url ? `<div class="h3-playbar">
-          <button data-play><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
-          <div class="h3-scrub"><i></i><b></b></div>
+          <button data-play data-icon="play" title="播放 / 暂停">${ICON.play}</button>
+          <div class="h3-scrub" title="点击或拖动定位"><i></i><b></b></div>
           <span data-time>0.0s</span>
           <button data-expand><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
           <button data-save-node title="立即保存这个镜头">${ICON.save}</button>
@@ -1789,11 +1939,14 @@ function nodeHTML(n) {
     /* 非清单比例落档后 contain 两侧露 #08080a 边（2026-11-29 用户反馈）。
        框尺寸仍走 __nodeSpec 常用比例清单（11-15 整齐口径不变）；清单里的比例
        已零留白，这层模糊底只兜清单外比例。用同一张缩略图放大模糊铺底，
-       主体照旧完整 contain；缩略图 img 已经请求过，背景层零额外请求。 */
+       主体照旧完整 contain；缩略图 img 已经请求过，背景层零额外请求。
+       档位同主图（thumbTierForCard）：远景 96 也够铺这层 blur(20px) 的底。 */
+    const thumbLg = url ? thumbUrlFor(url, thumbTierForCard(size.w, 1)) : '';
+    const thumb = url ? thumbUrlFor(url, thumbTierForCard(size.w)) : '';
     body = `<div class="h3-card">
       <div class="h3-media" style="width:${size.w}px;height:${size.h}px">
-        ${url ? `<div class="h3-fit-bg" style="background-image:url(&quot;${esc(thumbUrlFor(url, 640))}&quot;)"></div>` : ''}
-        ${url ? `<img src="${esc(thumbUrlFor(url, 640))}" data-full="${esc(url)}" data-src="${esc(url)}" alt="" loading="lazy" decoding="async">` : `<div class="h3-ph">${ICON.image}<span>${esc(imageEmptyHint(n))}</span></div>`}
+        ${url ? `<div class="h3-fit-bg" style="background-image:url(&quot;${esc(thumb)}&quot;)"></div>` : ''}
+        ${url ? `<img src="${esc(thumb)}" data-full="${esc(url)}" data-src="${esc(url)}"${thumbLg !== thumb ? ` data-thumb-lg="${esc(thumbLg)}"` : ''} alt="" loading="lazy" decoding="async">` : `<div class="h3-ph">${ICON.image}<span>${esc(running ? '生成中…' : imageEmptyHint(n))}</span></div>`}
         ${url ? `<span class="h3-tag tr" data-size>—</span>` : ''}
         ${vers.length > 1 ? `<button class="h3-tag br h3-ver-badge" data-hist="${esc(n.id)}" title="${vers.length} 个版本 · 当前显示最终版 ${finIdx >= 0 ? versionLabel(vers[finIdx], finIdx) : ''}，点开可换">${vers.length} 版 ›</button>` : ''}
       </div></div>`;
@@ -1836,7 +1989,11 @@ const ICON = {
   fit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>',
   sparkle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3l1.8 4.9 4.9 1.8-4.9 1.8L12 16.4l-1.8-4.9L5.3 9.7l4.9-1.8z"/><path d="M18.4 15.4l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg>',
-  save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg>'
+  save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg>',
+  /* 播放条按钮：play/pause 成对存在，播放中必须能看出「可以暂停」（用户 2026-12-07 反馈） */
+  play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 4.8v14.4L19 12z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8h3.5v14.4H7zM13.5 4.8H17v14.4h-3.5z"/></svg>',
+  film: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>'
 };
 
 /* 连线 */
@@ -2117,7 +2274,12 @@ function renderPanel() {
   /* 底部胶囊 */
   const modelPill = $('#modelPill');
   const paramPill = $('#paramPill');
-  if (kind === 'video') {
+  if (n.type === 'longform') {
+    modelPill.innerHTML = `<b>长视频 · 整曲</b><span style="opacity:.55">分段编排 · 本地</span><span class="h3-caret">▾</span>`;
+    modelPill.title = '按段长自动切分整曲，逐段 H3 生成后对齐拼接（配方在服务端 longform_recipes）';
+    paramPill.textContent = `段长 ${Number(n.targetSeconds || 12)}s · ${aspectOf(n)}`;
+    renderRefPill(n, up);
+  } else if (kind === 'video') {
     const wfMeta = H3_VIDEO_WORKFLOWS.find(w => w.name === (n.workflow || VIDEO_TPL));
     const wfShort = wfMeta ? wfMeta.short : String(n.workflow || VIDEO_TPL).replace(/^canvas\//, '').replace(/\.json$/, '');
     modelPill.innerHTML = `<b>MiniMax H3</b><span style="opacity:.55">${esc(wfShort)} · 本地</span><span class="h3-caret">▾</span>`;
@@ -2885,7 +3047,7 @@ function refChip(m, i, kind) {
 /* <Picture n> 等引用越界是硬错误；有参考但没引用只做轻提示 */
 function h3RefIssue(n, text) {
   const up = upstreamMedia(n.id);
-  const use = h3RefUsage(text);
+  const use = h3RefUsage(text, n);
   const overflow = (ids, count, label, tag) => {
     const bad = [...new Set(ids.filter(i => i < 1 || i > count))];
     return bad.length ? `<${tag} ${bad[0]}> 超出当前 ${count} 个${label}` : '';
@@ -2920,7 +3082,7 @@ function updatePromptFoot() {
   count.title = lack
     ? `${lack} 处引用没有对应素材（这个节点接的素材不够）：框里虚线那几枚就是，接上素材或把编号改小`
     : refs
-      ? `${refs} 处 {{Mixed N}} 这类引用：框里显示成 P1，提交时写成 <Picture N>（脚注「引用转换」可关）`
+      ? `${refs} 处 {{Mixed N}} 这类引用：框里显示成 P1 / A1，提交时写成 <Picture N> / <Audio N>（脚注「引用转换」可关）`
       : '';
   syncRefConvBtn();
   const hint = $('#promptHint');
@@ -3208,12 +3370,28 @@ async function saveVideoNode(n) {
 }
 
 /* --------------------------------- 视图 --------------------------------- */
+/* 画布缩放的三条边界，四个消费方共用这一份：适配视图、滚轮（zoomAt）、存档恢复
+   （13-io-boot 的 normalizeCanvasViewport）、补丁层小地图（__h3.viewLimits）。
+   下限按真实画布定：481 个节点、4 万像素宽的画布要缩到 2.8% 才装得进一屏。
+   原先写死 0.1，装不下就退化成「以锚点居中」，点「适配视图」看到的是把某一块
+   放大，而不是整幅（2026-12-08 用户口径）。下限放低后这几处必须同时放宽，
+   否则适配完一滚轮就被夹回 0.1，画面跳三倍。 */
+const VIEW_MIN_S = 0.02;
+const VIEW_MAX_S = 2.4;
+/* 适配视图的放大上限：两三个节点的小画布不该被顶到满屏，1.1 = 略放大一点。 */
+const FIT_MAX_S = 1.1;
+/* 适配视图的缩小下限（2026-12-12 用户口径：「适配默认不能小于 10%」）：
+   整幅适配再小，节点就成了截图里的一小撮，读不了内容——宁可靠主体范围/锚点取景。
+   滚轮与存档仍走 VIEW_MIN_S（2%）：大画布手动缩小看全幅的能力不受影响。 */
+const FIT_MIN_S = 0.1;
+
 function quantileOf(values, p) {
   const v = values.slice().sort((a, b) => a - b);
   return v[Math.min(v.length - 1, Math.max(0, Math.floor((v.length - 1) * p)))];
 }
-/* 缩到下限还装不下时的取景锚点：优先连线最多的节点，全都没连线就取节点坐标中位数。
-   一个被拖到远空的游离节点能把包围盒撑到几十屏，按包围盒居中会让首屏落进空白区。 */
+/* 连主体范围都装不下时的取景锚点：优先连线最多的节点，全都没连线就取节点坐标中位数。
+   一个被拖到远空的游离节点能把包围盒撑到几十屏，按包围盒居中会让首屏落进空白区。
+   走到这里是「全幅 → 主体范围 → 锚点」的最后一级（见 fitView）。 */
 function fitAnchor(list) {
   const deg = new Map();
   state.connections.forEach(c => {
@@ -3233,32 +3411,76 @@ function fitAnchor(list) {
   const cy = list.map(n => rectOf(n).y + rectOf(n).h / 2);
   return { x: quantileOf(cx, 0.5), y: quantileOf(cy, 0.5) };
 }
-function fitView() {
-  const list = displayNodes();
-  if (!list.length) { state.view = { x: 90, y: 90, s: 1 }; applyView(); return; }
+/* 适配的留白：四边各留 90px，卡片不会顶到栏边 */
+const FIT_PAD = 90;
+/* 主体范围：两端各裁 2% 的节点当游离。只在全幅装不下时启用 —— 它让「绝大多数
+   节点」进得来，代价是裁掉的那几个在视野外（会 toast 说一声，不偷偷丢）。 */
+const FIT_TRIM = 0.02;
+
+function boundsOf(list) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   list.forEach(n => {
     const r = rectOf(n);
     x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y);
     x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h);
   });
+  return { x0, y0, x1, y1 };
+}
+/* 节点太少时 2% 裁不出整数个，返回 null 走全幅；分位裁剪不需要知道谁远谁近，
+   也不靠「连线最多的节点」这类特例判断 */
+function coreBounds(list) {
+  if (list.length < 20) return null;
+  const rs = list.map(rectOf);
+  const q = (get, p) => quantileOf(rs.map(get), p);
+  return {
+    x0: q(r => r.x, FIT_TRIM), y0: q(r => r.y, FIT_TRIM),
+    x1: q(r => r.x + r.w, 1 - FIT_TRIM), y1: q(r => r.y + r.h, 1 - FIT_TRIM)
+  };
+}
+function fitRatio(box, b) {
+  return Math.min((b.width - FIT_PAD * 2) / (box.x1 - box.x0 || 1),
+                  (b.height - FIT_PAD * 2) / (box.y1 - box.y0 || 1));
+}
+/* 落在 box 外的节点数：只用来如实报数，不参与取景 */
+function outsideOf(list, box) {
+  return list.filter(n => {
+    const r = rectOf(n);
+    return r.x + r.w <= box.x0 || r.x >= box.x1 || r.y + r.h <= box.y0 || r.y >= box.y1;
+  }).length;
+}
+function fitView(opts) {
+  const list = displayNodes();
   const b = boardRect();
-  const pad = 90;
-  const raw = Math.min((b.width - pad * 2) / (x1 - x0 || 1), (b.height - pad * 2) / (y1 - y0 || 1));
-  const s = clamp(raw, 0.1, 1.1);
+  if (!list.length) { state.view = { x: 90, y: 90, s: 1 }; applyView(); return; }
+  let box = boundsOf(list);
+  let raw = fitRatio(box, b);
+  let dropped = 0;
+  /* 适配结果低于 FIT_MIN_S（10%）时逐级退让，每一级都比上一级更近：
+     全幅 → 主体范围（两端各裁 2% 分位，游离节点出框但画面能读）→ 锚点居中。
+     全幅小成「一小撮」多半是几个被拖到远空的游离节点把包围盒撑到几十屏
+     （162 节点画布实测：全幅 8704×38251 要 1.7%，主体 5932×7830 要 8.5%）。
+     下限从 2% 提到 10% 后这一级几乎总会在全幅适配时触发；裁掉的节点数用
+     toast 报出来，不偷偷丢。连主体都装不下才用锚点兜底（此时 s = FIT_MIN_S）。 */
+  if (raw < FIT_MIN_S) {
+    const core = coreBounds(list);
+    const coreRaw = core ? fitRatio(core, b) : 0;
+    if (coreRaw > raw) { box = core; raw = coreRaw; dropped = outsideOf(list, core); }
+  }
+  const s = clamp(raw, FIT_MIN_S, FIT_MAX_S);
   if (raw < s) {
-    // 装不下：包围盒居中会停在节点稀疏的空白带（151 个节点的画布曾因 1 个远空节点整屏全空）
     const a = fitAnchor(list);
     state.view = { x: b.width / 2 - a.x * s, y: b.height / 2 - a.y * s, s };
   } else {
     state.view = {
-      x: pad + (b.width - pad * 2 - (x1 - x0) * s) / 2 - x0 * s,
-      y: pad + (b.height - pad * 2 - (y1 - y0) * s) / 2 - y0 * s,
+      x: FIT_PAD + (b.width - FIT_PAD * 2 - (box.x1 - box.x0) * s) / 2 - box.x0 * s,
+      y: FIT_PAD + (b.height - FIT_PAD * 2 - (box.y1 - box.y0) * s) / 2 - box.y0 * s,
       s
     };
   }
   applyView();
   placePanel();
+  /* 裁掉了节点就说一声：不然用户会以为节点丢了。开机自动适配不弹（opts.quiet） */
+  if (dropped && !(opts && opts.quiet)) toast(`已按主体范围适配 · ${dropped} 个远处节点在视野外`);
 }
 /* board 尺寸缓存：避免每次缩放/换算都强制 layout */
 let boardRectCache = null;
@@ -3271,7 +3493,7 @@ function invalidateBoardRect() { boardRectCache = null; }
 function zoomAt(cx, cy, factor) {
   const b = boardRect();
   const s0 = state.view.s;
-  const s1 = clamp(s0 * factor, 0.1, 2.4);
+  const s1 = clamp(s0 * factor, VIEW_MIN_S, VIEW_MAX_S);
   if (s1 === s0) return;
   const wx = (cx - b.left - state.view.x) / s0;
   const wy = (cy - b.top - state.view.y) / s0;
@@ -3282,7 +3504,8 @@ function zoomAt(cx, cy, factor) {
 }
 
 /* ------------------------------- 布局整理 -------------------------------- */
-function tidyLayout() {
+/* opts.quiet 透给 fitView：开机自动整理不该弹「按主体范围适配」——那时用户还没动手 */
+function tidyLayout(opts) {
   const gens = state.nodes.filter(isGen);
   const absorbed = absorbedOutputIds();
   const placed = new Set();
@@ -3329,8 +3552,9 @@ function tidyLayout() {
     if (g && out) { out.x = Number(g.x || 0) + 470; out.y = Number(g.y || 0); out.w = 430; out.h = 266; }
   });
   state.canvas.settings = { ...(state.canvas.settings || {}), h3Tidy: true };
+  /* 同 boot：先定位再渲染，缩略图档位才能一次选对（见 thumbTier） */
+  fitView({ quiet: !!(opts && opts.quiet) });
   render();
-  fitView();
   scheduleSave();
 }
 
@@ -3353,7 +3577,7 @@ function applyLayout(key) {
   else return;
   state.canvas.settings = { ...(state.canvas.settings || {}), layout: key };
   render();
-  fitView();
+  fitView({ quiet: true });   // 紧跟一条「已应用 XXX」，两条 toast 叠在一起只会看见后一条
   scheduleSave();
   const preset = LAYOUT_PRESETS.find(t => t.key === key);
   toast('已应用「' + (preset ? preset.name : key) + '」');
@@ -3783,9 +4007,29 @@ function bindBoard() {
       return;
     }
     if (e.target.closest('[data-save-node]')) { saveVideoNode(n); return; }
+    if (e.target.closest('.h3-scrub')) { seekInline(el, e.clientX); return; }
     if (e.target.closest('[data-play]')) { playInline(el, n); return; }
     if (e.target.closest('[data-port]')) return;
     openPanel(n.id);
+  });
+
+  /* 播放条拖动定位：pointerdown 自己接手，别再让板层当成拖画布 */
+  nodeLayer.addEventListener('pointerdown', e => {
+    const scrub = e.target.closest('.h3-scrub');
+    if (!scrub) return;
+    const el = scrub.closest('.h3-node'); if (!el) return;
+    const v = el.querySelector('video');
+    if (!v || !isFinite(v.duration) || v.duration <= 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    seekInline(el, e.clientX);
+    const move = ev => seekInline(el, ev.clientX);
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
   });
 
   nodeLayer.addEventListener('dblclick', e => {
@@ -3797,11 +4041,30 @@ function bindBoard() {
   });
 }
 
+/* 播放条状态同步：图标随 paused 切换 + 播放中控件常驻（不靠 hover 才看得见）。
+   用户 2026-12-07：「这个播放没有暂停吗」——以前能切但图标死写三角，看不出可暂停。 */
+function syncPlayUI(el, v) {
+  const btn = el.querySelector('[data-play]');
+  if (btn) {
+    const want = v.paused ? 'play' : 'pause';
+    // renderNodes 每次都会调到这里，同一图标不重复写 innerHTML（避免无谓重建 svg）
+    if (btn.dataset.icon !== want) { btn.dataset.icon = want; btn.innerHTML = ICON[want]; }
+  }
+  el.classList.toggle('playing', !v.paused);
+}
+
 function playInline(el, n) {
   const v = el.querySelector('video');
   if (!v) return;
-  if (v.paused) { v.play(); } else { v.pause(); }
-  v.onpause = () => { };
+  if (v.paused) {
+    const p = v.play();
+    if (p && p.catch) p.catch(() => { });
+  } else {
+    v.pause();
+  }
+  // on* 赋值不会叠加监听；loop / 外部 play 也能把图标拉回正确状态
+  v.onplay = () => syncPlayUI(el, v);
+  v.onpause = () => syncPlayUI(el, v);
   v.ontimeupdate = () => {
     const bar = el.querySelector('.h3-scrub i'); const dot = el.querySelector('.h3-scrub b');
     const t = el.querySelector('[data-time]');
@@ -3810,6 +4073,23 @@ function playInline(el, n) {
     if (dot) dot.style.left = pct + '%';
     if (t) t.textContent = v.currentTime.toFixed(1) + 's';
   };
+  syncPlayUI(el, v);
+}
+
+/* 进度条定位：点击/拖动。画布是 CSS transform 缩放，getBoundingClientRect 与
+   clientX 同在屏幕坐标系，比例可直接用。 */
+function seekInline(el, clientX) {
+  const v = el.querySelector('video');
+  const scrub = el.querySelector('.h3-scrub');
+  if (!v || !scrub || !isFinite(v.duration) || v.duration <= 0) return;
+  const r = scrub.getBoundingClientRect();
+  const pct = clamp((clientX - r.left) / Math.max(1, r.width), 0, 1);
+  v.currentTime = pct * v.duration;
+  const bar = scrub.querySelector('i'); const dot = scrub.querySelector('b');
+  const t = el.querySelector('[data-time]');
+  if (bar) bar.style.width = (pct * 100) + '%';
+  if (dot) dot.style.left = (pct * 100) + '%';
+  if (t) t.textContent = v.currentTime.toFixed(1) + 's';
 }
 
 function fitTo(n) {
@@ -3997,19 +4277,48 @@ function upscaleLongSide(w, h, scale) {
   return Math.min(8192, Math.max(1024, target));
 }
 
-/* 量原图 → 组装放大请求体（右键「放大图片…」与画布工具 media.upscale 共用一份） */
 /* 量原图 → 组装放大请求体（右键「放大图片…」与画布工具 media.upscale 共用一份）
-   `n` 只是用来取节点上选的渠道：放大是新任务，得跟原节点打同一台机器。 */
-async function composeUpscaleBody(url, scale, n) {
+   `n` 只是用来取节点上选的渠道：放大是新任务，得跟原节点打同一台机器。
+
+   2026-12-09 用户「图片和视频放大默认用 kandinsky」：应用与档位不再写死，
+   从「设置 → 画布工具」的绑定读（image.upscale / video.upscale）。倍数档按
+   scale 在绑定声明的档位清单里挑数值最接近的一档，长边档仍按原图长边 × 倍数
+   算像素 —— 换绑一条工作流不必改这里一行代码。 */
+async function composeUpscaleBody(url, scale, n, kind) {
   const comfyName = await uploadToComfy(url, n);
-  let size = null;
-  try { size = await fetchImageSize(url); } catch (e) { /* 量不到吃默认长边 */ }
-  const longSide = upscaleLongSide(size && size.w, size && size.h, scale);
+  const isVideo = kind === 'video';
+  const slotId = isVideo ? 'video.upscale' : 'image.upscale';
+  const links = window.__toolLinks;
+  const binding = links && typeof links.sync === 'function' ? links.sync(slotId) : null;
+  const appId = (binding && binding.app && binding.app.id) || '';
+  if (!appId) throw new Error(isVideo ? '视频放大还没绑应用（设置 → 画布工具）'
+                                       : '图片放大还没绑应用（设置 → 画布工具）');
+  const values = { source: comfyName };
+  const tierParam = (binding && binding.tiers_param) || '';
+  const tiersKind = (binding && binding.tiers_kind) || 'long_side';
+  const tiers = (binding && binding.tiers) || [];
+  if (tierParam) {
+    if (tiersKind === 'factor') {
+      /* 倍数枚举：倍数档的值长什么样由绑定自己声明（'x2' / '2' 都有），
+         从 tiers 里挑一个「数值最接近想要的倍数」的档，原样传，不转数字。
+         硬编码 'x'+factor 会把纯数字档（视频超分 c_scale_factor）配成非法值。 */
+      const factor = Number(scale) === 3 ? 4 : 2;
+      const pick = (tiers || []).map(function (v) {
+        return { v: v, n: Number(String(v).replace(/^x/i, '')) || 0 };
+      }).sort(function (a, b) {
+        return Math.abs(a.n - factor) - Math.abs(b.n - factor);
+      })[0];
+      values[tierParam] = pick ? pick.v : (tiers[0] || '');
+    } else {
+      let size = null;
+      try { size = await fetchImageSize(url); } catch (e) { /* 量不到吃默认长边 */ }
+      values[tierParam] = upscaleLongSide(size && size.w, size && size.h, scale);
+    }
+  }
   const plan = await jsonFetch('/api/canvas/resources/compose', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      class: 'image', tool: 'builtin/upscale-vosr2-seedvr2',
-      values: { source: comfyName, c_long_side: longSide }
+      class: isVideo ? 'video' : 'image', tool: appId, values: values
     })
   });
   if (!plan || !plan.body) throw new Error('放大工具没有组装出请求');
@@ -4021,22 +4330,33 @@ async function submitVosr2(nodeId, scale, url) {
   const n = nodeById(nodeId);
   if (!n || !url) throw new Error('这个节点还没有可放大的素材');
   const kind = guessKind(url);
-  if (kind === 'video') throw new Error('视频放大暂无工具（目录里的放大模板只支持图片）');
   if (kind === 'audio') throw new Error('音频不支持分辨率放大');
   // 放大只认 ×2 / ×3：菜单与 agent 同口径，越界落 2
   const factor = Number(scale) === 3 ? 3 : 2;
-  const plan = await composeUpscaleBody(url, factor, n);
-  plan.body.client_id = CLIENT_ID;
-  const task = await jsonFetch('/api/canvas-comfy-tasks', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(plan.body)
-  });
-  addVosr2Pending({
-    taskId: task.task_id, nodeId: n.id, scale: factor,
-    kind: 'image', startedAt: Date.now()
-  });
-  return { taskId: task.task_id, nodeId: n.id, scale: factor,
-           kind: 'image', done: !!task.done };
+  /* 先落占位卡，再去上传底图 + 组装请求（这两步本身就要几秒）：
+     用户点下放大就该在画布上看到「放大 ×2 · 生成中」，而不是盯着不动的画布。 */
+  const out = addUpscalePlaceholder(n, factor, false);
+  setRunning(out.id, true);
+  render();
+  scheduleSave();
+  try {
+    const plan = await composeUpscaleBody(url, factor, n, kind);
+    plan.body.client_id = CLIENT_ID;
+    const task = await jsonFetch('/api/canvas-comfy-tasks', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(plan.body)
+    });
+    addVosr2Pending({
+      taskId: task.task_id, nodeId: n.id, outId: out.id, scale: factor,
+      kind: kind, startedAt: Date.now()
+    });
+    return { taskId: task.task_id, nodeId: n.id, outId: out.id, scale: factor,
+             kind: kind, done: !!task.done };
+  } catch (err) {
+    /* 提交都没成，占位卡不能留在画布上冒充「在跑」 */
+    dropUpscalePlaceholder(out.id);
+    throw err;
+  }
 }
 
 async function finishVosr2(taskId, onDone) {
@@ -4045,20 +4365,26 @@ async function finishVosr2(taskId, onDone) {
   const nodeId = info ? info.nodeId : '';
   const factor = info ? info.scale : 2;
   const isVideo = info ? (info.kind === 'video') : false;
+  const outId = info && info.outId ? info.outId : '';
   const n = info ? nodeById(info.nodeId) : null;
   const showRun = n && isVideoGen(n);
   if (showRun) setRunning(n.id, true);
+  if (outId) setRunning(outId, true);
   try {
     const st = await jsonFetch('/api/canvas-comfy-tasks/' + encodeURIComponent(taskId));
     if (st.status === 'failed') throw new Error(st.error || '放大失败');
-    const result = st.status === 'succeeded' ? (st.result || {}) : await waitTask(taskId);
+    const result = st.status === 'succeeded' ? (st.result || {}) : await waitTask(taskId, runProgressHook(outId));
     if (!n) throw new Error('放大任务的原节点已经不在画布上');
-    placeVosr2Result(n, result, factor, isVideo);
+    placeVosr2Result(n, result, factor, isVideo, outId);
     if (typeof onDone === 'function') { try { onDone(n.id); } catch (e) { } }
     toast(`放大完成（×${factor}）`);
+  } catch (err) {
+    dropUpscalePlaceholder(outId);
+    throw err;
   } finally {
     clearVosr2Pending(taskId);
     if (showRun) setRunning(n.id, false);
+    if (outId) setRunning(outId, false);
     render();
     scheduleSave();
   }
@@ -4068,27 +4394,31 @@ async function runVosr2(nodeId, scale, url) {
   const n = nodeById(nodeId);
   if (!n || !url) return toast('这个节点还没有可放大的素材', true);
   const kind = guessKind(url);
-  if (kind === 'video') return toast('视频放大暂无工具（目录里的放大模板只支持图片）', true);
   if (kind === 'audio') return toast('音频不支持分辨率放大', true);
   const factor = Number(scale) === 3 ? 3 : 2;
-  toast(`VOSR2 图片放大 ×${factor}（目标长边按原图现算）…`);
+  const isVideo = kind === 'video';
+  toast(`${isVideo ? '视频' : '图片'}放大 ×${factor}（用「画布工具」里绑的应用）…`);
   const showRun = isVideoGen(n);
   let taskId = '';
+  let outId = '';
   if (showRun) setRunning(n.id, true);
   try {
     const submitted = await submitVosr2(nodeId, scale, url);
     taskId = submitted.taskId;
-    const result = await waitTask(taskId);
-    placeVosr2Result(n, result, factor, false);
+    outId = submitted.outId || '';
+    const result = await waitTask(taskId, runProgressHook(outId));
+    placeVosr2Result(n, result, factor, isVideo, outId);
     clearVosr2Pending(taskId);
     render();
     scheduleSave();
     toast(`放大完成（×${factor}）`);
   } catch (err) {
     if (taskId) clearVosr2Pending(taskId);
+    dropUpscalePlaceholder(outId);
     toast('放大失败：' + err.message, true);
   } finally {
     if (showRun) setRunning(n.id, false);
+    if (outId) setRunning(outId, false);
   }
 }
 
@@ -4148,16 +4478,20 @@ function nodeContextMenu(id, cx, cy) {
       }
     });
   }
-  /* 放大入口只挂图片：目录里的放大模板（builtin/upscale-vosr2-seedvr2 /
-     builtin/upscale-esrgan）都只吃图片，视频没有放大工具，菜单不给假入口。 */
+  /* 放大入口：图片与视频现在都能放大（2026-12-09 用户），背后应用由
+     「设置 → 画布工具」的 image.upscale / video.upscale 绑定决定，默认 kandinsky。 */
   const upMedia = (kind === 'video' && isVideoGen(n)) ? videoResultOf(n) : (media || null);
-  if (upMedia && (upMedia.kind || guessKind(upMedia.url)) === 'image') {
+  const upKind = upMedia && (upMedia.kind || guessKind(upMedia.url));
+  if (upMedia && (upKind === 'image' || upKind === 'video')) {
     items.push({ sep: true });
     items.push({
-      label: '图片放大 ×2（VOSR2）',
+      label: (upKind === 'video' ? '视频' : '图片') + '放大 ×2',
       onClick: () => runVosr2(id, 2, upMedia.url)
     });
-    items.push({ label: '图片放大 ×3（VOSR2）', onClick: () => runVosr2(id, 3, upMedia.url) });
+    items.push({
+      label: (upKind === 'video' ? '视频' : '图片') + '放大 ×3',
+      onClick: () => runVosr2(id, 3, upMedia.url)
+    });
   }
   items.push({ label: '重命名 / 分类…', onClick: () => openNodeMetaDialog(id) });
   items.push({ label: '复制节点', kbd: 'Ctrl C', onClick: () => copyNode(id) });
@@ -5128,6 +5462,39 @@ function durPresets() {
 function renderPopover(n) {
   const kind = cardKind(n);
   const pop = $('#popover');
+  /* 长视频节点：段长（整曲按它切分）+ 比例，没有清晰度/数量那些单段概念。
+     档位来自配方声明（target 的合法区间），不写死数值。 */
+  if (n.type === 'longform') {
+    const lf = window.__longform || {};
+    const plan = (typeof lf.planFor === 'function' ? lf.planFor(n) : null) || {};
+    const target = Number(n.targetSeconds || plan.target || 12);
+    const lo = Number(plan.min || 2), hi = Number(plan.max || 12);
+    pop.innerHTML = `
+      <div class="h3-pop-sec"><label>段长（整曲按它切分）</label>
+        <input class="h3-slider" type="range" min="${lo}" max="${hi}" step="1" value="${target}" data-lf-target>
+        <div class="h3-slider-row"><span>${lo}s</span><b>${target}s</b><span>${hi}s</span></div>
+      </div>
+      <div class="h3-pop-sec"><label>比例</label>
+        <div class="h3-pop-grid" style="grid-template-columns:repeat(4,1fr)">
+          ${ASPECTS.map(a => {
+      const [w, h] = ASPECT_ICON[a];
+      return `<button class="h3-opt h3-ratio${a === aspectOf(n) ? ' on' : ''}" data-ar="${a}">
+              <i style="width:${Math.min(w, 22)}px;height:${Math.min(h, 22)}px"></i><span>${a}</span></button>`;
+    }).join('')}
+        </div>
+      </div>
+      <div class="h3-pop-sec"><label>声音</label>
+        <div class="h3-slider-row"><span style="color:var(--h3-text-2)">以原曲音轨为准（每段口型对齐，末尾硬接）</span><b style="color:var(--h3-ok)">原声</b></div>
+      </div>`;
+    const tSlider = pop.querySelector('[data-lf-target]');
+    if (tSlider) tSlider.addEventListener('input', () => {
+      const v = Number(tSlider.value);
+      n.targetSeconds = v;
+      tSlider.nextElementSibling.querySelector('b').textContent = v + 's';
+      scheduleSave();
+    });
+    return;
+  }
   if (kind === 'video') {
     const mp = mpOf(n), dur = durationOf(n), ar = aspectOf(n);
     pop.innerHTML = `
@@ -5236,6 +5603,12 @@ function renderPopover(n) {
       const ar = btn.dataset.ar;
       if (isVideoGen(n)) { const s = segOf(n, true); s.aspectRatio = ar; }
       n.aspectRatio = ar;
+    }
+    /* 长视频节点没有 seg/清晰度/数量概念：比例落 n.aspectRatio 就够了，
+       下面那些单段字段不该碰（碰了会在提交时把无关值带进工作流 values）。 */
+    if (n.type === 'longform') {
+      renderPopover(n); renderPanel(); renderNodes(); scheduleSave();
+      return;
     }
     if (btn.dataset.mp) {
       const v = Number(btn.dataset.mp);
@@ -5666,27 +6039,61 @@ async function uploadFiles(files, kind) {
 async function runCurrent() {
   const n = nodeById(state.panelId);
   if (!n) return;
+  /* 长视频节点：交给 canvas-longform.js（服务端 job 编排），不走本地逐段链 */
+  if (n.type === 'longform') {
+    if (window.__longform && window.__longform.run) return window.__longform.run(n);
+    return toast('长视频组件未加载', true);
+  }
   if (isVoiceGen(n)) return runVoice(n);
   if (cardKind(n) === 'video') return runVideo(n);
   if (cardKind(n) === 'text') return;
   return runImage(n);
 }
 
+/* 失败留痕（2026-12-13 用户：「节点上也要体现上一次报错」）：
+ * runImage / runVideo / runVoice 三条链的 catch 只 toast 一句，三秒就没了，
+ * 节点上什么都没留 —— 用户看到的就是「点了没反应」。这里统一做两件事：
+ *   ① n.runError = 原因 → 面板 panelError 与 dock 的 .nd-error 行照常显示
+ *     （这两处本来就渲染 runError，只是「提交前就 return 的拦截」没写它）；
+ *   ② __cgp.error 把失败钉在卡上（已有产物 = 右上角角标；空卡 = 红条），
+ *     与 canvas-model-menu watchPoll、__mt.markFailed 同一个落点。
+ * 调用方负责先写 n.runError 再喊这个，还是直接把这个当唯一出口都行。 */
+function markRunFailed(n, message, opts) {
+  const msg = String(message == null ? '' : message).replace(/\s+/g, ' ').trim() || '生成失败';
+  if (n) n.runError = msg;
+  const cgp = window.__cgp;
+  if (n && cgp && typeof cgp.error === 'function') {
+    try { cgp.error(n.id, msg, { badge: !!(opts && opts.badge) }); } catch (e) { /* 装饰层出错不影响主流程 */ }
+  }
+}
+
+/* 成功要收掉上一轮的失败角标/红条：__cgp.finish（= fail 同名入口）就是干这个的。
+ * applyImageResult / applyVideoResult / 语音成功路径各喊一声，不留过期红标。 */
+function clearRunFailed(n) {
+  const cgp = window.__cgp;
+  if (n && cgp && typeof cgp.clearError === 'function') {
+    try { cgp.clearError(n.id); } catch (e) { /* 同上 */ }
+  }
+}
+
 function setRunning(id, on) {
+  /* 定时器按节点分：一个 setRunning._t 会让「第二个任务开始」把第一个的秒表掐掉，
+     角标停在「生成中 0s」像卡死（放大与生成可能同时在跑，2026-12-08）。 */
+  const timers = setRunning._t || (setRunning._t = {});
   if (on) state.running[id] = { startedAt: Date.now() };
   else delete state.running[id];
-  const el = document.getElementById('n_' + id);
   renderNodes();
-  $('#runBtn').classList.toggle('busy', !!on);
+  const rb = $('#runBtn');
+  if (rb) rb.classList.toggle('busy', !!on);
   paintPanelRun(id);
-  if (on) {
-    clearInterval(setRunning._t);
-    setRunning._t = setInterval(() => {
-      const r = state.running[id]; if (!r) return clearInterval(setRunning._t);
-      updateRunBadge(id);
-      paintPanelRun(id);
-    }, 1000);
-  }
+  clearInterval(timers[id]);
+  delete timers[id];
+  if (!on) return;
+  timers[id] = setInterval(() => {
+    if (!state.running[id]) { clearInterval(timers[id]); delete timers[id]; return; }
+    updateRunBadge(id);
+    paintPanelRun(id);
+  }, 1000);
 }
 
 function fmtClock(sec) {
@@ -5854,7 +6261,10 @@ async function runVoice(n) {
   if (!prompt) return toast('先写要念的台词', true);
   const up = upstreamMedia(n.id);
   const ref = up.audios[0];
-  if (!ref) return toast('先把一条参考音色（3-15 秒）连到这个节点', true);
+  if (!ref) {
+    markRunFailed(n, '先把一条参考音色（3-15 秒）连到这个节点');
+    return toast('先把一条参考音色（3-15 秒）连到这个节点', true);
+  }
 
   n.runError = '';
   n.runStatus = 'running';
@@ -5874,9 +6284,11 @@ async function runVoice(n) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         class: 'audio', tool: n.workflow || VOICE_TPL, node: n,
-        /* ref_convert：H3 转换开关（工具栏）。开着服务端把 {{Mixed 1}} 写成 <Picture 1>，关着原文不动 */
+        /* ref_convert：H3 转换开关（工具栏）。开着服务端把 {{Mixed 1}} 写成 <Picture 1>，关着原文不动。
+           值这里先自己改一遍：服务端不认节点上的来源素材表，{{Mixed 5}} 指向音频时
+           它只会写成 <Picture 5>（见 promptForEngine 的口径），落进工作流的就错了。 */
         ref_convert: refConvertOn(),
-        values: { source: comfyName, c_ref_seconds: end, prompt, seed }
+        values: { source: comfyName, c_ref_seconds: end, prompt: promptForEngine(prompt, n), seed }
       })
     });
     const res = plan || {};
@@ -5886,7 +6298,7 @@ async function runVoice(n) {
     if (!res.body) throw new Error('没有组装出请求（工具声明可能不完整）');
     const body = res.body;
     body.client_id = CLIENT_ID;
-    body.prompt = promptForEngine(prompt);
+    body.prompt = promptForEngine(prompt, n);
     /* 语义名回执：补丁层改写请求时优先用它，不按节点号猜（口径同 buildImageBody） */
     body.filled = res.filled || {};
     /* 与视频/图片同口径：带节点号，补丁层才能把这条请求换成接入的音频模型 */
@@ -5902,10 +6314,11 @@ async function runVoice(n) {
       if (st) { st.progress = p; paintPanelRun(n.id); updateRunBadge(n.id); }
     });
     const { secs } = applyVoiceResult(n, result, startedAt, seed, prompt, ref.url);
+    clearRunFailed(n);   // 成了就收掉上一轮的失败角标/红条
     toast(`语音生成完成 · ${secs}s`);
   } catch (err) {
     n.runStatus = 'failed';
-    n.runError = err.message;
+    markRunFailed(n, err.message);
     toast('语音生成失败：' + err.message, true);
   } finally {
     clearPending(n.id);
@@ -5923,12 +6336,16 @@ async function runVideo(n) {
 
   const up = upstreamMedia(n.id);
   const over = overRefLimit(up);
-  if (over.length) return toast(`参考素材超出 H3 上限：${over.join('，')}`, true);
+  if (over.length) {
+    markRunFailed(n, `参考素材超出 H3 上限：${over.join('，')}`);
+    return toast(`参考素材超出 H3 上限：${over.join('，')}`, true);
+  }
   // 删过参考之后提示词里可能留着 <Picture 99> 这类悬空编号，先拦住别白跑一次
   const refIssue = h3RefIssue(n, prompt);
   if (refIssue && refIssue.hard) {
     const el = $('#promptBox');
     if (el) { el.focus(); el.classList.add('h3-flash'); setTimeout(() => el.classList.remove('h3-flash'), 900); }
+    markRunFailed(n, `提示词里的 ${refIssue.text}，改完再跑`);
     return toast(`提示词里的 ${refIssue.text}，改完再跑`, true);
   }
 
@@ -5955,7 +6372,10 @@ async function runVideo(n) {
       body: JSON.stringify({
         class: 'video', tool: wf, node: n,
         ref_convert: refConvertOn(),
-        values: { prompt: withStyle(n, prompt), aspect_ratio: aspect, duration, megapixels, seed }, refs
+        values: {
+          prompt: promptForEngine(withStyle(n, prompt), n),
+          aspect_ratio: aspect, duration, megapixels, seed
+        }, refs
       })
     });
     const res = plan || {};
@@ -5965,7 +6385,7 @@ async function runVideo(n) {
     if (!res.body) throw new Error('没有组装出请求（工具声明可能不完整）');
     const body = res.body;
     body.client_id = CLIENT_ID;
-    body.prompt = promptForEngine(prompt);
+    body.prompt = promptForEngine(prompt, n);
     /* 语义名回执：补丁层改写请求时优先用它，不按节点号猜（口径同 buildImageBody） */
     body.filled = res.filled || {};
     /* 接了外部/自定义模型的节点：把**已上传的 ComfyUI 文件名**原样随 body 带走。
@@ -6005,9 +6425,13 @@ async function runVideo(n) {
       updateRunBadge(n.id);
     });
     applyVideoResult(n, result, started, seed, prompt);
+    clearRunFailed(n);   // 成了就收掉上一轮的失败角标/红条
   } catch (err) {
     n.runStatus = 'failed';
-    n.runError = err.message;
+    /* 失败留痕：卡上有产物（前一段/前一轮）→ 角标；空卡 → 红条 */
+    const segNow = segOf(n, false);
+    const hasPrev = !!(segNow && (segNow.results.length || segNow.result));
+    markRunFailed(n, err.message, { badge: hasPrev });
     toast('生成失败：' + err.message, true);
   } finally {
     clearPending(n.id);
@@ -6027,11 +6451,17 @@ function loadPending() {
 function addPending(nodeId, taskId, meta) {
   const p = loadPending();
   // 记下提交时的提示词/种子：刷新后接回结果时也能把这一版的提示词写进历史
-  p[nodeId] = {
+  const row = {
     taskId, startedAt: Date.now(),
     prompt: (meta && typeof meta.prompt === 'string') ? meta.prompt : '',
     seed: meta && Number.isFinite(meta.seed) ? meta.seed : undefined
   };
+  /* 图片任务接回结果还需要提交时的尺寸 / 模型 / 张数：只留提示词和种子，
+     新标签页接回来那一版就没有尺寸名、模型名对不上，张数也只能猜。 */
+  ['kind', 'dims', 'label', 'key', 'count', 'batch', 'webCount', 'refs'].forEach(k => {
+    if (meta && meta[k] !== undefined && meta[k] !== null) row[k] = meta[k];
+  });
+  p[nodeId] = row;
   try { localStorage.setItem(pendingKey(), JSON.stringify(p)); } catch (e) { }
 }
 function clearPending(nodeId) {
@@ -6065,8 +6495,10 @@ function applyVideoResult(n, result, started, seed, prompt) {
   if (Number.isFinite(seed)) seg.lastSeed = seed;
   // 每次出片都进历史，全部保留；同一条视频再次回来（刷新接回）不重复入列
   seg.results = [...next, ...prev];
-  // 用户手动选过最终版就保留他的选择，不被新版本顶掉
-  if (!seg.finalPicked || !seg.result) seg.result = { url, kind: 'video' };
+  /* 出片即切到最新一版（手动采纳过的旧版留在 results 里，还能再采纳）；
+     finalPicked 只作「当前这张是手动选的」标记，不再挡住更新。 */
+  seg.result = { url, kind: 'video' };
+  seg.finalPicked = false;
   n.running = false;
   n.runStatus = 'done';
   n.runError = '';
@@ -6078,7 +6510,7 @@ function applyVideoResult(n, result, started, seed, prompt) {
   }];
   const secs = ((Date.now() - (started || Date.now())) / 1000).toFixed(0);
   seg.lastRunSecs = Number(secs) || 0;   // 下次生成时用来估进度
-  toast(`C 段出片完成 · ${secs}s · 共 ${seg.results.length} 个版本`);
+  toast(`C 段出片完成 · ${secs}s · 共 ${seg.results.length} 个版本 · 已切到最新一版`);
   if (state.panelId === n.id) renderPanel();
 }
 
@@ -6087,6 +6519,9 @@ async function resumePendingTasks() {
   for (const [nodeId, info] of entries) {
     const n = nodeById(nodeId);
     if (!n || !info || !info.taskId) { clearPending(nodeId); continue; }
+    /* 图片任务也要接：老记录里没有 kind 字段，按节点卡片类型兜底判断。 */
+    const isImage = info.kind === 'image'
+      || (!isVoiceGen(n) && !isVideoGen(n) && cardKind(n) === 'image');
     setRunning(nodeId, true);
     try {
       const st = await jsonFetch('/api/canvas-comfy-tasks/' + encodeURIComponent(info.taskId));
@@ -6098,8 +6533,19 @@ async function resumePendingTasks() {
         paintPanelRun(nodeId);
         updateRunBadge(nodeId);
       });
-      if (isVoiceGen(n)) applyVoiceResult(n, result, info.startedAt, info.seed, info.prompt);
-      else applyVideoResult(n, result, info.startedAt, info.seed, info.prompt);
+      if (isImage) {
+        const imgs = pickOutputs(result, 'image');
+        if (!imgs.length) throw new Error('没有返回图片');
+        const added = applyImageResult(n, imgs, {
+          prompt: info.prompt, seed: info.seed, dims: info.dims,
+          label: info.label, key: info.key, startedAt: info.startedAt, refs: info.refs
+        });
+        if (added) toast(`已接回 ${nodeId} 的生成结果 · ${added} 张`);
+      } else if (isVoiceGen(n)) {
+        applyVoiceResult(n, result, info.startedAt, info.seed, info.prompt);
+      } else {
+        applyVideoResult(n, result, info.startedAt, info.seed, info.prompt);
+      }
     } catch (err) {
       const gone = /不存在|404/.test(err.message || '');
       if (!gone) toast('恢复 ' + nodeId + ' 失败：' + err.message, true);
@@ -6132,9 +6578,12 @@ function clearVosr2Pending(taskId) {
   saveVosr2Pending(loadVosr2Pending().filter(x => x.taskId !== taskId));
 }
 
-function placeVosr2Result(n, result, factor, isVideo) {
-  const outUrl = pickOutputs(result, isVideo ? 'video' : 'image')[0];
-  if (!outUrl) throw new Error('工作流没有返回结果');
+/* 放大占位卡：点下放大那一刻就落一张空卡（标题「放大 ×2」+ 进度角标），
+   别等任务跑完才建节点 —— 上传底图 + 组装 + 排队要几十秒，画布上什么都不动，
+   用户以为没点到、只看到一条线连出去（2026-12-08 用户口径
+   「点击放大其实可以立刻生成一个子节点，然后给进度就好」）。
+   结果回来由 placeVosr2Result 往这张卡里填图，节点位置因此不会在完成时跳一下。 */
+function addUpscalePlaceholder(n, factor, isVideo) {
   const out = {
     id: uid(isVideo ? 'vid' : 'img'),
     type: 'image',
@@ -6142,11 +6591,43 @@ function placeVosr2Result(n, result, factor, isVideo) {
     y: Number(n.y || 0),
     w: isVideo ? 430 : 332,
     h: isVideo ? 242 : 220,
-    images: [{ url: outUrl, kind: isVideo ? 'video' : 'image', name: `VOSR2 ×${factor}` }],
+    title: `放大 ×${factor}`,
+    images: [],
     name: `VOSR2 ×${factor}`
   };
   state.nodes.push(out);
   state.connections.push({ id: uid('conn'), from: n.id, to: out.id });
+  state.selId = out.id;
+  return out;
+}
+
+/* 失败/取消时把占位卡连同它的连线一起撤掉：画布上不留一张永远空着的「放大 ×2」 */
+function dropUpscalePlaceholder(id) {
+  if (!id || !nodeById(id)) return;
+  setRunning(id, false);
+  removeNodeAt(id);
+}
+
+/* 任务进度 → 卡片角标 / 面板进度条（与生成链同一份数据源：ComfyUI 队列） */
+function runProgressHook(id) {
+  return function (p) {
+    const cur = state.running[id];
+    if (!cur) return;
+    cur.progress = p;
+    updateRunBadge(id);
+    paintPanelRun(id);
+  };
+}
+
+function placeVosr2Result(n, result, factor, isVideo, outId) {
+  const outUrl = pickOutputs(result, isVideo ? 'video' : 'image')[0];
+  if (!outUrl) throw new Error('工作流没有返回结果');
+  /* 优先填回提交时那张占位卡：节点已经在画布上等着，填图即可。
+     outId 缺失（老 pending 记录）才补建一张，兼容刷新前提交的任务。 */
+  const out = (outId && nodeById(outId)) || addUpscalePlaceholder(n, factor, isVideo);
+  out.images = [{ url: outUrl, kind: isVideo ? 'video' : 'image', name: `VOSR2 ×${factor}` }];
+  out.name = `VOSR2 ×${factor}`;
+  delete out.title;                    // 占位期的「放大 ×2」撤掉，标题回落到素材名
   state.selId = out.id;
   return out;
 }
@@ -6157,19 +6638,23 @@ async function resumeVosr2Pending() {
     const n = nodeById(info.nodeId);
     if (!n) { clearVosr2Pending(info.taskId); continue; }
     const isVideo = info.kind === 'video';
+    const outId = info.outId && nodeById(info.outId) ? info.outId : '';
     if (isVideoGen(n)) setRunning(n.id, true);
+    if (outId) setRunning(outId, true);
     try {
       const st = await jsonFetch('/api/canvas-comfy-tasks/' + encodeURIComponent(info.taskId));
       if (st.status === 'failed') throw new Error(st.error || '放大失败');
-      const result = st.status === 'succeeded' ? (st.result || {}) : await waitTask(info.taskId);
-      placeVosr2Result(n, result, info.scale, isVideo);
+      const result = st.status === 'succeeded' ? (st.result || {}) : await waitTask(info.taskId, runProgressHook(outId));
+      placeVosr2Result(n, result, info.scale, isVideo, outId);
       toast(`放大完成（×${info.scale}）`);
     } catch (err) {
       const gone = /不存在|404/.test(err.message || '');
       if (!gone) toast('恢复放大任务失败：' + err.message, true);
+      dropUpscalePlaceholder(outId);
     } finally {
       clearVosr2Pending(info.taskId);
       if (isVideoGen(n)) setRunning(n.id, false);
+      if (outId) setRunning(outId, false);
       render();
       scheduleSave();
     }
@@ -6208,7 +6693,8 @@ async function buildImageBody(n, model, ctx) {
     const toolId = local ? cmId : (model.catalogId || model.key);
     // 张数是画布的标准量（1/2/4），契约落到哪一号 latent 由服务端决定。
     // 没声明 batch_size 的工具会忽略这个值，行为与改造前完全一致。
-    const values = { prompt, seed, width: d.w, height: d.h,
+    /* 提示词先过提交入口：{{Mixed N}} 指向音频/视频时，服务端只会写成 <Picture N> */
+    const values = { prompt: promptForEngine(prompt, n), seed, width: d.w, height: d.h,
                      batch_size: clamp(Number(count || 1), 1, 4) };
     /* 上游素材全部走 refs 通道，第几张落哪个槽由契约的 request.refs 声明
        （和视频 runVideo 同一条路，那边从一开始就是全送）。以前这里只送
@@ -6261,6 +6747,65 @@ function withStyle(n, text) {
   }
 }
 
+/* 一次出图结果落进节点：版本池、图片历史、最终版、操作日志、尺寸指针。
+   runImage 与「新标签页接回」共用。接回时手上没有当次的 model 对象（目录可能
+   已经换过），所以尺寸 / 模型名都优先用提交时记下的那一份。 */
+function applyImageResult(n, imgs, meta) {
+  const m = meta || {};
+  const prompt = String(m.prompt || '');
+  const model = imageModelOf(n) || {};
+  const label = String(m.label || (model.missing ? '' : model.label) || '');
+  const key = String(m.key || model.key || '');
+  const d = (m.dims && m.dims.w) ? m.dims : imgDims(aspectOf(n), imgLongOf(n));
+  const seeds = (Array.isArray(m.seeds) && m.seeds.length) ? m.seeds : [m.seed];
+  const startedAt = Number(m.startedAt) || Date.now();
+  const refs = Array.isArray(m.refs) ? m.refs.slice() : (m.source ? [m.source] : []);
+  /* 同一条结果可能被两个标签页各接一次（旧标签页还在轮询，新标签页也在接）：
+     按 url 去重，否则版本池里会多出一张一模一样的图。 */
+  const seen = new Set();
+  (Array.isArray(n.images) ? n.images : []).forEach(x => { if (x && x.url) seen.add(x.url); });
+  (Array.isArray(n.history) ? n.history : []).forEach(x => { if (x && x.url) seen.add(x.url); });
+  const fresh = (imgs || []).filter(u => u && !seen.has(u));
+  if (!fresh.length) return 0;
+
+  n.images = Array.isArray(n.images) ? n.images : [];
+  n.history = Array.isArray(n.history) ? n.history : [];
+  const ts = Date.now();
+  const nm = label ? `${label} · ${d.w}×${d.h}` : `${d.w}×${d.h}`;
+  fresh.forEach((u, idx) => {
+    const seed = seeds[idx] ?? seeds[seeds.length - 1] ?? '';
+    // 版本池：旧版一张都不删，新的一版往后追加（卡片显示「最终版」，历史里都在）
+    n.images.push({
+      url: u, kind: 'image', name: nm, ts, prompt,
+      model: label, modelKey: key, seed, origin: 'gen'
+    });
+    // 图片历史：每次出图都留一份 url + 提示词，便于回看与复用
+    n.history.push({ url: u, prompt, model: label, modelKey: key, seed, ts });
+  });
+  delete n.url;
+  /* 出新版本就把最终版改指最新一版：手动采纳过的旧版留在版本池里，随时能再采纳。
+     2026-12-10 用户：采纳过某一版之后，后续生成的新版必须自动上卡，不能一直停在旧版。 */
+  n.finalUrl = fresh[fresh.length - 1];
+  n.finalPicked = false;
+  state.imgIndex[n.id] = n.images.length - 1;
+  // 同步写画布操作日志，让「操作日志」也能按图 + 提示词 review
+  if (!Array.isArray(state.canvas.logs)) state.canvas.logs = [];
+  state.canvas.logs.unshift({
+    status: 'success',
+    createdAt: ts,
+    prompt,
+    model: label,
+    seed: seeds[0] ?? '',
+    outputs: fresh.slice(),
+    refs,
+    runMs: ts - startedAt,
+    nodeType: 'image',
+    unit: '图片'
+  });
+  state.canvas.logs = state.canvas.logs.slice(0, 500);
+  return fresh.length;
+}
+
 async function runImage(n) {
   if (state.running[n.id]) return toast('正在生成中');
   const prompt = promptOf(n).trim();
@@ -6272,16 +6817,26 @@ async function runImage(n) {
   if (refIssue0 && refIssue0.hard && (up0.images.length || up0.videos.length || up0.audios.length)) {
     const el = $('#promptBox');
     if (el) { el.focus(); el.classList.add('h3-flash'); setTimeout(() => el.classList.remove('h3-flash'), 900); }
+    markRunFailed(n, `提示词里的 ${refIssue0.text}，改完再跑`);
     return toast(`提示词里的 ${refIssue0.text}，改完再跑`, true);
   }
   let d = imgDims(aspectOf(n), imgLongOf(n));
-  const count = clamp(Number(n.imgCount || 1), 1, 4);
+  /* 声明式模型（豆包这类）的张数由网页决定：它一次固定出 N 张，节点上的
+     imgCount 是历史值 —— 照它循环只会把同一个提示词提交 N 次、白烧额度，
+     而下面的 imgs.slice(count) 又会把对方多给的张数截掉（2026-12-03 用户：
+     「我看豆包出了4张，你怎么就给了一张」）。所以：只提交一次、全部保留。 */
+  let count = clamp(Number(n.imgCount || 1), 1, 4);
+  let webDecidesCount = false;
+  try {
+    const decl = window.__cmm && window.__cmm.decl ? window.__cmm.decl(n) : null;
+    if (decl && !decl.count) { count = 1; webDecidesCount = true; }
+  } catch (e) { /* 补丁没加载时保持原逻辑 */ }
   n.runError = '';
   /* 节点上存的模型 id 目录里没有（下架 / 改过 id / 老画布）时不许换一个跑：
    * 产物会带着错的 modelKey，界面与结果对不上。如实报，让用户自己选一个存在的。 */
   const model = imageModelOf(n);
   if (model.missing) {
-    n.runError = `目录里没有「${model.key}」，换一个模型再跑`;
+    markRunFailed(n, `目录里没有「${model.key}」，换一个模型再跑`);
     toast(n.runError, true);
     return;
   }
@@ -6338,62 +6893,53 @@ async function runImage(n) {
       body.snapshot = {
         canvas_id: CANVAS_ID, node_id: n.id, label: nodeTitle(n), seed
       };
+      /* 产物记的是「谁真的跑了」：接了声明式模型（豆包这类）时执行链由补丁层按
+         customModel 重写，照节点的 imageModel（可能停在上一套模板 qwen）写名字，
+         版本池 / 历史 / 日志里就全变成别的模型（2026-12-03 用户：「模型也不对」）。
+         提交前就定下来：待接清单里也要存这一份，新标签页接回时才能写对名字。 */
+      const effInfo = (webDecidesCount && window.__cmm && window.__cmm.info)
+        ? (window.__cmm.info(n) || null) : null;
+      const outLabel = (effInfo && effInfo.label) || model.label;
+      const outKey = (effInfo && effInfo.id) || model.key;
+      const logRefs = refPics.length ? refPics.slice() : (editSource ? [editSource] : []);
       const task = await jsonFetch('/api/canvas-comfy-tasks', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
+      /* 记进待接清单：新开标签页 / 刷新后靠它显示「生成中」，出图后接回结果。
+         以前只有视频和语音记了这条，图片没记 —— 另开一页就什么也看不到，
+         任务跑完了那张图也不会自己出现在画布上。 */
+      addPending(n.id, task.task_id, {
+        prompt, seed, kind: 'image',
+        dims: { w: d.w, h: d.h }, label: outLabel, key: outKey, refs: logRefs
+      });
       const result = await waitTask(task.task_id);
       let imgs = pickOutputs(result, 'image');
       if (!imgs.length) throw new Error('没有返回图片');
-      // 一次批量只收用户要的张数：工作流多挂了并行保存路也不该把版本池撑爆
-      if (batchInWorkflow) imgs = imgs.slice(0, count);
+      // 一次批量只收用户要的张数：工作流多挂了并行保存路也不该把版本池撑爆。
+      // 张数由网页/第三方决定时（webDecidesCount）不截：它多给几张就收几张。
+      if (batchInWorkflow && !webDecidesCount) imgs = imgs.slice(0, count);
       /* 出图就是成品，链路里没有任何「再放大一遍」的步骤（2026-11-29 用户：
          「去掉默认放大开关，一律不自己放大」）。要放大走右键「放大图片…」，
          那是用户当场看着图点的，同一条 builtin/upscale-vosr2-seedvr2。
          历史：2026-11-28 从「文生图默认开」改成「节点显式开」；今天连开关一起撤掉——
          旧画布上残留的 upscale 字段照旧被忽略（不迁移、不改用户数据），
          否则接一张放大过的底图当输入，每轮都再 ×2，编辑端顶到 4096 上限、成片 8192。 */
-      n.images = Array.isArray(n.images) ? n.images : [];
-      n.history = Array.isArray(n.history) ? n.history : [];
-      const ts = Date.now();
-      imgs.forEach((u, idx) => {
-        const seed = seeds[idx] ?? seeds[seeds.length - 1] ?? '';
-        const nm = `${model.label} · ${d.w}×${d.h}`;
-        // 版本池：旧版一张都不删，新的一版往后追加（卡片显示「最终版」，历史里都在）
-        n.images.push({
-          url: u, kind: 'image', name: nm, ts, prompt,
-          model: model.label, modelKey: model.key, seed, origin: 'gen'
-        });
-        // 图片历史：每次出图都留一份 url + 提示词，便于回看与复用
-        n.history.push({ url: u, prompt, model: model.label, modelKey: model.key, seed, ts });
+      applyImageResult(n, imgs, {
+        prompt, seeds, dims: d, label: outLabel, key: outKey,
+        startedAt, refs: logRefs
       });
-      delete n.url;
-      // 新版本默认当最终版；手动钉过最终版就不被顶掉
-      if (!n.finalPicked) n.finalUrl = imgs[imgs.length - 1];
-      state.imgIndex[n.id] = n.images.length - 1;
-      // 同步写画布操作日志，让「操作日志」也能按图 + 提示词 review
-      if (!Array.isArray(state.canvas.logs)) state.canvas.logs = [];
-      state.canvas.logs.unshift({
-        status: 'success',
-        createdAt: ts,
-        prompt,
-        model: model.label,
-        seed: seeds[0] ?? '',
-        outputs: imgs.slice(),
-        // 日志里的参考素材：上游连了几张就是几张（不再只记第一张）
-        refs: refPics.length ? refPics.slice() : (editSource ? [editSource] : []),
-        runMs: ts - startedAt,
-        nodeType: 'image',
-        unit: '图片'
-      });
-      state.canvas.logs = state.canvas.logs.slice(0, 500);
     }
     const versN = imageVersions(n).length;
-    toast(`${isEditModel(model) ? '图片编辑完成' : '图片生成完成'} · 共 ${versN} 版`
-      + (n.finalPicked ? '（最终版仍是你指定的那张，想换点角标）' : ''));
+    clearRunFailed(n);   // 成了就收掉上一轮的失败角标/红条
+    toast(`${isEditModel(model) ? '图片编辑完成' : '图片生成完成'} · 共 ${versN} 版 · 已切到最新一版`);
   } catch (err) {
+    /* 失败留痕（契约 §18.7 同一口径）：卡上已有产物 → 角标；空卡 → 红条。
+       toast 只有三秒，节点上的这份才是用户回头能查的记录。 */
+    markRunFailed(n, err.message, { badge: !!finalImageUrl(n) });
     toast('生成失败：' + err.message, true);
   } finally {
+    clearPending(n.id);
     setRunning(n.id, false);
     render();
     // 面板开着就别让它停在旧内容：新版本要立刻出现在「生成历史」里
@@ -6434,17 +6980,32 @@ function currentEpisode() {
 }
 
 function nextVideoId() {
+  /* 编号只认「本族 id」的两条硬约束：
+     ① H3 分支锚定 ^H3-数字$ —— 裸扫会把 uuid hex 里的 H3 串当成编号；
+     ② C 分支只认 ^H3-C数字$ 且位数放宽 —— \d{1,2} 只吃两位，'H3-C100' 会被
+        当成 10，画布曾有 C99 时下一台算出 'H3-C100' 正好撞已有节点：同 id
+        push 后卡片复用旧 DOM、连线连到旧卡，保存时 dedupe 再把新节点丢掉
+        （2026-12-13 实锤「连到别人的视频节点」）。 */
   const h3max = state.nodes.reduce((m, n) => {
-    const hit = String(n.id || '').match(/H3[-_]?(\d{1,3})/i);
+    const hit = String(n.id || '').match(/^H3-(\d{1,3})$/i);
     return hit ? Math.max(m, Number(hit[1])) : m;
   }, 0);
   if (h3max) return 'H3-' + String(h3max + 1).padStart(3, '0');
-  return 'H3-C' + nextClipNo();
+  const cmax = state.nodes.reduce((m, n) => {
+    const hit = String(n.id || '').match(/^H3-C(\d+)$/i);
+    return hit ? Math.max(m, Number(hit[1])) : m;
+  }, 0);
+  return 'H3-C' + String(cmax + 1).padStart(2, '0');
 }
 
 function addVideoNode() {
   const c = boardCenter();
   addVideoNodeAt(c.x, c.y);
+}
+
+function addLongformNode() {
+  const c = boardCenter();
+  addLongformNodeAt(c.x, c.y);
 }
 
 function addVideoNodeAt(wx, wy) {
@@ -6475,6 +7036,28 @@ function addVideoNodeAt(wx, wy) {
 function addImageNode() { $('#fileImage').click(); }
 function addAudioNode() { $('#fileAudio').click(); }
 
+/* 长视频节点：整曲音频 + 参考图 → 服务端编排分段衔接（canvas-longform.js 管运行态）。
+ * 卡片形态走基线 video 卡（有成片时直接播），运行进度由补丁层叠加。 */
+function addLongformNodeAt(wx, wy) {
+  const ep = currentEpisode();
+  const n = {
+    id: uid('lf'), type: 'longform',
+    x: Math.round(wx - 215), y: Math.round(wy - 133),
+    w: 430, h: 266,
+    nodeKind: 'gen',
+    prompt: '', name: '',
+    targetSeconds: 12,
+    audioUrl: '', imageUrls: [],
+    jobId: '', jobStatus: '', jobResult: null,
+    segments: [], running: false,
+    ...(ep > 0 ? { episode: ep } : {})
+  };
+  state.nodes.push(n);
+  state.selId = n.id;
+  render(); scheduleSave(); openPanel(n.id);
+  return n;
+}
+
 /* 图片生成 / 图片编辑节点：都是本地 ComfyUI 工作流，生成前不需要先上传素材 */
 function addImageGenNodeAt(wx, wy, modelKey) {
   /* 传了 id 就按它建（目录里没有也照原样存，卡片会照实报缺），不传才用默认 */
@@ -6500,11 +7083,14 @@ function addImageGenNodeAt(wx, wy, modelKey) {
 }
 function addImageGenNode() {
   const c = boardCenter();
-  return addImageGenNodeAt(c.x, c.y, 'krea2');
+  /* 不传模型键 = 用目录默认（defaultImageModel）。以前写死 'krea2'，那套模板
+     11-15 就退役了，新建节点一出生就绑着目录里没有的 id：底栏 pill 写 krea2、
+     模型菜单说「跟随默认」、点生成报 tool_unknown。 */
+  return addImageGenNodeAt(c.x, c.y);
 }
 function addImageEditNode() {
   const c = boardCenter();
-  return addImageGenNodeAt(c.x, c.y, 'krea2-edit');
+  return addImageGenNodeAt(c.x, c.y, defaultEditImageModel().key);
 }
 
 /* 音频生成节点：参考一条音色 + 提示词（台词） */
@@ -6555,6 +7141,8 @@ function openCreateMenu(cx, cy) {
     createMenuEl.hidden = true;
     createMenuEl.innerHTML = '<div class="h3-cm-hint">添加节点</div>'
       + `<button data-new="video">${ICON.video}<span>视频片段</span></button>`
+      /* 长视频·整曲入口继续隐藏（2026-12-13 用户拍板）：addLongformNodeAt 与
+         canvas-longform.js 运行态一直在，恢复只加回这行按钮。 */
       + `<button data-new="image-gen">${ICON.image}<span>图片生成</span></button>`
       + `<button data-new="image-edit">${ICON.image}<span>图片编辑</span></button>`
       + `<button data-new="prompt">${ICON.text}<span>提示词</span></button>`
@@ -6568,8 +7156,9 @@ function openCreateMenu(cx, cy) {
       const p = createAt;
       closeCreateMenu();
       if (kind === 'video') addVideoNodeAt(p.x, p.y);
-      else if (kind === 'image-gen') addImageGenNodeAt(p.x, p.y, 'krea2');
-      else if (kind === 'image-edit') addImageGenNodeAt(p.x, p.y, 'qwen21-edit');
+      else if (kind === 'longform') addLongformNodeAt(p.x, p.y);
+      else if (kind === 'image-gen') addImageGenNodeAt(p.x, p.y);
+      else if (kind === 'image-edit') addImageGenNodeAt(p.x, p.y, defaultEditImageModel().key);
       else if (kind === 'prompt') addPromptNodeAt(p.x, p.y);
       else if (kind === 'audio') addVoiceNodeAt(p.x, p.y);
       else { pendingUploadPos = p; addImageNode(); }   // 上传素材：文件选择器，按类型落素材卡
@@ -6590,7 +7179,25 @@ function createWorld(cx, cy) {
 }
 
 /* -------------------------------- 预览层 --------------------------------- */
+/* 放大查看前先停掉画布卡片上的小视频：两路同一段音轨同时播放既吵又浪费解码
+   （2026-12-07 用户：「双击视频放大，原小框就自动停止」）。
+   pause() 会走 nudgeVideoFrames 挂的 onpause → syncPlayUI，图标和 .playing 自己回位。 */
+function pauseCardVideos() {
+  nodeLayer.querySelectorAll('video').forEach(v => {
+    try { v.pause(); } catch (_) { }
+    /* canvas-node-dock 的 hover 预览有 260ms 延迟：双击若落在延迟内，灯箱开了
+       小框还会被那个定时器重新播起来。定时器句柄挂在元素上（_ndHoverTimer），
+       这里一并撤掉；不设 userPlayed，回来后悬停预览照旧。 */
+    if (v._ndHoverTimer) { clearTimeout(v._ndHoverTimer); v._ndHoverTimer = 0; }
+    delete v.dataset.ndHover;
+    /* 关灯箱时指针通常还停在卡片上，pointerover 会立刻把静音预览又拉起来——
+       看起来像「没停」。挂 lbHold，指针离开卡片或点播放键才解除。 */
+    v.dataset.lbHold = '1';
+  });
+}
+
 function openLightbox(url, kind) {
+  pauseCardVideos();
   const lb = $('#lightbox'), inner = $('#lbInner');
   inner.innerHTML = kind === 'video'
     ? `<video src="${esc(url)}" controls autoplay loop playsinline></video>`
@@ -6688,9 +7295,11 @@ function normalizeCanvasConnections(raw, ids) {
   return out;
 }
 
+/* 存档里的视图：夹取范围与滚轮/适配视图同一份（VIEW_MIN_S / VIEW_MAX_S 在 06 片）。
+   适配到 2.8% 的大画布存下来，恢复时不能被夹回旧下限，否则「刚适配好又变回去」。 */
 function normalizeCanvasViewport(raw) {
   const v = raw && typeof raw === 'object' ? raw : {};
-  return { x: asNum(v.x, 90), y: asNum(v.y, 90), s: clamp(asNum(v.s, 1), 0.1, 4) };
+  return { x: asNum(v.x, 90), y: asNum(v.y, 90), s: clamp(asNum(v.s, 1), VIEW_MIN_S, VIEW_MAX_S) };
 }
 
 /* 汇总节点里引用的素材地址，导出后能一眼看出这份文档依赖哪些文件 */
@@ -6943,6 +7552,7 @@ async function boot() {
     if (act === 'add-image') addImageNode();
     if (act === 'add-audio') addAudioNode();
     if (act === 'add-video') addVideoNode();
+    if (act === 'add-longform') addLongformNode();
     if (act === 'add-prompt') addPromptNode();
     if (act === 'add-imagegen') addImageGenNode();
     if (act === 'add-imageedit') addImageEditNode();
@@ -7126,9 +7736,11 @@ async function boot() {
 
     // 首次打开自动整理成紧凑布局
     const tidy = c.settings?.h3Tidy;
-    render();
-    if (!tidy && state.nodes.length) { tidyLayout(); }
-    else { fitView(); }
+    /* 先定位再渲染：卡片缩略图的档位由 thumbTier() 按当前缩放决定，
+       render 排在 fitView 后面，首屏那张 475 素材的画布才会直接发 96 档，
+       而不是先按 s=1 生成 640/420 再让补丁层去改（改属性赶不上已发出的请求）。 */
+    if (!tidy && state.nodes.length) { tidyLayout({ quiet: true }); }
+    else { fitView({ quiet: true }); render(); }
     resumePendingTasks();
     resumeVosr2Pending();
     landFromAppPage();
@@ -7187,6 +7799,9 @@ window.addEventListener('beforeunload', () => { if (state.dirty) saveNow(); });
 /* 排障 / 自动化测试钩子 */
 window.__h3 = {
   state, nodeById, promptOf, promptTextOf, setPromptText, setPromptOf,
+  /* 渠道口径只此一份：canvas-exec-source 的 fetch 注入要用同一个函数，
+     否则「节点 any + 画布选了渠道」在生成链和工具链会各走各的 */
+  channelOf,
   updatePromptFoot, scheduleSave, promptImageThumbs, serializePromptNode,
   // 节点 vs 素材：追加组件（dock/agent/资产桥）用统一判定，别各猜各的
   nodeKindOf, isAssetNode,
@@ -7204,13 +7819,23 @@ window.__h3 = {
   copyNode,
   // 视图/连线：自动化验收要把镜头对准某个节点看流光
   fitTo, focusNode, applyView, renderWires,
+  /* 缩放边界（唯一一份）：小地图等补丁层要按同一范围夹取，不再各自抄 0.1/2.4 ——
+     抄一份就会出现「适配视图能缩到 2.8%，小地图双击全览却只到 10%」 */
+  viewLimits: () => ({ min: VIEW_MIN_S, max: VIEW_MAX_S }),
   // 应用页「去画布使用」落点引导：无生成节点时一键新建并绑定模型
   //（绑定后要立刻重绘，否则卡片上的模型徽标要等下一次 render 才出现）
   addImageGenNodeAt, addVideoNodeAt, addVoiceNodeAt, boardCenter, render,
+  // 长视频节点：补丁层与 UI 冒烟要用（建节点走这一份，不自己拼对象）
+  addLongformNodeAt,
+  /* 「不给模型键」的两条建节点入口也导出去：工具栏 / 双击菜单走的就是它们，
+     验收要断言「建出来的节点落在目录默认上」，而不是按 key 建一个再回头查。
+     （2026-12-01：这两条路以前写死 krea2，测试只覆盖了带 key 的 addImageGenNodeAt） */
+  addImageGenNode, addImageEditNode,
   // 图片工具：清单以目录为准（imageModels 就是被替换过的那一份），
   // 执行靠服务端 compose 组装 —— 补丁层/测试要能直接看当前清单。
   // pickImageModel 也导出去：排障时要能直接验证「未知 id 返回 missing 而不是换一个」
-  imageModels: IMAGE_MODELS, imageModelOf, pickImageModel, needsSourceOf, defaultImageModel,
+  imageModels: IMAGE_MODELS, imageModelOf, pickImageModel, needsSourceOf,
+  defaultImageModel, defaultEditImageModel,
   syncImageTools, applyImageTools, buildImageBody,
   // 卡片空态文案读服务端算出的模式/冲突（__nodeStd），不按模型再猜一遍
   resolvedOf, imageEmptyHint,
@@ -7234,6 +7859,8 @@ window.__h3 = {
   // dock 的提示词是 textarea（塞不进 chip）：它要自己画「引用预览条」，
   // 分词 / 开关状态都从这里取，别在 canvas-node-dock.js 里再抄一份正则
   promptTokens, refConvertOn, setRefConvert, promptRefUrls,
+  // 提交前的旧引用改写也要能单独验：类型判断与界面同一份（Mixed → Picture/Audio）
+  promptRefNormalize, promptForEngine,
   // 补丁层（独立 IIFE）拿不到这里的 toast，统一从这里转
   toast,
   /* 刚提交的任务号（节点 → taskId，存在 localStorage 的那一份）：

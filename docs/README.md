@@ -37,7 +37,11 @@
 | 导入自己的 ComfyUI 工作流 | [MODELS.md](MODELS.md) 第 2 节 |
 | 接一家云端 API 厂商 | [MODELS.md](MODELS.md) 第 3 节 |
 | 装渠道插件 / 多执行端 | [CHANNELS.md](CHANNELS.md) |
+| 按统一规范开发厂商 / 渠道插件包 | [PROVIDER-PLUGIN-SPEC.md](PROVIDER-PLUGIN-SPEC.md) |
+| 从最小包开始改，接自己的第三方 API | [vendor-demo 示例包](../examples/plugins/vendor-demo/README.md)（5 个文件、7 KB） |
+| 看一个真实厂商插件包的完整结构 | [vendor-zzai 示例包](../examples/plugins/vendor-zzai/README.md) |
 | 打包一个应用发给别人 | [APPS.md](APPS.md) |
+| 规划第三方 API 生图 / 生视频 / 音频接入 | [THIRD-PARTY-API-PLAN.md](THIRD-PARTY-API-PLAN.md) |
 
 ---
 
@@ -45,9 +49,10 @@
 
 | 我想… | 看这篇 |
 | --- | --- |
-| 把画布交给 Claude Desktop / Cursor / WorkBuddy | [MCP.md](MCP.md) |
+| 把画布交给 Claude Desktop / Cursor 等 MCP 客户端 | [MCP.md](MCP.md) |
 | 查某个工具的参数、返回值、报错含义 | [MCP-TOOLS.md](MCP-TOOLS.md) |
 | 让 AI 按套路干活（建链、批量分镜、改词重跑） | [MCP-TOOLS.md](MCP-TOOLS.md) 第五节 |
+| 用本机命令行 agent 当助手引擎（常驻会话、预热、排障） | [CLI-AGENT.md](CLI-AGENT.md) |
 | 装现成的 Skill | [../examples/skills/canvas-ops/](../examples/skills/canvas-ops/) |
 | 让 AI 一次性读完全部关键信息 | [../llms.txt](../llms.txt) |
 
@@ -80,12 +85,15 @@
 | [DEPENDENCIES.md](DEPENDENCIES.md) | 运行依赖、ComfyUI、权重、占位符、依赖检查与下载 | 部署者 |
 | [MODELS.md](MODELS.md) | 四条模型接入路线、凭据、渠道、注册表 | 部署者 |
 | [CHANNELS.md](CHANNELS.md) | 渠道、插件、执行端、任务记录 | 进阶用户 |
+| [PROVIDER-PLUGIN-SPEC.md](PROVIDER-PLUGIN-SPEC.md) | 厂商插件包规范：包结构、manifest 逐字段、契约与型号、常见报错 | 插件开发者 |
 | [APPS.md](APPS.md) | 应用库、外部 API 接入、`.libapp` 打包 | 进阶用户 |
+| [THIRD-PARTY-API-PLAN.md](THIRD-PARTY-API-PLAN.md) | 第三方 API 生图 / 生视频 / 音频接入的分阶段规划 | 部署者 / 实现者 |
 | [DESKTOP.md](DESKTOP.md) | Windows 桌面版安装、升级、数据位置 | 用户 |
 | [default-templates.md](default-templates.md) | 13 套默认模板的素材与参数落点 | 用户 |
 | [提示词技能.md](提示词技能.md) | 提示词写法与技巧 | 用户 |
 | [MCP.md](MCP.md) | MCP / CLI / 实况桥概念与接入 | AI 用户 |
 | [MCP-TOOLS.md](MCP-TOOLS.md) | 32 个工具的完整字典与配方 | AI / 开发者 |
+| [CLI-AGENT.md](CLI-AGENT.md) | 本机 CLI 当助手引擎：围栏协议、常驻会话、预热、坑清单 | 进阶用户 / 贡献者 |
 | [API.md](API.md) | HTTP 接口一览 | 开发者 |
 | [CONFIG.md](CONFIG.md) | 环境变量清单 | 部署者 |
 | [INTERNALS.md](INTERNALS.md) | 目录结构、节点标准、资源模型 | 贡献者 |

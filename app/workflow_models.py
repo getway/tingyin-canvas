@@ -21,7 +21,11 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-from . import config
+from . import comfy_shell, config, url_kinds
+
+
+# comfy 那几样走叶子模块的晚绑定（见 comfy_shell）：本模块不 import comfy —— 它要读这里的模型映射。
+_COMFY = comfy_shell.COMFY
 
 # 占位符 -> 配置名（实际环境变量是 SIMPLE_<name>）。只列常用三项，其余用 SIMPLE_MODEL_MAP。
 PLACEHOLDERS: dict[str, str] = {
@@ -138,26 +142,24 @@ def endpoint_mapping(endpoint_id: str) -> dict[str, str]:
     """
     if not endpoint_id:
         return {}
-    from . import channels, model_maps  # 延迟导入：只读 .env 的路径不该被数据层拖慢
+    from . import model_maps  # 延迟导入：只读 .env 的路径不该被数据层拖慢
 
     target = comfy_target()
     local = (str((target or {}).get("endpoint_id") or "") == str(endpoint_id)
-             and channels.is_local_url(str((target or {}).get("base") or "")))
+             and url_kinds.is_local_url(str((target or {}).get("base") or "")))
     return model_maps.table(endpoint_id, local=local)
 
 
 def comfy_target() -> dict:
     """任务线程当前绑定的执行端（没绑定返回空字典）。"""
-    from . import comfy  # 延迟导入，理由同 unknown_models
 
-    return comfy.current_target() or {}
+    return _COMFY.current_target() or {}
 
 
 def current_endpoint_id() -> str:
     """任务线程当前选中的执行端点；没选中（走的全局闸门）返回空串。"""
-    from . import comfy  # 延迟导入，理由同 unknown_models
 
-    return str((comfy.current_target() or {}).get("endpoint_id") or "")
+    return str((_COMFY.current_target() or {}).get("endpoint_id") or "")
 
 
 def relocalize(value: Any, endpoint_id: str = "",
@@ -212,6 +214,12 @@ def _parent(text: str) -> list[str]:
     return [part.lower() for part in parts[:-1] if part]
 
 
+def _parent_exact(text: str) -> list[str]:
+    """同 `_parent`，但保留大小写：用于「同名文件被两个大小写目录同时列出」时定夺。"""
+    parts = str(text or "").replace("\\", "/").split("/")
+    return [part for part in parts[:-1] if part]
+
+
 def pick(text: str, cands: list[str]) -> str:
     """在一组候选里按「末段名」挑出唯一的那一个；挑不出返回空串（调用方保持原样）。
 
@@ -219,8 +227,18 @@ def pick(text: str, cands: list[str]) -> str:
        不需要知道对面是什么系统。
     2. 末段重名 → 再比目录段（不分大小写与分隔符，候选的目录以工作流写的目录
        结尾才算）：`FLUX2-IDEOGRAM4/flux2-vae` 对上 `FLUX2-IDEOGRAM4\\flux2-vae`，
-       不会对上 `Flux\\flux2-vae`。目录也分不出唯一就不猜 —— 猜错目录比保持原样
-       更糟（原样至少会报错，猜错会静默跑另一个模型）。
+       不会对上 `Flux\\flux2-vae`。
+    3. 目录段只差大小写也算重名（Linux 上 `KREA2/` 与 `Krea2/` 是两份不同清单，
+       同一个文件名会同时出现在候选里）→ 认大小写**完全一致**的那个目录：
+       工作流写 `KREA2\\x` 就落在 `KREA2/x`，不去猜另一份。
+    4. 工作流**没写目录**（摊平后的规范写法）而执行端有同名多份：按「目录层数最少 →
+       字典序」定一份。摊平过的机器上顶层那份优先；执行端自己留的重复副本不该让整单
+       变成「缺文件」（AGENTS 12.6）。结果是确定的，体检验收会把它记成 `model_path_mismatch`。
+    5. 工作流**写了目录、执行端却没有这个目录**（导入模板带来的摊平前写法）→ 顶层
+       恰好一份同名就落它：那个位置已经空了，顶层就是摊平后的规范落点，不算换模型。
+       顶层也不是唯一就放弃。
+    写了目录、目录存在却分不出唯一就不猜 —— 猜错目录比保持原样更糟（原样至少会报错，
+    猜错会静默跑另一个模型）。
     """
     same = [item for item in cands if _leaf(item) == _leaf(text)]
     if len(same) == 1:
@@ -230,7 +248,28 @@ def pick(text: str, cands: list[str]) -> str:
     parent = _parent(text)
     hits = [item for item in same
             if parent and _parent(item)[-len(parent):] == parent]
-    return hits[0] if len(hits) == 1 else ""
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        exact_parent = _parent_exact(text)
+        exact = [item for item in hits
+                 if _parent_exact(item)[-len(exact_parent):] == exact_parent]
+        if len(exact) == 1:
+            return exact[0]
+        return ""
+    if parent and not hits:
+        # 工作流写的目录在执行端**压根不存在**（导入模板带来的摊平前写法）：
+        # 这不是「分不出唯一」，而是那个位置已经空了 —— 本项目模型根全量摊平到
+        # kind 目录顶层（AGENTS 12.6），顶层那份就是唯一的规范位置，落它。
+        # 只认「顶层恰好一份」；别的子目录里同名仍然放弃，别拿相邻目录顶替。
+        top = [item for item in same if not _parent(item)]
+        if len(top) == 1:
+            return top[0]
+        return ""
+    if not parent:
+        # 请求只写文件名：执行端同名多份时优先顶层（摊平后的规范位置），再按字典序稳定取一份
+        return sorted(same, key=lambda s: (s.count("/") + s.count("\\"), s))[0]
+    return ""
 
 
 def _node_inputs(node: Any) -> tuple[str, dict]:
@@ -250,14 +289,13 @@ def _accepts(info: Optional[dict], class_type: str, input_name: str) -> list[str
     读进来 —— 这时调用方退回全节点并集的老口径，不拿空清单去判人家配错。
     只有清单里确实有模型文件（任一项带模型扩展名）才算文件型枚举。
     """
-    from . import comfy  # 延迟导入，理由同 unknown_models
 
     try:
-        options = comfy.options_in(info, class_type, input_name)
+        options = _COMFY.options_in(info, class_type, input_name)
     except Exception:  # noqa: BLE001 - 节点表形状不对就当说不准
         return []
     names = [item for item in options if isinstance(item, str)]
-    if not any(item.lower().endswith(comfy.MODEL_EXTS) for item in names):
+    if not any(item.lower().endswith(_COMFY.MODEL_EXTS) for item in names):
         return []
     return names
 
@@ -310,24 +348,23 @@ def normalize_to_pool(value: Any, pool: set[str] | None = None,
     只在**能唯一确定**时改写：`pick` 挑不出候选就保持原样，拿不到 pool 也原样返回，
     和 ensure_known 的「查不了不等于配错」保持一致。
     """
-    from . import comfy  # 延迟导入，理由同 unknown_models
     if pool is None:
         # 这一步只是「锦上添花」的对齐：读不到清单就原样交下去，交给 ensure_known
         # 按它自己的口径判。不捕 Exception 的话，一次 object_info 异常就会让整个
         # 生成任务在提交前挂掉——本可以照常跑的工作流也不跑了。
         try:
-            pool = comfy.file_options()
+            pool = _COMFY.file_options()
         except Exception as exc:  # noqa: BLE001
             from . import diag
             diag.note("normalize_to_pool", exc)
             return value, []
         # 同一份表：file_options 刚把节点表读进内存，这里只读缓存、不再走网络
-        info = comfy.cached_info()
+        info = _COMFY.cached_info()
     if table is None:
         table = mapping()
     if not pool:
         return value, []
-    exts = comfy.MODEL_EXTS
+    exts = _COMFY.MODEL_EXTS
     by_leaf: dict[str, list[str]] = {}
     for item in pool:
         by_leaf.setdefault(_leaf(item), []).append(item)
@@ -539,9 +576,8 @@ def unknown_models(value: Any, pool: set[str] | None = None,
     """
     if not pool:
         return []
-    from . import comfy  # 延迟导入：comfy 会加载 httpx 与渠道插件，别拖慢纯读取路径
 
-    exts = comfy.MODEL_EXTS
+    exts = _COMFY.MODEL_EXTS
     back = reverse(table)
     found: list[dict] = []
     seen: set[tuple] = set()
@@ -573,16 +609,15 @@ def ensure_known(value: Any, endpoint_id: str = "",
     """
     if not config.MODEL_GUARD:
         return
-    from . import comfy  # 延迟导入，理由同 unknown_models
 
     try:
-        pool = comfy.file_options()
-    except comfy.ComfyError:
+        pool = _COMFY.file_options()
+    except _COMFY.ComfyError:
         return  # 读不到清单就跳过校验：不能因为查不了就不让生成
     if not pool:
         return
     # 同一份表：file_options 刚读进内存的节点表，按节点按输入核对时用（不走网络）
-    info = comfy.cached_info()
+    info = _COMFY.cached_info()
     table = mapping() if table is None else table
     bad = unknown_models(value, pool, table, info)
     if not bad:
@@ -605,7 +640,7 @@ def ensure_known(value: Any, endpoint_id: str = "",
     tail = ("改 %s 的 SIMPLE_MODEL_MAP 后重启服务；"
             "也可以跑 python scripts/check_model_map.py 一次看全部对不上的条目。"
             % config.env_file())
-    base = str((comfy.current_target() or {}).get("base") or "")
+    base = str((_COMFY.current_target() or {}).get("base") or "")
     if endpoint_id:
         if other:
             tail = ("这台执行端（%s）装的是同族的另一套权重（见上），和这里要的不是同一个文件——"
@@ -636,11 +671,10 @@ def ensure_nodes(value: Any, endpoint_id: str = "") -> None:
     """
     if not config.NODE_GUARD:
         return
-    from . import comfy  # 延迟导入，理由同 unknown_models
 
     try:
-        info = comfy.object_info()
-    except comfy.ComfyError:
+        info = _COMFY.object_info()
+    except _COMFY.ComfyError:
         return
     if not info:
         return
@@ -662,7 +696,7 @@ def ensure_nodes(value: Any, endpoint_id: str = "") -> None:
     missing = sorted(wanted - set(info))
     if not missing:
         return
-    base = str((comfy.current_target() or {}).get("base") or "")
+    base = str((_COMFY.current_target() or {}).get("base") or "")
     if endpoint_id:
         where = "执行端 %s（%s）" % (endpoint_id, base or "地址未知")
         remedy = ("这台执行端的节点表只有 %d 个节点。装齐节点包后重启 ComfyUI；"

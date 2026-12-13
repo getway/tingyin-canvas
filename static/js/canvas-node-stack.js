@@ -52,14 +52,42 @@
     return { layers: rest.slice(0, MAX_LAYERS).map(v => thumb(v.url)), total: vers.length };
   }
 
+  /* 卡片尺寸会随密度档 / 声明比例变化（canvas-media-fit.js 的 scan），而叠片层的
+     top/height 是落位时按当时的 card.offsetTop/offsetHeight 量出来写进 inline style 的。
+     签名没变时 decorate 会提前返回，那串旧数字就留着：切到紧凑档后卡片 220×124，
+     叠片仍是 332×187，第二张图从卡片底下漏出来（2026-12-11 用户截图）。
+     这里只改尺寸、不重建 DOM，幂等；与 decorate 的「铺哪几张」职责分开。 */
+  function reflow(el) {
+    const card = el && el.querySelector && el.querySelector('.h3-card');
+    if (!card) return;
+    const top = card.offsetTop + 'px';
+    const hgt = card.offsetHeight + 'px';
+    const layers = el.querySelectorAll(':scope > .nstack-layer');
+    for (const d of layers) {
+      if (d.style.top !== top) d.style.top = top;
+      if (d.style.height !== hgt) d.style.height = hgt;
+    }
+  }
+
+  /* 尺寸变化后的统一入口：媒体适配层改完 cardW/cardH 调一次即可，不必重铺图片。 */
+  function reflowAll() {
+    const layer = document.getElementById('nodeLayer');
+    if (!layer || !layer.querySelectorAll) return;
+    layer.querySelectorAll('.h3-node.nstack').forEach(reflow);
+  }
+
   function decorate(el, plan) {
+    if (!plan && !el.classList.contains('nstack')) return;
     const sig = plan ? plan.layers.join('|') : '';
     const want = plan ? plan.layers.length : 0;
     /* 签名只说明「该铺哪几张」，说明不了「DOM 还在不在」：基线 renderNodes 一旦重建
        这块节点，我们铺的层会被 innerHTML 一起清掉，而 data-nstack 还留着 —— 只比签名
        就会永远补不回来。所以还要数一下实际还剩几层。 */
     const have = el.querySelectorAll(':scope > .nstack-layer').length;
-    if (el.dataset.nstack === sig && have === want) return;
+    if (el.dataset.nstack === sig && have === want) {
+      if (have) reflow(el);
+      return;
+    }
     el.dataset.nstack = sig;
     el.classList.toggle('nstack', !!plan);
     el.querySelectorAll(':scope > .nstack-layer').forEach(x => x.remove());
@@ -126,24 +154,26 @@
 
   function boot() {
     if (!document.getElementById('nodeLayer')) return;
-    /* 节点内容由基线 renderNodes 重建：只在**新增子树**和节点增删时重铺。
-       自己的注入也会触发一次观察器，但 data-nstack 签名没变 → 直接 return，不会自激。 */
+    /* 只关心卡片、媒体和最终版变化。跳过播放读数、工具钮和叠片自身的插入。 */
     const obs = new MutationObserver(muts => {
       for (const m of muts) {
-        if (m.type === 'childList' && (m.addedNodes.length || m.removedNodes.length)) {
+        if (m.type === 'attributes' || [...m.addedNodes, ...m.removedNodes].some(el =>
+          el.nodeType === 1 && el.matches('.h3-node, .h3-card, .h3-media, img[data-full]'))) {
           schedule();
           return;
         }
       }
     });
-    obs.observe(document.getElementById('nodeLayer'), { childList: true, subtree: true });
+    obs.observe(document.getElementById('nodeLayer'), {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['data-full']
+    });
     /* 首帧：drawer 里可能有几十个节点，等基线 renderNodes 铺完再扫一遍 */
     schedule();
     setTimeout(schedule, 300);
   }
 
   /* 测试钩子（headless 起不来，靠 node + DOM stub 跑真脚本断言行为） */
-  window.__nstack = { sweep, planOf, thumb, MAX_LAYERS };
+  window.__nstack = { sweep, planOf, thumb, MAX_LAYERS, reflow, reflowAll };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
   else boot();

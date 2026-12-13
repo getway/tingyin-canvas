@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from .. import prompt_refs, workflow_spec
+from .. import lora_inject, prompt_refs, workflow_spec
 from . import catalog, refs, seed, timing
 
 # 契约里没声明就说明模板不支持；这几个字段是「用户传了就一定要生效」的
@@ -95,6 +95,9 @@ def build(model_id: str, payload: Optional[dict] = None) -> dict:
         "workflow_json": model.get("workflow") or "",
         "vars": variables,
         "params": {},
+        # 自定义 LoRA：H3 模板同样跑在本机 ComfyUI 上，节点/应用页选的那几条
+        # 一起带过去；怎么插进图（沿 model 接线追加）由 workflows.build_workflow 决定。
+        "loras": lora_inject.collect({}, payload),
         "prompt": prompt,
         "type": "minimax-h3",
         "provider": "h3",

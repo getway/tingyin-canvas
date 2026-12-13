@@ -1,0 +1,79 @@
+/* canvas-keys.css —— 快捷键浮层外壳（补丁层，不改基线 h3-canvas.css）
+ *
+ * 2026-12-09 用户：「把快捷键放到画布上比较显眼的位置」。键位表原来藏在
+ * 使用说明弹窗的 <details> 折叠区里，等于三级菜单；现在顶栏一个常驻 chip 直接开。
+ *
+ * 只补外壳：键帽、分组卡片、行间距全部沿用基线已经写好的 .h3-kb-* 那一套，
+ * 这里一行都不复制 —— 键位表全仓只有一份（h3.html 的 #keysModal）。
+ * 颜色只读主题变量（--h3-panel / --h3-line / --h3-text-* / --h3-pill-hi），
+ * 深浅主题都从 canvas-themes.css 里换，不在这里写死。
+ */
+
+/* 卡片：把基线的固定 padding 收掉，改成「头 / 滚动体 / 脚」三段，
+   内容多变时只滚中间，标题和底部按钮永远可见。 */
+.h3-keys-card {
+  width: min(920px, 94vw);
+  max-height: min(86vh, 840px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.h3-keys-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px 10px;
+}
+.h3-keys-head h3 { flex: 1; margin: 0; font-size: 15px; }
+
+.h3-keys-close {
+  flex: 0 0 auto;
+  width: 28px; height: 28px;
+  border-radius: 9px;
+  display: grid; place-items: center;
+  color: var(--h3-text-2, #a8adb8);
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background .14s, color .14s;
+}
+.h3-keys-close:hover { background: var(--h3-pill-hi, #2c2c33); color: var(--h3-text, #ececef); }
+.h3-keys-close svg { width: 15px; height: 15px; }
+
+/* 滚动体：min-height:0 是 flex 子项能滚的前提，少了它内容会把卡片顶出视口 */
+.h3-keys-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 20px 6px;
+  overscroll-behavior: contain;
+}
+/* 宽屏时左窄右宽（视图/多选窄、编辑/浮层宽），和帮助弹窗里的观感一致 */
+.h3-keys-body .h3-kb-grid { grid-template-columns: 1fr 1.18fr; }
+
+.h3-keys-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--h3-line, rgba(255, 255, 255, .12));
+}
+.h3-keys-tip {
+  flex: 1;
+  min-width: 0;
+  color: var(--h3-text-3, #7e8492);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+/* 顶栏入口：与「保存」同款 chip，但 hover 用强调色，和普通按钮区分开 */
+.h3-keys-chip:hover { color: var(--h3-accent, #7ea2ff); }
+
+@media (max-width: 700px) {
+  .h3-keys-card { width: 94vw; max-height: 88vh; }
+  .h3-keys-body .h3-kb-grid { grid-template-columns: 1fr; }
+  .h3-keys-tip { display: none; }
+}

@@ -103,6 +103,37 @@ def _pids_from_ss(port: int) -> list[int]:
     return pids
 
 
+def image_name(pid: int) -> str:
+    """进程的映像名（``doubao-host.exe`` 这种，不带路径）；进程不在了返回空串。
+
+    只认名字的理由：pid 会被系统复用，拿着台账里那串数字去 ``kill`` 之前必须先问
+    「它还是原来那个程序吗」，否则杀的是别人。取不到名字（权限、工具缺失）就返回空，
+    调用方会按「不是我们的进程」处理 —— 宁可留着僵尸窗口，也不能误杀。
+    """
+    if pid <= 0:
+        return ""
+    if IS_WINDOWS:
+        exe = shutil.which("tasklist")
+        if not exe:
+            return ""
+        out = run_text([exe, "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"], timeout=8)
+        for line in out.splitlines():
+            text = line.strip()
+            if not text.startswith('"'):     # 没找到时是一句本地化提示，不是 CSV
+                continue
+            return text.split('","')[0].strip('"')
+        return ""
+    try:
+        return Path("/proc/%d/comm" % pid).read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    exe = shutil.which("ps")
+    if not exe:
+        return ""
+    out = run_text([exe, "-p", str(pid), "-o", "comm="], timeout=8)
+    return out.strip().rsplit("/", 1)[-1]
+
+
 def kill_pid(pid: int, timeout: float = 20.0) -> bool:
     """结束进程（Windows ``taskkill /F``；POSIX SIGTERM 后再 SIGKILL）。"""
     if pid <= 0:

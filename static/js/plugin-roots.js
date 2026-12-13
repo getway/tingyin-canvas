@@ -12,24 +12,9 @@
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
   var state = { roots: [], pid: '', exec: null, stats: null, ready: false };
 
-  function esc(v) {
-    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  function esc(v) { return window.TingyinDOM.esc(v); }
 
-  async function api(path, method, body) {
-    var res = await fetch(path, {
-      method: method || 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
-      cache: 'no-store'
-    });
-    var text = await res.text();
-    var data;
-    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
-    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-    return data;
-  }
+  async function api(path, method, body) { return window.TingyinAPI.json(path, method, body); }
 
   function toast(message, bad) {
     var box = $('#toast');
@@ -76,11 +61,10 @@
     if (!host) return;
     var s = state.stats;
     if (!s) {
-      host.innerHTML = '<div class="pr-hint">执行池未启用：任务走单 URL 串行（与旧行为一致）。</div>';
+      host.innerHTML = '<div class="pr-hint">执行池未启用：任务都发给默认执行端（排队在 ComfyUI 里）。</div>';
       return;
     }
-    var head = '<div class="pr-stat"><b>总闸门</b> ' + esc(s.running) + '/' + esc(s.concurrency) +
-      ' 运行 · ' + esc(s.waiting) + ' 排队</div>';
+    var head = '<div class="pr-stat"><b>在途</b> ' + esc(s.running) + ' 条（排队在 ComfyUI 自己的队列里）</div>';
     host.innerHTML = head + (s.endpoints || []).map(function (e) {
       return '<div class="pr-stat"><b>' + esc(e.label || e.url) + '</b> ' +
         esc(e.running) + '/' + esc(e.limit) + ' · 完成 ' + esc(e.done) +
@@ -116,7 +100,7 @@
     };
     var policyLabels = { least_queue: '最小队列（推荐）', round_robin: '轮转',
       weighted: '加权轮转', first_available: '最空闲' };
-    var modeLabels = { thread: '线程并发', serial: '串行（退回全局闸门）' };
+    var modeLabels = { thread: '按池调度（多台分流）', serial: '只用默认执行端' };
     var field = function (id, label, value, hint, type) {
       return '<div class="pr-field"><label>' + label + '</label>' +
         '<input id="' + id + '" type="' + (type || 'number') + '" value="' + esc(value) + '">' +
@@ -128,10 +112,11 @@
           opt(modes, ex.mode, modeLabels) + '</select><small>多 URL 对应多台 ComfyUI 进程</small></div>' +
         '<div class="pr-field"><label>负载策略</label><select id="exPolicy">' +
           opt(policies, ex.load_policy, policyLabels) + '</select></div>' +
-        field('exConcurrency', '插件总并发', ex.concurrency, '同时占用的执行位上限') +
-        field('exPerEndpoint', '每 URL 并发覆盖', ex.per_endpoint, '0 = 用每行自己的值') +
-        field('exWorkers', '最大线程数', ex.max_workers, '本地驱动线程上限，不能小于总并发') +
-        field('exQueueTimeout', '排队超时（秒）', ex.queue_timeout, '等不到执行位就明确失败') +
+        /* 并发只作「这台机器接几条」的提示与调度权重：**本地不排队**（ComfyUI 自己有队列），
+           所以这里不再有「排队超时」——提交上去就在 ComfyUI 队列里排。 */
+        field('exConcurrency', '插件并发提示', ex.concurrency, '同时占用的提示值（展示与调度权重，不挡提交）') +
+        field('exPerEndpoint', '每 URL 并发提示', ex.per_endpoint, '0 = 用每行自己的值') +
+        field('exWorkers', '最大线程数', ex.max_workers, '本地驱动线程上限，不能小于并发提示') +
         '<div class="pr-field"><label>远端队列探测</label><label class="pr-switch">' +
           '<input id="exProbe" type="checkbox"' + (ex.probe_remote ? ' checked' : '') + '> 查 /queue 选最闲</label>' +
           '<small>least_queue 生效；探测失败按 0 处理</small></div>' +
@@ -175,7 +160,7 @@
     return {
       enabled: checked('exEnabled'), mode: val('exMode'), load_policy: val('exPolicy'),
       concurrency: num('exConcurrency', 1), per_endpoint: Number(val('exPerEndpoint')) || 0,
-      max_workers: num('exWorkers', 2), queue_timeout: num('exQueueTimeout', 1800),
+      max_workers: num('exWorkers', 2), queue_timeout: (ex && ex.queue_timeout) || 1800,
       probe_remote: checked('exProbe'), poll_interval: Number(val('exInterval2')) || 1,
       timeouts: {
         request: Number(val('exReq')) || t.request || 30,

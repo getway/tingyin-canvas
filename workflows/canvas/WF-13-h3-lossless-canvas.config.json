@@ -240,10 +240,10 @@
   },
   {
    "var": "ref_audio_1",
-   "node": "136",
-   "input": "ref_audios.ref_audio_0",
+   "node": "9060",
+   "input": "audio",
    "kind": "slot",
-   "default": null,
+   "default": "example_ref_audio_1.wav",
    "scale": {
     "kind": "identity"
    }
@@ -437,6 +437,29 @@
    "min": 0.0,
    "max": 1.5,
    "step": 0.05
+  },
+  {
+   "id": "c_audio_lock",
+   "node": "9001",
+   "input": "mode",
+   "preset": "audio_lock",
+   "label": "声音处理",
+   "type": "enum",
+   "group": "mode",
+   "default": "off",
+   "reason": "挂上参考音频之后要「锁成这条音轨」还是「按它重绘」，是素材侧的取舍，不属于任何一条模板的私有事实",
+   "note": "参考音色（不锁）：音频只当参考，模型自己发声，音色跟参考走、台词由提示词决定；锁定原声：音频原样进音轨，成片音轨就是这条音频、口型逐帧贴它；混音重绘：保留音频结构再按强度重画。不挂音频时节点同样自动绕开。",
+   "source": "catalog",
+   "options": [
+    "off",
+    "lock",
+    "remix"
+   ],
+   "option_labels": {
+    "off": "参考音色（不锁）",
+    "lock": "锁定原声",
+    "remix": "混音重绘"
+   }
   }
  ],
  "fields": [
@@ -456,11 +479,11 @@
   },
   {
    "id": "f_ref_audio_1",
-   "node": "136",
-   "input": "ref_audios.ref_audio_0",
+   "node": "9060",
+   "input": "audio",
    "name": "参考音频 1",
    "type": "audio",
-   "default": null,
+   "default": "example_ref_audio_1.wav",
    "min": null,
    "max": null,
    "step": null,

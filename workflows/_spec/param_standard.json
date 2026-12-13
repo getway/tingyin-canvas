@@ -1,6 +1,32 @@
 {
   "schema": "param-standard/v1",
   "note": "对外参数标准（应用页 / 接口只认这几项），口径照 Seedance / Doubao：生图是 ratio + tier + size，生视频是 ratio + resolution + duration。导入的工作流按「换算」落成它自己要的字段（比例+档位 → 宽×高，秒 → 帧），不要求工作流长成标准的样子。",
+  "aliases_note": "同义写法 → 标准字段 id。第三方包照各自文档抄字段名（ratio / aspect_ratio、seconds / duration、n / batch_size），这一层只归名，不改提交的键。",
+  "aliases": {
+    "aspect_ratio": "ratio",
+    "ratio": "ratio",
+    "tier": "tier",
+    "seconds": "duration",
+    "duration": "duration",
+    "duration_seconds": "duration",
+    "n": "count",
+    "batch_size": "count",
+    "count": "count",
+    "seed": "seed",
+    "negative_prompt": "negative_prompt"
+  },
+  "scenes_note": "动作 → 这一屏该有哪些标准字段（应用页 / 画布节点卡同一份）。没登记的动作退回「这类产物的全部标准字段」，宁可多摆一颗标准旋钮，也别整屏打回自定义。",
+  "scenes": {
+    "image.t2i": {"label": "文生图", "facets": ["negative_prompt", "ratio", "tier", "size", "count", "seed"]},
+    "image.edit": {"label": "图生图", "facets": ["negative_prompt", "ratio", "tier", "size", "count", "seed"]},
+    "image.r2i": {"label": "参考生图", "facets": ["negative_prompt", "ratio", "tier", "size", "count", "seed"]},
+    "video.t2v": {"label": "文生视频", "facets": ["ratio", "tier", "size", "duration", "count", "seed"]},
+    "video.i2v": {"label": "图生视频", "facets": ["ratio", "tier", "size", "duration", "count", "seed"]},
+    "video.r2v": {"label": "参考生视频", "facets": ["ratio", "tier", "size", "duration", "count", "seed"]},
+    "video.flf2v": {"label": "首尾帧视频", "facets": ["ratio", "tier", "size", "duration", "count", "seed"]},
+    "audio.tts": {"label": "语音合成", "facets": ["duration", "seed"]},
+    "text.chat": {"label": "对话", "facets": []}
+  },
   "ratio_options": [
     {"id": "1:1", "label": "1:1 方形", "value": 1.0},
     {"id": "4:3", "label": "4:3 横屏", "value": 1.333333},

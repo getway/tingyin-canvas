@@ -274,7 +274,10 @@
      同时把整层线压淡一点（fade），否则几百条线又会糊成一堵墙。两件事必须一起做。
      **原味主题一律不碰**，它每一像素都得跟上游一致。 */
   function applyScale() {
-    const st = document.documentElement.style;
+    // 缩放补偿只影响连线，不要使顶栏、节点树和全部媒体卡继承每帧变化的变量。
+    const wires = layer();
+    if (!wires) return;
+    const st = wires.style;
     if (S.theme === 'default') {
       st.removeProperty('--h3w-fade');
       st.removeProperty('--h3w-w');

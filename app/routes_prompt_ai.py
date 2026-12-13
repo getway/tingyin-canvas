@@ -19,7 +19,8 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException
 
 from . import agent_providers as providers
-from . import agent_store, agent_vision, prompt_materials, prompt_skills
+from . import agent_store, agent_vision, prompt_materials, prompt_refs, prompt_skills
+from .agent_protocol import plain_text
 
 router = APIRouter(tags=["prompt-ai"])
 
@@ -27,7 +28,6 @@ TASKS = {"expand", "adapt", "translate", "polish"}
 EXTRA_MAX = 2000  # 用户额外说明上限，防止挤掉正文与素材清单
 SECTIONS = ['subject_definitions', 'summary', 'retention_analysis',
             'detailed_description', 'overall_soundscape', 'non_diegetic_music']
-PLACEHOLDER_RX = re.compile(r'<(?:Picture|Video|Audio)\s+\d+>', re.I)
 
 # 上游不认图时 openai_http 会把一句说明写进正文（"这个模型没能接收图片…"）；
 # 那是给人看的，不是提示词的一部分，必须剥掉，否则会被当成正文写进提示词框。
@@ -56,13 +56,21 @@ FAITH_RULES = (
 
 
 def _pick(provider: str, model: str) -> tuple[dict[str, Any], str]:
-    """按 provider(=agent id) + model 选助手；没给就退到第一个可用助手。"""
+    """按 provider(=agent id) + model 选助手；没给就退到第一个可用助手。
+
+    「可用」= 接法还认（`providers.supports`）。站点被撤之后 agents.json 里可能还留着
+    一条启用的网页版助手，按 id 或按顺序撞上它都会让扩写报「未知的助手类型」——
+    这里跳过它继续找，而不是把一句后端错误甩给提示词框。
+    """
     aid = str(provider or "").strip()
     agent = agent_store.get_agent(aid, raw=True) if aid else None
+    if agent is not None and not providers.supports(agent):
+        agent = None
     if agent is None or agent.get("enabled") is False:
-        rows = agent_store.list_agents()
+        rows = [r for r in agent_store.list_agents() if providers.supports(r)]
         if not rows:
-            raise HTTPException(status_code=400, detail="还没有配置 AI 大模型（先在 AI 助手里加一个并填 Key）")
+            raise HTTPException(status_code=400,
+                                detail="还没有配置 AI 大模型（先在 AI 助手里加一个并填 Key）")
         if model:
             hit = next((r for r in rows if model in (r.get("models") or [])), None)
             if hit:
@@ -92,8 +100,15 @@ def _system(task: str, target: str, source: str, lang: str,
             "冲突时按额外说明执行，但额外说明不能要求你输出解释或代码块。")
     # 同理：图片提示词里不该出现 <Video N> / <Audio N> 的保留要求，
     # 只保留图片引用那一种标记。
-    common = ("原文里的 <Picture N> / <Video N> / <Audio N> 引用标记必须原样保留。"
-              if target == "h3" else "原文里的 <Picture N> 引用标记必须原样保留。")
+    # 旧画布的 `{{Mixed N}}` / `{{Audio N}}` 与 `<Audio N>` 是同一个引用：不写进
+    # 约束里，模型就当普通文字处理，改写时删掉或改写成「A1」——实测过，
+    # 那一版提示词提交后音频等于没接，口型对不上。
+    common = ("原文里的参考素材标记必须原样保留、编号不要改，两种写法都算标记："
+              "尖括号写法 <Picture N> / <Video N> / <Audio N>，"
+              "以及旧画布的 {{Mixed N}} / {{Audio N}} / (Mixed N)。"
+              if target == "h3" else
+              "原文里的参考素材标记必须原样保留、编号不要改，两种写法都算标记："
+              "<Picture N> 与旧画布的 {{Mixed N}} / {{Picture N}}。")
     if task == "adapt":
         body = (head + "\n把任意来源的提示词改写成 H3 六段式，严格按下面六行输出，"
                 "字段名用半角冒号：\n" + "\n".join(k + ":" for k in SECTIONS) +
@@ -195,9 +210,13 @@ def _strip_translate_notes(text: str) -> str:
 
 
 def _drop_echoed_source(text: str, source: str) -> str:
-    """模型有时先复述原文再给译文。翻译要能直接替换，把开头那段原文摘掉。"""
+    """模型有时先复述原文再给译文。翻译要能直接替换，把开头那段原文摘掉。
+
+    两边都先归一引用写法：`_clean` 已经把译文里的 `{{Audio 1}}` 写成 `<Audio 1>`，
+    拿未归一的原文去比前缀会永远对不上，复述段就漏在译文里了。
+    """
     out = str(text or "").strip()
-    src = str(source or "").strip()
+    src = prompt_refs.normalize(str(source or "")).strip()
     if not src or not out.startswith(src):
         return out
     rest = out[len(src):].lstrip(" \t\r\n:：-—")
@@ -217,7 +236,8 @@ def _strip_degrade(text: str) -> tuple[str, list[str]]:
 
 
 def _clean(text: str, task: str, target: str) -> str:
-    out = str(text or "").strip()
+    # 兜底：不管上游是哪条 provider、有没有人忘了解码信封，进提示词框的都只能是正文。
+    out = plain_text(str(text or "")).strip()
     out = re.sub(r'^\s*```[a-z]*\s*', '', out, flags=re.I)
     out = re.sub(r'\s*```\s*$', '', out)
     # 只有改写类任务才要求六段式；翻译/润色原文可能只有一句话，套六段会把
@@ -236,6 +256,11 @@ def _clean(text: str, task: str, target: str) -> str:
     out = out.strip()
     if not out:
         raise HTTPException(status_code=502, detail="模型没有返回提示词内容")
+    # 改写结果统一成引擎写法：模型会把原文里的 `{{Audio 1}}` / `(Mixed 2)` 原样抄回来，
+    # 也可能自己换一种变体。旧写法在画布上照样显示、提交时也照样改写（prompt_refs），
+    # 但**这一份新写进去的**用 `<Audio 1>` —— 否则跨节点复制、导出到新画布时
+    # 会退化成纯文本，音频/参考图的指向就断了。改写只做写法归一，不动编号。
+    out = prompt_refs.normalize(out)
     if len(out) > 8000:
         out = out[:8000].rstrip()
     return out
@@ -273,8 +298,11 @@ async def _stream_text(agent: dict[str, Any], message: str, model: str, system: 
             pass
     chunks: list[str] = []
     async for chunk in providers.stream(agent, message, [], model, system, **kwargs):
-        chunks.append(chunk)
-    return "".join(chunks)
+        chunks.append(str(chunk or ""))
+    # provider 的流里除了正文还夹着「信封」（思考过程 / 步骤卡 / 降级说明）。
+    # 直接 join 就是把 {"type":"thinking"} 当提示词写进节点——推理模型下尤其致命：
+    # 思考增量几百字一条，8000 字上限先被它吃满，真正的改写结果反而被截掉。
+    return plain_text("".join(chunks))
 
 
 async def _generate(agent: dict[str, Any], model: str, payload: dict[str, Any], task: str,
@@ -358,6 +386,11 @@ async def prompt_task(payload: dict = Body(default={})):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if missing:
         warnings.append("这次扩写没用上 " + "、".join(missing) + "，生成时这几份参考会被忽略")
+    # 原文带着 <Picture 1> / {{Mixed 2}} 这类指向，改写后一个都不剩：素材白接、
+    # 口型对不上。这不是致命错误（用户可以自己补），但必须说出来。
+    if prompt_refs.refs_lost(src, text):
+        warnings.append("改写结果没有保留参考素材的标记（<Picture N> / <Audio N>），"
+                        "参考素材这次不会生效，可以点「还原」重试或手动补回")
     return {"text": text, "task": task, "provider": str(agent.get("id") or ""), "model": model,
             "skill": str(skill.get("id") or "") if skill else "",
             "refs": facts.as_dict(), "warnings": warnings}

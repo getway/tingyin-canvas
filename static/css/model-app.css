@@ -61,6 +61,11 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .param-row > select, .param-row > input { flex: 1; min-width: 0; }
+/* 「下拉 + 自定义…」：选了「自定义…」才出现的那只输入框另起一行占满，别和下拉挤一半。
+   默认带 hidden，这里显式关掉，免得被上面的 flex 规则改成可见。 */
+.param-row-combo { flex-wrap: wrap; }
+.param-row-combo > input[data-param-free] { flex-basis: 100%; }
+.param-row-combo > input[data-param-free][hidden] { display: none; }
 /* 种子旁的「随机」小按钮：不参与 flex:1，别把输入框挤没 */
 .param-row > .param-dice {
   flex: none; height: 28px; padding: 0 9px; font-size: 11.5px; cursor: pointer;
@@ -79,6 +84,18 @@
 
 .run-bar { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
 .run-hint { flex: 1; font-size: 11.5px; color: var(--text3); }
+.run-estimate {
+  flex: none; font-size: 11.5px; color: var(--text2);
+  padding: 4px 8px; border-radius: 8px;
+  background: rgba(91,140,255,.08); border: 1px solid rgba(91,140,255,.22);
+}
+/* 没有事前报价（完成后结算 / 问价失败）：虚线灰字，别让它看着像一枚价格 */
+.run-estimate.is-na {
+  color: var(--text3, #98a0b3);
+  background: transparent;
+  border-style: dashed;
+  border-color: rgba(120, 130, 150, .3);
+}
 .run-btn { flex: none; height: 38px; padding: 0 22px; font-size: 13px; }
 .run-btn:disabled { opacity: .55; cursor: default; }
 /* 取消：跟主按钮同高但更窄、更弱，别和「生成」抢注意力（颜色交给 .btn.danger） */
@@ -161,6 +178,50 @@
   background: var(--card); border: 1px solid var(--line); border-radius: var(--r);
   padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px;
 }
+
+/* 顶部「换X模型」胶囊：跟标题同一行，视觉上比 ghost 按钮轻，点开的是选择弹窗 */
+.model-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line2); background: var(--pill);
+  color: var(--text2); font-size: 11.5px; white-space: nowrap;
+}
+.model-chip svg { width: 13px; height: 13px; }
+.model-chip:hover { color: var(--text); border-color: var(--tone-accent); }
+.model-chip[hidden] { display: none; }
+
+/* 右侧「本次提示词」：原文 + 字数 + 展开/复制，下面是这次提交的模型与尺寸胶囊。
+   折三行是为了不让长提示词把效果图挤到首屏之外；展开后按内容自然高。 */
+.show-prompt {
+  border: 1px solid var(--line); border-radius: 12px;
+  background: var(--card2); padding: 10px 12px 11px;
+}
+.show-prompt[hidden] { display: none; }
+.sp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.sp-head b { font-size: 12px; font-weight: 600; }
+.sp-count { font-size: 11px; color: var(--text3); font-variant-numeric: tabular-nums; }
+.sp-head .sp-btn {
+  margin-left: 0; padding: 2px 8px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--line); background: none;
+  color: var(--text3); font-size: 11px;
+}
+.sp-head .sp-btn:last-child { margin-left: auto; }
+.sp-btn:hover { color: var(--tone-accent); border-color: var(--tone-accent); }
+.sp-btn[hidden] { display: none; }
+.sp-text {
+  font-size: 12.5px; line-height: 1.66; color: var(--text2);
+  white-space: pre-wrap; word-break: break-word;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sp-text.open { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.sp-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.sp-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px; font-size: 11px;
+  background: var(--pill); color: var(--text2);
+}
+.sp-chip i { font-style: normal; color: var(--text3); }
 .show-head { display: flex; align-items: baseline; gap: 9px; }
 .show-head strong { font-size: 12.5px; font-weight: 600; }
 .show-head small { font-size: 11.5px; color: var(--text3); }
@@ -220,6 +281,17 @@
   max-width: 100%; max-height: 420px; width: auto; height: auto;
   object-fit: contain; display: block;
 }
+/* 舞台大图可点放大：光标给出可点的暗示，不与「设为效果示例」的缩略图混淆 */
+.show-stage img.can-zoom { cursor: zoom-in; }
+.stage-zoom {
+  position: absolute; right: 10px; bottom: 10px; z-index: 3;
+  width: 26px; height: 26px; padding: 0; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 7px; font-size: 14px; line-height: 1;
+  color: #fff; background: rgba(0, 0, 0, .62);
+}
+.stage-zoom:hover { background: var(--tone-accent); color: #0b0b0c; }
+.stage-zoom[hidden] { display: none; }
 .show-empty { text-align: center; padding: 40px 16px; }
 .show-empty b { display: block; font-size: 12.5px; margin-bottom: 4px; }
 .show-empty small { font-size: 11.5px; color: var(--text3); }
@@ -379,6 +451,23 @@
 .kind-badge.video { background: rgba(139,91,255,.18); color: var(--tone-violet); }
 .kind-badge.image { background: rgba(65,209,154,.16); color: var(--tone-ok); }
 .kind-badge.audio { background: rgba(255,193,91,.16); color: var(--tone-warn); }
+/* 生成模式徽章：文生图 / 参考编辑 / 两者皆可（按目录 ops 标注，不按名字猜） */
+.kind-badge.mode-badge { cursor: default; }
+.kind-badge.mode-t2i  { background: rgba(91,160,255,.14); color: var(--tone-blue, #5ba0ff); }
+.kind-badge.mode-ref  { background: rgba(255,143,91,.16); color: var(--tone-orange, #ff8f5b); }
+.kind-badge.mode-both { background: rgba(139,91,255,.14); color: var(--tone-violet); }
+/* 本次模式：能力徽章说「会什么」，这一枚说「这一次做什么」，随已放素材实时切 */
+.run-mode {
+  height: 22px; padding: 0 8px; border-radius: 7px; display: inline-flex;
+  align-items: center; font-size: 11px; color: var(--text2);
+  background: transparent; border: 1px dashed var(--line);
+}
+.run-mode[hidden] { display: none; }
+/* 必填标记：只出现在「没有文生图退路」的型号上（纯编辑 / 纯参考生图） */
+.slot-req {
+  margin-left: 6px; padding: 1px 5px; border-radius: 5px; font-size: 10px;
+  color: var(--tone-orange, #ff8f5b); border: 1px solid rgba(255,143,91,.4);
+}
 
 @media (max-width: 980px) { .app-layout { grid-template-columns: 1fr; } }
 
@@ -415,4 +504,67 @@
 .qwen-modes a.is-on {
   background: var(--pill-hi, rgba(91,140,255,.14)); color: var(--accent);
   border-color: rgba(91,140,255,.45);
+}
+
+/* 提示词库快速入口（2026-12-02）：应用页内直接从灵感市集挑提示词，不跳资产页 */
+.fb-head #promptLibBtn { margin-left: auto; padding: 3px 10px; font-size: 11.5px; display: inline-flex; align-items: center; gap: 5px; }
+.fb-head #promptLibBtn svg { width: 13px; height: 13px; }
+.prompt-lib { margin-top: 8px; border: 1px solid var(--line2, rgba(255,255,255,.14)); border-radius: 10px; overflow: hidden; }
+.plib-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 7px 12px; font-size: 11.5px; color: var(--text3, #8b8f9c);
+  background: rgba(255,255,255,.03);
+}
+.plib-list { max-height: 280px; overflow: auto; display: flex; flex-direction: column; }
+.plib-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  padding: 8px 12px; border: 0; border-top: 1px solid var(--line, rgba(255,255,255,.08));
+  background: transparent; color: var(--text, #eef0f6); cursor: pointer; font-size: 12px;
+}
+.plib-item:first-child { border-top: 0; }
+.plib-item:hover { background: rgba(91,140,255,.12); }
+.plib-item img { width: 52px; height: 34px; object-fit: cover; border-radius: 5px; flex: none; background: rgba(255,255,255,.06); }
+.plib-item .pli-main { flex: 1; min-width: 0; }
+.plib-item b { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plib-item small { display: block; color: var(--text3, #8b8f9c); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plib-item .pli-use { flex: none; color: var(--accent, #5b8cff); font-size: 11.5px; }
+.plib-empty { padding: 14px 12px; color: var(--text3, #8b8f9c); font-size: 12px; }
+
+/* ---- LoRA 多路（最多 3 个串联；model-app.js 的 loraRowHtml） ----
+   一行 = 下拉 + 强度。label 列与其它参数同宽（96px），右侧三行竖向叠，
+   第 2、3 行缩进对齐第 1 行的下拉，看起来是「同一组的可选项」而不是三个参数。
+   用 grid 定列宽而不是 flex：表单区第 32 行的 `.app-form input[type="number"]
+   { width: 100% }`（优先级 0,2,1）会盖掉 `.param-lora-line > input`（0,1,1）的
+   66px，实测整行只剩一个被压成 22px 的下拉加一个吃满全宽的强度框。所以每条
+   规则都带 `.app-form` 前缀，并让列宽由 grid-template-columns 说了算。 */
+.param-row.param-row-lora { align-items: flex-start; }
+.app-form .param-lora { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.app-form .param-lora-line {
+  display: grid; grid-template-columns: minmax(0, 1fr) 66px;
+  gap: 8px; align-items: center;
+}
+.app-form .param-lora-line > select { width: 100%; min-width: 0; }
+.app-form .param-lora-line > input {
+  width: 100%; height: 28px; box-sizing: border-box;
+  padding: 0 7px; font-size: 12px; text-align: center;
+  border: 1px solid var(--line); border-radius: 7px;
+  background: rgba(255,255,255,.04); color: var(--text1);
+}
+.app-form .param-lora-line > input:focus { outline: none; border-color: var(--accent, #5b8cff); }
+.app-form .param-lora-line.is-extra > select { opacity: .92; }
+
+/* ---- 模板自带的 LoRA 行（model-app.js 的 builtinRowHtml）----
+   与「额外 LoRA」区分：左边是名字（不可换，模板写死的），右边强度 + 「自带」小标。
+   名字列吃掉 grid 第一列，强度列与额外行的 66px 对齐，视觉上是同一张表。 */
+.app-form .param-lora-line.is-builtin {
+  grid-template-columns: minmax(0, 1fr) 66px 38px;
+}
+.app-form .param-builtin-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--text2, #9aa0ae); line-height: 28px;
+}
+.app-form .param-builtin-tag {
+  font-size: 10px; line-height: 1.3; padding: 3px 6px; border-radius: 6px;
+  color: var(--text3, #8b8f9c); background: rgba(255,255,255,.06);
+  text-align: center;
 }

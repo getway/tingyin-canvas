@@ -148,16 +148,7 @@ function toast(msg, isErr) {
   toast._t = setTimeout(() => el.classList.remove('show'), isErr ? 5200 : 2200);
 }
 
-async function api(url, opt = {}) {
-  const res = await fetch(url, opt);
-  let data = null;
-  try { data = await res.json(); } catch (e) { }
-  if (!res.ok) {
-    const detail = data && data.detail;
-    throw new Error(typeof detail === 'string' ? detail : `请求失败（${res.status}）`);
-  }
-  return data || {};
-}
+async function api(url, opt = {}) { return window.TingyinAPI.get(url, opt); }
 
 const post = (url, body) => api(url, {
   method: 'POST',
@@ -926,9 +917,12 @@ async function cmpWaitTask(taskId, modelId, seq) {
       return null;
     }
     if (seq !== state.cmp.seq) return null;
-    const pct = cur.progress && cur.progress.percent;
+    const prog = cur.progress || {};
+    /* pct 是后端算好的 0–99 整数；percent 是步进小数（0–1），别直接当百分数用。 */
+    const pct = prog.pct || (prog.percent ? Math.min(99, Math.round(prog.percent * 100)) : undefined);
     if (cur.status === 'running') {
-      cmpSetCell(modelId, { stateText: '生成中…' + (pct !== undefined ? ' ' + Math.round(pct) + '%' : ''),
+      cmpSetCell(modelId, { stateText: (prog.phase_label || '生成中') +
+          (pct !== undefined ? ' ' + pct + '%' : ''),
         pct: pct || 0, html: '<div class="mk-cmp-ph">正在生成…</div>' });
     } else if (cur.status === 'succeeded') {
       cmpSetCell(modelId, { stateText: '完成', stateClass: 'ok', pct: 100 });
@@ -1114,7 +1108,12 @@ async function clearCache(legacy) {
   const c = state.cache || {};
   const size = legacy ? fmtBytes((c.legacy || {}).bytes) : fmtBytes(c.bytes);
   const what = legacy ? '早期尺寸的封面' : '全部本地封面';
-  if (!confirm(`清掉${what}（约 ${size}）？之后翻页会重新按需下载；资产库里已入库的图不受影响。`)) return;
+  const msg = `清掉${what}（约 ${size}）？之后翻页会重新按需下载；资产库里已入库的图不受影响。`;
+  /* 站内深色确认框；弹层没加载时回退原生 confirm */
+  const yes = window.siteConfirm
+    ? await window.siteConfirm({ title: '清理封面缓存', message: msg, okText: '清理' })
+    : window.confirm(msg);
+  if (!yes) return;
   try {
     const r = await api('/api/inspirations/cache' + (legacy ? '?legacy=true' : ''), { method: 'DELETE' });
     toast(`已清理 ${r.removed} 个文件，释放 ${fmtBytes(r.freed)}`);
@@ -1205,7 +1204,12 @@ function renderSourcePanel() {
   });
   box.querySelectorAll('[data-del]').forEach(btn => {
     btn.onclick = async () => {
-      if (!confirm('删除这个自定义来源？条目缓存会一起清掉（不影响已存入资产库的内容）')) return;
+      const msg = '删除这个自定义来源？条目缓存会一起清掉（不影响已存入资产库的内容）';
+      /* 站内深色确认框；弹层没加载时回退原生 confirm */
+      const yes = window.siteConfirm
+        ? await window.siteConfirm({ title: '删除自定义来源', message: msg, danger: true })
+        : window.confirm(msg);
+      if (!yes) return;
       try {
         await api(`/api/inspirations/sources/${encodeURIComponent(btn.dataset.del)}`, { method: 'DELETE' });
         if (state.source === btn.dataset.del) state.source = '';

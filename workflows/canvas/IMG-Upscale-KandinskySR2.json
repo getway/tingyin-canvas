@@ -23,7 +23,7 @@
   "11": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "ae.safetensors"
+      "vae_name": "model-kandinsky-sr2-vae.safetensors"
     },
     "_meta": {
       "title": "FLUX.1 VAE"

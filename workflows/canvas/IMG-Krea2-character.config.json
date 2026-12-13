@@ -10,13 +10,13 @@
     {
       "node": "3",
       "input": "vae_name",
-      "value": "qwen_image_vae.safetensors",
+      "value": "model-krea2-vae-qwenimage.safetensors",
       "reason": "模型/资产文件名，改动即换底模"
     },
     {
       "node": "2",
       "input": "clip_name",
-      "value": "qwen3vl_4b_fp8_scaled.safetensors",
+      "value": "model-krea2-clip-qwen3vl.safetensors",
       "reason": "模型/资产文件名，改动即换底模"
     },
     {
@@ -34,7 +34,7 @@
     {
       "node": "169",
       "input": "unet_name",
-      "value": "krea2_raw_int8_convrot.safetensors",
+      "value": "model-krea2-unet-raw.safetensors",
       "reason": "模型/资产文件名，改动即换底模"
     },
     {
@@ -76,7 +76,7 @@
     {
       "node": "112",
       "input": "unet_name",
-      "value": "seedvr2_7b_int8_convrot.safetensors",
+      "value": "model-seedvr2-unet.safetensors",
       "reason": "模型/资产文件名，改动即换底模"
     },
     {
@@ -292,7 +292,7 @@
     {
       "node": "113",
       "input": "vae_name",
-      "value": "ema_vae_fp16.safetensors",
+      "value": "model-krea2-vae-ema.safetensors",
       "reason": "模型/资产文件名，改动即换底模"
     },
     {
@@ -316,7 +316,7 @@
     {
       "node": "182",
       "input": "lora_name",
-      "value": "Krea2_TextFusion_Refusal_Reduction.safetensors",
+      "value": "model-krea2-lora-textfusion.safetensors",
       "reason": "模型/资产文件名，改动即换底模"
     },
     {
@@ -334,7 +334,7 @@
     {
       "node": "120",
       "input": "unet_name",
-      "value": "krea2_turbo_mxfp8.safetensors",
+      "value": "model-krea2-unet-turbo.safetensors",
       "reason": "模型/资产文件名，改动即换底模"
     },
     {
@@ -346,13 +346,13 @@
     {
       "node": "219",
       "input": "lora_name",
-      "value": "krea2-Cc-天魔-身材.safetensors",
+      "value": "model-krea2-lora-tianmo.safetensors",
       "reason": "模型/资产文件名，改动即换底模"
     },
     {
       "node": "220",
       "input": "lora_name",
-      "value": "krea2-Cc风情万种-风格.safetensors",
+      "value": "model-krea2-lora-fengqing.safetensors",
       "reason": "模型/资产文件名，改动即换底模"
     },
     {

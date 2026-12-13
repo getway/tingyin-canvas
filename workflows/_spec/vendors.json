@@ -1,0 +1,147 @@
+{
+  "spec_version": 2,
+  "updated": "2026-12-11",
+  "note": "内置厂商表只放「AI 助手默认要连」的对话厂商（智谱 GLM / MiniMax / DeepSeek，2026-12-11 晚口径），其余厂商一律由插件带进来（manifest.json 的 vendor_preset，形状与这里的一条完全相同），装一个包就多一家，卸载就消失，不必重装主程序。表里没有的中转站 / 自建网关用新建连接里的「自定义接口」，自己填地址与协议。原内置的 12 家（含邀请链接与预设型号）整份存于 vendors.builtin-archive.json，要恢复某一家就从那份复制一条回来，或直接做成插件包。",
+  "vendors": [
+    {
+      "id": "glm",
+      "label": "智谱 GLM",
+      "abbr": "GLM",
+      "tone": "ok",
+      "desc": "GLM 全系文本模型，官方 OpenAI 兼容路径。",
+      "policy_id": "openai-compatible",
+      "domains": [
+        "text"
+      ],
+      "auth": {
+        "mode": "header",
+        "header": "Authorization",
+        "prefix": "Bearer "
+      },
+      "console": "https://www.bigmodel.cn/invite?icode=qOPhGLqMTktJSRgfJUf28enfet45IvM%2BqDogImfeLyI%3D",
+      "docs": "https://docs.bigmodel.cn",
+      "note": "两种 Key 不通用：普通 API Key 打「开放平台」那条路径，GLM 编码套餐（Coding Plan）的 Key 只能打「编码套餐」那条。型号名以控制台为准；填完 Key 点「拉取模型」可以覆盖这里的内置候选。",
+      "sites": [
+        {
+          "id": "open",
+          "label": "开放平台",
+          "base": "https://open.bigmodel.cn/api/paas/v4"
+        },
+        {
+          "id": "coding",
+          "label": "编码套餐",
+          "base": "https://open.bigmodel.cn/api/coding/paas/v4"
+        }
+      ],
+      "models": [
+        {
+          "name": "glm-5.3",
+          "label": "GLM-5.3（旗舰）",
+          "capability": "text"
+        },
+        {
+          "name": "glm-4.7-flash",
+          "label": "GLM-4.7 Flash（轻量）",
+          "capability": "text"
+        },
+        {
+          "name": "glm-4.6",
+          "label": "GLM-4.6",
+          "capability": "text"
+        }
+      ]
+    },
+    {
+      "id": "minimax",
+      "label": "MiniMax",
+      "abbr": "MM",
+      "tone": "violet",
+      "desc": "MiniMax M 系列文本模型，OpenAI 兼容，长上下文。",
+      "policy_id": "openai-compatible",
+      "domains": [
+        "text"
+      ],
+      "auth": {
+        "mode": "header",
+        "header": "Authorization",
+        "prefix": "Bearer "
+      },
+      "console": "https://platform.minimax.cn/console/keys",
+      "docs": "https://platform.minimax.cn/docs",
+      "note": "国内站与国际站的 Key、余额都不通用：国内账号选「国内站」（api.minimax.cn），海外账号换成「国际站」（api.minimax.io）。型号名以控制台为准；填完 Key 点「拉取模型」可以覆盖这里的内置候选。",
+      "probe": {
+        "path": "/models"
+      },
+      "sites": [
+        {
+          "id": "cn",
+          "label": "国内站",
+          "base": "https://api.minimax.cn/v1"
+        },
+        {
+          "id": "intl",
+          "label": "国际站",
+          "base": "https://api.minimax.io/v1"
+        }
+      ],
+      "models": [
+        {
+          "name": "MiniMax-M4",
+          "label": "MiniMax-M4（旗舰）",
+          "capability": "text"
+        },
+        {
+          "name": "MiniMax-M3.1-Flash",
+          "label": "MiniMax-M3.1-Flash（轻量）",
+          "capability": "text"
+        },
+        {
+          "name": "MiniMax-M3",
+          "label": "MiniMax-M3",
+          "capability": "text"
+        }
+      ]
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "abbr": "DS",
+      "tone": "warn",
+      "desc": "官方直连，纯文本对话与推理，便宜。",
+      "policy_id": "openai-compatible",
+      "domains": [
+        "text"
+      ],
+      "auth": {
+        "mode": "header",
+        "header": "Authorization",
+        "prefix": "Bearer "
+      },
+      "console": "https://platform.deepseek.com/api_keys",
+      "docs": "https://api-docs.deepseek.com",
+      "note": "只出文本，没有生图 / 生视频；进画布时只会出现在对话类入口。型号名以控制台「Models & Pricing」页为准；填完 Key 点「拉取模型」可以覆盖这里的内置候选。",
+      "probe": {
+        "path": "/models"
+      },
+      "sites": [
+        {
+          "id": "cn",
+          "label": "官方站点",
+          "base": "https://api.deepseek.com/v1"
+        }
+      ],
+      "models": [
+        {
+          "name": "deepseek-v4-pro",
+          "label": "DeepSeek-V4 Pro（旗舰）",
+          "capability": "text"
+        },
+        {
+          "name": "deepseek-flash",
+          "label": "DeepSeek-V4.1 Flash（轻量）",
+          "capability": "text"
+        }
+      ]
+    }
+  ]
+}

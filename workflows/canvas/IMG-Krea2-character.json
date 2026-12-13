@@ -1,0 +1,614 @@
+{
+  "150": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "krea2-hq_1793141169_3c0e5d7789.png"
+    },
+    "_meta": {
+      "title": "LoadImage"
+    }
+  },
+  "152": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "krea2-hq_1793320634_529a28434a_1793320634_70c0fb.png"
+    },
+    "_meta": {
+      "title": "LoadImage"
+    }
+  },
+  "154": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "krea2_1793137598_e240bb1c31.png"
+    },
+    "_meta": {
+      "title": "LoadImage"
+    }
+  },
+  "149": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "krea2-hq_1793140099_b19be0b22d.png"
+    },
+    "_meta": {
+      "title": "LoadImage"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "model-krea2-vae-qwenimage.safetensors"
+    },
+    "_meta": {
+      "title": "VAELoader"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "model-krea2-clip-qwen3vl.safetensors",
+      "type": "krea2",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "CLIPLoader"
+    }
+  },
+  "169": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "model-krea2-unet-raw.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "UNETLoader"
+    }
+  },
+  "7": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "一位成年东方女性化身月宫神女，近距离电影肖像，拥有清雅自然的东方五官、乌黑长发、清澈深邃的眼睛和安静疏离的神情，皮肤保留真实毛孔、细小绒毛和自然明暗变化。她身穿月白色真丝交领长衣，外罩轻薄银灰纱衣，衣领绣有克制的流云与月纹，发间佩戴白玉、珍珠和银色月轮组成的精致发冠。巨大的朦胧圆月位于她身后形成天然光环，冷白月光从侧前方柔和照亮面部，淡金色轮廓光穿透发丝和薄纱，背景是虚化的云海、玉石栏杆和悬空宫阙。85mm portrait lens, live-action Chinese fantasy film still, photorealistic East Asian beauty, natural skin texture, cinematic moonlight, soft golden rim light, realistic silk and jade materials, silver blue and pale gold palette, shallow depth of field, high-end costume editorial photography, no text, no watermark.",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "CLIPTextEncode"
+    }
+  },
+  "193": {
+    "class_type": "LayerUtility: PurgeVRAM V2",
+    "inputs": {
+      "purge_cache": true,
+      "purge_models": true,
+      "anything": [
+        "161",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "LayerUtility: PurgeVRAM V2"
+    }
+  },
+  "164": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "193",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAEDecode"
+    }
+  },
+  "22": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": [
+        "23",
+        0
+      ],
+      "height": [
+        "23",
+        1
+      ],
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "EmptyLatentImage"
+    }
+  },
+  "86": {
+    "class_type": "ConditioningZeroOut",
+    "inputs": {
+      "conditioning": [
+        "7",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "ConditioningZeroOut"
+    }
+  },
+  "163": {
+    "class_type": "LatentUpscaleBy",
+    "inputs": {
+      "upscale_method": "bicubic",
+      "scale_by": 1.5,
+      "samples": [
+        "161",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "LatentUpscaleBy"
+    }
+  },
+  "112": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "model-seedvr2-unet.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "UNETLoader"
+    }
+  },
+  "117": {
+    "class_type": "SeedVR2Conditioning",
+    "inputs": {
+      "model": [
+        "112",
+        0
+      ],
+      "vae_conditioning": [
+        "109",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "SeedVR2Conditioning"
+    }
+  },
+  "108": {
+    "class_type": "LayerUtility: PurgeVRAM V2",
+    "inputs": {
+      "purge_cache": true,
+      "purge_models": true,
+      "anything": [
+        "107",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "LayerUtility: PurgeVRAM V2"
+    }
+  },
+  "109": {
+    "class_type": "VAEEncodeTiled",
+    "inputs": {
+      "tile_size": 512,
+      "overlap": 128,
+      "temporal_size": 4096,
+      "temporal_overlap": 8,
+      "pixels": [
+        "116",
+        0
+      ],
+      "vae": [
+        "113",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAEEncodeTiled"
+    }
+  },
+  "116": {
+    "class_type": "SeedVR2Preprocess",
+    "inputs": {
+      "resized_images": [
+        "115",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "SeedVR2Preprocess"
+    }
+  },
+  "107": {
+    "class_type": "SeedVR2PostProcessing",
+    "inputs": {
+      "color_correction_method": "lab",
+      "images": [
+        "111",
+        0
+      ],
+      "original_resized_images": [
+        "115",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "SeedVR2PostProcessing"
+    }
+  },
+  "111": {
+    "class_type": "VAEDecodeTiled",
+    "inputs": {
+      "tile_size": 512,
+      "overlap": 128,
+      "temporal_size": 4096,
+      "temporal_overlap": 8,
+      "samples": [
+        "110",
+        0
+      ],
+      "vae": [
+        "113",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAEDecodeTiled"
+    }
+  },
+  "161": {
+    "class_type": "KSamplerAdvanced",
+    "inputs": {
+      "add_noise": "enable",
+      "noise_seed": 860073639399019,
+      "steps": 12,
+      "cfg": 1.5,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "start_at_step": 0,
+      "end_at_step": 8,
+      "return_with_leftover_noise": "disable",
+      "model": [
+        "182",
+        0
+      ],
+      "positive": [
+        "7",
+        0
+      ],
+      "negative": [
+        "172",
+        0
+      ],
+      "latent_image": [
+        "22",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "KSamplerAdvanced"
+    }
+  },
+  "162": {
+    "class_type": "KSamplerAdvanced",
+    "inputs": {
+      "add_noise": "enable",
+      "noise_seed": 210,
+      "steps": 12,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "start_at_step": 6,
+      "end_at_step": 999,
+      "return_with_leftover_noise": "disable",
+      "model": [
+        "220",
+        0
+      ],
+      "positive": [
+        "7",
+        0
+      ],
+      "negative": [
+        "86",
+        0
+      ],
+      "latent_image": [
+        "163",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "KSamplerAdvanced"
+    }
+  },
+  "110": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 468646330443518,
+      "steps": 1,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "112",
+        0
+      ],
+      "positive": [
+        "117",
+        0
+      ],
+      "negative": [
+        "117",
+        1
+      ],
+      "latent_image": [
+        "109",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "KSampler"
+    }
+  },
+  "142": {
+    "class_type": "忽略多组孤海",
+    "inputs": {
+      "guhai_ig": ""
+    },
+    "_meta": {
+      "title": "忽略多组孤海"
+    }
+  },
+  "166": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "162",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAEDecode"
+    }
+  },
+  "200": {
+    "class_type": "Image Comparer (rgthree)",
+    "inputs": {
+      "rgthree_comparer": {
+        "images": [
+          {
+            "name": "A",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_pkimi_00009_.png&type=temp&subfolder=&rand=0.11869994288187757",
+            "img": {}
+          },
+          {
+            "name": "B",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_pkimi_00010_.png&type=temp&subfolder=&rand=0.6567133951119681",
+            "img": {}
+          }
+        ]
+      },
+      "image_a": [
+        "166",
+        0
+      ],
+      "image_b": [
+        "166",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Image Comparer (rgthree)"
+    }
+  },
+  "113": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "model-krea2-vae-ema.safetensors"
+    },
+    "_meta": {
+      "title": "VAELoader"
+    }
+  },
+  "165": {
+    "class_type": "PreviewImage",
+    "inputs": {
+      "images": [
+        "164",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "PreviewImage"
+    }
+  },
+  "168": {
+    "class_type": "Image Comparer (rgthree)",
+    "inputs": {
+      "rgthree_comparer": {
+        "images": [
+          {
+            "name": "A",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_msnhx_00009_.png&type=temp&subfolder=&rand=0.9776375433926556",
+            "img": {}
+          },
+          {
+            "name": "B",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_msnhx_00010_.png&type=temp&subfolder=&rand=0.7140857877487305",
+            "img": {}
+          }
+        ]
+      },
+      "image_a": [
+        "166",
+        0
+      ],
+      "image_b": [
+        "164",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Image Comparer (rgthree)"
+    }
+  },
+  "115": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": {
+      "resize_type": "scale by multiplier",
+      "resize_type.multiplier": 2,
+      "scale_method": "lanczos",
+      "input": [
+        "166",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "ResizeImageMaskNode"
+    }
+  },
+  "106": {
+    "class_type": "Image Comparer (rgthree)",
+    "inputs": {
+      "rgthree_comparer": {
+        "images": [
+          {
+            "name": "A",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_zsptp_00009_.png&type=temp&subfolder=&rand=0.8879548246821708",
+            "img": {}
+          },
+          {
+            "name": "B",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_zsptp_00010_.png&type=temp&subfolder=&rand=0.5113487034044852",
+            "img": {}
+          }
+        ]
+      },
+      "image_a": [
+        "166",
+        0
+      ],
+      "image_b": [
+        "166",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Image Comparer (rgthree)"
+    }
+  },
+  "237": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "166",
+        0
+      ],
+      "filename_prefix": "TE_MAN_%Y-%m-%d-%H-%M-%S"
+    },
+    "_meta": {
+      "title": "保存成片"
+    }
+  },
+  "182": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "lora_name": "model-krea2-lora-textfusion.safetensors",
+      "strength_model": 0.8,
+      "model": [
+        "169",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "LoraLoaderModelOnly"
+    }
+  },
+  "172": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "泛黄，发绿，模糊，低分辨率，低质量图像，扭曲的肢体，诡异的外观，丑陋，AI感，噪点，网格感，JPEG压缩条纹，异常的肢体，水印，乱码，意义不明的字符，泛蓝，画面破碎撕裂，",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "CLIPTextEncode"
+    }
+  },
+  "23": {
+    "class_type": "ResolutionSelector",
+    "inputs": {
+      "aspect_ratio": "9:16 (Portrait Widescreen)",
+      "megapixels": 1,
+      "multiple": 16
+    },
+    "_meta": {
+      "title": "ResolutionSelector"
+    }
+  },
+  "120": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "model-krea2-unet-turbo.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "UNETLoader"
+    }
+  },
+  "219": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "lora_name": "model-krea2-lora-tianmo.safetensors",
+      "strength_model": 1,
+      "model": [
+        "120",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "LoraLoaderModelOnly"
+    }
+  },
+  "220": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "lora_name": "model-krea2-lora-fengqing.safetensors",
+      "strength_model": 0.65,
+      "model": [
+        "219",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "LoraLoaderModelOnly"
+    }
+  },
+  "242": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "Krea2-USD-20261103001401_00001__1793636624_856193.png"
+    },
+    "_meta": {
+      "title": "LoadImage"
+    }
+  }
+}

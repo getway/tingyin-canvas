@@ -1,0 +1,75 @@
+/* canvas-node-time.css —— 节点头部的生成时间角标（配套 canvas-node-time.js） */
+
+/* 标题让位：长标题本来就会顶出 332px 的卡片，这里补省略号，
+   把空间留给时间角标与右侧工具按钮（基线 h3-canvas.css 一行不改） */
+.h3-node > .h3-node-head > b{
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+/* 角标底色一律走主题变量（--h3-pill / --h3-line 在 paper 这类浅色主题下
+   会换成浅灰，写死 rgba(255,255,255,…) 在纸白底上等于没有） */
+.h3-node > .h3-node-head > .nt-time{
+  flex:none;
+  margin-left:2px;
+  padding:2px 5px;
+  border-radius:5px;
+  font-size:10px;
+  line-height:1.2;
+  font-variant-numeric:tabular-nums;
+  letter-spacing:.01em;
+  color:var(--h3-text-3);
+  background:var(--h3-pill);
+  border:1px solid var(--h3-line);
+  white-space:nowrap;
+  opacity:.9;
+  transition:opacity .15s, background .15s;
+}
+
+.h3-node:hover > .h3-node-head > .nt-time{
+  opacity:1;
+  background:var(--h3-pill-hi);
+}
+
+/* 生成中的节点：时间角标半隐，别和「生成中 12s」抢注意力 */
+.h3-node.running > .h3-node-head > .nt-time{opacity:.55}
+
+/* 竖卡：标题独占第一行（右侧留给工具按钮），时间挪到第二行
+   （2026-12-13 用户：所有节点都要有完成 / 开始时间与耗时）。
+   187px 宽放不下「标题 + 生成 + 时间 · 耗时」一行 —— 硬挤会把标题压成「视…」，
+   所以让头部长高一行；用 order 固定分组，免得宽度差几像素就在 1 行 / 2 行之间跳。 */
+.h3-node.nt-tall > .h3-node-head{
+  height:auto;
+  min-height:24px;
+  flex-wrap:wrap;
+  row-gap:1px;
+  padding-bottom:2px;
+}
+.h3-node.nt-tall > .h3-node-head > b{ flex:1 1 auto; }
+.h3-node.nt-tall > .h3-node-head > .h3-node-head-actions{ order:1; gap:2px; }
+.h3-node.nt-tall > .h3-node-head > .h3-cat{ order:2; }
+/* 那枚 ⓘ 纯装饰（悬停才显形、点了没反应）：竖卡第二行要留给时间，让它让位 */
+.h3-node.nt-tall > .h3-node-head > .h3-info{ display:none; }
+.h3-node.nt-tall > .h3-node-head > .nt-time{
+  order:3;
+  margin-left:auto;
+  font-size:9.5px;
+  padding:1px 4px;
+  line-height:1.2;
+}
+
+/* 紧凑档（最大边 220）同此结构，只把字号收一号：竖卡 124px 宽时
+   第二行只剩「时间 · 耗时」这一块放得下。 */
+#h3app.h3-density-tight .h3-node.nt-tall > .h3-node-head > .nt-time{
+  font-size:9px;
+  padding:1px 3px;
+}
+/* 124px 宽只够「标题 / 时间」两行：分类角标让位（竖卡的「生成」本来就能从
+   播放键与缩略图看出来），时间必须留 */
+#h3app.h3-density-tight .h3-node.nt-tall > .h3-node-head > .h3-cat{ display:none; }
+#h3app.h3-density-tight .h3-node > .h3-node-head > .nt-time{
+  font-size:9px;
+  padding:1px 4px;
+}

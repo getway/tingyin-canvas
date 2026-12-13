@@ -1,0 +1,16 @@
+{
+  "note": "前端重复实现基线：只减不增。api_files 是「自己实现了一份 api()」的文件名单，新文件再抄直接红；一行别名（指向 static/js/lib/）不算实现。toast / esc / window 只看总数。",
+  "files": 104,
+  "totals": {
+    "api": 0,
+    "toast": 51,
+    "esc": 0,
+    "window": 134
+  },
+  "aliases": {
+    "api": 27,
+    "toast": 0,
+    "esc": 47
+  },
+  "api_files": []
+}

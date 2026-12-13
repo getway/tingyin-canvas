@@ -1,0 +1,123 @@
+{
+  "spec_version": 2,
+  "title": "音色克隆 · Qwen3-TTS（参考音色念台词）",
+  "workflow": "canvas/AUDIO-VoiceClone-Qwen3.json",
+  "profile": "full",
+  "custom_quota": 2,
+  "expose_extra": [],
+  "outputs": {
+    "primary": {
+      "node": "6",
+      "kind": "audio"
+    },
+    "all": [
+      {
+        "node": "6",
+        "kind": "audio"
+      }
+    ],
+    "routes": [
+      {
+        "node": "6",
+        "kind": "audio",
+        "role": "primary",
+        "label": "克隆语音",
+        "stage": 1,
+        "depth": 1,
+        "only": 1
+      }
+    ]
+  },
+  "locked": [
+    {
+      "node": "4",
+      "input": "model_choice",
+      "value": "1.7B",
+      "reason": "1.7B-Base 是音色克隆的基座（0.6B 音色贴不住）；换档要重测 Δ半音与文本正确率，不在画布上开放"
+    },
+    {
+      "node": "4",
+      "input": "precision",
+      "value": "bf16",
+      "reason": "本机 40 系卡跑 bf16 是基线；fp32 只作排障用，显存翻倍换不来音质"
+    },
+    {
+      "node": "4",
+      "input": "x_vector_only",
+      "value": true,
+      "reason": "只取参考音色的声纹向量，不要求参考音频的转写（ICL 模式缺 ref_text 会直接失败）；实测同音色 Δ0.39 半音"
+    },
+    {
+      "node": "4",
+      "input": "attention",
+      "value": "auto",
+      "reason": "注意力实现按本机可用算子自选，写死 sdpa/sage 会在别的机器上跑不起来"
+    },
+    {
+      "node": "3",
+      "input": "lufs",
+      "value": -18,
+      "reason": "参考音色先归一到统一响度，否则小声样本克隆出来更小声（实测 RMS 0.07 对 0.20）"
+    },
+    {
+      "node": "5",
+      "input": "lufs",
+      "value": -16,
+      "reason": "克隆出口自带衰减，成片前补一次响度；否则接进视频后整条音轨偏轻"
+    },
+    {
+      "node": "6",
+      "input": "quality",
+      "value": "320k",
+      "reason": "语音要二次进视频合成，中间产物不压码率，免得叠两次编码"
+    }
+  ],
+  "standard": [
+    {
+      "var": "source_audio",
+      "node": "1",
+      "input": "audio",
+      "scale": {
+        "kind": "identity"
+      },
+      "kind": "slot",
+      "required": true,
+      "slot": {
+        "kind": "audio",
+        "loader": "LoadAudio",
+        "index": 0,
+        "node_input": "audio"
+      }
+    },
+    {
+      "var": "prompt",
+      "node": "4",
+      "input": "target_text",
+      "scale": {
+        "kind": "identity"
+      }
+    },
+    {
+      "var": "seed",
+      "node": "4",
+      "input": "seed",
+      "scale": {
+        "kind": "identity"
+      }
+    }
+  ],
+  "custom": [
+    {
+      "id": "c_ref_seconds",
+      "node": "2",
+      "input": "end_time",
+      "type": "text",
+      "label": "参考音色取几秒",
+      "default": "0:08",
+      "preset": "ref_seconds",
+      "reason": "参考样本的截取长度是素材侧的显式选择：超长参考更慢、也更不容易贴住音色，标准变量表里没有对应量纲"
+    }
+  ],
+  "fields": [],
+  "mini_cards": []
+}

@@ -1,0 +1,128 @@
+/* 区块（2026-12-09 重排）：页面按「豆包账号·生成 / 网页助手·对话」分两个 section，
+   区头一行放标题 + 浏览器名 + 动作按钮，note 一句话讲清两组分工——
+   豆包在两组各出现一次是事实，乱的是没说清。 */
+.db-section { display: grid; gap: 12px; margin-top: 22px; }
+.db-section-head { display: grid; gap: 6px; }
+.db-section-title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.db-section-title b { font-size: 14px; color: var(--text); font-weight: 600; }
+.db-section-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+.db-section-acts .btn { padding: 6px 13px; font-size: 12px; }
+.db-section-note { font-size: 11.5px; color: var(--text3); line-height: 1.6; margin: 0; }
+
+/* 豆包账号页：一行一个实例。
+   复用 channels.css 的变量与卡片尺度，这里只定义「实例行」和状态点这两件新东西。 */
+
+.db-list { display: grid; gap: 10px; }
+
+.db-row {
+  display: grid;
+  grid-template-columns: 10px minmax(120px, 1.1fr) minmax(160px, 2fr) auto;
+  gap: 14px; align-items: center;
+  border: 1px solid var(--line); background: var(--card);
+  border-radius: var(--r); padding: 13px 16px;
+}
+.db-row.is-live { border-color: var(--line2); }
+.db-row.is-busy { border-left: 3px solid var(--accent); }
+
+/* 状态点：灰=未打开 / 黄=开着但没登录 / 绿=已登录可用。
+   只靠颜色会漏掉色弱用户，所以状态文字里始终有一句人话。 */
+.db-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text3); flex: none; }
+.db-dot.live { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft, rgba(52, 168, 104, .16)); }
+.db-dot.idle { background: var(--tone-warn); }
+
+.db-name { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.db-name b {
+  font-size: 13px; font-weight: 600; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.db-name small { font-size: 10.5px; color: var(--text3); word-break: break-all; }
+.db-name input {
+  background: var(--card2); color: var(--text); border: 1px solid var(--accent);
+  border-radius: 7px; padding: 5px 8px; font-size: 12.5px; outline: none; width: 100%;
+}
+
+.db-state { font-size: 12px; color: var(--text2); line-height: 1.6; }
+.db-state.warn { color: var(--tone-warn); }
+.db-state.bad { color: var(--danger); }
+.db-state.good { color: var(--ok); }
+
+/* 额度：网页不给余量，这里只报「今日用了几次 + 有没有被判定用尽」。
+   用尽的号整行压淡，让「现在不能接活」一眼看得见 —— 只看状态点不够，
+   因为「已登录」也是绿点。 */
+.db-quota { display: block; font-size: 11px; color: var(--text3); margin-top: 2px; }
+.db-quota.out { color: var(--danger); }
+.db-row.is-out { opacity: .72; }
+.db-row.is-out .db-dot.live { background: var(--danger); box-shadow: none; }
+.db-quota-note { margin-top: 6px; font-size: 11.5px; color: var(--text3); }
+.db-quota-note b { color: var(--text2); font-weight: 600; }
+
+.db-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.db-acts .btn { padding: 6px 12px; font-size: 12px; }
+.db-acts .btn.danger { color: var(--danger); }
+
+.db-empty {
+  border: 1px dashed var(--line2); border-radius: var(--r);
+  padding: 30px 20px; text-align: center; color: var(--text3); font-size: 12.5px;
+}
+.db-empty b { display: block; color: var(--text2); font-size: 13px; margin-bottom: 6px; }
+
+/* 账号策略条：放在豆包账号列表下方，一行说清「任务按什么规则挑号」。 */
+.db-policy {
+  margin-top: 14px; padding: 11px 16px;
+  border: 1px solid var(--line); border-radius: var(--r); background: var(--card2);
+}
+.db-policy.loading { color: var(--text3); font-size: 12.5px; }
+.db-policy-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.db-policy-head b { font-size: 12.5px; color: var(--text); }
+.db-policy-head select {
+  background: var(--card); color: var(--text); border: 1px solid var(--line2);
+  border-radius: 7px; padding: 5px 8px; font-size: 12px; outline: none;
+}
+.db-policy-pref { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text2); }
+.db-policy.is-fixed .db-policy-pref.hide,
+.db-policy:not(.is-fixed) .db-policy-pref { display: none; }
+#dbPolicyHint { flex-basis: 100%; }
+
+/* 母版（无水印）两个入口：勾选决定出片后取不取，输入框那一行是「对已有对话补取一次」。 */
+.db-nomark-row {
+  margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line);
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 12px;
+}
+.db-nomark-row label { display: inline-flex; align-items: center; gap: 6px; color: var(--text2); }
+.db-nomark-row input[type="checkbox"] { margin: 0; }
+.db-nomark-row .ch-hint { flex-basis: 100%; }
+.db-nomark-get { margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.db-nomark-get input[type="url"] {
+  flex: 1 1 320px; min-width: 220px; background: var(--card); color: var(--text);
+  border: 1px solid var(--line2); border-radius: 7px; padding: 5px 8px; font-size: 12px; outline: none;
+}
+.db-nomark-get select {
+  background: var(--card); color: var(--text); border: 1px solid var(--line2);
+  border-radius: 7px; padding: 5px 8px; font-size: 12px; outline: none;
+}
+.db-nomark-get button {
+  background: var(--pill); color: var(--text); border: 1px solid var(--line2);
+  border-radius: 7px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+}
+.db-nomark-get button:hover { border-color: var(--line3, var(--line2)); }
+#dbNomarkHint { flex-basis: 100%; }
+
+.ch-foot code {
+  background: var(--pill); border-radius: 4px; padding: 1px 5px;
+  font-size: 11px; color: var(--text2);
+}
+
+/* 版本门横幅：开源包里豆包后端被剔，顶部填一张「仅内部版」说明卡。
+   样式跟 edition-gate 的说明卡同源（那张卡自己带 .eg-* 样式），这里只管
+   容器与整页禁用态 —— 按钮保留可见但压暗，用户看得见功能在哪、点不动。 */
+.db-gate { margin-bottom: 20px; }
+.db-gate[hidden] { display: none; }
+.db-gate .eg-card { max-width: none; }
+body.db-gated .ch-body .btn { opacity: .45; cursor: not-allowed; }
+
+@media (max-width: 720px) {
+  /* 窄屏把「状态」和按钮压到第二行：四个格子挤在一行时名字会被切成一个字宽。 */
+  .db-row { grid-template-columns: 10px 1fr; row-gap: 8px; }
+  .db-state, .db-acts { grid-column: 2; }
+  .db-acts { justify-content: flex-start; }
+}

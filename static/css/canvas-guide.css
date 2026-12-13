@@ -1,0 +1,85 @@
+/* canvas-guide.css —— 分步引导（补丁层，不改 h3-canvas.css 基线）
+ *
+ * 形态：遮罩挖一个高亮框套住目标 + 旁边浮说明卡（图标 / 标题 / 正文 / 圆点 / 翻页）。
+ * 颜色只读 --h3-* 令牌：深浅主题都从 canvas-themes.css 换，这里不写死。
+ * 遮罩用半透明黑（不是主题色）：它是「压暗背景」的功能，不随主题反相。
+ */
+
+.h3-gd{position:fixed;inset:0;z-index:260}
+.h3-gd[hidden]{display:none}
+
+/* 没看过引导时给顶栏入口一点强调，看过就撤掉（不自动弹，免得抢画布操作） */
+.h3-guide-chip.h3-gd-hint{
+  background:var(--h3-accent-soft,rgba(126,162,255,.18));
+  color:var(--h3-accent,#7ea2ff);
+}
+
+/* 整屏点击层：点遮罩空白处 = 关闭；高亮框与卡片在它之上 */
+.h3-gd-catch{position:absolute;inset:0;background:rgba(0,0,0,.58)}
+
+/* 高亮框：box-shadow 外扩把框外整片压暗，中间留亮 —— 不用 clip-path 兼容老 WebView */
+.h3-gd-ring{
+  position:absolute;box-sizing:border-box;pointer-events:none;
+  border:1.5px solid var(--h3-accent,#7ea2ff);
+  border-radius:12px;
+  box-shadow:0 0 0 4px var(--h3-accent-soft,rgba(126,162,255,.18)),
+             0 0 22px 5px rgba(0,0,0,.45);
+  transition:left .18s ease,top .18s ease,width .18s ease,height .18s ease;
+}
+.h3-gd-ring[style*="display: none"]{display:none}
+
+/* 说明卡：贴着高亮框长，位置由 canvas-guide.js 算（下方 → 上方 → 居中） */
+.h3-gd-card{
+  position:absolute;width:min(360px,calc(100vw - 24px));box-sizing:border-box;
+  padding:16px 16px 13px;border-radius:14px;
+  background:var(--h3-panel,#1b1c23);border:1px solid var(--h3-line,rgba(255,255,255,.12));
+  box-shadow:0 18px 46px rgba(0,0,0,.5);
+  color:var(--h3-text,#ececef);
+}
+
+.h3-gd-head{display:flex;align-items:center;gap:10px}
+.h3-gd-icon{
+  flex:none;width:27px;height:27px;border-radius:50%;
+  display:grid;place-items:center;
+  background:var(--h3-accent-soft,rgba(126,162,255,.18));color:var(--h3-accent,#7ea2ff);
+}
+.h3-gd-icon svg{width:14px;height:14px}
+.h3-gd-title{
+  flex:1;min-width:0;font-size:13.5px;font-weight:650;line-height:1.4;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.h3-gd-close{
+  flex:none;width:26px;height:26px;border-radius:7px;
+  color:var(--h3-text-3,#7e8492);border:1px solid transparent;background:transparent;
+  font-size:17px;line-height:1;cursor:pointer;transition:background .14s,color .14s;
+}
+.h3-gd-close:hover{background:var(--h3-pill-hi,#2c2c33);color:var(--h3-text)}
+
+.h3-gd-body{
+  margin-top:10px;font-size:12px;line-height:1.75;color:var(--h3-text-2,#a8adb8);
+  max-height:34vh;overflow:auto;
+}
+
+.h3-gd-foot{display:flex;align-items:center;gap:8px;margin-top:16px}
+.h3-gd-dots{display:flex;align-items:center;gap:5px;flex:1;min-width:0}
+.h3-gd-dot{
+  width:6px;height:6px;padding:0;border-radius:50%;border:0;cursor:pointer;
+  background:var(--h3-line-2,rgba(255,255,255,.18));transition:background .14s,transform .14s;
+}
+.h3-gd-dot:hover{background:var(--h3-text-3)}
+.h3-gd-dot.on{background:var(--h3-accent,#7ea2ff);transform:scale(1.35)}
+
+.h3-gd-prev,.h3-gd-next{
+  height:29px;padding:0 11px;border-radius:8px;font-size:11.5px;cursor:pointer;
+  transition:background .14s,color .14s,opacity .14s;
+}
+.h3-gd-prev{border:1px solid transparent;background:transparent;color:var(--h3-text-2)}
+.h3-gd-prev:hover:not(:disabled){background:var(--h3-pill,#24252c);color:var(--h3-text)}
+.h3-gd-prev:disabled{opacity:.42;cursor:default}
+.h3-gd-next{border:1px solid var(--h3-line);background:var(--h3-pill-hi,#2c2c33);color:var(--h3-text);font-weight:600}
+.h3-gd-next:hover{background:var(--h3-accent-soft);color:var(--h3-text)}
+
+@media(max-width:700px){
+  .h3-gd-card{width:calc(100vw - 20px)}
+  .h3-gd-body{font-size:11.5px;max-height:26vh}
+}

@@ -1,0 +1,9 @@
+{
+  "note": "导入结构基线：只减不增。cycle_edges 记的是「已知且暂不拆」的延迟边，每留一条都要在 AGENTS §21 写清原因；其余数字是上限。",
+  "top_cycles": [],
+  "cycle_edges": [],
+  "max_scc": 21,
+  "scc_groups": 2,
+  "hidden_in_scc": 53,
+  "backward_count": 24
+}

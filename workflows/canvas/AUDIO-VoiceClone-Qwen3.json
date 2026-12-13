@@ -1,0 +1,49 @@
+{
+  "1": {
+    "class_type": "LoadAudio",
+    "inputs": { "audio": "voice_ref.mp3" },
+    "_meta": { "title": "参考音色（3-15 秒，一条人声）" }
+  },
+  "2": {
+    "class_type": "AudioCrop",
+    "inputs": { "audio": ["1", 0], "start_time": "0:00", "end_time": "0:08" },
+    "_meta": { "title": "截取参考音色的前 8 秒" }
+  },
+  "3": {
+    "class_type": "NormalizeAudioLoudness",
+    "inputs": { "audio": ["2", 0], "lufs": -18 },
+    "_meta": { "title": "参考音色响度归一化" }
+  },
+  "4": {
+    "class_type": "FB_Qwen3TTSVoiceClone",
+    "inputs": {
+      "target_text": "参考这条音色，把要念的台词写在这里。",
+      "model_choice": "1.7B",
+      "device": "auto",
+      "precision": "bf16",
+      "language": "Auto",
+      "ref_audio": ["3", 0],
+      "ref_text": "",
+      "x_vector_only": true,
+      "seed": 1141,
+      "max_new_tokens": 2048,
+      "top_p": 1.0,
+      "top_k": 50,
+      "temperature": 0.9,
+      "repetition_penalty": 1.05,
+      "attention": "auto",
+      "unload_model_after_generate": false
+    },
+    "_meta": { "title": "Qwen3-TTS 音色克隆（参考音色 + 台词）" }
+  },
+  "5": {
+    "class_type": "NormalizeAudioLoudness",
+    "inputs": { "audio": ["4", 0], "lufs": -16 },
+    "_meta": { "title": "成片响度归一化（克隆输出天生偏小）" }
+  },
+  "6": {
+    "class_type": "SaveAudioMP3",
+    "inputs": { "audio": ["5", 0], "filename_prefix": "VoiceClone-Qwen3", "quality": "320k" },
+    "_meta": { "title": "保存语音" }
+  }
+}

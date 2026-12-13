@@ -1,0 +1,123 @@
+/* 多选「+」与「引用选中的 N 个节点」菜单（canvas-multi-plus.js）
+ * 补丁层追加，不改基线 h3-canvas.css；全走上游 CSS 变量，深浅主题都能用。
+ * 圆钮定位走 transform（JS 写 --mp-x / --mp-y），与节点同一合成层，拖动不拖尾。
+ */
+
+.mp-plus {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 118;                     /* 高于节点自己的 ab-plus(117)，与工具条同层 */
+  width: 28px;                      /* 与 JS 的 BTN 同值 */
+  height: 28px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--h3-accent, #3d6ce0);
+  border-radius: 50%;
+  background: var(--h3-panel, #fff);
+  color: var(--h3-accent, #3d6ce0);
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .18);
+  transform: translate3d(var(--mp-x, -999px), var(--mp-y, -999px), 0);
+  will-change: transform;
+}
+.mp-plus[hidden], .mp-menu[hidden] { display: none !important; }
+
+/* 选中集的「自动分组」虚线框 + 汇聚到「+」的预览连线（都 pointer-events:none，
+   不拦 msel 点空白清选中、不拦菜单的 outsideClose；预览连线不是真连线）。
+   .mp-decor 贴着 #board 可视矩形并裁剪：选中集伸到侧栏 / 顶栏下面时不会画出去。 */
+.mp-decor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 116;                     /* 压在画布上，低于圆钮(118) 与节点自己的 ab-plus(117) */
+  pointer-events: none;
+  overflow: hidden;
+  transform: translate3d(var(--mp-dx, 0px), var(--mp-dy, 0px), 0);
+  width: var(--mp-dw, 0px);
+  height: var(--mp-dh, 0px);
+}
+.mp-decor[hidden] { display: none !important; }
+.mp-frame {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  border: 1.5px dashed color-mix(in srgb, var(--h3-accent, #3d6ce0) 62%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--h3-accent, #3d6ce0) 3%, transparent);
+  transform: translate3d(var(--mp-fx, -9999px), var(--mp-fy, -9999px), 0);
+  width: var(--mp-fw, 0px);
+  height: var(--mp-fh, 0px);
+  will-change: transform;
+}
+.mp-wires {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+.mp-wires svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.mp-wires path {
+  fill: none;
+  stroke: var(--h3-accent, #3d6ce0);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  opacity: .62;
+}
+.mp-plus svg { width: 14px; height: 14px; pointer-events: none; }
+.mp-plus:hover, .mp-plus.is-open {
+  background: var(--h3-accent, #3d6ce0);
+  color: #fff;
+  box-shadow: 0 0 0 5px rgba(90, 130, 255, .22);
+}
+
+.mp-menu {
+  position: fixed;
+  z-index: 125;
+  min-width: 178px;
+  max-height: min(70vh, 460px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--h3-line, rgba(120, 120, 130, .28));
+  border-radius: 12px;
+  background: var(--h3-panel, #fff);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .28);
+}
+.mp-menu-title {
+  padding: 6px 10px 8px;
+  font-size: 11.5px;
+  color: var(--h3-text-2, #8a8a92);
+  white-space: nowrap;
+}
+.mp-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--h3-text, #3a3a40);
+  font-size: 12.5px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mp-menu button svg { width: 16px; height: 16px; flex: none; opacity: .85; pointer-events: none; }
+.mp-menu button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--h3-text, #000) 8%, transparent);
+}
+.mp-menu button:disabled { opacity: .38; cursor: not-allowed; }
+
+/* 远景态：节点只有几十像素，「+」与菜单收起（与 ab-plus 同一口径） */
+html[data-h3-far="1"] .mp-plus,
+html[data-h3-far="1"] .mp-menu,
+html[data-h3-far="1"] .mp-decor { display: none !important; }

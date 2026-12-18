@@ -393,7 +393,7 @@ python scripts\cdp_full_flow.py                :: 真浏览器全流程 48 项 +
 `scripts/baseline_split.py --build` 拼成成品、与拆前字节一致，`--check` 在门禁里（`BaselinePartsTests`）。
 改基线只改分片；分片是闭包内的片段，单独语法不完整，**别为每片能单独 `node --check` 而各套一个闭包**。
 
-**本仓库当前八处基线偏移**（合并完整版时必须一并带上，否则指纹对不上）：
+**本仓库当前十一处基线偏移**（合并完整版时必须一并带上，否则指纹对不上）：
 
 1. `runImage` / `runVoice` 提交体各带 `snapshot`（`canvas_id`/`node_id`/`label`/`seed`），供补丁层认领节点。
 2. `saveNodeToAssets` 带 `gen`（模型/尺寸/步数/种子/时长/工作流名快照）并挂 `window.__h3`，补丁层复用这条 capture 通道。
@@ -417,6 +417,14 @@ python scripts\cdp_full_flow.py                :: 真浏览器全流程 48 项 +
    `setFinalImage` / `setFinalVersion` 仍写 `finalPicked`，但它只是「当前这张是手动选的」标记，**不再挡住新版本**；
    `applyImageResult` / `applyVideoResult` 出产物即把最终版改指最新（旧版留在版本池/`results` 里，随时能再采纳）。
    同一口径落到补丁层的 `canvas-custom-node.js::writeBack`。别把 `if (!finalPicked)` 守卫加回来——那等于采纳一次之后新图全不上卡。
+10. **画布核心交互对齐主流画布**（`03/04/07/08/10/12/13` 分片，2026-12-18 UX 批次）：撤销快照纳入
+    `settings.canvasGroups`（删组内节点后撤销恢复成员关系）且载入时种基线快照；节点拖动 4px 阈值；
+    拖动吸附参考线（边/中心，Alt 禁用，多选整组不吸附）；连线命中宽 `--wf-hit-w` 按缩放补偿；
+    拖线悬停可连接性提示（兼容绿/不兼容红+原因），基线 `connect()` 拒绝成环（与资产桥对齐）；
+    删连线 toast 可撤销；新建/上传/粘贴落点 `freeSpotAt` 避让并经 `__h3.freeSpotAt` 导出。
+11. **粘贴后多选集跟随新节点**（`08-context-undo.js::pasteNodeAt`，2026-12-18 QA）：
+    粘贴完成调补丁层 `window.__msel.set(新节点 id 列表)`（try 包裹，补丁缺席时单选照旧）；
+    不跟的话粘贴完拖动/Delete 还作用在旧选中集上。
 
 ### 7.2 补丁层（本仓库整套持有）
 
@@ -770,14 +778,14 @@ legacy `external` 投影**按 base 去重**后拼进同一份 `S.every`，行形
 | 层 | 位置 | 职责 |
 |---|---|---|
 | 开关与 JSON-RPC | `app/mcp_server.py` | `data/mcp_server.json` 的开关/令牌/只读/来源判定，`initialize`/`tools/list`/`tools/call`/`ping` |
-| HTTP 门面 | `app/routes_mcp.py` | `POST /api/mcp`（Streamable HTTP，无状态）+ config/token/rotate/selfcheck |
+| HTTP 门面 | `app/routes_mcp.py` | `POST /api/mcp`（Streamable HTTP，无状态）+ config/token/reveal/rotate/selfcheck |
 | 工具表 | `scripts/listening_bridge.py` | **唯一来源**，stdio 模式也用它 |
 | 界面 | `settings-modal.js` 常规栏 | 滑块 + 只读/局域网勾选 + 地址令牌复制 + 工具清单 + 客户端 JSON |
 
 四条默认值（可改、改完不用重启）：① **开关现读**（关着时 `POST /api/mcp` 回 **404**，客户端显示连不上而不是无限重试；
 默认 `enabled:True`/`read_only:False`）；② **只读时摘工具**（六个写工具从 `tools/list` 里**摘掉**，不是列出来再拒）；
 ③ **令牌必填**（`mcp-` + 32 位十六进制，`compare_digest` 比较，三种携带方式都收；「换一个」立刻失效旧令牌；视图一律遮蔽，
-只有回环能取明文）；④ **只听本机**（非回环且 `allow_lan=false` 时 403）。
+配置片段与带令牌 URL 同样只给掩码，完整配置只在显式 `POST /api/mcp/reveal` 时一次性给且只有回环能取）；④ **只听本机**（非回环且 `allow_lan=false` 时 403）。
 
 - **`POST /api/mcp` 是 async，而桥的工具实现是阻塞 urllib 且要打回本机 REST** —— 整批 JSON-RPC 必须丢进 `run_in_threadpool`，
   否则自己等自己。这条别再改回同步循环。破坏性操作走 `agent_approval`。用例 `c162`、`McpServerTests`。
@@ -845,8 +853,13 @@ legacy `external` 投影**按 base 去重**后拼进同一份 `S.every`，行形
 - **闸的顺序是 Host → Origin → 首次设置 → 鉴权**（`main._setup_gate`，不在鉴权之后）。页面请求 302 到
   `/setup`，接口回 **428** + `setup_url`（不是 403/401：这不是没权限，是「缺一件必须先做的事」）。排在鉴权
   前面是因为**全新镜像里一个凭据都没有**——先弹登录框等于让人对着一扇没钥匙的门。设置完成后
-  `required()` 恒 False，鉴权立刻恢复常态。`/setup`、`/api/setup*`、`/static/` 在未完成设置时
-  豁免，否则「送去向导」等于送去 428；静态资源不含用户数据（素材在 `/assets/`，照拦）。
+  `required()` 恒 False，鉴权立刻恢复常态。`/static/` 在未完成设置时豁免（不含用户数据，素材在
+  `/assets/`，照拦）；**`/setup`、`/api/setup*` 只在「向导开启 + 未完成 + 尚无密码 + 鉴权未开」
+  这一格免鉴权**（`setup_guard.unauthenticated_allowed()`，2026-12-18 P0 收紧）：已有密码或鉴权
+  已开启后 setup 接口回归正常鉴权，否则局域网无凭据就能接管管理员。向导里刚设完密码时，
+  `account` 发一枚一次性 finish 令牌（HttpOnly cookie，服务端只存哈希、只对
+  `POST /api/setup/finish` 有效、成功即消费），同浏览器走完最后一步，陌生客户端抢 finish 回 401。
+  未授权 `GET /api/setup` 只回 `done/wizard/required`，不泄露数据目录与用户名。
 - **密码那步可选，跳过不算失败**：`POST /api/setup/account` 走 `auth_guard.update()` 并**同时打开鉴权**；
   `skip=true` 则**一步都不改**（本来设过密码的部署重新走向导，跳过不会把密码抹掉）。`finish` **不再要求
   `has_password`**，只把选择记进 `setup.json` 的 `auth=set|skipped`，并把「现在没有密码、拿到地址就能进」
@@ -1261,8 +1274,10 @@ E 盘两个资源包）的子目录一律摊平到各个 `kind` 目录顶层；�
 `upload_targets_for_channel()` 交给 `comfy.upload_multi_scope` 逐台传，多端时 `has_input()` 要求每台都有；
 画布旧契约（body 无 `model_id`，模板名在 `type` 里）在 `gen_api.submit` 的旧分支就 return，
 必须按 `channel_keys(channel_id)` 写出 `exec_targets`。解析口径（`app_exec.channel_keys`）：
-显式渠道 → 钉该渠道端点；空 → 跟随全局；**例外**是「全局默认仍是内置 `ch-local` 且池里有多台」→ 返回空（不钉），
-素材仍传遍每一台。节点字段 `node.channelId`（空 = 跟随全局，靠「没有这个键」表达），`canvas-model-menu`
+显式渠道 → 钉该渠道端点；空 → 跟随全局；**例外**是「用户没表态设默认（`default_explicit` 为假）、
+默认仍是内置 `ch-local` 且池里有多台」→ 返回空（不钉），素材仍传遍每一台；显式把本机设为默认则钉本机。
+建渠道时勾「同时设为全局默认」与点「设为默认」同为表态，两条路径都必须写 `default_explicit`。
+直达 `tasks.submit` 的入口（快照重跑、插帧）没写 `exec_targets` 时由任务层按同一口径补齐。节点字段 `node.channelId`（空 = 跟随全局，靠「没有这个键」表达），`canvas-model-menu`
 改写窄接口时要透传，否则选模型会把刚选的机器丢掉。
 
 **13.1.2 实时状态与队列。** 只有 `GET /api/exec-channels?probe=1` 才探活，结果挂每个渠道 `health`
@@ -1850,6 +1865,31 @@ openai-compatible`、带 `console`（Key 页）与 `models[]` 对话候选；智
   提示词框的扩写/润色可以选。限制落在**前端选择**，不下沉执行层（`providers.stream` 三消费方一视同仁）。
   落点四处：画布助手面板无 web 接法且运行方式只有内置本地代理、任务台 ＋ 直达设置、设置页保留 webchat 建号入口、提示词框不过滤。
   豆包生图/生视频不在此约束内。契约 e2e `c129` 锁同一口径。
+### 13.10 云端 GPU：仙宫云一键抢卡（`app/xgy_*.py`）
+
+远端 GPU 不是新执行体系：抢到卡后把远端 ComfyUI 地址登记成一条普通 `comfyui` 渠道
+（名「仙宫云 GPU」，走 `channels.create(new_nodes)`），生成链路、进度、取消、回填全沿用；
+销毁后删渠道并切回原默认。**不许为云端另造提交管线。**
+
+- 分层：`xgy_client`（上游 HTTP + 错误分类 + 实例敏感字段过滤）、`xgy_store`
+  （`data/xiangongyun.json` 配置与 job 状态；令牌与各通知密钥只进 `secrets_store`，
+  配置与接口只回 `has_*` + 末四位 hint）、`xgy_notify`（邮件 SMTP / 飞书机器人 /
+  QQ OneBot v11 / 通用 webhook，单渠道失败不拖垮主流程）、`xgy_manager`
+  （抢卡退避轮询 → 部署轮询 → ComfyUI 健康检查 → 注册渠道 → 定时/空闲销毁；
+  状态落盘，启动 `recover()` 对账：实例没了清渠道、过期未销毁立即销毁）。
+- 无卡（上游「可用GPU不足」）是常态不是错误：按型号优先级轮询，间隔可配
+  （`grab_interval_seconds`，预设 10/30/60/300 秒 + 自定义，钳制下限 5 秒），
+  直到抢到 / 超时 / 用户取消；429/限流时间隔自动翻倍（上限 5 分钟）并在状态
+  可见，恢复后回配置频率；鉴权与余额类错误立即停并通知，不空转烧请求。
+- 计费口径写进 UI 与确认框：开机计费、关机保留 GPU 全额计费、关机释放 GPU 后
+  系统盘小额计费、销毁停费。破坏性操作（销毁/关机）接口要求 `confirm:true`。
+- 界面只有一份：`static/xiangongyun.html` 整页，设置弹窗「云端 GPU」栏 iframe 载入
+  （R20）；画布顶栏状态片 `canvas-xgy-status.js` 只读 `/api/xiangongyun/status`，
+  无任务不显示。邀请/令牌/镜像链接是数据（`xgy_store.public()` 的 `links`），
+  文案注明额度与价格以平台为准。
+- 用例：`tests/test_xiangongyun_core.py`、`tests/test_xiangongyun_manager.py`
+  （全 mock 上游，不碰真实令牌与真实计费）。
+
 ## 14. 画布选模型：一个下拉同时是渠道选择器与参数契约选择器
 
 ### 14.1 页签按节点产物收窄；跨模态禁止互选
@@ -2513,9 +2553,10 @@ toast 三秒消失、卡也被删掉，画布上看不出发生过什么，只�
   永远不来的回包——整轮挂到 300 秒超时（12-12 现场）。画布工具必须在浏览器内存里执行，
   子进程改了用户看不到；它只按 `agent-tool` 围栏输出，工具循环 / 审批卡 / step 事件
   沿用原链路，前端执行器一行没改。
-- **CLI 接法的工具协议是 fence-only**：`routes_agent._with_tool_protocol(ctx, canvas_id, agent)`
-  对 `cli_agent` 传 `dual=False`（其余接法仍 dual）。dual 版那句「若已作为函数下发就直接
-  发起函数调用」会把模型引向原生分支，与上一条叠加就是 12-12 的卡死。
+- **工具协议二选一，不许 dual**（2026-12-18 P0）：`routes_agent._with_tool_protocol` 按接法只发
+  一份说明——openai-http 且未关 native_tools 发 native 版（函数名下划线下发、回包映射回点号），
+  CLI/网页/codex/native_tools=false 发 fence 版。条件式 dual 说明会让模型在两种调用方式间摇摆
+  （只说不做/输出围栏/调不存在的函数），且 CLI 场景与上一条叠加就是 12-12 的卡死。
 - **`control_request` 兜底**（`cli_session._deny_control`）：CLI 发出原生工具授权请求时回
   `{"subtype":"denied", ...}` 拒绝回包并记 diag（`agents.cli_control_denied`）——出现这条
   说明还有路径在给 CLI 发工具定义。没有兜底时 CLI 等授权、桥接等 result，互锁到超时。
@@ -2697,6 +2738,17 @@ hub 托管的直链（快，能被后端代下）与网盘分享（稳，历史�
   - `--share` 核对会把「正式目录里混着预发布包」直接记成问题（退出码 1），不靠记性。
   - 渠道再对也不代表目录对：hub 按 `?channel=` 过滤、stable 用户早就看不 dev 包，
     但**网盘分享页没有渠道概念**，那份目录是给人挑的，只能靠摆放位置区分。
+
+### 20.6 安卓 App：客户端壳，连自有服务器（2026-12-18）
+
+安卓版与桌面版同一 Tauri 工程，但形态相反：**手机不跑后端**，首屏是打包进 App 的
+连接页（`desktop/connect/`，`tauri.android.conf.json` 把 frontendDist 指过去），
+用户填仙宫云/局域网/域名地址，`/api/status` 健康检查过后 WebView 导航到服务器画布。
+`lib.rs::run_mobile`（`cfg(mobile)`）不拉起后端；单实例/更新插件只在桌面编译。
+`gen/android` 由 `tauri android init` 生成、不入库，差异（应用名、明文 http、
+权限只有 INTERNET、图标）走 `desktop/scripts/android_overlay.py` + `android-overlay/`，
+CI（`.github/workflows/android.yml`）init 后自动打。远程源不授予壳命令权限
+（capability 只放行回环）。构建/签名/安全口径见 `docs/ANDROID.md`。
 
 ## 21. 代码地图
 
@@ -3059,3 +3111,14 @@ hub 托管的直链（快，能被后端代下）与网盘分享（稳，历史�
 `MarkWiringTests`（清单真的进了这一轮输入、排在正文前、无点名时输入不变）。
 候选顺序与空态这几条是前端渲染，靠真机 CDP 验收（见 `docs/history/` 里 2026-12-12 那批的现场记录）。
 
+
+## 28. AI 创作台（Studio，一期）
+
+契约全文见 `docs/STUDIO.md`。要点：创作台是标准化流水线、画布是自由精修，
+同一项目双视图（项目绑定画布，节点 `studioRef` 映射，重复同步更新不复制）。
+阶段 `lock→script→asset→board→generate→qc`；**立项锁未确认是硬门**，
+后续阶段拒绝执行，改锁撤销确认并把下游标 `stale`（不清空产物）。
+skills 注册表在 `app/studio_skills.py`，用户覆盖存 `data/studio-skills.json`，
+设置「创作台 Skills」栏与创作台内面板同一份实现（iframe `?embed=1`，R20）。
+文本阶段走助手通道、无模型明确报错不假成功；生成走 `gen_api.submit`。
+模板规则出处与许可见 NOTICE，只吸收结构不抄原文、不带第三方脚本（R6）。用例：`tests/test_studio.py`。

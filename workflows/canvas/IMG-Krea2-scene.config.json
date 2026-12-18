@@ -106,7 +106,7 @@
     {
       "node": "109",
       "input": "overlap",
-      "value": 128,
+      "value": 64,
       "reason": "标准变量表达不了；放开会占用自定义配额"
     },
     {
@@ -136,7 +136,7 @@
     {
       "node": "111",
       "input": "overlap",
-      "value": 128,
+      "value": 64,
       "reason": "标准变量表达不了；放开会占用自定义配额"
     },
     {
@@ -534,76 +534,6 @@
       "options": [],
       "random_enabled": null,
       "bind_prompt": true
-    },
-    {
-      "id": "f_ref_image_1",
-      "node": "150",
-      "input": "image",
-      "name": "参考图 1",
-      "type": "image",
-      "default": "krea2-hq_1793141169_3c0e5d7789.png",
-      "min": null,
-      "max": null,
-      "step": null,
-      "options": [],
-      "random_enabled": null,
-      "bind_prompt": null
-    },
-    {
-      "id": "f_ref_image_2",
-      "node": "152",
-      "input": "image",
-      "name": "参考图 2",
-      "type": "image",
-      "default": "krea2-hq_1793320634_529a28434a_1793320634_70c0fb.png",
-      "min": null,
-      "max": null,
-      "step": null,
-      "options": [],
-      "random_enabled": null,
-      "bind_prompt": null
-    },
-    {
-      "id": "f_ref_image_3",
-      "node": "154",
-      "input": "image",
-      "name": "参考图 3",
-      "type": "image",
-      "default": "krea2_1793137598_e240bb1c31.png",
-      "min": null,
-      "max": null,
-      "step": null,
-      "options": [],
-      "random_enabled": null,
-      "bind_prompt": null
-    },
-    {
-      "id": "f_ref_image_4",
-      "node": "149",
-      "input": "image",
-      "name": "参考图 4",
-      "type": "image",
-      "default": "krea2-hq_1793140099_b19be0b22d.png",
-      "min": null,
-      "max": null,
-      "step": null,
-      "options": [],
-      "random_enabled": null,
-      "bind_prompt": null
-    },
-    {
-      "id": "f_ref_image_5",
-      "node": "242",
-      "input": "image",
-      "name": "参考图 5",
-      "type": "image",
-      "default": "Krea2-USD-20261103001401_00001__1793636624_856193.png",
-      "min": null,
-      "max": null,
-      "step": null,
-      "options": [],
-      "random_enabled": null,
-      "bind_prompt": null
     },
     {
       "id": "f_aspect_ratio",

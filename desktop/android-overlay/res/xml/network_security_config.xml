@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  安卓壳是「连接自有服务器」的客户端：局域网电脑的画布通常只有 http://192.168.x.x:3200，
+  没有证书。Android 9+ 默认禁明文，这里显式放行，否则局域网连接必失败。
+  安全取舍：明文只应连可信局域网；仙宫云/自有域名请用 https，并在服务器开鉴权。
+  若将来服务器普遍上 https，应收紧为仅对私有网段放行（domain-config 逐段登记）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

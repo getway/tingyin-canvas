@@ -7,6 +7,10 @@
 
 支持：文本/二进制帧、分片拼接、ping/pong、优雅关闭、超时读。
 不支持（也用不到）：扩展协商、压缩、客户端主动分片发送。
+
+代理：非回环目标尊重系统代理环境变量（app/proxy_env.py 同一口径），
+走 HTTP CONNECT 隧道；回环直连。只支持 http/https 代理，socks 不支持
+（与 httpx 未装 socksio 时一致），配了 socks 就直连试一把。
 """
 from __future__ import annotations
 
@@ -17,6 +21,8 @@ import socket
 import ssl
 import struct
 import urllib.parse
+
+from . import proxy_env
 
 _PING = 0x9
 _PONG = 0xA
@@ -59,7 +65,7 @@ class WebSocket:
         if parsed.query:
             path += "?" + parsed.query
 
-        raw = socket.create_connection((host, port), timeout=self.timeout)
+        raw = self._dial(host, port)
         if scheme == "wss":
             ctx = ssl.create_default_context()
             raw = ctx.wrap_socket(raw, server_hostname=host)
@@ -80,7 +86,7 @@ class WebSocket:
             lines.append(f"{name}: {value}")
         raw.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
 
-        head = b""
+        head = getattr(self, "_tunnel_rest", b"") or b""
         while b"\r\n\r\n" not in head:
             chunk = raw.recv(4096)
             if not chunk:
@@ -98,6 +104,49 @@ class WebSocket:
         ).decode("ascii")
         if expect.lower().encode() not in header.lower():
             raise WebSocketError("握手校验失败（Sec-WebSocket-Accept 不匹配）")
+
+    def _dial(self, host: str, port: int) -> socket.socket:
+        """建 TCP 连接：该走代理就先 CONNECT 打隧道，否则直连。"""
+        proxy = proxy_env.proxy_for(self.url)
+        if proxy is None:
+            return socket.create_connection((host, port), timeout=self.timeout)
+        proxy_port = proxy.port or (443 if proxy.scheme == "https" else 80)
+        raw = socket.create_connection(
+            (proxy.hostname, proxy_port), timeout=self.timeout)
+        try:
+            if proxy.scheme == "https":
+                ctx = ssl.create_default_context()
+                raw = ctx.wrap_socket(raw, server_hostname=proxy.hostname)
+            authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+            lines = [f"CONNECT {authority} HTTP/1.1",
+                     f"Host: {authority}", "Proxy-Connection: keep-alive"]
+            if proxy.username:
+                cred = urllib.parse.unquote(proxy.username)
+                if proxy.password:
+                    cred += ":" + urllib.parse.unquote(proxy.password)
+                token = base64.b64encode(cred.encode("utf-8")).decode("ascii")
+                lines.append(f"Proxy-Authorization: Basic {token}")
+            raw.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = raw.recv(4096)
+                if not chunk:
+                    raise WebSocketError("代理在 CONNECT 期间关闭了连接")
+                head += chunk
+                if len(head) > 65536:
+                    raise WebSocketError("代理 CONNECT 响应过大")
+            status_line = head.split(b"\r\n", 1)[0].decode("latin-1", "ignore")
+            if " 200" not in status_line:
+                raise WebSocketError(f"代理 CONNECT 被拒绝：{status_line[:120]}")
+            # 隧道里多读到的字节属于 WS 握手响应，留给 _connect 的 _buf
+            self._tunnel_rest = head.split(b"\r\n\r\n", 1)[1]
+            return raw
+        except BaseException:
+            try:
+                raw.close()
+            except OSError:
+                pass
+            raise
 
     # ------------------------------------------------------------ 帧收发
     def _send_frame(self, opcode: int, payload: bytes) -> None:

@@ -424,6 +424,31 @@ def _recover(task: dict) -> Optional[dict]:
     return task
 
 
+def _with_default_channel(request: dict) -> dict:
+    """提交没带 ``exec_targets`` 时按渠道补齐（显式 channel_id 优先，
+    没带就跟随全局默认渠道；没设默认保持原行为——空 = 执行池调度）。
+
+    ``gen_api.submit`` 两条分支都写了 exec_targets，这里兜的是直达
+    ``tasks.submit`` 的入口（快照重跑、视频插帧）：它们以前不带
+    channel_id 就不跟随默认渠道，云端默认时任务还往本机派。
+    键存在但为空列表 = 上层已表态（豆包不挂池 / 老配置全池均衡），不动。
+    外部 API / 协议 v2 / 豆包不参与 ComfyUI 选机，同样不动。
+    """
+    if not isinstance(request, dict) or "exec_targets" in request:
+        return request
+    if str(request.get("provider") or "").strip().lower() in (
+            "external", "protocol-v2", "doubao", "runninghub"):
+        return request
+    try:
+        from . import app_exec
+        keys = app_exec.channel_keys(
+            str(request.get("channel_id") or ""),
+            str(request.get("channel_node") or ""))
+    except Exception:  # noqa: BLE001 - 渠道读不到不能拖垮提交
+        return request
+    return {**request, "exec_targets": keys}
+
+
 def submit(request: dict) -> dict:
     """提交一条任务：落账、起线程、立刻返回 task_id。
 
@@ -431,6 +456,7 @@ def submit(request: dict) -> dict:
     超限回 429；正常批量远够不到，真正排队的地方是 ComfyUI 自己的队列。
     """
     global _ACTIVE
+    request = _with_default_channel(request)
     with _ACTIVE_LOCK:
         if _ACTIVE >= MAX_ACTIVE:
             raise HTTPException(status_code=429, detail=(

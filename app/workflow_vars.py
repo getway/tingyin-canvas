@@ -250,9 +250,19 @@ def coerce(defn: dict, value: Any) -> Any:
     kind = str(defn.get("type") or "text")
     if kind in ("int", "number", "float"):
         try:
-            num: Any = int(round(float(value))) if kind == "int" else float(value)
+            if isinstance(value, bool):
+                raise ValueError("bool 不是数字")
+            num: Any = float(value)
         except (TypeError, ValueError):
             raise SpecError("bad_value", f"{defn.get('label')} 需要数字，收到 {value!r}")
+        if kind == "int":
+            # 5.9 静默取整成 6 会让用户以为参数生效了其实被改了：明确报错。
+            # 6.0 这种整数值浮点照常接受（JSON 里分不清 int/float）。
+            if not num.is_integer():
+                raise SpecError(
+                    "bad_value",
+                    f"{defn.get('label')} 需要整数，收到 {value!r}，请改成整数再提交")
+            num = int(num)
         lo, hi = defn.get("min"), defn.get("max")
         if lo is not None and num < lo:
             raise SpecError("out_of_range", f"{defn.get('label')} 不能小于 {lo}", value=num, min=lo)

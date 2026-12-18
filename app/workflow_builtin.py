@@ -299,7 +299,7 @@ def _clean(item: Any) -> Optional[dict]:
         "pinned": {"rev": str(item.get("rev") or "builtin")},
     }
     for key in ("purpose", "tags", "billing", "cover", "default", "recommended",
-                "prompt_ref_style", "tool"):
+                "prompt_ref_style", "tool", "modes"):
         if item.get(key) not in (None, "", [], {}):
             row[key] = item[key]
     # 旧 id 兼容：条目合并/改名后，老画布绑定与历史任务里存的还是旧 id，

@@ -28,8 +28,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import secrets
 import tempfile
 import threading
 import time
@@ -102,6 +104,79 @@ def wizard_on() -> bool:
     return bool(getattr(config, "SETUP_WIZARD", False))
 
 
+def has_password() -> bool:
+    """`auth.json` 里有没有已设的管理员密码（不看鉴权开关开没开）。"""
+    from . import auth_guard
+
+    return bool(auth_guard.view()["has_password"])
+
+
+def unauthenticated_allowed() -> bool:
+    """setup 接口能不能免鉴权：**只有**「向导开 + 未完成 + 尚无密码 + 鉴权未开」。
+
+    以前是「未完成就免鉴权」——向导默认关、绝大多数部署永远没有 `setup.json`，
+    于是开了 0.0.0.0 + 鉴权的机器，局域网里任何人无凭据就能 POST
+    `/api/setup/account` 接管管理员（P0-1）。收紧后：已有密码或鉴权已开启，
+    `/setup` 与 `/api/setup*` 一律回归正常鉴权；向导合法流程（全新镜像、
+    一个凭据都没有）三步照走。设完密码到 `finish` 之间靠一次性令牌衔接
+    （见 `issue_finish_token`），不靠把免鉴权窗口拖长。
+    """
+    if not wizard_on() or done() or has_password():
+        return False
+    from . import auth_guard
+
+    return not auth_guard.enabled()
+
+
+# ------------------------------------------------------- finish 一次性令牌
+# 向导里刚设完密码的那一刻，浏览器手里还没有 Basic 凭据（从没弹过登录框），
+# 下一步 `POST /api/setup/finish` 若按「已有密码 → 要鉴权」走就会被自己拦住。
+# 解法不是给 finish 开免鉴权窗口（局域网里谁都能抢先收尾），而是 account
+# 成功时发一枚一次性令牌、经 HttpOnly cookie 回到同一个浏览器：finish 只认
+# 「刚在这个浏览器里设过密码」这件事。令牌只存 SHA-256、只活在内存里
+# （重启即失效——那时用刚设的密码登录再 finish 即可）、用一次就作废，
+# 且只对 finish 这一个接口有效，不换任何别的权限。
+FINISH_COOKIE = "tingyin_setup_finish"
+FINISH_TOKEN_TTL = 1800.0           # 30 分钟：够走完最后一步，不够慢慢猜
+_FINISH_TOKENS: dict[str, float] = {}   # sha256(令牌) -> 过期时刻
+
+
+def _finish_key(token: str) -> str:
+    return hashlib.sha256(str(token or "").encode("utf-8", "replace")).hexdigest()
+
+
+def _prune_finish_tokens(now: float) -> None:
+    for key in [k for k, until in list(_FINISH_TOKENS.items()) if until <= now]:
+        _FINISH_TOKENS.pop(key, None)
+
+
+def issue_finish_token() -> str:
+    """发一枚 finish 令牌（明文只经 cookie 回浏览器，服务端只留摘要）。"""
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    with LOCK:
+        _prune_finish_tokens(now)
+        _FINISH_TOKENS[_finish_key(token)] = now + FINISH_TOKEN_TTL
+    return token
+
+
+def finish_token_ok(token: str) -> bool:
+    """这枚令牌能不能用来 finish（只校验、不消费；消费在收尾成功后）。"""
+    if not str(token or "").strip():
+        return False
+    now = time.time()
+    with LOCK:
+        _prune_finish_tokens(now)
+        until = _FINISH_TOKENS.get(_finish_key(token))
+    return bool(until and until > now)
+
+
+def consume_finish_token(token: str) -> None:
+    """finish 成功后作废这枚令牌：一次性，不许重放。"""
+    with LOCK:
+        _FINISH_TOKENS.pop(_finish_key(token), None)
+
+
 def auth_state() -> str:
     """密码那步的结果：set / skipped / none（没走过向导或旧记录）。"""
     record = _load()
@@ -124,12 +199,14 @@ def mark_done(by: str = "setup", auth: str = "") -> dict[str, Any]:
                     by=str(by or "setup")[:40], auth=str(auth or "")[:16])
         data["version"] = int(data.get("version") or 0) + 1
         _persist(data)
+        _FINISH_TOKENS.clear()      # 设置已完成，衔接令牌一律作废
         return data
 
 
 def reset() -> None:
     """删掉状态 = 回到「没设置过」。只给用例与自救用（远程会重新被要求设置）。"""
     with LOCK:
+        _FINISH_TOKENS.clear()
         try:
             path().unlink()
         except (OSError, SystemExit):
@@ -216,4 +293,17 @@ def view(request: Optional[Any] = None) -> dict[str, Any]:
             "username": auth["username"],
             "min_password": auth["min_password"],
         },
+    }
+
+
+def public_view(request: Optional[Any] = None) -> dict[str, Any]:
+    """未授权时 `GET /api/setup` 只回这几样：做没做完、要不要先做。
+
+    数据目录绝对路径、用户名、指针位置都属于「进了门才该知道」的信息——
+    以前未授权也能读到，等于给局域网扫描白送部署情报（P0-1）。
+    """
+    return {
+        "done": done(),
+        "wizard": wizard_on(),
+        "required": required(request) if request is not None else False,
     }

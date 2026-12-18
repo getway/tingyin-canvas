@@ -1,6 +1,6 @@
 # AI 创作台（Studio）规划与一期实现说明
 
-> 状态：一期 MVP 已落地（分支 `feat/ai-studio`）。本文既是规划，也是实现契约：
+> 状态：一期 MVP + 二期（资产回填/批量队列/题材助手/类型包/合成）已落地。本文既是规划，也是实现契约：
 > 改创作台前先读这里，阶段名 / 锁字段 / skill id 改了要同步本文与测试。
 
 ## 1. 产品定位：同一项目，两个视图
@@ -82,7 +82,9 @@ asset_ids,prompt,task_id,output_url,node_id}`），正文 `content` 保留模型
   stage, item_id}` 做映射，重复同步更新已有节点而不是复制一排。
 - **回读**：按 `studioRef` 扫画布节点，把节点产物 URL / 任务状态回写条目。
 - **互跳**：创作台「在画布打开」→ `/h3?id=<canvas_id>&node=<node_id>`；
-  画布侧回创作台入口在二期接顶栏（一期先保证 URL 契约）。
+  画布顶栏「返回创作台」chip（`canvas-studio-return.js`，判据
+  `GET /api/studio/by-canvas/<id>`，普通画布 404 不显示）→
+  `/studio?project=<id>`，创作台按深链打开项目。
 
 ## 5. Skills 注册表（后台可配置）
 
@@ -130,8 +132,8 @@ Skills 面板共用同一份实现（iframe 载入，守 R20）。
 | sd-asset-engine | MIT | **引入改造** | `asset-extract`（角色/场景资产格式、一致性锚点） |
 | sd-feed-engine（七段式） | MIT | **引入改造** | Seedance 适配器；H3 用六段式变体 |
 | sd-qc-engine（机检 C1~C41） | MIT | **借鉴精简** | `qc-checklist` 只留与听音产物相关的检查项 |
-| sd-decision / sd-recon | MIT | 借鉴 | 立项选题/对标拆解，二期做「选题助手」 |
-| sd-combat / sd-xuanhuan / sd-real | MIT | 借鉴 | 打戏/玄幻/真人专项，二期做题材包 |
+| sd-decision / sd-recon | MIT | **引入改造** | 二期 `topic-advisor` 题材/对标助手 |
+| sd-combat / sd-xuanhuan / sd-real | MIT | **引入改造** | 二期类型包 genre-combat/xuanhuan/real |
 | forest-laoli-h3 | MIT | **引入改造** | H3 六段式与 H3 全流程口径 |
 | short-drama-factory | MIT | 借鉴 | 小说→多集剧本的集结构，二期长篇模式 |
 | manju-laoli-custom-packs | MIT | 借鉴 | 定制画风包形态，二期风格包市场 |
@@ -149,8 +151,20 @@ Skills 面板共用同一份实现（iframe 载入，守 R20）。
 验收：建项目→填想法→确认锁→mock 模型跑通剧本/分镜→同步画布出节点；
 无模型时每阶段报错人话且不假成功；单测覆盖状态机/注册表/适配组装。
 
-**二期**：资产逐项生图与一致性回填、生成批量队列与失败重试、画布顶栏回
-创作台入口、选题/对标助手、题材包（打戏/玄幻）、风格包、合成导出时间线。
+**二期（已落地，分支 `feat/studio-phase2`）**：
+- 资产逐个生图回填：资产卡一键生图/重生（风格锁+类型包规则进提示词，
+  模型按立项锁选模板），产物回填缩略图，同步画布节点带图。
+- 生成批量队列：项目级队列（`app/studio_queue.py`，状态持久化在项目
+  `queue`），资产/分镜共用，并发上限可配默认 1，等待/生成中/完成/失败
+  可见，失败单条重试，全部结束走仙宫云通知渠道 + 前端 toast。
+- 画布顶栏回创作台入口（见 §4 互跳）。
+- 题材/对标助手 `topic-advisor`：想法/对标 → 题材/受众/卖点/风险，
+  写入立项锁草稿，不自动确认（硬门不放松）。
+- 类型包 skills：genre-combat/xuanhuan/real 注册进注册表，立项锁
+  `genre_pack` 选中后规则自动进文本阶段与生成提示词，停用即不生效。
+- 合成：质检阶段合成清单（顺序/时长合计/缺失标记）+ 文本/JSON 导出；
+  一键合成接现有 canvas compose（ffmpeg），缺片段或非本地文件如实报错。
+未尽：风格包市场、多集长篇（三期）。
 
 **三期**：多集长篇模式、团队协作批注、skills 市场（装第三方包走现有
 skill_packs 通道）、生成成本预估与预算闸。

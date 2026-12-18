@@ -25,6 +25,7 @@ SOURCE_KINDS = ("idea", "novel", "script")
 ASPECTS = ("16:9", "9:16", "21:9", "1:1", "4:3")
 SEAMS = ("tail-frame", "hard-cut", "empty-shot", "transition")
 MODELS = ("h3", "krea2", "qwen2.1", "moss", "seedance")
+GENRE_PACKS = ("", "combat", "xuanhuan", "real")
 
 
 class StudioError(Exception):
@@ -66,7 +67,7 @@ def default_locks() -> dict[str, Any]:
     return {"source": "original", "genre": "", "aspect": "16:9", "style": "",
             "style_prompt": "", "model": "h3",  # hardcode-ok: 立项锁默认目标模型，用户可改
             "seam": "tail-frame",
-            "duration_s": 60, "confirmed": False}
+            "duration_s": 60, "genre_pack": "", "confirmed": False}
 
 
 def create_project(title: str, source_kind: str, source_text: str) -> dict[str, Any]:
@@ -79,6 +80,7 @@ def create_project(title: str, source_kind: str, source_text: str) -> dict[str, 
         "canvas_id": "",
         "locks": default_locks(),
         "auto_mode": "step",
+        "queue": {"concurrency": 1, "jobs": [], "notified": False},
         "stages": {name: _blank_stage() for name in STAGES},
         "created_at": _now(), "updated_at": _now(), "deleted_at": 0,
     }
@@ -174,6 +176,8 @@ def set_locks(project_id: str, patch: dict[str, Any],
             locks["model"] = patch["model"]
         if patch.get("seam") in SEAMS:
             locks["seam"] = patch["seam"]
+        if patch.get("genre_pack") in GENRE_PACKS:
+            locks["genre_pack"] = patch["genre_pack"]
         if "duration_s" in patch:
             try:
                 locks["duration_s"] = max(5, min(3600, int(patch["duration_s"])))
@@ -265,3 +269,20 @@ def require_runnable(project: dict[str, Any], stage: str) -> None:
         if row.get("status") not in ("done", "stale", "confirmed") \
                 and not row.get("content") and not row.get("items"):
             raise StudioError(f"先完成「{STAGE_LABELS[upstream]}」阶段")
+
+
+def mutate(project_id: str, fn) -> dict[str, Any]:
+    """队列/回填等内部状态的统一写入口（仍走同一把锁与原子写）。"""
+    return _mutate(project_id, fn)
+
+
+def find_by_canvas(canvas_id: str) -> dict[str, Any] | None:
+    """画布 → 创作台项目（顶栏「返回创作台」判据；普通画布返回 None）。"""
+    cid = str(canvas_id or "").strip()
+    if not cid:
+        return None
+    for project in _load().values():
+        if isinstance(project, dict) and not project.get("deleted_at") \
+                and str(project.get("canvas_id") or "") == cid:
+            return {"id": project["id"], "title": project.get("title") or ""}
+    return None

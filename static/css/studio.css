@@ -32,3 +32,10 @@
 .st-skill{border:1px solid var(--border,#333);border-radius:12px;padding:12px;margin-bottom:10px}
 .st-skill textarea{width:100%;box-sizing:border-box;font-size:14px;border-radius:10px;padding:8px}
 @media (max-width:820px){.st-layout{grid-template-columns:1fr}.st-promptbox{margin:10px}}
+.st-thumb{width:96px;height:96px;object-fit:cover;border-radius:10px;vertical-align:top;margin-right:10px}
+.st-badge{display:inline-block;padding:1px 8px;border-radius:999px;border:1px solid var(--border,#444);font-size:12px;margin-left:6px}
+.st-badge.failed{color:#f87171;border-color:#f87171}
+.st-badge.done{color:#34d399;border-color:#34d399}
+.st-queue{border:1px dashed var(--border,#444);border-radius:12px;padding:10px;margin-top:10px;font-size:14px;line-height:1.7}
+.st-compose{font-size:14px;line-height:1.8}
+.st-compose .missing{color:#f87171}

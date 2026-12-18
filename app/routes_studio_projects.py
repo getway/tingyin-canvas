@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import studio_run, studio_skills, studio_store
+from . import studio_queue, studio_run, studio_skills, studio_store
 from .studio_store import StudioError
 
 router = APIRouter(tags=["studio"])
@@ -172,3 +172,75 @@ def adapt(payload: dict = Body(default={})):
     anchors = payload.get("anchors") or []
     return {"prompts": {m: studio_skills.adapt_prompt(m, shot, style, anchors)
                         for m in studio_store.MODELS}}
+
+
+@router.get("/api/studio/by-canvas/{canvas_id}")
+def by_canvas(canvas_id: str):
+    """画布顶栏「返回创作台」判据：普通画布 404，顶栏不显示入口。"""
+    row = studio_store.find_by_canvas(canvas_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="这张画布不属于创作台项目")
+    return {"project": row, "url": f"/studio?project={row['id']}"}
+
+
+@router.post("/api/studio/projects/{project_id}/queue")
+def enqueue(project_id: str, payload: dict = Body(default={})):
+    """入队：kind=asset 资产逐个/批量生图，kind=shot 分镜批量生成。"""
+    try:
+        return studio_queue.enqueue(
+            project_id, str(payload.get("kind") or ""),
+            payload.get("item_ids") or None,
+            payload.get("concurrency"))
+    except StudioError as exc:
+        raise _err(exc) from exc
+
+
+@router.get("/api/studio/projects/{project_id}/queue")
+def queue_status(project_id: str):
+    try:
+        return studio_queue.queue_status(project_id)
+    except StudioError as exc:
+        raise _err(exc) from exc
+
+
+@router.post("/api/studio/projects/{project_id}/queue/jobs/{job_id}/retry")
+def retry_job(project_id: str, job_id: str):
+    try:
+        return studio_queue.retry_job(project_id, job_id)
+    except StudioError as exc:
+        raise _err(exc) from exc
+
+
+@router.post("/api/studio/projects/{project_id}/topic-advice")
+def topic_advice(project_id: str, payload: dict = Body(default={})):
+    try:
+        return studio_queue.topic_advice(
+            project_id, str(payload.get("idea") or ""),
+            str(payload.get("benchmark") or ""))
+    except StudioError as exc:
+        raise _err(exc) from exc
+
+
+@router.get("/api/studio/projects/{project_id}/compose-list")
+def compose_list(project_id: str):
+    try:
+        return studio_queue.compose_list(project_id)
+    except StudioError as exc:
+        raise _err(exc) from exc
+
+
+@router.post("/api/studio/projects/{project_id}/compose-export")
+def compose_export(project_id: str, payload: dict = Body(default={})):
+    try:
+        return studio_queue.compose_export(
+            project_id, str(payload.get("format") or "text"))
+    except StudioError as exc:
+        raise _err(exc) from exc
+
+
+@router.post("/api/studio/projects/{project_id}/compose-run")
+def compose_run(project_id: str):
+    try:
+        return studio_queue.compose_run(project_id)
+    except StudioError as exc:
+        raise _err(exc) from exc

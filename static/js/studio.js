@@ -142,26 +142,47 @@
       '<label>目标模型' + sel('lkModel', ['h3', 'krea2', 'qwen2.1', 'moss', 'seedance'], l.model) + '</label>' +
       '<label>段缝衔接' + sel('lkSeam', ['tail-frame', 'hard-cut', 'empty-shot', 'transition'], l.seam) + '</label>' +
       '<label>目标时长（秒）<input id="lkDur" type="number" value="' + esc(l.duration_s || 60) + '"></label>' +
+      '<label>类型包<select id="lkGenrePack">' +
+      [['', '无'], ['combat', '战斗'], ['xuanhuan', '玄幻'], ['real', '真人写实']].map(function (o) {
+        return '<option value="' + o[0] + '"' + (o[0] === (l.genre_pack || '') ? ' selected' : '') + '>' + o[1] + '</option>';
+      }).join('') + '</select></label>' +
       '</div><div class="st-hint">段缝：tail-frame 末帧承接 / hard-cut 换机位硬切 / ' +
       'empty-shot 空镜过渡 / transition 技巧转场。确认后改锁会撤销确认并把下游标待复核。</div>' +
       '<div class="st-actions"><button class="btn ghost" id="btnLockSave">保存</button>' +
       '<button class="btn" id="btnLockConfirm">' +
       (l.confirmed ? '已确认（重新确认）' : '确认立项锁，开始生成') + '</button></div>' +
-      '<div class="st-err" id="stageErr"></div></div>';
+      '<div class="st-err" id="stageErr"></div>' +
+      '<h3 style="margin-top:16px">题材/对标助手</h3>' +
+      '<div class="st-hint">填想法或对标作品名，AI 给题材定位/受众/卖点/风险，' +
+      '写入上方锁草稿（不自动确认，仍要你点确认）。</div>' +
+      '<div class="st-grid"><label>想法<input id="tpIdea" placeholder="留空用项目素材"></label>' +
+      '<label>对标作品<input id="tpBench" placeholder="如：某爆款短剧名"></label></div>' +
+      '<div class="st-actions"><button class="btn ghost" id="btnTopic">生成题材建议</button></div>' +
+      '<div id="topicOut" class="st-hint"></div></div>';
+  }
+
+  var GEN_LABEL = { waiting: '等待中', running: '生成中', done: '已生成', failed: '失败' };
+  function genBadge(i) {
+    return i.gen_status ? '<span class="st-badge ' + esc(i.gen_status) + '">' +
+      esc(GEN_LABEL[i.gen_status] || i.gen_status) + '</span>' : '';
   }
 
   function stageBody(p) {
     var row = (p.stages || {})[state.stage] || {};
     var items = (row.items || []).map(function (i) {
       if (state.stage === 'asset') {
-        return '<div class="st-item"><b>' + esc(i.kind) + ' · ' + esc(i.name) + '</b> ' +
-          esc(i.anchor || '') + '<br><small>' + esc(i.prompt || '') + '</small>' +
-          (i.image_url ? '<br><a href="' + esc(i.image_url) + '">查看图</a>' : '') + '</div>';
+        return '<div class="st-item">' +
+          (i.image_url ? '<img class="st-thumb" src="' + esc(i.image_url) + '" alt="">' : '') +
+          '<b>' + esc(i.kind) + ' · ' + esc(i.name) + '</b> ' + esc(i.anchor || '') +
+          genBadge(i) + '<br><small>' + esc(i.prompt || '') + '</small>' +
+          (i.gen_error ? '<br><span class="st-err">' + esc(i.gen_error) + '</span>' : '') +
+          '<br><button class="btn ghost" data-asset-gen="' + esc(i.id) + '">' +
+          (i.image_url ? '重生图' : '生图') + '</button></div>';
       }
       if (state.stage === 'board' || state.stage === 'generate') {
         return '<div class="st-item"><b>镜' + esc(i.no) + '</b> ' + esc(i.shot || '') +
           ' ' + esc(i.camera || '') + ' · ' + esc(i.action || '') +
-          (i.dialogue ? ' 台词：' + esc(i.dialogue) : '') +
+          (i.dialogue ? ' 台词：' + esc(i.dialogue) : '') + genBadge(i) +
           '（' + esc(i.duration_s) + 's）<br><small>' + esc(i.prompt || '') + '</small>' +
           (state.stage === 'generate'
             ? ' <button class="btn ghost" data-shot="' + esc(i.id) + '">提交生成</button>' +
@@ -177,10 +198,25 @@
       (row.error ? '<div class="st-err">' + esc(row.error) + '</div>' : '') +
       '<textarea id="stageContent" rows="10" placeholder="阶段产物（可直接改，改完保存）">' +
       esc(row.content || '') + '</textarea>' + items +
+      (state.stage === 'generate' || state.stage === 'asset'
+        ? '<div class="st-actions"><button class="btn" id="btnBatch">' +
+          (state.stage === 'asset' ? '批量生图（未生成的）' : '批量生成全部镜头') +
+          '</button><label>并发 <input id="qConc" type="number" min="1" max="8" value="' +
+          esc(((p.queue || {}).concurrency) || 1) + '" style="width:56px"></label></div>' +
+          '<div class="st-queue" id="queuePanel">队列加载中…</div>'
+        : '') +
+      (state.stage === 'qc' ? '<div class="st-compose" id="composePanel">合成清单加载中…</div>' : '') +
       '<div class="st-actions">' +
       (runnable ? '<button class="btn" id="btnRun">运行本阶段（AI）</button>' : '') +
       '<button class="btn ghost" id="btnSaveStage">保存修改</button></div>' +
-      '<div class="st-err" id="stageErr"></div></div>';
+      '<div class="st-err" id="stageErr"></div>' +
+      '<h3 style="margin-top:16px">题材/对标助手</h3>' +
+      '<div class="st-hint">填想法或对标作品名，AI 给题材定位/受众/卖点/风险，' +
+      '写入上方锁草稿（不自动确认，仍要你点确认）。</div>' +
+      '<div class="st-grid"><label>想法<input id="tpIdea" placeholder="留空用项目素材"></label>' +
+      '<label>对标作品<input id="tpBench" placeholder="如：某爆款短剧名"></label></div>' +
+      '<div class="st-actions"><button class="btn ghost" id="btnTopic">生成题材建议</button></div>' +
+      '<div id="topicOut" class="st-hint"></div></div>';
   }
 
   function renderStage() {
@@ -193,7 +229,7 @@
         return { genre: $('lkGenre').value, aspect: $('lkAspect').value,
                  style: $('lkStyle').value, style_prompt: $('lkStylePrompt').value,
                  model: $('lkModel').value, seam: $('lkSeam').value,
-                 duration_s: Number($('lkDur').value), confirm: confirm };
+                 duration_s: Number($('lkDur').value), genre_pack: $('lkGenrePack').value, confirm: confirm };
       };
       var save = async function (confirm) {
         try {
@@ -203,6 +239,16 @@
           renderDetail();
         } catch (e) { $('stageErr').textContent = errText(e); }
       };
+      $('btnTopic').addEventListener('click', async function () {
+        $('topicOut').textContent = '分析中…';
+        try {
+          var d = await api('/api/studio/projects/' + p.id + '/topic-advice', 'POST',
+            { idea: $('tpIdea').value, benchmark: $('tpBench').value });
+          state.project = d.project;
+          toast('题材建议已写入锁草稿，确认无误后点确认');
+          renderDetail();
+        } catch (e) { $('topicOut').textContent = errText(e); }
+      });
       $('btnLockSave').addEventListener('click', function () { save(false); });
       $('btnLockConfirm').addEventListener('click', function () { save(true); });
       return;
@@ -231,17 +277,112 @@
         state.project = d.project; toast('已保存'); renderDetail();
       } catch (e) { $('stageErr').textContent = errText(e); }
     });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-asset-gen]'), function (b) {
+      b.addEventListener('click', function () { enqueue('asset', [b.dataset.assetGen]); });
+    });
+    var batch = $('btnBatch');
+    if (batch) batch.addEventListener('click', function () {
+      enqueue(state.stage === 'asset' ? 'asset' : 'shot', null);
+    });
+    if ($('queuePanel')) { refreshQueue(); }
+    if ($('composePanel')) { loadCompose(); }
     Array.prototype.forEach.call(document.querySelectorAll('[data-shot]'), function (b) {
       b.addEventListener('click', async function () {
         b.disabled = true; b.textContent = '提交中…';
         try {
           await api('/api/studio/projects/' + p.id + '/shots/' + b.dataset.shot + '/submit',
                     'POST', {});
-          toast('已提交生成，产物回读后可见');
+          toast('已入队生成'); refreshQueue();
         } catch (e) { $('stageErr').textContent = errText(e); }
         b.disabled = false; b.textContent = '提交生成';
       });
     });
+  }
+
+  var queueTimer = 0;
+  async function enqueue(kind, ids) {
+    var p = state.project;
+    try {
+      var conc = $('qConc') ? Number($('qConc').value) : undefined;
+      await api('/api/studio/projects/' + p.id + '/queue', 'POST',
+                { kind: kind, item_ids: ids, concurrency: conc });
+      toast('已入队');
+      refreshQueue();
+    } catch (e) { var el = $('stageErr'); if (el) el.textContent = errText(e); }
+  }
+
+  async function refreshQueue() {
+    var p = state.project;
+    var panel = $('queuePanel');
+    if (!p || !panel) return;
+    try {
+      var d = await api('/api/studio/projects/' + p.id + '/queue');
+      state.project = d.project;
+      var c = d.counts || {};
+      var jobs = (d.queue.jobs || []).slice(-12).map(function (j) {
+        return '<div>' + (j.kind === 'asset' ? '资产' : '镜头') + ' ' +
+          esc(GEN_LABEL[j.status] || j.status) +
+          (j.error ? ' <span class="st-err">' + esc(j.error) + '</span>' : '') +
+          (j.status === 'failed'
+            ? ' <button class="btn ghost" data-retry="' + esc(j.id) + '">重试</button>' : '') +
+          '</div>';
+      }).join('');
+      panel.innerHTML = '<b>生成队列</b> 等待 ' + (c.waiting || 0) + ' · 生成中 ' +
+        (c.running || 0) + ' · 完成 ' + (c.done || 0) + ' · 失败 ' + (c.failed || 0) + jobs;
+      Array.prototype.forEach.call(panel.querySelectorAll('[data-retry]'), function (b) {
+        b.addEventListener('click', async function () {
+          await api('/api/studio/projects/' + p.id + '/queue/jobs/' +
+                    b.dataset.retry + '/retry', 'POST', {});
+          refreshQueue();
+        });
+      });
+      clearTimeout(queueTimer);
+      if ((c.waiting || 0) + (c.running || 0) > 0) {
+        queueTimer = setTimeout(function () { openProject(p.id); }, 4000);
+      } else if ((c.done || 0) + (c.failed || 0) > 0 && !panel.dataset.notified) {
+        panel.dataset.notified = '1';
+        toast('生成队列全部结束：完成 ' + (c.done || 0) + '，失败 ' + (c.failed || 0));
+      }
+    } catch (e) { panel.textContent = errText(e); }
+  }
+
+  async function loadCompose() {
+    var p = state.project;
+    var panel = $('composePanel');
+    try {
+      var d = await api('/api/studio/projects/' + p.id + '/compose-list');
+      panel.innerHTML = '<b>合成清单</b> 总时长 ' + esc(d.total_duration_s) + 's · 缺失 ' +
+        esc(d.missing) + ' 段' + (p.compose_url
+          ? ' · <a href="' + esc(p.compose_url) + '">已合成成片</a>' : '') +
+        (d.clips || []).map(function (c) {
+          return '<div>镜' + esc(c.no) + '（' + esc(c.duration_s) + 's）' + esc(c.action) +
+            (c.missing ? ' <span class="missing">[缺失]</span>'
+                       : ' <a href="' + esc(c.output_url) + '">片段</a>') + '</div>';
+        }).join('') +
+        '<div class="st-actions"><button class="btn ghost" id="btnExportTxt">导出清单（文本）</button>' +
+        '<button class="btn ghost" id="btnExportJson">导出清单（JSON）</button>' +
+        '<button class="btn" id="btnComposeRun">一键合成成片</button></div>' +
+        '<div class="st-err" id="composeErr"></div>';
+      var download = async function (fmt) {
+        var r = await api('/api/studio/projects/' + p.id + '/compose-export',
+                          'POST', { format: fmt });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([r.content], { type: 'text/plain' }));
+        a.download = r.filename; a.click();
+        URL.revokeObjectURL(a.href);
+      };
+      $('btnExportTxt').addEventListener('click', function () { download('text'); });
+      $('btnExportJson').addEventListener('click', function () { download('json'); });
+      $('btnComposeRun').addEventListener('click', async function () {
+        this.disabled = true; this.textContent = '合成中…';
+        try {
+          var r = await api('/api/studio/projects/' + p.id + '/compose-run', 'POST', {});
+          toast('合成完成');
+          openProject(p.id);
+          window.open(r.url, '_blank');
+        } catch (e) { $('composeErr').textContent = errText(e); this.disabled = false; }
+      });
+    } catch (e) { panel.textContent = errText(e); }
   }
 
   async function loadSkills() {
@@ -322,7 +463,13 @@
           ((d.task && (d.task.id || d.task.task_id)) || '已入队') + '，到任务记录看进度。';
       } catch (e) { $('pbMsg').textContent = errText(e); }
     });
-    loadProjects();
+    loadProjects().then(function () {
+      var q = new URLSearchParams(location.search);
+      if (q.get('project')) {
+        if (q.get('stage')) state.stage = q.get('stage');
+        openProject(q.get('project'));
+      }
+    });
   }
 
   if (document.readyState === 'loading') {

@@ -3112,7 +3112,7 @@ CI（`.github/workflows/android.yml`）init 后自动打。远程源不授予壳
 候选顺序与空态这几条是前端渲染，靠真机 CDP 验收（见 `docs/history/` 里 2026-12-12 那批的现场记录）。
 
 
-## 28. AI 创作台（Studio，一期）
+## 28. AI 创作台（Studio，一期+二期）
 
 契约全文见 `docs/STUDIO.md`。要点：创作台是标准化流水线、画布是自由精修，
 同一项目双视图（项目绑定画布，节点 `studioRef` 映射，重复同步更新不复制）。
@@ -3121,4 +3121,9 @@ CI（`.github/workflows/android.yml`）init 后自动打。远程源不授予壳
 skills 注册表在 `app/studio_skills.py`，用户覆盖存 `data/studio-skills.json`，
 设置「创作台 Skills」栏与创作台内面板同一份实现（iframe `?embed=1`，R20）。
 文本阶段走助手通道、无模型明确报错不假成功；生成走 `gen_api.submit`。
-模板规则出处与许可见 NOTICE，只吸收结构不抄原文、不带第三方脚本（R6）。用例：`tests/test_studio.py`。
+二期：生成队列在 `app/studio_queue.py`（资产回填/分镜批量共用，并发可配、
+失败重试、全完通知走仙宫云渠道）；题材助手写锁草稿不确认；类型包
+`genre_pack` 选中后规则进提示词、停用不生效；合成清单+一键合成接 canvas
+compose；画布顶栏返回入口判据 `/api/studio/by-canvas/<id>`。
+模板规则出处与许可见 NOTICE，只吸收结构不抄原文、不带第三方脚本（R6）。
+用例：`tests/test_studio.py`、`tests/test_studio_phase2.py`。

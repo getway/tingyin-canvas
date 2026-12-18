@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
+import time
 import uuid
 from typing import Any
 
@@ -80,7 +82,11 @@ def build_prompt(project: dict[str, Any], stage: str) -> tuple[str, str]:
     values = {"source": str(project.get("source_text") or ""),
               "locks": locks_text(project), "style": style_text(project),
               "upstream": upstream, "item": _asset_lines(project)}
-    return skill["id"], studio_skills.render(skill["template"], values)
+    prompt = studio_skills.render(skill["template"], values)
+    rules = genre_rules(project)
+    if rules:
+        prompt += "\n\n" + rules
+    return skill["id"], prompt
 
 
 _ASSET_RE = re.compile(r"^[-*]\s*\[(角色|场景|道具)\]\s*([^|]+)\|([^|]*)\|(.*)$", re.M)
@@ -151,12 +157,22 @@ def _anchors_for(project: dict[str, Any], names: list[str]) -> list[str]:
     return [by_name[n] for n in names if by_name.get(n)]
 
 
+def genre_rules(project: dict[str, Any]) -> str:
+    """立项锁选的类型包规则（skill 停用则为空，不偷偷生效）。"""
+    skill = studio_skills.genre_skill(
+        str((project.get("locks") or {}).get("genre_pack") or ""))
+    return str(skill["template"]) if skill else ""
+
+
 def _fill_board_prompts(project: dict[str, Any], items: list[dict[str, Any]]) -> None:
     model = str((project.get("locks") or {}).get("model") or "h3")
+    rules = genre_rules(project)
     for item in items:
         item["prompt"] = studio_skills.adapt_prompt(
             model, item, style_text(project),
             _anchors_for(project, item.get("asset_names") or []))
+        if rules:
+            item["prompt"] += "。" + rules
 
 
 def run_auto(project_id: str) -> dict[str, Any]:
@@ -174,32 +190,9 @@ def run_auto(project_id: str) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- 生成与画布
 def submit_shot(project_id: str, item_id: str) -> dict[str, Any]:
-    """逐镜提交生成：走 /api/gen/tasks 同一条 gen_api.submit。"""
-    from . import gen_api
-    project = studio_store.get_project(project_id)
-    studio_store.require_runnable(project, "generate")
-    board = (project.get("stages") or {}).get("board") or {}
-    item = next((i for i in board.get("items") or [] if i.get("id") == item_id), None)
-    if item is None:
-        raise StudioError("没有这个镜头", 404)
-    if not item.get("prompt"):
-        _fill_board_prompts(project, [item])
-    model = str((project.get("locks") or {}).get("model") or "h3")
-    template = {"h3": "builtin/h3-full-single", "seedance": "builtin/h3-full-single"}.get(model)
-    payload: dict[str, Any] = {"prompt": item["prompt"],
-                               "params": {"duration": item.get("duration_s") or 5,
-                                          "aspect": (project.get("locks") or {}).get("aspect")}}
-    if template:
-        payload["model_id"] = template
-    try:
-        task = gen_api.submit(payload)
-    except Exception as exc:  # GenError/ComfyError 都翻成人话，不假成功
-        raise StudioError(f"生成提交失败：{exc}", 502) from exc
-    item["task_id"] = str(task.get("id") or task.get("task_id") or "")
-    studio_store.set_stage(project_id, "generate",
-                           {"status": "draft", "content": board.get("content") or ""})
-    _save_board_items(project_id, board.get("items") or [])
-    return {"task": task, "item": item}
+    """逐镜提交生成（二期起走项目队列，与批量同一状态机）。"""
+    from . import studio_queue
+    return studio_queue.enqueue(project_id, "shot", [item_id])
 
 
 def _save_board_items(project_id: str, items: list) -> None:
@@ -325,3 +318,5 @@ def _node_output_url(node: dict[str, Any]) -> str:
     if images and isinstance(images[0], dict) and images[0].get("url"):
         return str(images[0]["url"])
     return ""
+
+

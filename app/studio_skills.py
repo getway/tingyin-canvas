@@ -76,7 +76,57 @@ BUILTIN: list[dict[str, Any]] = [
             "分镜引用的资产是否都存在。\n【立项锁】{locks}\n【分镜】\n{upstream}"
         ),
     },
+    {
+        "id": "topic-advisor", "stage": "topic", "name": "题材/对标助手",
+        "desc": "立项选题：给想法或对标作品，输出题材定位/受众/卖点/风险草稿",
+        "template": (
+            "你是短剧选题顾问。结合想法与对标作品做立项判断，不抄对标的剧情与台词，"
+            "只拆它的题材结构与受众逻辑。\n【想法】{source}\n【对标】{item}\n"
+            "【已有锁】{locks}\n\n输出格式（严格遵守，机器要解析，每项一行）：\n"
+            "题材：…\n受众：…\n卖点：…（一句话钩子）\n风险：…（同质化/审核/制作难度）\n"
+            "风格：…\n画幅：16:9 或 9:16\n理由：…（三句以内）"
+        ),
+    },
+    {
+        "id": "genre-combat", "stage": "genre", "name": "类型包 · 战斗",
+        "desc": "打戏专项：动作链、受迫动态、镜头节奏规则",
+        "template": (
+            "【战斗类型规则】一镜一个完整动作链（起势→接触→结果）；对手必须有受迫动态"
+            "（退步/格挡/失衡），禁止站桩对喊；打击瞬间短切、命中后留半拍反应镜；"
+            "写清距离变化与发力部位；武器/肢体轨迹方向跨镜一致；不写血腥特写。"
+        ),
+    },
+    {
+        "id": "genre-xuanhuan", "stage": "genre", "name": "类型包 · 玄幻",
+        "desc": "玄幻专项：境界体系、法术视觉、场景尺度规则",
+        "template": (
+            "【玄幻类型规则】境界/等级称谓全片统一并在首次出现时给视觉标记（光效颜色/纹路）；"
+            "法术有固定起手式与主色，跨镜不变；大场景先全景交代尺度再切人物；"
+            "法宝/坐骑外观锚点逐镜复述；特效不遮脸、不盖台词口型。"
+        ),
+    },
+    {
+        "id": "genre-real", "stage": "genre", "name": "类型包 · 真人写实",
+        "desc": "真人写实专项：皮肤质感、自然光、生活化表演规则",
+        "template": (
+            "【真人写实规则】皮肤保留毛孔与自然瑕疵，禁止磨皮塑料感；光源有真实出处"
+            "（窗光/路灯/顶灯）且方向跨镜一致；表演生活化，台词带停顿与语气词；"
+            "服装褶皱与场景生活痕迹保留；镜头焦段克制，不用夸张广角畸变。"
+        ),
+    },
 ]
+
+GENRE_PACKS = {"combat": "genre-combat", "xuanhuan": "genre-xuanhuan",
+               "real": "genre-real"}
+
+
+def genre_skill(pack: str) -> dict[str, Any] | None:
+    """立项锁选的类型包 → 对应 skill（停用则不生效，如实返回 None）。"""
+    skill_id = GENRE_PACKS.get(str(pack or ""))
+    if not skill_id:
+        return None
+    skill = get_skill(skill_id)
+    return skill if skill and skill["enabled"] else None
 
 
 def _path() -> Path:

@@ -15,7 +15,7 @@ import zipfile
 import httpx
 from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 
-from . import channel_plugins, config, diag, plugin_apps, plugin_spec
+from . import channel_plugins, config, diag, plugin_apps, plugin_spec, proxy_env
 # 仅为「登记」而导入：channel_protocols 把协议同步登记给 channel_plugins；plugin_v2 把
 # 自己登记过去（装插件要用，见 channel_plugins.bind_plugin_v2）。
 from . import channel_protocols, plugin_v2  # noqa: F401 - 导入即把能力登记给 channel_plugins
@@ -213,7 +213,7 @@ def verify_plugin(pid: str):
     for item in mf.get("checks") or [{"name": "连接检查", "endpoint": "/system_stats"}]:
         url = base + str(item.get("endpoint") or "/")
         try:
-            with httpx.Client(timeout=5, trust_env=False, headers=headers) as client:
+            with httpx.Client(timeout=5, headers=headers, **proxy_env.httpx_kwargs(url)) as client:
                 res = client.get(url)
             if res.status_code == 200:
                 ok, detail = True, "HTTP 200 · 执行端在线"

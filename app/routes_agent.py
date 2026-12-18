@@ -179,7 +179,9 @@ async def test_agent(agent_id: str, payload: dict = Body(default={})):
         pass  # 测试期间被删掉的助手不影响本次结果回显
     return {"ok": ok, "latency_ms": int(result.get("latency_") or 0),
             "model": result.get("model") or "", "preview": result.get("preview") or "",
-            "reason": result.get("reason") or ""}
+            "reason": result.get("reason") or "",
+            "stages": result.get("stages"), "warning": result.get("warning") or "",
+            "degraded": bool(result.get("degraded"))}
 
 
 @router.post("/api/agents/test-draft")
@@ -201,7 +203,9 @@ async def test_agent_draft(payload: dict = Body(default={})):
     ok = bool(result.get("ok"))
     return {"ok": ok, "latency_ms": int(result.get("latency_") or 0),
             "model": result.get("model") or model, "preview": result.get("preview") or "",
-            "reason": result.get("reason") or ""}
+            "reason": result.get("reason") or "",
+            "stages": result.get("stages"), "warning": result.get("warning") or "",
+            "degraded": bool(result.get("degraded"))}
 
 
 @router.get("/api/agents/state")
@@ -418,31 +422,27 @@ def _first_usable(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def _with_tool_protocol(context: str, canvas_id: str, agent: dict | None = None) -> str:
-    """把工具协议追加到画布上下文尾部。
+    """把工具协议追加到画布上下文尾部，按本轮有没有 native tools 二选一。
 
     以前上下文只有「画布概览 + 节点清单」，模型从没收到过工具名与参数格式，只能
-    凭先验猜 —— 猜出 `canvas.get` / `read_node` 这类不存在的名字，或者漏参数，
-    用户看到的就是「一问就报错」。协议说明放在服务端拼，好处是唯一来源：前端
-    换实现、老版本前端、第三方面板拿到的都是同一份契约。
+    凭先验猜。协议说明放在服务端拼，好处是唯一来源。
 
-    用 `dual=True` 而不是在「原生函数调用」和「文本围栏」之间二选一：这里拼
-    context 时 provider 还没跟上游握手，不知道这一轮 tools 会不会被拒。写死
-    围栏会和 provider 的 NATIVE_HINT 打架，模型折中成 ```json 代码块，前端
-    既执行不了、又把它原样贴出来（2026-11-23 现场）。
-
-    **本机 CLI 接法例外**（2026-12-12）：cli_agent 从不给函数清单，条件式的
-    「若已作为函数下发就直接发起函数调用」反而把模型引向原生工具分支——CLI
-    进程里工具执行被禁，调用会停在授权等一个永远不来的回包（整轮挂到超时）。
-    所以这条接法只发 fence-only 版（`dual=False`），与 cli_prompt.TOOL_RULE 同一口径。
+    二选一的判据在这里就能定：只有 openai-http 接法会下发 tools 参数
+    （且助手没关 native_tools），其余接法（本机 CLI / 网页版 / codex）从不
+    给函数清单，只发围栏版。条件式 dual 版已废弃——两套指令同框，模型会在
+    函数调用与围栏之间摇摆、折中成 ```json 块（2026-11-23 现场）。
+    上游中途拒绝 tools 时，provider 把 native 版整段换成围栏版再重发并
+    发 notice（openai_http），不在这里预留条件句。
     """
     if not canvas_id:
         return context            # 非画布会话不该被工具协议污染
-    if "【画布工具协议】" in context or "【工具调用规则】" in context:
+    if "【画布工具】" in context or "【画布工具协议】" in context \
+            or "【工具调用规则】" in context:
         return context            # 前端自己塞过就不再叠加，省 token
-    cli_only = bool(agent) and providers.kind_of(agent) == "cli_agent"
-    doc = proto.protocol_doc(agent_store.TOOL_GROUPS, dual=not cli_only)
+    native = bool(agent) and providers.kind_of(agent) == "openai_http" \
+        and agent.get("native_tools") is not False
+    doc = proto.protocol_doc(agent_store.TOOL_GROUPS, native=native)
     return (context + "\n\n" + doc).strip() if context else doc
-
 
 def _with_pipelines(context: str) -> str:
     """把「这台机器上定了哪几步、每步用哪家厂商」拼进上下文。

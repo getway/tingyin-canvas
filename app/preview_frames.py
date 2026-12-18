@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import config
+from . import config, proxy_env
 
 # 落盘子目录：不跟 media.preview_path 的缩略图缓存混在一起（那是 {key}.webp）
 SUBDIR = "gen"
@@ -253,7 +253,8 @@ def fetch_view(base: str, headers: dict, item: dict, timeout: float = 3.0) -> Op
     try:
         import httpx
 
-        with httpx.Client(timeout=timeout, headers=headers or None) as client:
+        with httpx.Client(timeout=timeout, headers=headers or None,
+                          **proxy_env.httpx_kwargs(url)) as client:
             response = client.get(url, params={
                 "filename": filename,
                 "type": str(item.get("type") or "temp"),

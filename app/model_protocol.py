@@ -1637,6 +1637,31 @@ def run(provider: dict[str, Any], model: dict[str, Any], ctx: dict[str, Any], *,
                          "elapsed": int(time.time() - started)})
 
 
+def _catalog_rows(data: Any) -> Optional[list]:
+    """目录响应的行列表：顶层 list，或 `data` / `models` / `items` / `results`。
+
+    找不到就回 None——「结构像不像模型目录」与「抽不抽得出型号」共用这一份
+    判定，两处口径分叉就会出现「判连通但型号为空」或反过来的假绿。
+    """
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("data", "models", "items", "results"):
+            if isinstance(data.get(key), list):
+                return data[key]
+    return None
+
+
+def _is_catalog_path(path: str) -> bool:
+    """这个探测路径是不是在问「模型目录」（`/models`、`/v1/models`、`/api/tags`…）。
+
+    策略表里媒体类连接的探测路径是 `/`（只验地址活着、回的是不是 API），
+    那种不该按目录结构判；但只要路径指向目录，响应就必须是目录的形状。
+    """
+    segments = [seg for seg in str(path or "").split("?")[0].split("/") if seg]
+    return bool(segments) and segments[-1].lower() in {"models", "model", "tags"}
+
+
 def probe(provider: dict[str, Any], path: str = "/models", method: str = "GET",
           key: str = "") -> dict[str, Any]:
     """连通性自检 / 拉目录：打一次只读端点，把结论翻成人话。
@@ -1644,11 +1669,19 @@ def probe(provider: dict[str, Any], path: str = "/models", method: str = "GET",
     刻意只做 GET：`/models` 这类端点不会扣费，也不会生成东西。要「测试对话」
     就传 path=/chat/completions 并自己给 body——那是另一件事，不在通用探测里做，
     免得有人在设置页点一下「测试」就被扣了钱。
+
+    **200 不等于连通**（P0-4.5）：base_url 少了 `/v1` 时，`GET /models`
+    经常打到官网首页 / SPA 兜底页，200 + 一整页 HTML，以前照样判 ok，
+    用户看到「测试通过」却一个型号都拉不到。现在判据是：响应必须是可解析
+    JSON；路径指向目录时结构还得像模型列表（`_catalog_rows`）；明确的
+    JSON 错误体由 `http_guard.check_response` 先行判失败。HTML / 非 JSON /
+    空响应一律判失败并给人话原因。
     """
     base = str((provider or {}).get("base") or "").rstrip("/")
     if not base:
         return {"ok": False, "reason": "还没填 API 地址"}
-    url = base + ("/" + str(path or "/models").lstrip("/"))
+    probe_path = "/" + str(path or "/models").lstrip("/")
+    url = base + probe_path
     headers = dict((_provider_static_headers(provider)))
     headers.update(_auth_headers(provider, key))
     request = {"url": url, "method": str(method or "GET").upper(), "headers": headers,
@@ -1669,9 +1702,21 @@ def probe(provider: dict[str, Any], path: str = "/models", method: str = "GET",
     if reason:
         return {"ok": False, "status": status, "latency_ms": latency, "reason": reason}
     try:
-        data = json.loads(text) if text.strip() else {}
+        data = json.loads(text) if text.strip() else None
     except ValueError:
         data = None
+    if not isinstance(data, (dict, list)):
+        # HTML 首页 / SPA 兜底 / 纯文本 / 空响应：地址活着，但回的不是 API。
+        # 这是最常见的「测试假绿」——base_url 少了 /v1，或填的是官网地址。
+        return {"ok": False, "status": status, "latency_ms": latency,
+                "content_type": ctype,
+                "reason": "地址返回的是网页不是 API，请检查 base_url 是否少了 /v1"
+                          "（或填的是官网 / 控制台地址，不是接口地址）"}
+    if _is_catalog_path(probe_path) and _catalog_rows(data) is None:
+        return {"ok": False, "status": status, "latency_ms": latency,
+                "content_type": ctype,
+                "reason": "地址返回了 JSON，但不是模型目录（没有 data / models 列表），"
+                          "请检查 base_url 是否少了 /v1，或目录路径填得不对"}
     return {"ok": True, "status": status, "latency_ms": latency, "raw": data,
             "models": _model_ids(data), "meta": model_meta(data)}
 
@@ -1687,14 +1732,7 @@ def _provider_static_headers(provider: dict[str, Any]) -> dict[str, str]:
 
 def _model_ids(data: Any) -> list[str]:
     """从常见的目录响应里抽模型名（OpenAI 的 data[].id，或 results/items 同形）。"""
-    if not isinstance(data, (dict, list)):
-        return []
-    rows = data if isinstance(data, list) else None
-    if rows is None:
-        for key in ("data", "models", "items", "results"):
-            if isinstance(data.get(key), list):
-                rows = data[key]
-                break
+    rows = _catalog_rows(data)
     out: list[str] = []
     for row in rows or []:
         if isinstance(row, str):

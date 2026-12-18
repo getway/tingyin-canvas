@@ -12,25 +12,47 @@
 三条都不在这里另写一份校验：密码强度在 `auth_guard`、目标目录在 `home_move`，
 这里只把它们的错误翻成 400 + 用户看得懂的中文。
 
-**只有未完成设置时才免鉴权**（`main._auth_needed`）：设密码之前不可能有凭据，
-把设置接口关在鉴权后面等于谁都进不来。设置完成那一刻起，这些接口重新归鉴权管。
+**免鉴权只在向导合法流程里成立**（`main._auth_needed` +
+`setup_guard.unauthenticated_allowed`）：向导开、未完成、尚无密码时设密码
+之前不可能有凭据，不放行就谁都进不来；已有密码 / 鉴权已开启后这些接口
+回归正常鉴权。向导里刚设完密码到 `finish` 之间靠一次性 cookie 令牌衔接
+（`setup_guard.issue_finish_token`），不靠延长免鉴权窗口。
 
-`GET /api/setup` 是页面渲染用的快照，可以在任何时候读——它只回状态，不回凭据。
+`GET /api/setup` 是页面渲染用的快照：授权后 / 向导合法流程中回全量；
+未授权只回 `done` / `required` 等必要字段，不泄露数据目录路径与用户名。
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Request, Response
 
 from . import auth_guard, config, home_move, home_pointer, setup_guard
 
 router = APIRouter()
 
 
+def _snapshot_authorized(request: Request) -> bool:
+    """能不能看全量快照（数据根路径、用户名）。
+
+    中间件通常已经把未授权请求挡在 401 了，这里再判一次是纵深防御：
+    哪天中间件口径变了，这条接口也不该把路径与用户名白送出去。
+    「没密码 + 鉴权没开」是零配置本机形态（手打 `/setup` 走三步），
+    没有可保护的凭据，全量照回；`SIMPLE_AUTH_DISABLED=1` 是显式自救。
+    """
+    if setup_guard.unauthenticated_allowed() or auth_guard.env_disabled():
+        return True
+    if not setup_guard.has_password() and not auth_guard.enabled():
+        return True
+    return auth_guard.check_any(request.headers.get("authorization", ""),
+                                request.headers.get("x-api-key", ""))
+
+
 @router.get("/api/setup")
 def read_setup(request: Request) -> dict:
     """设置页要的全部状态：当前数据根、能不能改、鉴权到哪一步、是不是远程。"""
+    if not _snapshot_authorized(request):
+        return {"ok": True, **setup_guard.public_view(request)}
     return {"ok": True, **setup_guard.view(request)}
 
 
@@ -63,7 +85,8 @@ def pick_home(target: str = Body(..., embed=True),
 
 
 @router.post("/api/setup/account")
-def set_account(username: str = Body("", embed=True),
+def set_account(response: Response,
+                username: str = Body("", embed=True),
                 password: str = Body("", embed=True),
                 confirm: str = Body("", embed=True),
                 skip: bool = Body(False, embed=True)) -> dict:
@@ -101,6 +124,15 @@ def set_account(username: str = Body("", embed=True),
     except auth_guard.ConfigError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
     view = auth_guard.view()
+    if not setup_guard.done():
+        # 刚设完密码，浏览器还没有 Basic 凭据：发一次性令牌衔接到 finish，
+        # 否则下一步会被刚打开的鉴权拦住（而免鉴权窗口不能因此拖长）。
+        # HttpOnly + SameSite=Strict + 只对 /api/setup 路径发送；不设 Secure
+        # 是因为首次设置常在局域网 http 上走，设了 cookie 根本回不来。
+        response.set_cookie(
+            setup_guard.FINISH_COOKIE, setup_guard.issue_finish_token(),
+            max_age=int(setup_guard.FINISH_TOKEN_TTL), path="/api/setup",
+            httponly=True, samesite="strict")
     return {
         "ok": True,
         "skipped": False,
@@ -111,7 +143,7 @@ def set_account(username: str = Body("", embed=True),
 
 
 @router.post("/api/setup/finish")
-def finish(request: Request) -> dict:
+def finish(request: Request, response: Response) -> dict:
     """收尾：记下「已设置」，并记下密码那步是设了还是跳过了。
 
     不再要求「必须先有密码」：向导是远程镜像的**可选**引导，跳过密码是明确允许的
@@ -119,6 +151,10 @@ def finish(request: Request) -> dict:
     返回值里，不替用户拦——但要把话说清楚：这台机器现在谁都能进。
     """
     has_password = bool(auth_guard.view()["has_password"])
+    # 一次性令牌用完即弃（mark_done 也会清表，这里先消费自己这枚并删 cookie）
+    setup_guard.consume_finish_token(
+        request.cookies.get(setup_guard.FINISH_COOKIE, ""))
+    response.delete_cookie(setup_guard.FINISH_COOKIE, path="/api/setup")
     record = setup_guard.mark_done(
         by="remote" if not setup_guard.is_loopback(setup_guard.client_host(request)) else "local",
         auth="set" if has_password else "skipped")

@@ -846,6 +846,9 @@ non_diegetic_music:
            选完自动收起。不占画布也不改节点尺寸（2026-12-03 用户）。 -->
       <div class="nd-cands" hidden></div>
       <div class="nd-refbar" hidden></div>
+      <!-- 参考图×模型冲突常驻条（P0-3）：显式选过的模型吃不下参考图时不自动切，
+           在这里常驻说明 + 一键切换；样式内联（补丁层不另开 CSS 文件） -->
+      <div class="nd-refconflict" hidden></div>
       <div class="nd-error" hidden>
         <span class="nd-error-text"></span>
         <button type="button" data-nd="diag" title="让 AI 助手看这段错误和这次提交的参数，给出原因与改法">AI 诊断</button>
@@ -1102,6 +1105,15 @@ non_diegetic_music:
         paintCount(n, (dock.querySelector('.nd-prompt') || {}).value || '');
         toast(on ? 'libtv 引用转换 开：提交时 {{Mixed 1}} → <Picture 1>'
           : 'libtv 引用转换 关：提示词原文一字不改地提交');
+      }
+      else if (act === 'refadapt') {
+        /* 一键切换 = 用户显式同意换模型：先解锁定再走资产桥同一份适配，
+           切完保持未锁定，后续再超张数还能继续自动适配。 */
+        n.modelPinned = false;
+        const ab = window.__ab;
+        if (ab && ab.adaptImageNode) ab.adaptImageNode(n);
+        paintRefConflict(n);
+        paintParams(n);
       }
       else if (act === 'upload') { pickFile(n); }
       else if (act === 'run') { runHost(n); }
@@ -1442,7 +1454,70 @@ non_diegetic_music:
     }
   }
 
-  function runHost(n) {
+  /* 参考图×模型冲突（P0-3）：判定只有资产桥一份（__ab.imageRefConflict），
+     dock 只负责常驻提示与生成前拦截。未锁定的冲突本应已被观察器自动切掉，
+     还留在这里的要么是用户显式选的模型，要么是老画布载入的存量冲突。 */
+  let lastConflictSig = '';
+  function paintRefConflict(n) {
+    const bar = dock.querySelector('.nd-refconflict');
+    if (!bar) return;
+    const ab = window.__ab;
+    const c = (n && ab && ab.imageRefConflict) ? ab.imageRefConflict(n) : null;
+    const sig = c ? [n.id, c.count, c.cap, c.model.key, c.reason].join('|') : '';
+    if (sig === lastConflictSig) {
+      setHidden(bar, !c);
+      bar.style.display = c ? 'flex' : 'none';   // inline display 会盖过 [hidden]
+      return;
+    }
+    lastConflictSig = sig;
+    setHidden(bar, !c);
+    if (!c) { bar.innerHTML = ''; bar.style.display = 'none'; return; }
+    const label = c.model.label || c.model.key;
+    const why = c.reason === 'cap'
+      ? `已连 ${c.count} 张参考图，「${label}」最多吃 ${c.cap} 张，多出来的不会进请求`
+      : `已连 ${c.count} 张参考图，但「${label}」是文生图模型，参考图不会进请求`;
+    const next = (ab.pickEditModelFor && ab.pickEditModelFor(c.count)) || null;
+    bar.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:6px;'
+      + 'padding:6px 8px;border-radius:8px;font-size:11px;line-height:1.45;'
+      + 'color:var(--h3-text,#eee);border:1px solid color-mix(in srgb,var(--tone-warn,#e79a3c) 55%,transparent);'
+      + 'background:color-mix(in srgb,var(--tone-warn,#e79a3c) 14%,transparent)';
+    bar.innerHTML = '<span style="flex:1">' + esc(why) + '</span>'
+      + (next
+        ? '<button type="button" data-nd="refadapt" style="flex:none;cursor:pointer;'
+          + 'border:1px solid var(--h3-line,rgba(120,120,130,.4));border-radius:6px;'
+          + 'background:var(--h3-panel,#222);color:var(--h3-text,#eee);padding:3px 8px;font-size:11px">'
+          + '切换到「' + esc(next.label || next.key) + '」</button>'
+        : '<span style="flex:none">目录里没有能吃下这么多张的编辑模型</span>');
+  }
+
+  /* 生成前最后一道闸：仍冲突就弹确认明说参考图将被忽略，绝不静默提交。 */
+  async function confirmRefConflict(n) {
+    const ab = window.__ab;
+    const c = (n && ab && ab.imageRefConflict) ? ab.imageRefConflict(n) : null;
+    if (!c) return true;
+    const label = c.model.label || c.model.key;
+    const message = c.reason === 'cap'
+      ? `已连 ${c.count} 张参考图，「${label}」最多吃 ${c.cap} 张，多出来的 ${c.count - c.cap} 张将被忽略。仍要生成？`
+      : `已连 ${c.count} 张参考图，但「${label}」吃不下参考图，它们将被忽略。仍要生成？`;
+    if (window.siteConfirm) {
+      return window.siteConfirm({
+        title: '参考图将被忽略', message,
+        note: '想让参考图生效，先在提示词框的冲突条里一键切换到编辑模型。',
+        okText: '仍要生成', cancelText: '先不生成', danger: true
+      });
+    }
+    return window.confirm(message);
+  }
+  let refGuardBypass = false;
+  function clickRunBtn() {
+    const btn = document.getElementById('runBtn');
+    if (!btn) return false;
+    refGuardBypass = true;
+    try { btn.click(); } finally { refGuardBypass = false; }
+    return true;
+  }
+
+  async function runHost(n) {
     const s = st();
     if (!s) return;
     /* 提示词草稿卡没有生成链路：按钮已隐藏，但 Ctrl+Enter 还能走到这里，
@@ -1452,10 +1527,9 @@ non_diegetic_music:
     if (isAssetCard(n)) { toast('这是素材资产，没有生成入口；连线到视频/图片节点即可当参考', false); return; }
     if (s.running && s.running[n.id]) { toast('这一条已经在跑了'); return; }
     autofillFromPromptCard(n);   // 自己空 + 上游有草稿卡 → 先带词，再生成
+    if (!(await confirmRefConflict(n))) return;   // P0-3：参考图将被忽略必须明说
     s.panelId = n.id;          // runCurrent 读 panelId
-    const btn = document.getElementById('runBtn');
-    if (!btn) { toast('找不到生成入口', true); return; }
-    btn.click();
+    if (!clickRunBtn()) { toast('找不到生成入口', true); return; }
   }
 
   async function cancelHost(n, btn) {
@@ -2426,6 +2500,9 @@ non_diegetic_music:
         alignAspectToModelFamily(n, patch.model);
       }
       n.imageModel = patch.model;
+      /* 参数条选模型 = 用户显式锁定（P0-3）：之后连入参考图不自动切模型，
+         改出冲突条 + 生成前确认。没选过的节点没有这个字段，自动适配。 */
+      n.modelPinned = true;
       /* 这一列只有画布工具（IMAGE_MODELS）：选了它就代表「这个节点用这套模板跑」。
          留着旧的 customModel 会让补丁层继续把请求改写成接入模型，参数按另一套
          契约翻译，两边对不上的那部分被静默丢掉（2026-11-22：提示词、宽高全丢）。 */
@@ -5268,6 +5345,7 @@ non_diegetic_music:
       paintProgress();
       paintRefStrip();
       paintRefBar(n, (ta && ta.value) || promptSig(n));
+      paintRefConflict(n);
       paintHistBtn(n);
       paintError(n);
       paintToolChrome(n);
@@ -5318,6 +5396,8 @@ non_diegetic_music:
       ta.dataset.sig = sig;
     }
     paintCount(n, sig);
+    lastConflictSig = '';
+    paintRefConflict(n);
     paintProgress();
     paintRefStrip();
     paintHistBtn(n);
@@ -5508,8 +5588,23 @@ non_diegetic_music:
         if (n) autofillFromPromptCard(n);
       }, true);
     }
+    /* P0-3 生成前闸（完整面板/整组执行等一切点 #runBtn 的路径）：document
+       capture 先于按钮自己的监听，冲突时拦下弹确认，确认后带 bypass 重点。
+       dock 自己的 runHost 已确认过，走 clickRunBtn 的 bypass 不重复弹。 */
+    document.addEventListener('click', e => {
+      if (refGuardBypass) return;
+      if (!e.target.closest || !e.target.closest('#runBtn')) return;
+      const s = st();
+      const n = s && s.panelId ? (s.nodes || []).find(x => x.id === s.panelId) : null;
+      const ab = window.__ab;
+      if (!n || !ab || !ab.imageRefConflict || !ab.imageRefConflict(n)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      confirmRefConflict(n).then(ok => { if (ok) clickRunBtn(); });
+    }, true);
     /* 面板里 Ctrl+Enter 直接绑在 #promptBox 上走 runCurrent()，不经过按钮，
-       同样补一个 capture 前置钩子（面板打开时 dock 隐藏，这里只看 state.panelId）。 */
+       同样补一个 capture 前置钩子（面板打开时 dock 隐藏，这里只看 state.panelId）。
+       有冲突时拦下确认，确认后改走 #runBtn（同一条 runCurrent 入口）。 */
     const fullBox = document.getElementById('promptBox');
     if (fullBox) {
       fullBox.addEventListener('keydown', e => {
@@ -5517,6 +5612,11 @@ non_diegetic_music:
         const s = st();
         const n = s && s.panelId ? (s.nodes || []).find(x => x.id === s.panelId) : null;
         if (n) autofillFromPromptCard(n);
+        const ab = window.__ab;
+        if (!n || !ab || !ab.imageRefConflict || !ab.imageRefConflict(n)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        confirmRefConflict(n).then(ok => { if (ok) clickRunBtn(); });
       }, true);
     }
 
@@ -5565,6 +5665,7 @@ non_diegetic_music:
     paintParams,
     setLarge, isLarge: () => ndState.large,
     refListOf, paintRefStrip, previewRef, closePreview, insertRefToPrompt, thumbUrl,
+    paintRefConflict, confirmRefConflict,
     host: () => ndState.host,
     promptTa: () => dock.querySelector('.nd-prompt'),
     /* 新节点默认渠道 / 随机可用清单：验收直接喂假节点与假探测结果，不真建画布 */

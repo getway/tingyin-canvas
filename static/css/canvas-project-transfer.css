@@ -37,7 +37,9 @@
   opacity:0;transition:opacity .15s;
 }
 .card:hover .card-cover .ct-export,
+.card:focus-within .card-cover .ct-export,
 .card-cover .ct-export:focus-visible{opacity:1}
+.card-cover .ct-export:focus-visible{outline:2px solid var(--accent,#7c5cff);outline-offset:1px}
 .card-cover .ct-export:hover{
   color:#fff;border-color:rgba(255,255,255,.52);background:rgba(12,12,16,.9);
 }

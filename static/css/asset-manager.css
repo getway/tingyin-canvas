@@ -662,3 +662,7 @@ code{background:var(--pill);border-radius:4px;padding:0 3px;font-size:11px}
   .mk-cmp-grid{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}
   .mk-cmp-label{flex-basis:46px}
 }
+/* 计数读取失败的重试小钮（跟在「—」后面，不抢导航点击） */
+.count-retry{margin-left:6px;padding:1px 7px;border-radius:999px;border:1px solid var(--line2,rgba(255,255,255,.2));
+  background:transparent;color:inherit;font-size:11px;cursor:pointer}
+.count-retry:hover{border-color:var(--accent,#7c5cff);color:var(--accent,#7c5cff)}

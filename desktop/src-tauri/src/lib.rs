@@ -28,7 +28,51 @@ use path_policy::PathPolicy;
 /// 注入到每个页面的桥接层（浏览器里自动退化为空操作）。
 const BRIDGE_JS: &str = include_str!("../../bridge/desktop-bridge.js");
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(mobile)]
+    run_mobile();
+    #[cfg(not(mobile))]
+    run_desktop();
+}
+
+/// 安卓壳：客户端形态，不拉起本机后端（Python/ComfyUI 不在手机上跑）。
+/// 首屏是打包进 App 的连接页（desktop/connect，tauri.android.conf.json 把
+/// frontendDist 指过去）：用户填自有服务器地址（仙宫云/局域网/域名），
+/// 健康检查通过后 WebView 直接导航到该服务器的画布。离线/连不上时停在
+/// 连接页给明确错误，不白屏。契约见 AGENTS §20.6、docs/ANDROID.md。
+#[cfg(mobile)]
+fn run_mobile() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            PluginBuilder::<tauri::Wry>::new("desktop")
+                .invoke_handler(tauri::generate_handler![
+                    commands::desktop_info,
+                    commands::desktop_ping,
+                    commands::open_external,
+                ])
+                .build(),
+        )
+        .manage(commands::Shell::default())
+        .setup(|app| {
+            let new_window_app = app.handle().clone();
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("听音 · 画布")
+                .initialization_script(BRIDGE_JS)
+                .on_new_window(move |url, _features| {
+                    route_new_window(&new_window_app, url);
+                    tauri::webview::NewWindowResponse::Deny
+                })
+                .build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("安卓壳启动失败");
+}
+
+#[cfg(not(mobile))]
+fn run_desktop() {
     tauri::Builder::default()
         // 单实例插件必须最先注册：第二次启动只聚焦已有窗口，不会拉起第二套后端。
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {

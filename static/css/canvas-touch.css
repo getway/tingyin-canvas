@@ -1,0 +1,250 @@
+/* canvas-touch.css —— 画布触摸手势配套样式（补丁层，不改基线 R3）
+ *
+ * 分工：手势逻辑在 canvas-touch.js（触摸 → 合成鼠标事件复用基线状态机），
+ * 这里只管三件事：
+ *   1. 舞台不让浏览器抢手势（touch-action / 长按菜单 / 图片拖拽）；
+ *   2. 触屏命中区放大（端口「+」热区、浮条与工具按钮 ≥40px）；
+ *   3. 高频工具贴屏幕边缘、菜单贴底大按钮，中央网格画布不遮挡。
+ * 触发条件统一 (max-width: 820px) 或 (pointer: coarse)：窄窗桌面与
+ * 大屏触屏都覆盖；宽屏精细指针（桌面鼠标）一像素不动。
+ */
+
+/* ---- 1. 舞台手势归画布，不归浏览器 ----
+ * touch-action:none 是硬要求：不写的话单指拖动会被浏览器当滚动、
+ * 双指被当页面缩放，Pointer Events 中途变 pointercancel。
+ * 只写 #board：顶栏 / 侧栏 / 面板 / dock 在 board 之外，滚动照旧；
+ * board 内的表单控件把 user-select 恢复回来（打字选字不受影响）。 */
+#board {
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+@media (max-width: 820px), (pointer: coarse) {
+  #board {
+    -webkit-touch-callout: none;   /* 长按不弹系统菜单，归画布上下文菜单 */
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #board input, #board textarea, #board [contenteditable="true"] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  #board img, #board video {
+    -webkit-user-drag: none;       /* 长按拖图不进系统拖拽 */
+  }
+  /* 面板 / 弹层在 board 外，明确恢复纵向滚动，别被全局规则误伤 */
+  .h3-panel, .h3-pop, .nd-dock, .h3-ctx, .h3-createmenu {
+    touch-action: pan-y;
+  }
+}
+
+@media (max-width: 820px), (pointer: coarse) {
+  /* ---- 2. 端口命中区放大 ----
+   * 「+」热区本体 44px（canvas-asset-bridge.css），定位由 JS 按
+   * 44px 写 transform 左上角；放大到 60px 并用负 margin 把中心
+   * 钉回原位，圆钮同理 24→32px。节点内侧 30px 边缘带由
+   * canvas-touch.js 几何命中补齐，两侧合起来一条完整命中带。 */
+  body .ab-plus-zone {
+    width: 60px;
+    height: 60px;
+    margin: -8px 0 0 -8px;
+  }
+  body .ab-plus {
+    width: 32px;
+    height: 32px;
+    margin: -4px 0 0 -4px;
+    font-size: 19px;
+  }
+  /* 卡片缩放柄：热区扩到 36px，视觉只留右下角标 */
+  #board .h3-resize {
+    width: 36px;
+    height: 36px;
+    right: -10px;
+    bottom: -10px;
+    background: transparent;
+    border-color: transparent;
+  }
+  #board .h3-resize::after {
+    right: 8px;
+    bottom: 8px;
+    width: 11px;
+    height: 11px;
+    border-right-width: 2px;
+    border-bottom-width: 2px;
+  }
+
+  /* ---- 浮条 / 工具按钮触摸尺寸 ≥40px ---- */
+  .h3-icon-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .h3-chip {
+    min-height: 40px;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .h3-nav {
+    min-height: 44px;
+  }
+  body .nux-bar button, body .grp-bar button, body .mp-menu button {
+    min-height: 40px;
+    min-width: 40px;
+  }
+  body .mp-plus {
+    width: 44px;
+    height: 44px;
+  }
+  #board .h3-mm-toggle {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  body .nd-dock button {
+    min-height: 40px;
+  }
+  .h3-node-head-actions .h3-mini {
+    min-width: 34px;
+    min-height: 34px;
+  }
+
+  /* ---- 3. 高频工具贴边，中央不遮挡 ---- */
+  /* 新建「+」贴右下角（拇指区），菜单向上展开并右对齐 */
+  body .h3-fab {
+    left: auto;
+    right: 14px;
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+  body .h3-fab-btn {
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+  }
+  body .h3-fab-menu {
+    left: auto;
+    right: 0;
+    bottom: 60px;
+    min-width: 168px;
+  }
+  body .h3-fab-menu button {
+    min-height: 46px;
+    font-size: 14px;
+    padding: 10px 14px;
+  }
+  /* 小地图缩到左下角一小块，不再占中央画布 */
+  #board .h3-mm {
+    left: 10px;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    width: 132px;
+  }
+  /* 小地图窄了就藏标题，适应/定位按钮与收起键留全 */
+  #board .h3-mm-title {
+    display: none;
+  }
+  /* 选中浮条限宽可横滚，贴顶边不压节点区中央 */
+  body .nux-bar, body .grp-bar {
+    max-width: calc(100vw - 16px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  body .nux-bar::-webkit-scrollbar, body .grp-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* ---- 菜单大按钮：长按上下文菜单 ---- */
+  body .h3-ctx {
+    min-width: min(264px, calc(100vw - 16px));
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+  }
+  body .h3-ctx-item {
+    min-height: 46px;
+    font-size: 14.5px;
+    padding: 10px 12px;
+  }
+
+  /* ---- 双击空白新建菜单：贴底大按钮（拇指可达、单手操作）----
+   * 基线 JS 按点击点写 inline left/top，这里用 !important 钉到
+   * 底部；新建落点仍是双击处（createAt 由基线按坐标算，不受影响）。 */
+  body .h3-createmenu {
+    left: 12px !important;
+    right: 12px;
+    top: auto !important;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    min-width: 0;
+    padding: 8px;
+    border-radius: 16px;
+    /* 两列大按钮：条目含自定义一组时单列要占大半屏 */
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px;
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+  }
+  body .h3-createmenu[hidden] {
+    display: none;
+  }
+  body .h3-createmenu .h3-cm-hint {
+    font-size: 12px;
+    padding: 6px 10px 8px;
+    grid-column: 1 / -1;
+  }
+  body .h3-createmenu button {
+    min-height: 52px;
+    font-size: 15.5px;
+    padding: 12px 14px;
+    border-radius: 12px;
+  }
+  body .h3-createmenu button svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  /* ---- 全屏预览贴边：双击媒体节点的结果查看占满屏幕 ---- */
+  .h3-lightbox {
+    padding: 12px;
+  }
+  .h3-lightbox img, .h3-lightbox video {
+    max-width: 100%;
+    max-height: calc(100dvh - 24px);
+  }
+
+  /* 空画布入口按钮同样够大 */
+  .h3-empty-btns button, .h3-empty-more button {
+    min-height: 44px;
+  }
+}
+
+/* ---- 4. 移动布局收纳（集成补丁）：侧栏展开态 side-drop 默认 300px，
+ * 390px 屏上把画布挤到只剩 90px。≤820 一律收成 56px 图标条
+ * （与 ux-global 640px 口径一致并提前到平板），中央画布优先；
+ * 顶栏紧凑两行内，次要文字标签隐藏、保留图标与主操作。 */
+@media (max-width: 820px) {
+  #h3app, #h3app.side-drop, #h3app.side-drop.sdm-assets {
+    --h3-side-w: 56px !important;
+  }
+  #h3app .h3-side-name,
+  #h3app .h3-nav span,
+  #h3app .h3-side-group,
+  #h3app .h3-side-filter,
+  #h3app .h3-side-nodes,
+  #h3app .h3-side-clips,
+  #h3app .sdm-panel { display: none; }
+  #h3app .h3-nav { justify-content: center; padding: 0; }
+  #h3app .h3-side-top { justify-content: center; padding: 2px 0 11px; }
+  #h3app .h3-side { padding: 10px 7px; }
+  .h3-top { padding: 6px 8px; row-gap: 4px; }
+  .h3-top .h3-chip { min-height: 36px; padding-left: 9px; padding-right: 9px; }
+}
+@media (max-width: 820px) {
+  /* 图标条里藏掉展开态的文字块，只留导航图标 */
+  #h3app .sdm-head, #h3app .sdm-foot, #h3app .ab-panel.sdm-asset-dock,
+  #h3app .h3-side-foot span { display: none; }
+  /* 顶栏单行横滚，不再三行堆叠吃掉 237px 高 */
+  .h3-top {
+    display: flex; flex-wrap: nowrap; align-items: center;
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+    min-height: 52px;
+  }
+  .h3-top::-webkit-scrollbar { display: none; }
+  .h3-top-left, .h3-top-center, .h3-top-right { flex: none; }
+  .h3-top-center { grid-column: auto; }
+}

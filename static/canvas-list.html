@@ -2,13 +2,15 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
 <title>画布管理</title>
 <link rel="stylesheet" href="/static/css/shell.css">
 <link rel="stylesheet" href="/static/css/job-dock.css">
 <link rel="stylesheet" href="/static/css/canvas-list.css">
 <link rel="stylesheet" href="/static/css/canvas-project-transfer.css">
+<link rel="stylesheet" href="/static/css/ux-global.css">
+<link rel="stylesheet" href="/static/css/mobile.css">
 <script src="/static/js/theme-registry.js"></script>
 <script src="/static/js/site-theme.js"></script>
 </head>
@@ -35,10 +37,10 @@
     <div class="side-foot">
       <button class="side-item" id="trashEntry">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>
-        <span>回收站</span><em id="trashCount">0</em>
+        <span>回收站</span><em id="trashCount">—</em>
       </button>
       <div class="side-meta" title="版本由服务端 /api/status 提供">
-        <span id="appVersion">v0.1.0</span>
+        <span id="appVersion">v—</span>
       </div>
     </div>
   </aside>
@@ -46,11 +48,11 @@
   <main class="main">
     <header class="topbar">
       <h1 id="boardTitle">全部画布</h1>
-      <span class="count" id="boardCount">0 台</span>
+      <span class="count" id="boardCount">正在读取…</span>
       <div class="spacer"></div>
       <label class="field" style="width:210px">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <input id="searchInput" placeholder="搜索画布标题" autocomplete="off" spellcheck="false">
+        <input id="searchInput" placeholder="搜索画布标题" autocomplete="off" spellcheck="false" aria-label="搜索画布标题">
       </label>
       <div class="menu-wrap">
         <!-- 主按钮直接开 .zip 选择器（默认口径：画布 + 素材一起走包）；
@@ -59,7 +61,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 4v11M8 11l4 4 4-4M4 19h16"/></svg>导入
         </button>
         <button class="btn ghost split-caret" id="importMoreBtn" aria-haspopup="true"
-                aria-expanded="false" title="更多导入方式">
+                aria-expanded="false" title="更多导入方式" aria-label="更多导入方式">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
         </button>
         <div class="menu-pop" id="importMenu" hidden>
@@ -85,7 +87,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 20V9M8 13l4-4 4 4M4 5h16"/></svg>导出
         </button>
         <button class="btn ghost split-caret" id="exportMoreBtn" aria-haspopup="true"
-                aria-expanded="false" title="更多导出范围">
+                aria-expanded="false" title="更多导出范围" aria-label="更多导出范围">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
         </button>
         <div class="menu-pop" id="exportMenu" hidden>
@@ -158,7 +160,7 @@
         <!-- 一键清理：把当前列表里的画布全部从磁盘移除。空回收站时隐藏，
              点击后必须过一道确认（不可恢复），见 canvas-list.js 的 emptyTrash()。 -->
         <button class="btn danger" id="trashEmpty" hidden>一键清理</button>
-        <button class="icon-btn" id="trashClose" title="关闭">
+        <button class="icon-btn" id="trashClose" title="关闭" aria-label="关闭回收站">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
@@ -170,7 +172,7 @@
         <b>导入记录</b>
         <span>服务端执行，刷新页面不会丢；保留最近 100 条</span>
         <div class="spacer"></div>
-        <button class="icon-btn" id="historyClose" title="关闭">
+        <button class="icon-btn" id="historyClose" title="关闭" aria-label="关闭导入记录">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
@@ -186,7 +188,7 @@
     <div class="cm-head">
       <b id="cmTitle">换封面</b>
       <div style="flex:1"></div>
-      <button class="icon-btn" id="cmClose" title="关闭">
+      <button class="icon-btn" id="cmClose" title="关闭" aria-label="关闭换封面">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>

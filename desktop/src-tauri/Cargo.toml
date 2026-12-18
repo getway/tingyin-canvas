@@ -14,15 +14,18 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 # 「另存为」二进制产物（图片/视频/zip）：前端把 Blob 转 base64 过 IPC，这里解码写盘。
 # 版本与 Cargo.lock 里既有传递依赖一致，不引入新下载。
 base64 = "0.23"
+
+# 单实例与自动更新只在桌面：安卓走应用商店/侧载更新，单实例由系统保证。
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
 
 # Windows 专属：Job Object 管后端子进程树（壳退出即全杀，不留孤儿 ffmpeg）。
 [target.'cfg(windows)'.dependencies]

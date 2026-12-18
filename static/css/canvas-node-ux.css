@@ -221,3 +221,12 @@ body.nux-file-drag::after {
 #h3app.h3-density-tight .h3-node > .h3-node-head > .h3-cat ~ .h3-cat { display:none; }
 #h3app .h3-zoom .h3-density.on { color:#fff; background:color-mix(in srgb, var(--h3-accent,#3d6ce0) 55%, transparent); }
 #h3app .h3-zoom .h3-density.on:hover { background:color-mix(in srgb, var(--h3-accent,#3d6ce0) 70%, transparent); }
+
+/* ---- 隐形焦点（2026-12-18 QA）：「更多」菜单关闭时基线只给 opacity:0，
+   13 项照样能 Tab 进去、焦点落在看不见的地方。visibility:hidden 让它退出
+   Tab 序（且不占点击），打开时恢复；过渡延迟收尾免得关菜单瞬间消失。
+   基线 css 不改（R3），补丁层覆盖。 ---- */
+#h3app .h3-menu{visibility:hidden;transition:opacity .14s,transform .14s,visibility 0s linear .14s}
+#h3app .h3-menu.open{visibility:visible;transition:opacity .14s,transform .14s}
+#h3app .h3-menu button:focus-visible,
+#h3app .h3-chip:focus-visible{outline:2px solid var(--h3-accent,#3d6ce0);outline-offset:1px}

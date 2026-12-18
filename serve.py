@@ -129,7 +129,10 @@ def main() -> None:
     print("  听音")
     print(f"  首页（画布管理）: http://{host}:{port}/")
     print(f"  分镜台:           http://{host}:{port}/h3/<canvasId>")
-    print("  生成链路:         不含（本版本只有画布与画布管理）")
+    print("  生成链路:         " + (
+        "已包含（本地 ComfyUI / 云端 GPU / 模型接入厂商）"
+        if config.GENERATION_ENABLED
+        else "已关闭（SIMPLE_GENERATION_ENABLED=0，只看画布）"))
     describe_data_location()
     if host not in config.LOOPBACK_HOSTS:
         print("  警告：HOST 不是回环地址，服务将暴露到网络。")

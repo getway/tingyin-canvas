@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import httpx
+from . import proxy_env
 
 from . import capability as capability_mod
 from . import config, diag, media
@@ -432,7 +433,7 @@ def _request(provider: dict, method: str, endpoint: str, body: Optional[dict]) -
     if not url.startswith(("http://", "https://")):
         raise ExternalError("provider.base 未配置或不是 http(s) 地址")
     try:
-        with httpx.Client(timeout=TIMEOUT, trust_env=False) as client:
+        with httpx.Client(timeout=TIMEOUT, **proxy_env.httpx_kwargs(url)) as client:
             res = client.request(method, url, json=body if method != "GET" else None,
                                  params=body if method == "GET" else None,
                                  headers=_headers(provider))
@@ -661,7 +662,7 @@ def fail_reason(raw: dict) -> str:
 def download(url: str, prefix: str = "ext_") -> tuple[str, str]:
     """产物立刻落 assets/output（外链会失效，绝不直接抛给前端）。"""
     try:
-        with httpx.Client(timeout=60, trust_env=False, follow_redirects=True) as client:
+        with httpx.Client(timeout=60, follow_redirects=True, **proxy_env.httpx_kwargs(url)) as client:
             res = client.get(url)
             res.raise_for_status()
             content = res.content

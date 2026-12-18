@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import urlsplit
 
-from . import config, diag, domains, edition, exec_pool, node_secrets, plugin_spec
+from . import config, diag, domains, edition, exec_pool, node_secrets, plugin_spec, proxy_env
 # 「是不是本机地址」下沉到叶子模块（app/url_kinds.py）：workflow_models 也要它，
 # 而它不能 import 本模块。名字照旧从这里导出，老调用方不用改。
 from .url_kinds import is_local_url  # noqa: F401 - 对外沿用
@@ -755,6 +755,7 @@ def _create_external(payload: dict) -> dict:
         raise ChannelError("渠道保存后没能读回，检查运行数据目录权限")
     if payload.get("set_default"):
         after["default"] = hit["id"]
+        after["default_explicit"] = True   # 勾了「设为默认」就是表态，见 expand
         _write(after)
         after = load()
         hit = next((c for c in after["channels"] if c.get("provider") == pid), hit)
@@ -802,6 +803,7 @@ def _delete_external(hit: dict) -> dict:
     reg = load()
     if reg["default"] == hit["id"]:
         reg["default"] = LOCAL_ID
+        reg["default_explicit"] = False
         _write(reg)
     return {"ok": True, "removed": hit["id"], "default": reg["default"],
             "channels": _decorate(reg)}
@@ -840,6 +842,9 @@ def create(payload: dict) -> dict:
     reg["channels"].append(row)
     if payload.get("set_default"):
         reg["default"] = cid
+        # 漏写这一行时 expand("") 当用户没表态、候选放全池：界面说默认是
+        # 这条渠道，生成却不跟随（2026-12-18 仙宫云实机）。
+        reg["default_explicit"] = True
     _write(reg)
     return {"ok": True, "channel": cid, "channels": _decorate(reg),
             "default": reg["default"], "nodes": keys}
@@ -927,6 +932,7 @@ def delete(cid: str) -> dict:
     reg["channels"] = [c for c in reg["channels"] if c["id"] != cid]
     if reg["default"] == cid:
         reg["default"] = LOCAL_ID
+        reg["default_explicit"] = False   # 默认被删 = 没表态，退回跟随配置
     _write(reg)
     # 不删应用数据：引用了它的应用下一次 resolve 自动回落全局默认（R2）。
     return {"ok": True, "removed": cid, "default": reg["default"],
@@ -981,7 +987,7 @@ def test_url(url: str, protocol: str = "comfyui", token: str = "") -> dict:
     key = str(token or "").strip()
     if str(protocol or "").strip().lower() == "external":
         try:
-            with httpx.Client(timeout=4.0, trust_env=False,
+            with httpx.Client(timeout=4.0, **proxy_env.httpx_kwargs(base),
                               follow_redirects=True) as client:
                 res = client.get(base if base.endswith("/") else base + "/")
                 code = res.status_code
@@ -996,7 +1002,8 @@ def test_url(url: str, protocol: str = "comfyui", token: str = "") -> dict:
         return {"ok": ok, "url": base, "detail": detail,
                 "elapsed_ms": int((time.time() - started) * 1000)}
     try:
-        with httpx.Client(base_url=base, timeout=3.0, trust_env=False,
+        with httpx.Client(base_url=base, timeout=3.0,
+                          **proxy_env.httpx_kwargs(base),
                           headers={"Authorization": "Bearer " + key} if key else None) as client:
             res = client.get("/system_stats")
             code = res.status_code

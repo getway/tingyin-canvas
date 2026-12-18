@@ -20,7 +20,7 @@ from typing import Any, Optional
 import httpx
 
 from . import (channel_plugins, comfy_result, comfy_shell, config, media, node_meta,
-               workflow_probe, workflow_slots)
+               proxy_env, workflow_probe, workflow_slots)
 
 log = logging.getLogger("storyboard.comfy")
 
@@ -419,7 +419,8 @@ def _refresh_info_async(base: str, target: Optional[dict]) -> None:
 
 def _client(timeout: Optional[float] = None, channel: str = "",
             target: Optional[dict] = None) -> httpx.Client:
-    # trust_env=False：系统里的 HTTP_PROXY 会把 127.0.0.1 也走代理（实测 WinError 10061）。
+    # 代理口径（app/proxy_env.py）：回环直连（HTTP_PROXY 会把 127.0.0.1 也送去
+    # 代理，实测 WinError 10061），远端渠道尊重系统代理（代理网下直连全挂）。
     # 优先级：显式 target > 线程绑定（任务选中了端点）> 渠道注册表默认执行端。
     bound = target if isinstance(target, dict) and target.get("base") else current_target()
     if bound:
@@ -435,7 +436,8 @@ def _client(timeout: Optional[float] = None, channel: str = "",
     # 远程反代（http→https、补尾斜杠）很爱回 3xx，所以由 `_upload_once` 自己识别
     # 并给出「把执行端地址配成最终地址」的明确报错，而不是让跳转悄悄吃掉 body。
     return httpx.Client(base_url=base, timeout=timeout or default_timeout,
-                        trust_env=False, headers=headers or None,
+                        **proxy_env.httpx_kwargs(base),
+                        headers=headers or None,
                         follow_redirects=False)
 
 
@@ -1127,43 +1129,112 @@ def fill_required_defaults(workflow: dict, info: Optional[dict] = None) -> list[
     return filled
 
 
+# 提交超时下限：容器网关偶发把 POST /prompt 挂住（请求到了、响应不回），
+# request 档默认 30s 在远端渠道上太紧；提交单独放宽到至少 60s，
+# 用户在执行契约里配了更大的 request 档就按配的来。
+SUBMIT_TIMEOUT_FLOOR = 60.0
+# 对账标记放 extra_data：ComfyUI 会把它原样存进 /queue 与 /history 的
+# prompt 元组，超时后靠它认领「其实已经入队的那一条」，防重复入队。
+# client_id 不能改（进度 WS 靠固定 clientId 收事件），所以另带标记。
+SUBMIT_MARKER = "tingyin_submit_id"
+
+
+def _submit_once(payload: dict) -> dict:
+    """POST /prompt 一次。超时/传输错误原样抛给调用方做对账重试；
+    校验类拒绝翻成 ComfyValidation/ComfyError（重试没用）。"""
+    timeout = max(_bound_timeout("request", 30), SUBMIT_TIMEOUT_FLOOR)
+    with _client(timeout) as client:
+        response = client.post("/prompt", json=payload)
+    if response.status_code != 200:
+        body = _json_or_empty(response)
+        # 带着候选清单来的（Value not in list）交给调用方自动修一次；
+        # 别的 4xx/5xx 就是 ComfyError，重试改名没用。
+        if value_repairs(body):
+            raise ComfyValidation(_error_text(response), body)
+        raise ComfyError(_error_text(response))
+    return response.json()
+
+
+def _marker_of(item: Any) -> str:
+    """queue/history 的 prompt 元组里取对账标记（形状不对就当没有）。"""
+    if isinstance(item, (list, tuple)) and len(item) > 3 \
+            and isinstance(item[3], dict):
+        return str(item[3].get(SUBMIT_MARKER) or "")
+    return ""
+
+
+def _find_submitted(marker: str) -> tuple[str, bool]:
+    """超时后对账：这条提交到底入队没有。
+
+    返回 ``(prompt_id, 查清了没有)``。/queue 与 /history 都查过才算查清；
+    任一查不到（网关还挂着）就回 ``("", False)``——没查清绝不重试，
+    宁可报错让用户看队列，也不能把同一条工作流入队两遍烧两份 GPU。
+    """
+    timeout = min(_bound_timeout("request", 10), 10.0)
+    try:
+        with _client(timeout) as client:
+            queue = client.get("/queue")
+            if queue.status_code != 200:
+                return "", False
+            data = queue.json() or {}
+            for key in ("queue_running", "queue_pending"):
+                for item in data.get(key) or []:
+                    if _marker_of(item) == marker and len(item) > 1:
+                        return str(item[1]), True
+            history_res = client.get("/history")
+            if history_res.status_code != 200:
+                return "", False
+            for prompt_id, entry in (history_res.json() or {}).items():
+                if _marker_of((entry or {}).get("prompt")) == marker:
+                    return str(prompt_id), True
+    except Exception:  # noqa: BLE001 - 对账失败 = 没查清，调用方不重试
+        return "", False
+    return "", True
+
+
 def submit(workflow: dict, client_id: str = "libtvs") -> str:
-    payload = {"prompt": workflow, "client_id": client_id}
+    marker = uuid.uuid4().hex
+    payload = {"prompt": workflow, "client_id": client_id,
+               "extra_data": {SUBMIT_MARKER: marker}}
     # 只在认得出落盘节点时才指定：认不出（用户导入的模板用了没登记的保存节点）
     # 就退回 ComfyUI 自己的判定，行为与以前一致，不会比现在更糟。
     targets = save_nodes(workflow)
     if targets:
         payload["partial_execution_targets"] = targets
-    try:
-        with _client(_bound_timeout("request", 30)) as client:
-            response = client.post("/prompt", json=payload)
-            if response.status_code != 200:
-                body = _json_or_empty(response)
-                # 带着候选清单来的（Value not in list）交给调用方自动修一次；
-                # 别的 4xx/5xx 就是 ComfyError，重试改名没用。
-                if value_repairs(body):
-                    raise ComfyValidation(_error_text(response), body)
-                raise ComfyError(_error_text(response))
-            data = response.json()
-    except ComfyError:
-        raise
-    except Exception as exc:
-        raise ComfyError(f"提交 ComfyUI 任务失败：{exc}") from exc
+    data = None
+    for attempt in (1, 2):
+        try:
+            data = _submit_once(payload)
+            break
+        except ComfyError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 超时/传输层，见下
+            # 网关挂起时请求可能已经入队、只是响应没回来。先对账：
+            # 认领到了就直接用那条；查清没入队才重试一次；
+            # 没查清不重试（防重复入队），把不确定性说清。
+            found, checked = _find_submitted(marker)
+            if found:
+                return found
+            if attempt == 2 or not checked:
+                raise ComfyError(
+                    f"提交 ComfyUI 任务失败：{exc}"
+                    + ("" if checked else
+                       "（且没能查清是否已入队，请到 ComfyUI 队列确认后再重试）")
+                ) from exc
     # ComfyUI 有「部分节点校验失败也回 200」的行为：此时 prompt 照样入队，只是坏掉的
     # 那一支不执行 —— 我们这边只会看到「没有可交付的文件输出」，真因（哪个节点、哪个
     # 输入）全被吞掉。2026-11-21 真机就是这么被坑了一轮：LoadImage 的 image 被写成
     # 连线，校验报 'NoneType' has no attribute 'endswith'，界面上却是「没有文件输出」。
-    errors = data.get("node_errors") or {}
+    errors = (data or {}).get("node_errors") or {}
     bad = _node_error_text(errors)
     if bad:
         if value_repairs({"node_errors": errors}):
             raise ComfyValidation(bad, {"node_errors": errors})
         raise ComfyError(bad)
-    prompt_id = str(data.get("prompt_id") or "")
+    prompt_id = str((data or {}).get("prompt_id") or "")
     if not prompt_id:
         raise ComfyError(f"ComfyUI 未返回 prompt_id：{data}")
     return prompt_id
-
 
 def history(prompt_id: str) -> Optional[dict]:
     with _prompt_scope(prompt_id):

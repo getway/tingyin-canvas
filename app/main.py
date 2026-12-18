@@ -16,17 +16,20 @@ routes_assets / routes_gen。
 """
 from __future__ import annotations
 
+import hashlib
+import html as _html_escape
 import os
 import re
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __author__, __author_douyin__, __demo_url__, __repo_url__, __reward_note__, __reward_qr__, __reward_wechat__, __version__
 from . import apps, asset_version, assets, auth_guard, canvas_store, clipboard_store, config, depcheck, diag
@@ -51,6 +54,8 @@ from . import routes_canvas_tools
 from . import routes_reveal
 from . import routes_longform
 from . import routes_lora
+from . import routes_xiangongyun, xgy_manager
+from . import routes_studio_projects
 from . import tasks, tool_links, tool_links_custom, tool_links_health, workflow_registry
 from . import pipeline_runners, pipeline_runs
 
@@ -89,6 +94,14 @@ config.ensure_dirs()
 # 放线程里跑，别让扫目录拖住启动。开源包没有这一层，跳过即可。
 if preview_frames is not None:
     threading.Thread(target=preview_frames.sweep, name="preview-sweep", daemon=True).start()
+# 仙宫云 GPU 任务对账恢复（AGENTS 13.10）：抢卡/监控跨重启续跑，过期实例补销毁。
+# 放线程里跑且容错：上游联网慢或模块异常都不许拖住启动。
+def _xgy_recover():
+    try:
+        xgy_manager.manager.recover()
+    except Exception as _exc:  # noqa: BLE001 - 恢复失败只记诊断，页面里还能手动处理
+        diag.note("main.xgy_recover", _exc)
+threading.Thread(target=_xgy_recover, name="xgy-recover", daemon=True).start()
 imports.init()
 # 导出任务共用同一份任务层：这里只补「清一天前的产物」，任务状态由 job_store 管
 exports.init()
@@ -107,7 +120,102 @@ try:
 except Exception as _exc:  # noqa: BLE001 - 插件是增强，失败不拦启动
     diag.note("main.bundled_plugins", _exc)
 
+class _ApiETagMiddleware:
+    """GET /api/* 的 JSON 响应带 ETag + ``Cache-Control: private, no-cache``。
+
+    空闲轮询（状态/任务/渠道健康）每分钟几十个请求，响应没变时浏览器
+    带 If-None-Match 回来、服务端回 304 空体，省传输与前端 JSON 解析；
+    服务端仍要算一遍响应（不省 CPU），所以只做便宜的这一半，降频归前端。
+    纯 ASGI 实现：BaseHTTPMiddleware 会把响应包成流，拿不到完整 body。
+    必须注册在 GZip 内层——对压缩后的字节算 ETag，gzip 时间戳会让它
+    每次都变，永远 304 不了。带密钥的接口（MCP/鉴权/setup）不参与。
+    """
+
+    _SKIP = ("/api/mcp", "/api/auth", "/api/setup")
+    _MAX = 4 * 1024 * 1024
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or scope.get("method") != "GET" \
+                or not str(scope.get("path") or "").startswith("/api/") \
+                or str(scope.get("path") or "").startswith(self._SKIP):
+            await self.app(scope, receive, send)
+            return
+        start = None
+        chunks: list[bytes] = []
+        total = 0
+        overflow = False
+        passthrough = False
+
+        async def capture(message):
+            nonlocal start, total, overflow, passthrough
+            if message["type"] == "http.response.start":
+                start = message
+                # 资格在 start 就判：SSE / 文件流不能等 body 攒完再发，
+                # 那等于把长连接堵死。合格的只有 200 + JSON + 无 cookie。
+                headers = [(k.lower(), v) for k, v in (start.get("headers") or [])]
+                ctype = next((v for k, v in headers if k == b"content-type"), b"")
+                passthrough = not (
+                    start.get("status") == 200
+                    and ctype.startswith(b"application/json")
+                    and not any(k == b"set-cookie" for k, _ in headers)
+                    and not any(k == b"cache-control" for k, _ in headers)
+                    and not any(k == b"etag" for k, _ in headers))
+                if passthrough:
+                    await send(start)
+                return
+            if message["type"] != "http.response.body":
+                await send(message)
+                return
+            body = message.get("body") or b""
+            if passthrough or overflow:
+                await send(message)
+                return
+            chunks.append(body)
+            total += len(body)
+            if total > self._MAX:
+                overflow = True
+                await send(start)
+                for chunk in chunks:
+                    await send({"type": "http.response.body", "body": chunk,
+                                "more_body": True})
+                chunks.clear()
+                if not message.get("more_body"):
+                    await send({"type": "http.response.body", "body": b""})
+                return
+            if message.get("more_body"):
+                return
+            await self._finish(scope, start, b"".join(chunks), send)
+
+        await self.app(scope, receive, capture)
+
+    async def _finish(self, scope, start, body: bytes, send):
+        etag = 'W/"%s"' % hashlib.sha256(body).hexdigest()[:32]
+        req_headers = {k.lower(): v for k, v in (scope.get("headers") or [])}
+        inm = req_headers.get(b"if-none-match", b"").decode("latin-1")
+        candidates = [c.strip().removeprefix("W/") for c in inm.split(",")]
+        cache = b"private, no-cache"
+        if "*" in candidates or etag.removeprefix("W/") in candidates:
+            await send({"type": "http.response.start", "status": 304,
+                        "headers": [(b"etag", etag.encode()),
+                                    (b"cache-control", cache),
+                                    (b"vary", b"Authorization")]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        out = [(k, v) for k, v in (start.get("headers") or [])
+               if k.lower() not in (b"cache-control", b"etag")]
+        out += [(b"etag", etag.encode()), (b"cache-control", cache),
+                (b"vary", b"Authorization")]
+        await send({**start, "headers": out})
+        await send({"type": "http.response.body", "body": body})
+
+
 app = FastAPI(title="听音", version=APP_VERSION)
+# 注册顺序 = 由内到外（add_middleware 往栈头插）：ETag 先注册，
+# 落在 GZip 内层，对未压缩的 JSON 算哈希。
+app.add_middleware(_ApiETagMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.ALLOW_ORIGINS,
@@ -253,16 +361,34 @@ def _wants_html(request: Request) -> bool:
 
 
 def _auth_needed(request: Request) -> bool:
-    """这一条请求要不要过鉴权。开关关闭时一律不拦（默认形态不变）。"""
+    """这一条请求要不要过鉴权。开关关闭时一律不拦（默认形态不变）。
+
+    首次设置的免鉴权**只**在「向导开 + 未完成 + 尚无密码 + 鉴权未开」时成立
+    （`setup_guard.unauthenticated_allowed`）：全新镜像里一个凭据都没有，
+    不放行就走不了向导。已有密码 / 鉴权已开启后 `/setup` 与 `/api/setup*`
+    回归正常鉴权——以前「未完成就免鉴权」让开了鉴权的部署也能被局域网
+    无凭据接管（P0-1，向导默认关、`setup.json` 永远不存在是常态）。
+    唯一衔接：向导里刚设完密码的浏览器凭一次性 cookie 令牌走完 finish
+    （`setup_guard.issue_finish_token`），令牌只对这一步有效。
+    """
     if request.method == "OPTIONS":        # CORS 预检不带凭据，拦了等于把跨源接口弄死
         return False
     path = request.url.path
     if path in _AUTH_SKIP_PATHS:
         return False
-    if not setup_guard.done() and (path == "/setup" or path.startswith("/api/setup")):
-        # 首次设置：密码还没设，不可能有凭据。这几个地址必须能进；一完成设置就收口
-        # （`setup_guard.done()` 为真时走下面正常判定，重新设密码要登录）。
-        return False
+    if path in ("/setup", "/setup.html") or path == "/api/setup" \
+            or path.startswith("/api/setup/"):
+        if setup_guard.unauthenticated_allowed():
+            return False
+        if (path == "/api/setup/finish" and request.method == "POST"
+                and setup_guard.finish_token_ok(
+                    request.cookies.get(setup_guard.FINISH_COOKIE, ""))):
+            return False
+        if auth_guard.env_disabled():
+            return False        # SIMPLE_AUTH_DISABLED=1 是显式自救，不在这里再拦
+        # 已设密码但鉴权开关关着时也要凭据：否则「关掉鉴权」等于把改密码的
+        # 门敞给局域网（全站本来就开着，唯独接管管理员这一步不该白送）。
+        return auth_guard.enabled() or setup_guard.has_password()
     return auth_guard.enabled()
 
 
@@ -321,6 +447,44 @@ def _setup_gate(request: Request) -> bool:
     整套闸默认关闭，只有部署方在 `.env` 里写 `SIMPLE_SETUP_WIZARD=1` 才会出现。
     """
     return bool(setup_guard.required(request)) and not _setup_exempt(request)
+
+
+_NOT_FOUND_HTML = (
+    '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">'
+    '<title>页面不存在 · 听音</title></head>'
+    '<body style="margin:0;display:flex;align-items:center;justify-content:center;'
+    'min-height:100vh;font:15px/1.8 system-ui,-apple-system,Segoe UI,Microsoft YaHei,sans-serif;'
+    'background:#111;color:#eee">'
+    '<div style="max-width:520px;padding:28px;border:1px solid #333;border-radius:14px">'
+    '<b style="font-size:17px">这个页面不存在</b>'
+    '<p style="color:#aaa;margin:10px 0 0">地址 <code>{path}</code> 没有对应的页面，'
+    '可能是链接过期或打错了。</p>'
+    '<p style="margin:16px 0 0"><a href="/" style="color:#7cc4ff">回首页</a>'
+    '　<a href="/canvases" style="color:#7cc4ff">画布管理</a>'
+    '　<a href="/h3" style="color:#7cc4ff">分镜台</a></p>'
+    '</div></body></html>'
+)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    """未知路径别回裸 ``{"detail": "Not Found"}``：浏览器给友好页，
+    接口给中文 detail（形状仍是统一的 ``{"detail": ...}``）。
+    业务自己抛的 HTTPException 原样透传，只翻译路由没命中的那两种。"""
+    detail = exc.detail
+    if exc.status_code in (404, 405) and detail in ("Not Found",
+                                                    "Method Not Allowed"):
+        if _wants_html(request):
+            return HTMLResponse(
+                _NOT_FOUND_HTML.format(
+                    path=_html_escape.escape(request.url.path)),
+                status_code=exc.status_code, headers=exc.headers or {})
+        detail = ("接口不存在：检查地址是否写对" if request.url.path.startswith("/api/")
+                  else "页面不存在：检查地址是否写对")
+        if exc.status_code == 405:
+            detail = "这个地址不支持该请求方法"
+    return JSONResponse({"detail": detail}, status_code=exc.status_code,
+                        headers=exc.headers or {})
 
 
 @app.middleware("http")
@@ -417,12 +581,49 @@ def _html(name: str, inject_globals: bool = True) -> HTMLResponse:
         asset_version.render(page, inject_globals=inject_globals), edition.mark()))
 
 
+# 上次打开的画布记在 cookie 里（打开 /h3/<id> 时写）：/h3 无 id 时服务端
+# 直接 302 过去，不必先把整页（272 个请求）加载一遍、再由前端跳一次重载。
+# 前端 localStorage 的 h3.lastCanvas 仍在，口径一致（上次那台优先）。
+H3_LAST_COOKIE = "h3_last_canvas"
+
+
 @app.get("/h3")
 @app.get("/h3/")
 @app.get("/h3/{canvas_id}")
-async def h3_console(canvas_id: str = ""):
-    """分镜台：一台画布一个 URL，前端按路径里的 id 载入。"""
-    return _html("h3.html")
+def h3_console(request: Request, canvas_id: str = ""):
+    """分镜台：一台画布一个 URL，前端按路径里的 id 载入。
+
+    无 id（或旧式 ?id=）在服务端就 302 到具体画布：cookie 记的上次那台
+    → 最近更新的一台 → 一台都没有就新建（与原前端逻辑一致），其余
+    query（project / model 深链）原样透传。同步 def：要读画布索引（R7）。
+    """
+    params = [(k, v) for k, v in parse_qsl(request.url.query,
+                                           keep_blank_values=True)
+              if k != "id"]
+    query = ("?" + urlencode(params)) if params else ""
+    if canvas_id:
+        response = _html("h3.html")
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", canvas_id):
+            response.set_cookie(H3_LAST_COOKIE, canvas_id, path="/",
+                                max_age=365 * 24 * 3600, httponly=True,
+                                samesite="lax")
+        return response
+    wanted = str(request.query_params.get("id") or "").strip()
+    if wanted:
+        return RedirectResponse(url=f"/h3/{quote(wanted, safe='')}{query}",
+                                status_code=302)
+    rows = canvas_store.list_canvases("h3")
+    remembered = str(request.cookies.get(H3_LAST_COOKIE) or "")
+    pick = next((r for r in rows if str(r.get("id")) == remembered), None)
+    if pick is None and rows:
+        pick = max(rows, key=lambda r: int(r.get("updated_at")
+                                           or r.get("created_at") or 0))
+    if pick is None:
+        pick = canvas_store.new_canvas(
+            title="画布", icon="clapperboard", kind="h3",
+            project=str(request.query_params.get("project") or ""))
+    return RedirectResponse(url=f"/h3/{quote(str(pick['id']), safe='')}{query}",
+                            status_code=302)
 
 
 @app.get("/canvas-list.html")
@@ -557,6 +758,20 @@ async def comfy_simple_page():
     return _html("comfy-simple.html")
 
 
+@app.get("/xiangongyun.html")
+@app.get("/xiangongyun")
+async def xiangongyun_page():
+    """仙宫云 GPU：一键抢卡/销毁/排期整页（AGENTS 13.10），设置弹窗 iframe 载入同一份。"""
+    return _html("xiangongyun.html")
+
+
+@app.get("/studio.html")
+@app.get("/studio")
+async def studio_page():
+    """AI 创作台：标准化流水线整页（docs/STUDIO.md），设置弹窗 iframe 载入 Skills 段。"""
+    return _html("studio.html")
+
+
 @app.get("/model-providers.html")
 @app.get("/model-providers")
 async def model_providers_page():
@@ -640,6 +855,8 @@ app.include_router(routes_plugin_host.router)
 app.include_router(routes_plugin_roots.router)  # 插件管理：执行端 / 并发 / 调度
 app.include_router(routes_app_exec.router)      # 应用管理：选渠道 / 兼容逐台勾选
 app.include_router(routes_channels.router)     # 渠道：多节点 + 全局默认
+app.include_router(routes_xiangongyun.router)
+app.include_router(routes_studio_projects.router)  # AI 创作台  # 仙宫云 GPU：抢卡/销毁/排期
 if routes_doubao is not None:
     app.include_router(routes_doubao.router)   # 豆包渠道：本机浏览器（CDP）连接与状态
 if routes_webchat is not None:
@@ -816,7 +1033,7 @@ def status():
                      "plugin-v2", "app-studio", "plugin-roots", "exec-pool",
                      "app-exec", "channels", "model-providers", "provider-gen",
                      "comfy-simple", "import-simple", "doubao", "mcp-tools", "mcp-server",
-                     "agent-pipelines"],
+                     "agent-pipelines", "xiangongyun-gpu", "ai-studio"],
         "generation": config.GENERATION_ENABLED,
         # 实际监听端口（设置里改过就是新值，不是环境变量那份）
         "port": net_config.running()[1],

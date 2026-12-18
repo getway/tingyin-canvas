@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable, Optional
 
 import httpx
 
-from . import config, diag, exec_live, node_secrets, plugin_spec
+from . import config, diag, exec_live, node_secrets, plugin_spec, proxy_env
 
 # 契约常量、ExecPoolError 与 normalize 下沉到叶子模块 app/exec_contract.py：包规范
 # （plugin_spec）装包时就要校验同一份契约，而本模块反过来要读插件目录与内置声明。
@@ -355,7 +355,8 @@ def check_endpoints(pid: str) -> dict:
         target = target_of(ep, cfg, pid)
         started = time.time()
         try:
-            with httpx.Client(base_url=target["base"], timeout=3, trust_env=False,
+            with httpx.Client(base_url=target["base"], timeout=3,
+                              **proxy_env.httpx_kwargs(target["base"]),
                               headers=target["headers"] or None) as client:
                 res = client.get("/system_stats")
             ok = res.status_code == 200
@@ -414,7 +415,7 @@ def status_of(key: str, timeout: float = STATUS_TIMEOUT,
         started = time.time()
         try:
             with httpx.Client(base_url=target["base"], timeout=timeout,
-                              trust_env=False,
+                              **proxy_env.httpx_kwargs(target["base"]),
                               headers=target["headers"] or None) as client:
                 res = client.get("/queue")
             if res.status_code == 200:

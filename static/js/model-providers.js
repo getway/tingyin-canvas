@@ -1181,12 +1181,16 @@
       el.disabled = true;
       act(async function () {
         var r = await api(API + '/' + encodeURIComponent(id) + '/test', 'POST', {});
+        /* 这条只验目录连通（GET /models），不等于对话可用——文案说清，
+           后端带 warning 时原样附上，不吞（P0-4）。 */
+        var warn = r.warning ? '（警告：' + r.warning + '）' : '';
         if (r.ok) {
           var n = (r.models || []).length;
-          toast('连得上（' + (r.latency_ms || 0) + 'ms，HTTP ' + r.status + '）' +
-            (n ? '，看到 ' + n + ' 个型号' : '，但没解析出型号清单'));
+          toast('目录连通（' + (r.latency_ms || 0) + 'ms，HTTP ' + r.status + '）' +
+            (n ? '，看到 ' + n + ' 个型号' : '，但没解析出型号清单') +
+            '；对话是否可用请在 AI 助手里测型号' + warn);
         } else {
-          toast('连不上：' + (r.reason || '未知原因'), true);
+          toast('连不上：' + (r.reason || '未知原因') + warn, true);
         }
       }).then(function () { el.disabled = false; });
       return;

@@ -1356,7 +1356,7 @@
     } catch (e) { $('#engineText').textContent = '状态读取失败'; }
     try {
       var ed = await api('/api/edition');
-      $('#appVersion').textContent = 'v' + (ed.version || '0.1.0');
+      $('#appVersion').textContent = ed.version ? 'v' + ed.version : 'v—';
     } catch (e) { /* 版本徽标不是关键 */ }
   }
 

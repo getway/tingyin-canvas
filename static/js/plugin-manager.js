@@ -540,7 +540,7 @@
     try {
       var info = await api('/api/status');
       state.ready = (info.features || []).indexOf('channel-plugins') >= 0;
-      $('#appVersion').textContent = 'v' + (info.version || '0.1.0');
+      $('#appVersion').textContent = info.version ? 'v' + info.version : 'v—';
     } catch (e) {
       state.ready = false;
     }

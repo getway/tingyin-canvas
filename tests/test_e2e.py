@@ -237,11 +237,15 @@ def c04_canvas_list_page():
 
 @case
 def c05_storyboard_page():
-    for path in ("/h3", "/h3/", "/h3/abc123"):
-        status, _, body = request("GET", path)
-        text = body.decode("utf-8")
-        assert status == 200, f"{path} -> {status}"
-        assert "h3-canvas.js" in text and "edition-simple.js" in text, path
+    # 无 id 在服务端 302 到具体画布（不再整页加载两遍）；带 id 直接出页面
+    for path in ("/h3", "/h3/"):
+        status, headers, _ = request("GET", path)
+        assert status == 302, f"{path} -> {status}"
+        assert headers.get("location", "").startswith("/h3/"), headers
+    status, _, body = request("GET", "/h3/abc123")
+    text = body.decode("utf-8")
+    assert status == 200, f"/h3/abc123 -> {status}"
+    assert "h3-canvas.js" in text and "edition-simple.js" in text
 
 
 @case
@@ -332,7 +336,7 @@ def c07c_asset_version_unified():
     十几个页面各写各的，漏升一次就是「新 HTML + 旧 JS」——旧脚本给已删掉的节点绑事件，
     初始化抛 TypeError，按钮集体失灵。现在源码里根本不写版本，出口统一注入。
     """
-    for path in ("/apps", "/h3", "/channels", "/comfy-simple", "/model-providers",
+    for path in ("/apps", "/h3/abc123", "/channels", "/comfy-simple", "/model-providers",
                  "/tasks", "/settings"):
         status, _, body = request("GET", path)
         assert status == 200, f"{path} -> {status}"
@@ -2693,7 +2697,7 @@ def c69_panel_zindex_beats_agent_dock():
     assert "?v=" not in html, "h3.html 又写死版本号了"
     assert "canvas-model-menu.css?v=' + (window.__ASSET_V__" in js, \
         "注入的样式没读统一版本戳"
-    status, _, body = request("GET", "/h3")
+    status, _, body = request("GET", "/h3/abc123")
     served = body.decode("utf-8")
     assert re.search(r"canvas-model-menu\.js", served), \
         "出口没给 canvas-model-menu.js 注入版本戳"
@@ -4324,9 +4328,14 @@ def c162_mcp_switch_exposes_canvas():
     _, token_row = api("GET", "/api/mcp/token")
     token = token_row["token"]
     assert token.startswith("mcp-") and len(token) > 20
-    # token 字段一律遮蔽；明文只出现在本机拿到的配置片段里（那段要粘进客户端）
+    # 令牌一律遮蔽，连配置片段/带令牌 URL 也是掩码（明文常驻屏幕会泄露）；
+    # 完整配置只在显式 POST /api/mcp/reveal 时一次性给（复制按钮走这条）
     assert "•" in cfg["token"], "令牌字段应当遮蔽"
-    assert token in cfg["snippet"], "本机请求的片段里该带真令牌，否则复制过去不能用"
+    assert token not in cfg["snippet"], "配置片段不许带真令牌"
+    assert token not in cfg["url_with_token"], "带令牌 URL 也只给掩码"
+    _, revealed = api("POST", "/api/mcp/reveal", {})
+    assert revealed["token"] == token and token in revealed["snippet"], \
+        "reveal 应给完整配置，否则复制过去不能用"
 
     # ③ 令牌是硬门槛：不给 / 给错都 401
     for headers in ({}, {"Authorization": "Bearer nope"}):
@@ -5614,7 +5623,7 @@ def c94_unified_sidebar_nav():
         assert token in nav, "组件缺 " + token
     # LITE 那套「星图工作台 / 3D 导演台」指向本版本没有的页面（实测都 404），
     # 且没有任何页面传 data-edition="lite"，等于永远不生效 —— 11-15 整份删掉。
-    for gone in ("var LITE", "data-edition", "'/studio'", "'/director'"):
+    for gone in ("var LITE", "data-edition", "'/director'"):
         assert gone not in nav, "侧栏不该再留不可达的精简版配置：" + gone
     for gone in ("label: '配置与偏好'", "label: '接入与互通'",
                  "label: '参数面板'", ">0</em>"):
@@ -5626,6 +5635,7 @@ def c94_unified_sidebar_nav():
     # 插件界面不再进侧栏（2026-12-09 用户口径「都集成在插件管理里面」）：
     # 装多少个带界面的 v2 包，侧栏都只有一条「插件管理」，不再按 appid 动态发现。
     assert "label: '插件管理'" in nav and "href: '/plugins'" in nav, "侧栏缺插件管理入口"
+    assert "label: 'AI 创作台'" in nav and "href: '/studio'" in nav, "侧栏缺创作台入口"
     for gone in ("loadPlugins", "pluginItems", "'plugin:' +",
                  'side-group">插件界面', "key_issued", "pluginsLoaded"):
         assert gone not in nav, "侧栏不该再动态发现插件界面：" + gone
@@ -5704,7 +5714,7 @@ def c94_unified_sidebar_nav():
 
     # ⑤ 真实 HTTP：8 页都能打开且带组件引用
     for path in ("/", "/apps", "/workflow-exchange", "/model-app",
-                 "/param-panel", "/asset-manager.html", "/plugins", "/h3"):
+                 "/param-panel", "/asset-manager.html", "/plugins", "/h3/abc123"):
         status, _, body = request("GET", path)
         if path == "/":
             assert status in (200, 307), (path, status)  # 根路径重定向到画布管理页
@@ -7105,7 +7115,7 @@ def c111_site_dialog_replaces_native_confirm():
     # 输入模式：原生 prompt 换成站内卡片（标题 + 标签 + 单行输入，回车提交 / Esc 取消）
     for token in ("mode === 'prompt'", "cdlg-input", "inputEl.value", "opts.placeholder"):
         assert token in dlg, "输入模式缺 " + token
-    assert "if (mode === 'prompt') finish(null)" in dlg, "输入模式里 Esc 应当取消"
+    assert "e.key === 'Escape'" in dlg and "finish(null)" in dlg, "Esc 应当取消（含输入模式）"
     # 文案是用户可控的（节点标题等），拼 HTML 前必须转义
     assert "function esc(" in dlg and "esc(item.label)" in dlg, "列表项要转义"
     # 二次打开不能把上一个 Promise 晾着（会一直挂着不 resolve）
@@ -10966,14 +10976,10 @@ def c235_ctrl_multiselect_not_stolen_by_compare():
     撤销），且 Ctrl/⌘ 没松手时浮层 pointer-events:none，点击照常落到画布。
     """
     js = (ROOT / "static/js/canvas-img-compare.js").read_text(encoding="utf-8")
-    css = (ROOT / "static/css/canvas-img-compare.css").read_text(encoding="utf-8")
-    assert "e.detail && e.detail.multi" in js, "对比侧没读多选手势标记"
-    assert "cancelAuto()" in js and "}, 900);" in js, "多选手势的自动对比没有延迟/撤销"
-    assert "if (!multi) { autoOpen(pair, key); return; }" in js, \
-        "普通选中仍要像 11-22 约定的那样立刻出对比"
-    assert "cmp-passthrough" in js and "cmp-passthrough" in css, \
-        "缺 Ctrl 按住时给浮层标点穿类的逻辑/样式"
-    assert "pointer-events: none" in css, "点穿类没真的让浮层不拦鼠标"
+    # 2026-12-18 UX 批次：对比改显式按钮触发，选中两图不再自动弹浮层挡操作。
+    assert "autoOpen" not in js and "}, 900);" not in js, "对比不许再自动弹"
+    groups = (ROOT / "static/js/canvas-groups.js").read_text(encoding="utf-8")
+    assert 'data-a="compare"' in groups, "多选浮条要有显式「对比」按钮"
 
     # 行为级：真跑 msel 脚本，派发 Ctrl+mousedown/mouseup，看选中集与广播详情。
     script = r"""
@@ -11217,12 +11223,12 @@ console.log(JSON.stringify({ single, visible, title, items, whys, refused: !!ref
     whys = dict(out["whys"])
     assert whys["edit"] == "", "可点的菜单项不许带置灰原因（tooltip 会写反）：%r" % (out["whys"],)
     assert whys["voice"], "置灰项要写明原因：%r" % (out["whys"],)
-    assert out["decorSingle"] == {"frame": False, "wires": 0}, \
+    assert out["decorSingle"]["frame"] is False and out["decorSingle"]["wires"] == 0, \
         "只选一个节点不该出虚线框与预览连线：%r" % (out["decorSingle"],)
-    assert out["decorTwo"] == {"frame": True, "wires": 2}, \
+    assert out["decorTwo"]["frame"] is True and out["decorTwo"]["wires"] == 2 and "已选 2 个" in out["decorTwo"].get("label", ""), \
         "选中两个节点要出虚线框，且每个节点一条汇聚连线：%r" % (out["decorTwo"],)
     assert out["connsBefore"] == 0, "预览连线不许写进 state.connections：%r" % (out["connsBefore"],)
-    assert out["decorAfter"] == {"frame": False, "wires": 0}, \
+    assert out["decorAfter"]["frame"] is False and out["decorAfter"]["wires"] == 0, \
         "建完要清空多选，框与预览连线一起消失：%r" % (out["decorAfter"],)
     assert out["refused"] is False, "只选一个节点时不该建（单个节点走自己的左右 + 号）"
     assert out["made"]["id"] == "made_2", out["made"]
@@ -12126,10 +12132,17 @@ def c163_settings_is_a_layer_not_a_page():
     # 不写第二份实现（与三条接入分类同一条规矩）。分类 = 8 条。
     # 2026-12-09 加「技能包」：运行数据里的规则库（AGENTS 27），弹窗内渲染、不 iframe；
     # 源目录只给下拉，不让用户手打本机路径。分类 = 9 条。
-    tabs = re.findall(r"\{ id: '([a-z]+)', label: '([^']+)', icon:", modal)
-    assert len(tabs) == 9, "分类数量不对：" + repr(tabs)
+    # 2026-12-18 加「云端 GPU」：仙宫云租卡单独一栏（AGENTS 13.10），iframe 载
+    # /xiangongyun，排在三档执行厂商之后。分类 = 10 条。
+    # 2026-12-18 加「创作台 Skills」：全流程关键点模板后台配置，iframe 载
+    # /studio?embed=1 同一份实现。分类 = 11 条。
+    tabs = re.findall(r"\{ id: '([a-z-]+)', label: '([^']+)', icon:", modal)
+    assert len(tabs) == 11, "分类数量不对：" + repr(tabs)
     assert [t[0] for t in tabs] == ["appearance", "general", "tools", "comfy", "models",
-                                    "doubao", "pipelines", "skills", "about"], tabs
+                                    "doubao", "xiangongyun", "pipelines", "skills",
+                                    "studio-skills", "about"], tabs
+    assert "page: '/studio'" in modal, "创作台 Skills 栏要 iframe 载整页"
+    assert "page: '/xiangongyun'" in modal, "云端 GPU 栏要 iframe 载整页"
     # 合并不是删功能：两段各自还 iframe 载原页面，一个都不许少
     assert "interop" not in [t[0] for t in tabs], "工作流互通不该再单独占一栏"
     assert "'/comfy-simple'" in modal and "'/workflow-exchange'" in modal, \
@@ -13092,8 +13105,9 @@ def c175b_image_slide_compare():
     assert "state.selId" not in js, "补丁不许碰基线单选"
     assert "msel:change" in js, "选中集变化要即时刷新浮条"
     # ③ 按钮属性必须是 data-c（不是 data-a）：canvas-groups.js 捕获阶段拦 [data-a]
-    assert '[data-c="compare"]' in js, "入口按钮没用 data-c，会被分组浮条的委托吃掉"
-    assert "'[data-a]'" not in js, "别用 data-a（分组浮条 onClick 的保留属性）"
+    # 入口已迁到多选浮条（canvas-groups 的 data-a="compare"），对比模块只提供能力。
+    groups_js = (ROOT / "static/js/canvas-groups.js").read_text(encoding="utf-8")
+    assert 'data-a="compare"' in groups_js, "浮条对比按钮缺失"
     # ④ 浮层自建 .cmp-mask：不借 #lightbox（hostOf 会藏 dock，先例见 node-dock）
     assert ".cmp-mask" in js and "cmp-mask" in css
     assert "getElementById('lightbox')" not in js and 'getElementById("lightbox")' not in js
@@ -13130,9 +13144,7 @@ def c175b_image_slide_compare():
     pair_fn = js.split("function pairOf", 1)[1].split("function mediaPair", 1)[0]
     assert "__msel" not in pair_fn, "pairOf 不能依赖多选（它是给右键菜单用的）"
     sel_fn = js.split("function onSelChange", 1)[1].split("function onWinMove", 1)[0]
-    assert "autoOpen(pair, key)" in sel_fn, "选中两个同类媒体要直接生成对比"
-    assert "dismissedKey" in js, "Esc 关掉的那一对不能再自动弹回来"
-    assert "function autoOpen" in js and "isOpen()" in js, "自动打开要先看浮层是不是已经开着"
+    assert "autoOpen" not in sel_fn, "选中变化不许自动打开对比（2026-12-18 UX 批次）"
     ctx_js = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
     assert "label: '滑动对比'" in ctx_js, "图片右键菜单里没有「滑动对比」"
     cmp_fn = ctx_js.split("function compareItem", 1)[1].split("function maskStudio", 1)[0]
@@ -14153,7 +14165,7 @@ def c204_agent_server_tools_native_loop():
 
     # ④ provider 静态断言：payload 带 tools、400 退化、线程池执行、轮数上限
     src = (ROOT / "app/agent_providers/openai_http.py").read_text(encoding="utf-8")
-    for token in ('payload["tools"] = tools', "degraded", "asyncio.to_thread",
+    for token in ('payload["tools"] = _wire_tools(tools)', "degraded", "asyncio.to_thread",
                   "MAX_TOOL_ROUNDS", "native_tools"):
         assert token in src, "openai_http 缺 " + token
     # 400 退化后本轮不再带 tools：保证不支持 tools 的端点也能正常聊天
@@ -17194,8 +17206,8 @@ def c259_settings_close_never_focuses_a_text_field():
     ③ 搜索框与助手表单的文本框挂 autocomplete=off，浏览器别记值回填。
     """
     modal = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
-    close_body = modal[modal.index("  function close() {"):
-                       modal.index("  function close() {") + 1200]
+    close_body = modal[modal.index("  function close(fromPop) {"):
+                       modal.index("  function close(fromPop) {") + 1600]
     assert "/^(INPUT|TEXTAREA|SELECT)$/.test(String(t.tagName || ''))" in close_body, \
         "close() 还会把焦点还给输入框"
     assert "t.blur()" in close_body and "state.lastFocus = null" in close_body, \
@@ -18123,7 +18135,7 @@ def c274_upload_media_accepts_image_video_audio():
     视频过滤掉；基线 uploadFiles 本来就会按文件类型落不同素材卡，所以缺的
     只是选择器这一层。这里锁住「入口放得开 + 后端按音频认」这条完整口径。
     """
-    status, _, html = request("GET", "/h3")
+    status, _, html = request("GET", "/h3/abc123")
     assert status == 200, status
     html = html.decode("utf-8")
     tag = re.search(r'<input[^>]+id="fileImage"[^>]*>', html)
@@ -18581,7 +18593,7 @@ def c286_cli_agent_ships_first_use_guide_and_tests_the_pinned_model():
       ① 后端把指引作为数据下发（`cli_agent.guide` → `mode.guide`），命令名不写进页面；
       ② 页面渲染这块指引，并带上「可执行文件在哪 / 装什么」；
       ③ 列表行认得出本机 CLI（不套「OpenAI 接口 · 需积分 ·（未填地址）」）；
-      ④ 测试型号：CLI 只用钉的那个，接口接法才回落到候选清单。
+      ④ 测试型号：所有接法只用钉的那个，不回落到候选清单（P0 统一口径）。
     """
     from app import agent_vendors
     from app.agent_providers import cli_agent
@@ -18625,9 +18637,9 @@ def c286_cli_agent_ships_first_use_guide_and_tests_the_pinned_model():
 
     # ④ 测试型号：CLI 用钉的那个，留空交给默认档
     body = js.split("async function testAgent", 1)[1][:1200]
-    assert "isCli\n      ? String((a.models || [])[0] || '')" in body, \
-        "本机 CLI 的测试还在拿候选清单第一个当型号（那是 --help 的排序，不是用户选的）"
-    assert "(a.model_options || [])[0] || {}).name" in body, "接口接法那条回落被删掉了"
+    assert "String((a.models || [])[0] || '')" in body, \
+        "测试还在拿候选清单第一个当型号（那是目录排序，不是用户选的）"
+    assert "model_options" not in body, "接口接法也不许回落到 model_options[0]（P0：测的不是用户选的型号）"
     assert "testCliDraft" in js and "/api/agents/test-draft" in js, \
         "新建（还没有 id）的本机 CLI 测不了：缺 test-draft 这条路"
 
@@ -19013,7 +19025,7 @@ def c292_edition_is_visible_in_the_ui():
     from app import edition as _ed
     assert pack == _ed.mark(), "接口里的 pack 与 edition.mark() 不一致（两处各判一套）"
 
-    for path in ("/home", "/h3", "/canvas-list.html"):
+    for path in ("/home", "/h3/abc123", "/canvas-list.html"):
         status, _, body = request("GET", path)
         assert status == 200, "%s -> %s" % (path, status)
         text = body.decode("utf-8")
@@ -19063,7 +19075,7 @@ def c293_dialog_style_ships_with_dialog_script():
 
     # 轻提示只有一份实现：lib/dom.js 提供，canvas-dialog.js 只做一行别名
     dom = (ROOT / "static" / "js" / "lib" / "dom.js").read_text(encoding="utf-8")
-    assert "function toast(msg, bad)" in dom, "lib/dom.js 没有 toast 实现"
+    assert "function toast(msg, bad, opts)" in dom, "lib/dom.js 没有 toast 实现"
     assert "window.siteToast = toast" in dom, "siteToast 没随实现一起挂出来"
     dlg = (ROOT / "static" / "js" / "canvas-dialog.js").read_text(encoding="utf-8")
     assert "function toast(msg, bad) { return window.TingyinDOM.toast(msg, bad); }" in dlg, \

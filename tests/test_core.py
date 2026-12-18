@@ -13152,14 +13152,14 @@ class AgentCanvasToolsTests(unittest.TestCase):
         self.assertIn("flow.batch", names)
         for row in rows:
             self.assertEqual(row["type"], "function")
-            self.assertIn(row["function"]["name"], proto.CANVAS_TOOLS)
+            self.assertIn(row["function"]["name"], set(proto.CANVAS_TOOLS) | {"ui.ask"})
             self.assertEqual(row["function"]["parameters"]["type"], "object")
 
-    def test_ui_ask_and_delete_are_not_offered(self):
-        """ui.ask 不是动作（前端画成确认卡），node.delete 默认关 —— 两个都不下发。"""
+    def test_ui_ask_offered_delete_not_by_default(self):
+        """ui.ask 原生下发（provider 转确认卡事件，不进执行器）；node.delete 默认关不下发。"""
         from app import agent_canvas_tools as ct
         names = {row["function"]["name"] for row in ct.available(self.FULL)}
-        self.assertNotIn("ui.ask", names)
+        self.assertIn("ui.ask", names)
         self.assertNotIn("node.delete", names)
         with_delete = {"capabilities": {"read": True, "write": True, "delete": True}}
         self.assertIn("node.delete", {row["function"]["name"]

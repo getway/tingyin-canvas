@@ -1503,6 +1503,11 @@ function applyView() {
     st.setProperty('--wf-a', (3.5 * k).toFixed(1) + 'px');
     st.setProperty('--wf-b', (24 * k).toFixed(1) + 'px');
     st.setProperty('--wf-off', (27.5 * k).toFixed(1) + 'px');
+    /* 连线命中宽按屏幕像素恒定（约 12px）：基线 CSS 写死 14 逻辑宽，缩到
+       10% 只剩 1.4 屏幕 px 根本点不中。逻辑宽 = clamp(12/缩放, 14, 500)，
+       下限保住常态手感、上限防全景下命中带互相吞没；renderWires 建命中层
+       时以 var(--wf-hit-w) 引用，这里随缩放更新。 */
+    st.setProperty('--wf-hit-w', clamp(12 / Math.max(v.s, 0.01), 14, 500).toFixed(1) + 'px');
   }
 }
 
@@ -2049,6 +2054,9 @@ function renderWires() {
       line.setAttribute('class', 'h3-wire');
       const hit = document.createElementNS(SVGNS, 'path');
       hit.setAttribute('class', 'h3-wire-hit');
+      /* 命中宽走 applyView 按缩放写的 --wf-hit-w（屏幕恒定约 12px），
+         不再吃基线 CSS 写死的 14 逻辑宽（低缩放点不中） */
+      hit.style.strokeWidth = 'var(--wf-hit-w, 14px)';
       hit.setAttribute('data-wire', c.id);
       hit.addEventListener('mouseenter', () => line.classList.add('hover'));
       hit.addEventListener('mouseleave', () => line.classList.remove('hover'));
@@ -3788,6 +3796,125 @@ function scheduleFrame(o) {
   });
 }
 
+/* 节点拖动阈值（屏幕 px）：阈值内算点击，手抖 1px 也能打开面板（平移早有
+   3px 阈值，节点拖动以前 mousemove 一动就 moved=true）。 */
+const DRAG_THRESHOLD_PX = 4;
+/* 拖动吸附：离其他节点边/中心线 6 屏幕 px 内吸住并画参考线，Alt 临时禁用。
+   世界坐标容差按缩放反补、封顶 24：全景下节点只有几 px，容差不封顶会
+   把节点吸到几百 px 外的线上去。 */
+const SNAP_SCREEN_PX = 6;
+let snapGuideEls = null;
+function hideSnapGuides() {
+  if (!snapGuideEls) return;
+  snapGuideEls.v.style.display = 'none';
+  snapGuideEls.h.style.display = 'none';
+}
+function paintSnapGuides(gx, gy) {
+  if (!snapGuideEls) {
+    const mk = () => {
+      const d = document.createElement('div');
+      d.style.cssText = 'position:absolute;pointer-events:none;z-index:6;'
+        + 'background:rgba(110,168,255,.85);display:none';
+      $('#board').appendChild(d);
+      return d;
+    };
+    snapGuideEls = { v: mk(), h: mk() };
+  }
+  const s = state.view.s || 1;
+  const v = snapGuideEls.v, h = snapGuideEls.h;
+  if (gx != null) {
+    v.style.display = 'block';
+    v.style.left = (state.view.x + gx * s) + 'px';
+    v.style.top = '0'; v.style.width = '1px'; v.style.height = '100%';
+  } else v.style.display = 'none';
+  if (gy != null) {
+    h.style.display = 'block';
+    h.style.top = (state.view.y + gy * s) + 'px';
+    h.style.left = '0'; h.style.height = '1px'; h.style.width = '100%';
+  } else h.style.display = 'none';
+}
+/* 吸附候选线在按下时算好（拖动中其他节点不动）：每节点的左/中/右、上/中/下 */
+function snapLinesFor(id) {
+  const xs = [], ys = [];
+  state.nodes.forEach(o => {
+    if (o.id === id) return;
+    const r = rectOf(o);
+    xs.push(r.x, r.x + r.w / 2, r.x + r.w);
+    ys.push(r.y, r.y + r.h / 2, r.y + r.h);
+  });
+  return { xs, ys };
+}
+function snapDragPos(d, n, nx, ny) {
+  const r = rectOf(n);
+  const tol = Math.min(24, SNAP_SCREEN_PX / Math.max(state.view.s || 1, 0.01));
+  let bx = null, by = null;
+  for (const line of d.snapXs || []) {
+    for (const off of [0, r.w / 2, r.w]) {
+      const delta = line - (nx + off);
+      if (Math.abs(delta) <= tol && (!bx || Math.abs(delta) < Math.abs(bx.delta))) bx = { delta, line };
+    }
+  }
+  for (const line of d.snapYs || []) {
+    for (const off of [0, r.h / 2, r.h]) {
+      const delta = line - (ny + off);
+      if (Math.abs(delta) <= tol && (!by || Math.abs(delta) < Math.abs(by.delta))) by = { delta, line };
+    }
+  }
+  return {
+    x: Math.round(nx + (bx ? bx.delta : 0)),
+    y: Math.round(ny + (by ? by.delta : 0)),
+    gx: bx ? bx.line : null,
+    gy: by ? by.line : null
+  };
+}
+
+/* 拖线悬停提示：目标端口高亮（.h3-port.hot）+ 可连接性（兼容绿框 /
+   不兼容红框 + 原因跟随光标）。以前悬停任何节点都只亮 drop-target，
+   重复边/成环要松手才知道连不上。 */
+let wireHintEl = null;
+function clearWireHover() {
+  document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+  document.querySelectorAll('.h3-port.hot').forEach(el => el.classList.remove('hot'));
+  document.querySelectorAll('.h3-node[data-wire-bad]').forEach(el => {
+    el.style.outline = '';
+    delete el.dataset.wireBad;
+  });
+  if (wireHintEl) wireHintEl.hidden = true;
+}
+function paintWireHover(hoverId, from, to, reverse, cx, cy) {
+  clearWireHover();
+  if (!wireHintEl) {
+    wireHintEl = document.createElement('div');
+    wireHintEl.style.cssText = 'position:fixed;z-index:90;pointer-events:none;'
+      + 'background:rgba(28,28,33,.94);border:1px solid rgba(255,255,255,.22);'
+      + 'color:#fff;font-size:12px;padding:4px 9px;border-radius:7px;white-space:nowrap';
+    document.body.appendChild(wireHintEl);
+  }
+  let text = '松手在空白处新建并连接';
+  let bad = false;
+  if (hoverId) {
+    const reason = connectReason(from, to);
+    const el = document.getElementById('n_' + hoverId);
+    if (reason) {
+      bad = true;
+      text = reason + '，松手不会连接';
+      if (el) { el.dataset.wireBad = '1'; el.style.outline = '2px solid rgba(255,92,92,.85)'; }
+    } else {
+      text = '松手完成连线';
+      if (el) {
+        el.classList.add('h3-drop-target');
+        const port = el.querySelector(reverse ? '.h3-port.out' : '.h3-port.in');
+        if (port) port.classList.add('hot');
+      }
+    }
+  }
+  wireHintEl.textContent = text;
+  wireHintEl.style.borderColor = bad ? 'rgba(255,92,92,.65)' : 'rgba(255,255,255,.22)';
+  wireHintEl.style.left = (cx + 14) + 'px';
+  wireHintEl.style.top = (cy + 16) + 'px';
+  wireHintEl.hidden = false;
+}
+
 function bindBoard() {
   const board = $('#board');
 
@@ -3801,9 +3928,10 @@ function bindBoard() {
     const wasMoved = !!(drag && drag.moved);
     if (dragWire) {
       dragWire = null;
-      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      clearWireHover();
       renderWires();
     }
+    hideSnapGuides();
     cardResize = null;
     drag = null;
     board.classList.remove('panning');
@@ -3842,7 +3970,17 @@ function bindBoard() {
       const n = nodeById(nodeEl.dataset.id);
       if (!n) return;
       const p0 = screenToWorld(e.clientX, e.clientY);
-      drag = { id: n.id, dx: p0.x - n.x, dy: p0.y - n.y, moved: false, isBtn: !!e.target.closest('button') };
+      /* 多选批量拖动（多选补丁层）时被抓节点归这里、其余归补丁层
+         按同一位移走：吸附只挪被抓的那个会把整组相对位置扯歪，故多选不吸附 */
+      const msel = window.__msel && window.__msel.selection ? window.__msel.selection() : [];
+      const multi = msel.length > 1 && msel.indexOf(n.id) >= 0;
+      const lines = multi ? { xs: [], ys: [] } : snapLinesFor(n.id);
+      drag = {
+        id: n.id, dx: p0.x - n.x, dy: p0.y - n.y, moved: false,
+        sx: e.clientX, sy: e.clientY, multi,
+        snapXs: lines.xs, snapYs: lines.ys,
+        isBtn: !!e.target.closest('button')
+      };
       return;
     }
     if (e.target.closest('.h3-fab') || e.target.closest('.h3-empty-in')) return;
@@ -3863,11 +4001,16 @@ function bindBoard() {
       const w = lastWorld;
       dragWire.d = dragWire.reverse ? wirePathD(w, anchor) : wirePathD(anchor, w);
       const hoverEl = e.target.closest('.h3-node');
-      const hoverId = hoverEl && hoverEl.dataset.id !== dragWire.from ? hoverEl.dataset.id : '';
+      /* 源节点自身也算悬停：connectReason 给「不能连到自己」，比误报空白新建准 */
+      const hoverId = hoverEl ? hoverEl.dataset.id : '';
       if (hoverId !== (dragWire.hover || '')) {
-        document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
-        if (hoverId) { const el = document.getElementById('n_' + hoverId); if (el) el.classList.add('h3-drop-target'); }
         dragWire.hover = hoverId;
+        const from = dragWire.reverse ? hoverId : dragWire.from;
+        const to = dragWire.reverse ? dragWire.from : hoverId;
+        paintWireHover(hoverId, from, to, dragWire.reverse, e.clientX, e.clientY);
+      } else if (wireHintEl && !wireHintEl.hidden) {
+        wireHintEl.style.left = (e.clientX + 14) + 'px';
+        wireHintEl.style.top = (e.clientY + 16) + 'px';
       }
       scheduleFrame({ wires: true });
       return;
@@ -3898,10 +4041,22 @@ function bindBoard() {
     }
     const n = nodeById(drag.id);
     if (!n) return;
+    if (!drag.moved) {
+      if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < DRAG_THRESHOLD_PX) return;
+      drag.moved = true;
+    }
     const p = screenToWorld(e.clientX, e.clientY);
-    n.x = Math.round(p.x - drag.dx);
-    n.y = Math.round(p.y - drag.dy);
-    drag.moved = true;
+    let nx = Math.round(p.x - drag.dx);
+    let ny = Math.round(p.y - drag.dy);
+    if (e.altKey || drag.multi) {
+      hideSnapGuides();
+    } else {
+      const snapped = snapDragPos(drag, n, nx, ny);
+      nx = snapped.x; ny = snapped.y;
+      paintSnapGuides(snapped.gx, snapped.gy);
+    }
+    n.x = nx;
+    n.y = ny;
     const el = document.getElementById('n_' + n.id);
     if (el) el.style.transform = `translate3d(${n.x}px,${n.y}px,0)`;
     scheduleFrame({ wires: true, panel: true });
@@ -3924,7 +4079,7 @@ function bindBoard() {
     if (dragWire) {
       const wire = dragWire;
       dragWire = null;
-      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      clearWireHover();
       renderWires();
       const tgt = e.target.closest('.h3-node');
       if (tgt) {
@@ -3945,6 +4100,7 @@ function bindBoard() {
     const isBtn = !!drag.isBtn;
     const id = drag.id;
     drag = null;
+    hideSnapGuides();
     $('#board').classList.remove('panning');
     if (wasPan) {
       if (!moved) { closePanel(); state.selId = ''; paintSelection(); }
@@ -4102,17 +4258,74 @@ function fitTo(n) {
   applyView(); placePanel();
 }
 
+/* 连线校验口径（与补丁层 canvas-asset-bridge.js::linkReason 同一套理由文案）：
+   返回 '' 表示可以连。基线以前只防重复边、允许成环——执行图成环会让上游
+   参考素材自引用，资产桥早就拦了，拖线这条路却能绕过去。 */
+function connectReason(from, to) {
+  if (!from || !to) return '连线端点无效';
+  if (from === to) return '不能连到自己';
+  if (state.connections.some(c => c.from === from && c.to === to)) return '这条连线已存在';
+  const adj = new Map();
+  state.connections.forEach(c => {
+    if (!adj.has(c.from)) adj.set(c.from, []);
+    adj.get(c.from).push(c.to);
+  });
+  const seen = new Set([to]);
+  const stack = [to];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (cur === from) return '这条连线会造成循环';
+    (adj.get(cur) || []).forEach(nx => { if (!seen.has(nx)) { seen.add(nx); stack.push(nx); } });
+  }
+  return '';
+}
 function connect(from, to) {
-  if (!from || !to || from === to) return;
-  if (state.connections.some(c => c.from === from && c.to === to)) { toast('这条连线已存在'); return; }
+  const reason = connectReason(from, to);
+  if (reason) { toast(reason, reason !== '这条连线已存在'); return false; }
   state.connections.push({ id: uid('conn'), from, to });
   render(); scheduleSave();
   toast('已连接');
+  return true;
 }
+/* 带「撤销」按钮的 toast：#toast 本体 pointer-events:none，按钮自己开回来。
+   普通 toast() 写 textContent 会把按钮一并清掉，不会残留。 */
+function toastUndo(msg, onUndo) {
+  const t = $('#toast');
+  t.textContent = msg;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = '撤销';
+  b.style.cssText = 'pointer-events:auto;margin-left:10px;padding:2px 10px;'
+    + 'border-radius:6px;border:1px solid rgba(255,255,255,.4);'
+    + 'background:transparent;color:#fff;cursor:pointer;font:inherit';
+  b.onclick = () => {
+    clearTimeout(toast._t);
+    t.classList.remove('show');
+    onUndo();
+  };
+  t.appendChild(b);
+  t.classList.remove('err');
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), 6000);
+}
+/* 删连线（双击 / 右键菜单 / 选中后 Delete 都走这里）：删完给 6 秒撤销窗口，
+   恢复的是原连线对象（id 与位置不变）；Ctrl+Z 撤销栈照旧可用。
+   以前双击直接删、无任何提示，第一步操作时撤销栈还没有前态，等于不可恢复。 */
 function removeConnection(id) {
-  state.connections = state.connections.filter(c => c.id !== id);
+  const idx = state.connections.findIndex(c => c.id === id);
+  if (idx < 0) return;
+  const conn = state.connections[idx];
+  state.connections.splice(idx, 1);
   state.wireSel = '';
   render(); scheduleSave();
+  toastUndo('已删除连线', () => {
+    if (state.connections.some(c => c.id === conn.id
+      || (c.from === conn.from && c.to === conn.to))) return;
+    state.connections.splice(Math.min(idx, state.connections.length), 0, conn);
+    render(); scheduleSave();
+    toast('已恢复连线');
+  });
 }
 function deleteNode(id) {
   const n = nodeById(id);
@@ -4517,6 +4730,14 @@ function wireContextMenu(id, cx, cy) {
 
 function openWireDropMenu(cx, cy, wire) {
   const p = screenToWorld(cx, cy);
+  /* 松手在空白 = 就地新建并自动连上：每一项都必须真连上。旧版反向「新建视频
+     片段」与正向「新建提示词节点」只建不连，用户拖了线却得到一个孤节点。 */
+  const spawn = (make) => () => {
+    const n = make(p.x, p.y);
+    if (!n) return;
+    if (wire.reverse) connect(n.id, wire.from);
+    else connect(wire.from, n.id);
+  };
   openContextMenu(cx, cy, wire.reverse
     ? [
       {
@@ -4526,16 +4747,13 @@ function openWireDropMenu(cx, cy, wire) {
           $('#fileImage').click();
         }
       },
-      { label: '新建视频片段', onClick: () => addVideoNodeAt(p.x, p.y) }
+      { label: '新建提示词节点并连接', onClick: spawn(addPromptNodeAt) },
+      { label: '新建视频片段并连接', onClick: spawn(addVideoNodeAt) }
     ]
     : [
-      {
-        label: '新建视频片段并连接', onClick: () => {
-          const n = addVideoNodeAt(p.x, p.y);
-          if (n) connect(wire.from, n.id);
-        }
-      },
-      { label: '新建提示词节点', onClick: () => addPromptNodeAt(p.x, p.y) }
+      { label: '新建视频片段并连接', onClick: spawn(addVideoNodeAt) },
+      { label: '新建图片生成并连接', onClick: spawn((x, y) => addImageGenNodeAt(x, y)) },
+      { label: '新建提示词节点并连接', onClick: spawn(addPromptNodeAt) }
     ]);
 }
 
@@ -4545,16 +4763,24 @@ let nodeClipAt = 0;       // 内存副本的时间戳，用来和 localStorage /
 let serverClip = null;    // 最近一次从服务端读到的剪贴板（右键菜单可用性用）
 
 /* ------------------------------ 撤销 / 重做 ------------------------------ */
-/* 内存快照版：节点 + 连线的深拷贝，右键菜单 / Ctrl+Z / Shift+Ctrl+Z 触发。
+/* 内存快照版：节点 + 连线 + 分组的深拷贝，右键菜单 / Ctrl+Z / Shift+Ctrl+Z 触发。
    覆盖建删节点、连线、拖动、改提示词等一切 state 变化；不入 _versions（那是
    手动永久留档），也不依赖 _backups（那是保存前自动留的服务端备份）。
-   上限 40 步，够覆盖一次排版/整理的全部中间态。 */
+   上限 40 步，够覆盖一次排版/整理的全部中间态。
+   分组（settings.canvasGroups，补丁层 canvas-groups.js 的唯一真源）必须一起进
+   快照：删掉组内节点后分组补丁会把成员摘掉、空组整组消失，只恢复 nodes 的话
+   节点回来了却不在组里（2026-12-18 审查）。groups 为 null 表示当时还没有
+   canvasGroups 这个键，恢复时要把键删掉，而不是留一份后来的分组。 */
 const undoStack = [];
 const redoStack = [];
 const UNDO_LIMIT = 40;
 
+function snapGroups() {
+  const set = state.canvas && state.canvas.settings;
+  return set && Array.isArray(set.canvasGroups) ? set.canvasGroups : null;
+}
 function snapState() {
-  return JSON.stringify({ nodes: state.nodes, connections: state.connections });
+  return JSON.stringify({ nodes: state.nodes, connections: state.connections, groups: snapGroups() });
 }
 function undoPush() {
   const snap = snapState();
@@ -4567,6 +4793,11 @@ function undoApply(snap) {
   const data = JSON.parse(snap);
   state.nodes = data.nodes;
   state.connections = data.connections;
+  if ('groups' in data && state.canvas) {
+    if (!state.canvas.settings || typeof state.canvas.settings !== 'object') state.canvas.settings = {};
+    if (Array.isArray(data.groups)) state.canvas.settings.canvasGroups = data.groups;
+    else delete state.canvas.settings.canvasGroups;
+  }
   if (state.panelId && !nodeById(state.panelId)) { state.panelId = ''; $('#panel').hidden = true; }
   if (state.selId && !nodeById(state.selId)) state.selId = '';
   render(); scheduleSave();
@@ -4814,10 +5045,15 @@ async function pasteNodeAt(p) {
     map.set(src.id, n.id);
     added.push(n);
   });
-  // 整组一起避开已有节点：反复粘贴同一份不会叠在原来的位置
-  for (let i = 0; i < 50 && added.some(n => state.nodes.some(o =>
-    Math.abs(Number(o.x || 0) - n.x) < 8 && Math.abs(Number(o.y || 0) - n.y) < 8)); i++) {
-    added.forEach(n => { n.x += 34; n.y += 34; });
+  /* 整组一起避开已有节点（内部相对布局不动）：按整组包围盒找最近空位，
+     反复粘贴同一份不会叠在原来的位置、也不会压住邻居半张卡。 */
+  if (added.length) {
+    const bx = Math.min(...added.map(n => n.x));
+    const by = Math.min(...added.map(n => n.y));
+    const bw = Math.max(...added.map(n => n.x + (Number(n.w) || 332))) - bx;
+    const bh = Math.max(...added.map(n => n.y + (Number(n.h) || 244))) - by;
+    const spot = freeSpotAt(bx, by, bw, bh);
+    added.forEach(n => { n.x += spot.x - bx; n.y += spot.y - by; });
   }
   state.nodes.push(...added);
   (box.connections || []).forEach(c => {
@@ -4827,6 +5063,11 @@ async function pasteNodeAt(p) {
   });
   const rootNew = map.get(anchorId) || added[0].id;
   state.selId = rootNew;
+  /* 多选集跟随新节点（2026-12-18 QA）：不跟的话粘贴完按 Delete/拖动
+     还作用在旧选中集上。补丁层 __msel.set 只收活节点，基线偏移见 AGENTS §7.1。 */
+  try {
+    if (window.__msel && window.__msel.set) window.__msel.set(added.map(n => n.id));
+  } catch (e) { /* 多选补丁没加载时单选照旧 */ }
   render(); scheduleSave(); openPanel(rootNew);
   const refs = added.length - 1;
   toast('已粘贴' + (KIND_LABEL[cardKind(nodeById(rootNew))] || '节点')
@@ -4849,7 +5090,7 @@ window.addEventListener('keydown', e => {
     if (ctxEl && !ctxEl.hidden) { closeContextMenu(); return; }
     if (dragWire) {
       dragWire = null;
-      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      clearWireHover();
       renderWires();
       return;
     }
@@ -6010,9 +6251,12 @@ async function uploadFiles(files, kind) {
       const name = data.files?.[0]?.comfy_name;
       if (!name) throw new Error('上传失败');
       const url = `/api/view?filename=${encodeURIComponent(name)}&type=input`;
+      /* 落点避让：基准位压住已有节点时挪到最近空位（逐个 push，后面的
+         自动避开前面的）；基准位本身空着时原样落，不漂移 */
+      const spot = freeSpotAt(baseX + i * 340, baseY, 332, 244);
       const node = {
         id: uid(fk === 'audio' ? 'aud' : fk === 'video' ? 'vid' : 'img'),
-        type: 'image', x: baseX + i * 340, y: baseY,
+        type: 'image', x: spot.x, y: spot.y,
         w: 332, h: 244,
         nodeKind: 'asset',   // 上传的就是素材，不是生成节点（用户口径 2026-11-08）
         images: [{ url, kind: fk, name: f.name, origin: 'upload' }],
@@ -6949,6 +7193,33 @@ async function runImage(n) {
 }
 
 /* -------------------------------- 新建节点 ------------------------------- */
+/* 落点避让：想要的位置（左上角 x/y、尺寸 w/h）若压住已有节点，在附近找最近的
+   空位；不重叠就原样返回（双击哪建哪、拖线松手哪建哪，不无故漂移）。
+   候选点取已有节点四边的外侧（贴边 + GAP），按离目标的距离排序逐个验；
+   只拿目标附近的节点生成候选，500 节点画布也不会在点击时卡一帧。
+   补丁层经 __h3.freeSpotAt 复用同一份（拖入文件落点，canvas-node-ux.js）。 */
+function freeSpotAt(x, y, w, h) {
+  const GAP = 24;
+  const rects = state.nodes.map(rectOf);
+  const hit = (px, py) => rects.some(r =>
+    px < r.x + r.w + GAP && px + w + GAP > r.x && py < r.y + r.h + GAP && py + h + GAP > r.y);
+  if (!hit(x, y)) return { x, y };
+  const near = rects.filter(r =>
+    Math.abs(r.x + r.w / 2 - (x + w / 2)) < 2600 && Math.abs(r.y + r.h / 2 - (y + h / 2)) < 2600);
+  const xs = [...new Set([x, ...near.flatMap(r => [r.x + r.w + GAP, r.x - w - GAP])])]
+    .sort((a, b) => Math.abs(a - x) - Math.abs(b - x)).slice(0, 48);
+  const ys = [...new Set([y, ...near.flatMap(r => [r.y + r.h + GAP, r.y - h - GAP])])]
+    .sort((a, b) => Math.abs(a - y) - Math.abs(b - y)).slice(0, 48);
+  const cand = [];
+  xs.forEach(px => ys.forEach(py => cand.push([px, py])));
+  cand.sort((a, b) => ((a[0] - x) ** 2 + (a[1] - y) ** 2) - ((b[0] - x) ** 2 + (b[1] - y) ** 2));
+  for (const [px, py] of cand) if (!hit(px, py)) return { x: Math.round(px), y: Math.round(py) };
+  /* 附近全满（极端密集）：往右一格格挪，总能找到 */
+  let px = x;
+  for (let i = 0; i < 64 && hit(px, y); i++) px += w + GAP;
+  return { x: Math.round(px), y };
+}
+
 function boardCenter() {
   const b = boardRect();
   return screenToWorld(b.left + b.width / 2, b.top + b.height / 2);
@@ -7010,9 +7281,10 @@ function addLongformNode() {
 
 function addVideoNodeAt(wx, wy) {
   const ep = currentEpisode();
+  const spot = freeSpotAt(Math.round(wx - 215), Math.round(wy - 133), 430, 266);
   const n = {
     id: nextVideoId(), type: 'minimax',
-    x: Math.round(wx - 215), y: Math.round(wy - 133),
+    x: spot.x, y: spot.y,
     w: 430, h: 266,
     nodeKind: 'gen',   // 由提示词驱动的生成节点
     minimaxEngine: 'comfyui',
@@ -7040,9 +7312,10 @@ function addAudioNode() { $('#fileAudio').click(); }
  * 卡片形态走基线 video 卡（有成片时直接播），运行进度由补丁层叠加。 */
 function addLongformNodeAt(wx, wy) {
   const ep = currentEpisode();
+  const spot = freeSpotAt(Math.round(wx - 215), Math.round(wy - 133), 430, 266);
   const n = {
     id: uid('lf'), type: 'longform',
-    x: Math.round(wx - 215), y: Math.round(wy - 133),
+    x: spot.x, y: spot.y,
     w: 430, h: 266,
     nodeKind: 'gen',
     prompt: '', name: '',
@@ -7062,10 +7335,11 @@ function addLongformNodeAt(wx, wy) {
 function addImageGenNodeAt(wx, wy, modelKey) {
   /* 传了 id 就按它建（目录里没有也照原样存，卡片会照实报缺），不传才用默认 */
   const model = pickImageModel(modelKey);
+  const spot = freeSpotAt(Math.round(wx - 166), Math.round(wy - 122), 332, 244);
   const n = {
     id: uid(isEditModel(model) ? 'edit' : 'img'),
     type: 'image',
-    x: Math.round(wx - 166), y: Math.round(wy - 122),
+    x: spot.x, y: spot.y,
     w: 332, h: 244,
     nodeKind: 'gen',
     images: [], prompt: '',
@@ -7099,10 +7373,11 @@ function addVoiceNode() {
   return addVoiceNodeAt(c.x, c.y);
 }
 function addVoiceNodeAt(wx, wy) {
+  const spot = freeSpotAt(Math.round(wx - 166), Math.round(wy - 122), 332, 192);
   const node = {
     id: nextVoiceId(),
     type: 'voice',
-    x: Math.round(wx - 166), y: Math.round(wy - 122),
+    x: spot.x, y: spot.y,
     w: 332, h: 168,
     nodeKind: 'gen',
     prompt: '',
@@ -7123,7 +7398,8 @@ function addPromptNode() {
 }
 
 function addPromptNodeAt(wx, wy) {
-  const n = { id: uid('prompt'), type: 'prompt', x: Math.round(wx - 150), y: Math.round(wy - 60), text: '', nodeKind: 'gen' };
+  const spot = freeSpotAt(Math.round(wx - 150), Math.round(wy - 60), 300, 134);
+  const n = { id: uid('prompt'), type: 'prompt', x: spot.x, y: spot.y, text: '', nodeKind: 'gen' };
   state.nodes.push(n);
   state.selId = n.id;
   render(); scheduleSave(); openPanel(n.id);
@@ -7721,6 +7997,12 @@ async function boot() {
       if (migrateSegmentResults(n)) migrated++;
     });
     if (migrated) scheduleSave();   // 升级结果落盘，避免每次打开都重算
+    /* 撤销栈种一份载入态基线：快照平时只在 scheduleSave 防抖后记「变更后」，
+       不种基线的话打开画布后的第一个动作（删节点/删连线）没有前态可退，
+       Ctrl+Z 只会说「已经退到最早一步」。 */
+    undoStack.length = 0;
+    redoStack.length = 0;
+    undoPush();
     state.title = c.title || '未命名画布';
     state.baseUpdatedAt = Number(c.updated_at || 0);
     // 从旧版链接打开的画布，自动归入 分镜台（独立画布列表）
@@ -7831,6 +8113,8 @@ window.__h3 = {
      验收要断言「建出来的节点落在目录默认上」，而不是按 key 建一个再回头查。
      （2026-12-01：这两条路以前写死 krea2，测试只覆盖了带 key 的 addImageGenNodeAt） */
   addImageGenNode, addImageEditNode,
+  // 新节点落点避让（唯一一份）：补丁层自己建节点（拖入文件）也走它，别再抄碰撞逻辑
+  freeSpotAt,
   // 图片工具：清单以目录为准（imageModels 就是被替换过的那一份），
   // 执行靠服务端 compose 组装 —— 补丁层/测试要能直接看当前清单。
   // pickImageModel 也导出去：排障时要能直接验证「未知 id 返回 missing 而不是换一个」

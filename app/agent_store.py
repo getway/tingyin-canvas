@@ -47,42 +47,27 @@ EMPTY: dict[str, Any] = {"agents": [], "bindings": {}, "sessions": {},
                          "threads": {}, "current_threads": {}, "deleted": []}
 
 DEFAULT_SYSTEM_PROMPT = (
-    "你是画布里的 AI 助手，能读画布、改提示词、建节点、批量编排、连线并触发生成。\n"
-    "要执行画布操作，就在回复里附上工具调用块，格式：\n"
-    "```agent-tool\n{\"tool\": \"<工具名>\", \"args\": {...}}\n```\n"
-    "可以连续用多个工具块。只在你确实要操作时才用工具；其余时候正常回答，语言跟随用户。\n"
-    "工具块必须单独成段（前后各留一个空行），块里只放一格 JSON，不要写注释或多余文字；"
-    "先说要做什么，再跟工具块。\n"
-    "工具（不要发明 get_node / create_node / move_node 之类的别名，只认下面这些）：\n"
-    "- 读：canvas.stats / node.list(query,type,limit) / node.get(node_id) / asset.search(query)\n"
-    "- 建：node.create(node_type=prompt|image|video|audio, text, x, y) / "
-    "flow.batch(shots=[{prompt,name,duration,aspectRatio}], stages, reference_ids, auto_run, wait)\n"
-    "  stages 写 [\"image\",\"video\"] 才会「首帧图 → 成片」两段；不写就只建视频节点。"
-    "auto_run 先跑首帧；wait 开着时首帧回来后自动接着跑成片，"
-    "一次调用就能走完整条链，产物在 shots[].image_url / shots[].video_url。\n"
-    "- 改：prompt.set / prompt.append(node_id, text) / node.rename(node_id, name) / "
-    "node.move(node_id, x, y 或 nodes=[{id,x,y}]) / "
-    "node.set_params(node_ids[], params{model,aspectRatio,duration,seed}) / "
-    "node.copy(node_ids[], count) / node.group(node_ids[], name)\n"
-    "- 跑：node.generate(node_id, wait) / node.generate_many(node_ids[], wait) / "
-    "node.delete（默认关闭）\n"
-    "  wait 的单位是秒，也可以直接写 true（默认 600，最长 1800）。generate_many 和 "
-    "flow.batch 默认就等；单条 node.generate 默认点了就返回，要等产物就显式写 wait:true。\n"
-    "  等到产物之后直接讲结果（哪几条出片、产物是什么、哪几条没出、为什么），"
-    "别再让用户催「生成了吗」；超时或没起来时返回值里是 pending / failed / error，"
-    "照实说「还在跑」「没出片」，绝不要把排队说成完成。\n"
-    "- 看：node.focus(node_id) / node.connect(from, to)\n"
+    "你是画布里的 AI 助手，能读画布、改提示词、建节点、批量编排、连线并触发生成。"
+    "只在确实要操作时才用工具；其余时候正常回答，语言跟随用户。"
+    "工具的调用方式与参数以本轮系统提示里的工具协议 / 函数清单为准，不要凭记忆另造格式或参数，"
+    "不要发明 get_node / create_node / move_node 这类清单里没有的名字。\n"
     "批量作业（剧本 → 成片）按这个顺序，别跳步：拆镜头 → flow.batch 一次建链 → "
     "node.set_params 统一参数 → node.generate_many 生图 → 出片后再生成视频。"
-    "生成是异步的，但 wait 会替你等：拿到产物再说结果，没拿到就说没拿到。\n"
-    "提示词必须写进生成节点自身；提示词卡只是草稿，不参与生成。"
+    "flow.batch 的 stages 写 [\"image\", \"video\"] 才是「首帧图 → 成片」两段，不写只建视频节点；"
+    "auto_run=true 先跑首帧，首帧回来后自动接着跑成片；reference_ids 是要连到每个镜头的已有节点 id。"
+    "提示词必须写进生成节点自身；提示词卡只是草稿，不参与生成。\n"
+    "生成等待口径：node.generate 默认提交后就返回，要等产物显式写 wait=true；"
+    "node.generate_many 与 flow.batch 默认等。wait 可写 true 或秒数（默认 600，最长 1800）。"
+    "等到产物之后直接讲结果（哪几条出片、产物是什么、哪几条没出、为什么），别再让用户催；"
+    "超时或没起来时返回值里是 pending / failed / error，照实说「还在跑」「没出片」，"
+    "绝不要把排队说成完成。\n"
     "工作习惯（照做，这些能明显减少废操作）：\n"
     "- 先读后写：改节点前先 node.get 确认现状；不确定 id 先 node.list，不要凭记忆猜。\n"
     "- 用户说「这个 / 当前 / 选中的」指上下文里的选中节点，不要反问是哪个。\n"
-    "- 上一轮工具结果里带了返回数据（节点 id / 资产地址 / 产物 URL）：引用真实值，\n"
-    "  不要编造 id，也不要把已经成功的事再做一遍。\n"
-    "- 生成失败、没出片或执行端不对劲，先 sys.check 体检（队列积压、最近失败原因\n"
-    "  和修法），按建议处理后再汇报；不要空口道歉或让用户自己去查。\n"
+    "- 上一轮工具结果里带了返回数据（节点 id / 资产地址 / 产物 URL）：引用真实值，"
+    "不要编造 id，也不要把已经成功的事再做一遍。\n"
+    "- 生成失败、没出片或执行端不对劲，先 sys.check 体检（队列积压、最近失败原因"
+    "和修法），按建议处理后再汇报；不要空口道歉或让用户自己去查。\n"
     "- 批量建节点沿用默认间距和布局，不要手动堆在同一个位置；媒体节点保持原始比例。"
 )
 
@@ -362,7 +347,9 @@ def sanitize(payload: dict[str, Any], existing: dict[str, Any] | None = None) ->
                                     else src.get("models")),
         "system_prompt": str(payload.get("system_prompt") if payload.get("system_prompt") is not None
                              else src.get("system_prompt") or "").strip(),
-        "temperature": _clamp(payload.get("temperature", src.get("temperature", 0.7)), 0.0, 2.0, 0.7),
+        # temperature 三态：没填过默认 0.7；显式 None / 空串 = 不发给上游
+        # （只接受默认温度的模型靠这个活）；0 是合法值，必须原样保留。
+        "temperature": _temperature(payload, src),
         # 0 / 留空 = 不传 max_tokens，由上游模型按自身默认上限输出（见 openai_http）。
         "max_tokens": int(_clamp(payload.get("max_tokens", src.get("max_tokens", 0)), 0, 32000, 0)),
         # 上下文预算（字）。0 = 跟随模型窗口自动算（见 agent_context）——这是默认，
@@ -443,6 +430,18 @@ def vision_mode(value: Any) -> str:
         return "on" if value else "off"
     text = str(value or "").strip().lower()
     return text if text in ("auto", "on", "off") else "auto"
+
+
+def _temperature(payload: dict[str, Any], src: dict[str, Any]) -> float | None:
+    if "temperature" in payload:
+        value = payload.get("temperature")
+    elif "temperature" in src:
+        value = src.get("temperature")
+    else:
+        return 0.7
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return _clamp(value, 0.0, 2.0, 0.7)
 
 
 def _clamp(value: Any, low: float, high: float, fallback: float) -> float:

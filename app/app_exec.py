@@ -509,10 +509,15 @@ def channel_keys(channel_id: str = "", node_key: str = "") -> list[str]:
         _note_fallback(cid, keys)
         return _pin(keys, node)
     try:
-        default = str(channels.load().get("default") or "")
+        reg = channels.load()
+        default = str(reg.get("default") or "")
+        explicit = bool(reg.get("default_explicit"))
     except Exception:  # noqa: BLE001 - 渠道文件坏了按「没渠道」处理
-        default = ""
-    if default in ("", channels.LOCAL_ID) and len(enabled_keys()) > 1:
+        default, explicit = "", False
+    # 例外只对「没表态」成立：用户显式把本机设为默认，就是要钉本机，
+    # 不能因为池里有多台又把任务撒回全池。
+    if not explicit and default in ("", channels.LOCAL_ID) \
+            and len(enabled_keys()) > 1:
         return _pin([], node, enabled_keys())
     return _pin([k for k in channels.expand(default)], node)
 

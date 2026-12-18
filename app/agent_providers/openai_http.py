@@ -11,8 +11,9 @@
 工具调用这一版（2026-11-20 起）走原生 function calling：画布工具
 （`agent_canvas_tools`）+ 服务端工具（`agent_server_tools`）一起下发给模型，
 服务端按名字分流——画布工具转 step 交浏览器执行，服务端工具自己跑。
-上游不认 `tools` 参数（400）时退回正文 ` ```agent-tool {…} ``` ` 文本协议，
-两条腿走路。"""
+上游不认 `tools` 参数（400/404/422 且不是温度/上下文类错误）时退回正文
+` ```agent-tool {…} ``` ` 文本协议，并发 notice 事件明说已降级，不静默。
+工具名下发时换成下划线版（严格网关不收点号），回包映射回点号协议名。"""
 from __future__ import annotations
 
 import asyncio
@@ -56,12 +57,80 @@ MAX_TOOL_ROUNDS = 3
 # 带 tools 时必须盖掉正文协议那句「只输出 agent-tool 围栏」：模型会把围栏名
 # 当成函数名去调（2026-11-23 现场：连调三次 agent-tool，全被服务端拒掉）。
 NATIVE_HINT = (
-    "【这一轮的工具调用方式】画布工具服务端工具都已作为函数（tools）直接提供："
-    "要做事就直接发起函数调用。**不要**输出 ```agent-tool 代码块，也不要调用名为 "
-    "agent-tool 的函数——那是给不支持函数调用的运行环境准备的文本协议，当前不适用。"
+    "【这一轮的工具调用方式】画布工具与服务端工具都已作为函数（tools）直接提供"
+    "（函数名是点号协议名的下划线版，如 node_create）：要做事就直接发起函数调用。"
+    "**不要**输出 ```agent-tool 代码块，也不要调用名为 agent-tool 的函数——"
+    "那是给不支持函数调用的运行环境准备的文本协议，当前不适用。"
     "更不要在正文里贴 ```json 代码块或裸 JSON 的工具调用：那不会被执行，"
     "用户只会看到一堆花括号，你也不会拿到工具结果继续作答。"
 )
+
+# tools 被上游拒绝、降级为文本协议时给用户看的说明（notice 事件，前端可见展示）。
+TOOLS_DEGRADED_NOTICE = (
+    "这个模型/网关不接受函数调用（tools），已降级为文本协议继续："
+    "工具调用能力受限，可能不如原生模式稳定。换一个支持 tools 的模型可恢复。"
+)
+
+# 这些 400 不是 tools 的问题：剥掉 tools 重发只会把真错误盖住，必须原样报错。
+_NON_TOOLS_HINTS = ("temperature", "top_p", "max_tokens", "max tokens",
+                    "max_completion_tokens") + _OVERFLOW_HINTS
+
+
+def temperature_of(agent: dict[str, Any], default: float | None = 0.7) -> float | None:
+    """助手配置的温度三态：未设 → default；显式 None/空串 → None（不发）；
+    0 是合法值原样返回（旧写法 `or 0.7` 会把 0 偷换成 0.7）。"""
+    if "temperature" not in agent:
+        return default
+    value = agent.get("temperature")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _wire_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """下发形状：函数名点号 → 下划线（node.create → node_create）。
+
+    严格网关对函数名只收 [a-zA-Z0-9_-]，点号直接 400。内部清单保持点号
+    协议名，回包经 `proto.normalize_tool_name` 映射回来，执行端无感。
+    """
+    out = []
+    for row in tools:
+        fn = dict(row.get("function") or {})
+        fn["name"] = str(fn.get("name") or "").replace(".", "_")
+        out.append({**row, "function": fn})
+    return out
+
+
+def _tools_rejected(status: int, body: str) -> bool:
+    """这次失败是不是「上游不接受 tools」：400/404/422 都算，
+    但温度/上下文/max_tokens 类错误先排除——那是参数问题，降级救不了。"""
+    if status not in (400, 404, 422):
+        return False
+    text = str(body or "").lower()
+    return not any(hint in text for hint in _NON_TOOLS_HINTS)
+
+
+def _fence_system(system: str) -> str:
+    """降级时把系统提示里的 native 协议说明整段换成围栏版。
+
+    留着 native 版那句「不要输出围栏」，这一轮就既没有 tools 参数、又被
+    明令禁止用围栏——两条腿都被砍（2026-12-07 现场）。上下文里没有协议
+    说明时（非画布会话）直接补一份围栏版，模型才知道怎么调工具。
+    """
+    fence = proto.protocol_doc(agent_store.TOOL_GROUPS, native=False)
+    native = proto.protocol_doc(agent_store.TOOL_GROUPS, native=True)
+    if native in system:
+        return system.replace(native, fence)
+    if NATIVE_HINT in system:
+        return system.replace(NATIVE_HINT, fence)
+    if "【画布工具协议】" in system:
+        return system
+    return f"{system}\n\n{fence}"
 
 # 模型自己编的「围栏名」当函数名时的兜底：把它拆回 tool + args 两个字段。
 _FENCE_NAMES = frozenset({"agent-tool", "agent_tool", "agenttool", "agent tool"})
@@ -456,7 +525,7 @@ def _denied(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 "summary": f"这个助手没开「{proto.LABELS.get(name, name)}」这类操作的权限"}
     if "agent-tool" in str(name).lower().replace("_", "-"):
         return {"ok": False, "data": None,
-                "summary": "不要调用 agent-tool：直接调用具体工具（如 node.get / prompt.set）"}
+                "summary": "不要调用 agent-tool：直接调用函数清单里的具体工具（如 node_get / prompt_set）"}
     return {"ok": False, "data": None,
             "summary": f"没有 {name} 这个工具：名字只能取工具清单里的，不要自己发明"}
 
@@ -624,7 +693,9 @@ async def chat_stream(agent: dict[str, Any], message: str,
     write_allowed = bool((agent.get("capabilities") or {}).get("write"))
     allowed = {row["function"]["name"] for row in tools}
     system = system_prompt(agent, context)
-    if tools:
+    if tools and "【画布工具】" not in system and "【画布工具协议】" not in system:
+        # routes_agent 已按 native 二选一拼好协议说明时不再叠加；
+        # 非画布会话没有协议说明，补一句短的 native 口径。
         system = f"{system}\n\n{NATIVE_HINT}"
     # 附件正文是最占地方、也最容易被裁的那一块：两份 docx 上万字，加上
     # 工具协议与系统提示，很容易顶穿预算。硬报错（「上下文超了」）对用户
@@ -650,19 +721,22 @@ async def chat_stream(agent: dict[str, Any], message: str,
         while True:
             messages = _build(limit)
             retry = False
-            for round_no in range(MAX_TOOL_ROUNDS + 1):
+            round_no = 0
+            while round_no <= MAX_TOOL_ROUNDS:
                 payload: dict[str, Any] = {
                     "model": model_of(agent, model),
                     "messages": messages,
                     "stream": True,
-                    "temperature": float(agent.get("temperature") or 0.7),
                 }
+                temp = temperature_of(agent)
+                if temp is not None:
+                    payload["temperature"] = temp
                 max_tokens = int(agent.get("max_tokens") or 0)
                 if max_tokens > 0:
                     payload["max_tokens"] = max_tokens
                 # 最后一轮不再带 tools：强制模型给文字结论，避免无限续工具。
                 if tools and round_no < MAX_TOOL_ROUNDS:
-                    payload["tools"] = tools
+                    payload["tools"] = _wire_tools(tools)
 
                 text = ""
                 calls: dict[int, dict[str, str]] = {}
@@ -672,7 +746,7 @@ async def chat_stream(agent: dict[str, Any], message: str,
                     async with client.stream("POST", endpoint, json=payload,
                                              headers=_headers(agent)) as response:
                         if response.status_code >= 400:
-                            body = (await response.aread()).decode("utf-8", "ignore")[:400]
+                            body = (await response.aread()).decode("utf-8", "ignore")[:4000]
                             if (pending_images or pending_audios) and \
                                     response.status_code in (400, 413, 415, 422):
                                 # 附件这一腿断了：摘掉附件、退回纯文本重发，并把原因
@@ -701,20 +775,21 @@ async def chat_stream(agent: dict[str, Any], message: str,
                                         f"核对这个模型的「上下文窗口」。）\n\n")
                                 yield proto.embed_event({"type": "text", "delta": note})
                                 break
-                            if response.status_code == 400 and tools and round_no == 0:
-                                # 上游不认 tools 参数：剥掉退回纯文本协议（助手退化为
-                                # 正文工具块，能力变窄但不死）。
-                                # 必须同步摘掉 NATIVE_HINT 并重拼 messages：system 在循环外
-                                # 只算一次、_build 闭包捕获的是变量本身，重新赋值后下一轮
-                                # 才用得上。留着那句「不要输出 ```agent-tool 围栏」，这一轮
-                                # 就既没有 tools 参数、又被明令禁止用围栏 —— 两条腿都被砍，
-                                # 助手彻底不会干活（2026-12-07 现场）。摘掉后 system 里剩下的
-                                # 是 routes_agent 拼的 dual 协议文档，它本来就写了
-                                # 「没有 tools 参数时才输出围栏」。
+                            if "tools" in payload and _tools_rejected(
+                                    response.status_code, body):
+                                # 上游不认 tools 参数（400/404/422，不限轮次；
+                                # 温度/上下文/max_tokens 类错误已在
+                                # _tools_rejected 里排除、走下面的原样报错）：
+                                # 剥掉 tools 退回文本围栏协议，并把系统提示里的
+                                # native 说明整段换成围栏版（_fence_system）。
+                                # messages 只换首行 system，工具轮已积累的
+                                # tool 结果不能丢。notice 在流外发（见下）。
                                 tools = []
                                 degraded = True
-                                system = system_prompt(agent, context)
-                                messages = _build(limit)
+                                system = _fence_system(system)
+                                if messages and messages[0].get("role") == "system":
+                                    messages[0] = {**messages[0], "content":
+                                                   _fence_system(str(messages[0].get("content") or ""))}
                             else:
                                 raise ProviderError(_http_error(response.status_code, body))
                         async for line in response.aiter_lines():
@@ -761,7 +836,12 @@ async def chat_stream(agent: dict[str, Any], message: str,
                 except ProviderError:
                     raise
 
-                if retry or degraded:
+                if degraded:
+                    # 降级必须可见：notice 事件由前端展示，不静默变弱。
+                    yield proto.embed_event({"type": "notice",
+                                             "text": TOOLS_DEGRADED_NOTICE})
+                    continue
+                if retry:
                     continue
 
                 if not calls:
@@ -793,6 +873,12 @@ async def chat_stream(agent: dict[str, Any], message: str,
                 has_server_call = False
                 for i, slot in enumerate(ordered):
                     name, args = _call_of(slot)
+
+                    if name == proto.ASK_TOOL and name in allowed:
+                        # 确认卡不是动作：转 ask 事件交前端渲染，用户确认后
+                        # 带「【已确认的选择】」发新请求续跑。
+                        canvas_frames.append(proto.embed_event(proto.ask_event(args)))
+                        continue
 
                     if proto.is_canvas_tool(name) and name in allowed:
                         # 画布工具：发 step 给前端执行；本轮到此为止，
@@ -839,57 +925,136 @@ async def chat_stream(agent: dict[str, Any], message: str,
                 # 没有画布工具、只有服务端工具：走原生回喂循环，下一轮模型给结论。
                 if not has_server_call:
                     return
+                round_no += 1
             if not retry:
                 return
 
 
+async def _probe_once(client: httpx.AsyncClient, endpoint: str,
+                      headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+    """发一次与聊天同形状的流式请求，读到首个非空 content delta 才算过。
+
+    返回 {status, content, body, sse}：sse=False 表示 200 但不是 SSE
+    （HTML 首页 / 非流式 JSON 都算——聊天走流式，这类上游聊不了）。
+    """
+    async with client.stream("POST", endpoint, json=payload, headers=headers) as response:
+        if response.status_code >= 400:
+            body = (await response.aread()).decode("utf-8", "ignore")[:4000]
+            return {"status": response.status_code, "content": "", "body": body, "sse": False}
+        content = ""
+        saw_data = False
+        async for line in response.aiter_lines():
+            line = str(line or "").strip()
+            if not line.startswith("data:"):
+                continue
+            raw = line[5:].strip()
+            if not raw or raw == "[DONE]":
+                continue
+            saw_data = True
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(obj.get("error"), dict):
+                return {"status": response.status_code, "content": "",
+                        "body": str(obj["error"].get("message") or obj["error"])[:400],
+                        "sse": True, "stream_error": True}
+            choices = obj.get("choices") or []
+            delta = (choices[0] or {}).get("delta") or {} if choices else {}
+            chunk = delta.get("content")
+            if isinstance(chunk, str) and chunk:
+                content += chunk
+                if content.strip():
+                    break          # 首字到了就够了，不必等整段说完
+        return {"status": response.status_code, "content": content, "body": "",
+                "sse": saw_data}
+
+
 async def probe(agent: dict[str, Any], model: str = "") -> dict[str, Any]:
-    """「测试连接」：只发一句极短的话，验证 key / 地址 / 模型三者是否配套。"""
+    """「测试连接」：与聊天同形状分段验证——连通 / 流式首字 / tools 接受度。
+
+    以前是非流式、无 tools、无温度、空回复也算过，测绿了聊天照样红。
+    现在发 stream:true + 配置温度（未设/None 不发，0 发 0）+ 一个 dummy
+    tool，读到首个非空 content delta 才算流式过；空回复、HTML、非流式
+    JSON 一律判失败并在 stages/reason 里说清哪段挂。
+
+    tools 被拒（400/404/422 且非温度/上下文类）不算整体失败：去掉 tools
+    重测，流式过了就 ok=True 并带 warning——聊天会降级为文本协议，
+    用户有权在测试时就知道，而不是聊到一半才发现变弱。
+    """
     started = time.time()
+    stages: dict[str, Any] = {"connect": False, "stream": False, "tools": None}
     try:
         payload: dict[str, Any] = {
             "model": model_of(agent, model),
             "messages": [{"role": "user", "content": "请只回复两个字：正常"}],
-            "stream": False,
-            "max_tokens": 16,
+            "stream": True,
         }
+        temp = temperature_of(agent, default=None)
+        if temp is not None:
+            payload["temperature"] = temp
+        configured = int(agent.get("max_tokens") or 0)
+        # 推理模型思考也要吃 token，16 太容易空回复误判；封顶 64 省成本。
+        payload["max_tokens"] = min(configured, 64) if configured > 0 else 64
         _key(agent)
         endpoint = _endpoint(agent)
         headers = _headers(agent)
     except ProviderError as exc:
         # 「测试连接」本来就是要查出没填 key / 地址不对，这类错误必须结构化返回，
         # 不能抛——否则前端拿到 500 正文，弹出来的是一串 ASGI 堆栈。
-        return {"ok": False, "reason": str(exc)}
+        return {"ok": False, "reason": str(exc), "stages": stages}
+    want_tools = agent.get("native_tools") is not False
+    if want_tools:
+        payload["tools"] = [{"type": "function", "function": {
+            "name": "probe_ping", "description": "连通性测试占位工具，不要调用",
+            "parameters": {"type": "object", "properties": {}}}}]
     timeout = httpx.Timeout(CONNECT_TIMEOUT, read=30.0)
+    warning = ""
     try:
         async with httpx.AsyncClient(timeout=timeout, **_client_kwargs(endpoint)) as client:
-            response = await client.post(endpoint, json=payload, headers=headers)
+            result = await _probe_once(client, endpoint, headers, payload)
+            stages["connect"] = True
+            if want_tools and _tools_rejected(result["status"], result["body"]):
+                stages["tools"] = False
+                retry = {k: v for k, v in payload.items() if k != "tools"}
+                result = await _probe_once(client, endpoint, headers, retry)
+                if result["status"] < 400 and result["content"].strip():
+                    warning = ("上游不接受 tools（函数调用）：连接与流式正常，"
+                               "但聊天将降级为文本协议，工具调用能力受限")
+            elif want_tools and result["status"] < 400:
+                stages["tools"] = True
     except httpx.TimeoutException:
-        return {"ok": False, "reason": "连接超时（30s）"}
+        return {"ok": False, "reason": "连接超时（30s）", "stages": stages}
     except httpx.ConnectError as exc:
-        return {"ok": False, "reason": f"连不上地址：{exc}"}
+        return {"ok": False, "reason": f"连不上地址：{exc}", "stages": stages}
     except httpx.HTTPError as exc:
-        return {"ok": False, "reason": f"请求失败：{type(exc).__name__}"}
+        return {"ok": False, "reason": f"请求失败：{type(exc).__name__}", "stages": stages}
 
     latency = int((time.time() - started) * 1000)
-    if response.status_code >= 400:
-        return {"ok": False, "reason": _http_error(response.status_code, response.text[:400]),
-                "latency_": latency}
-    try:
-        data = response.json()
-    except ValueError:
-        return {"ok": False, "reason": "上游返回的不是 JSON", "latency_": latency}
-    if isinstance(data.get("error"), dict):
-        return {"ok": False, "reason": str(data["error"].get("message") or data["error"])[:300],
-                "latency_": latency}
-    preview = ""
-    try:
-        preview = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-    except (AttributeError, IndexError, TypeError):
-        preview = ""
-    return {"ok": True, "latency_": latency, "model": payload["model"],
-            "preview": preview.strip()[:40]}
-
+    if result["status"] >= 400:
+        reason = _http_error(result["status"], result["body"])
+        if stages["tools"] is False:
+            reason += "（带 tools 与不带 tools 都被拒）"
+        return {"ok": False, "reason": reason, "latency_": latency, "stages": stages}
+    if result.get("stream_error"):
+        return {"ok": False, "reason": f"流式响应里报错：{result['body']}",
+                "latency_": latency, "stages": stages}
+    if not result["sse"]:
+        return {"ok": False,
+                "reason": "上游返回的不是流式响应（可能是 HTML 页面或非流式 JSON），"
+                          "聊天需要 SSE 流式——检查 API 地址是否填到 /v1 为止",
+                "latency_": latency, "stages": stages}
+    if not result["content"].strip():
+        return {"ok": False,
+                "reason": "上游流式返回了空回复（没有正文增量），聊天会无话可说",
+                "latency_": latency, "stages": stages}
+    stages["stream"] = True
+    out: dict[str, Any] = {"ok": True, "latency_": latency, "model": payload["model"],
+                           "preview": result["content"].strip()[:40], "stages": stages}
+    if warning:
+        out["warning"] = warning
+        out["degraded"] = True
+    return out
 
 def _http_error(status: int, body: str) -> str:
     tips = {

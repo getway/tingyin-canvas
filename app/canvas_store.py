@@ -181,7 +181,10 @@ def _blank_fields() -> dict:
         "nodes": [],
         "connections": [],
         "logs": [],
-        "settings": {},
+        # h3Tidy：基线载入时对没标过的画布自动 tidyLayout（旧画布首次整理）。
+        # 本机新建的画布从出生就标上——用户摆好的布局刷新时不许被当旧画布重排
+        # （2026-12-18 QA P1）；导入的旧画布不走这里，整理行为不变。
+        "settings": {"h3Tidy": True},
         "viewport": {"x": 0, "y": 0, "s": 1},
     }
 
@@ -554,6 +557,8 @@ def purge_deleted(kind: str = "") -> dict:
 
 def update_meta(canvas_id: str, patch: dict) -> dict:
     canvas = load_canvas(canvas_id)
+    if patch.get("title") is None and patch.get("name") is not None:
+        patch = {**patch, "title": patch["name"]}   # name 是 title 的别名
     for key in ("title", "icon", "owner", "color", "project", "cover"):
         if patch.get(key) is not None:
             value = str(patch.get(key) or "").strip()

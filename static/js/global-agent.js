@@ -286,6 +286,7 @@
   }
   function buildContext() {
     var parts = ['当前页面：' + location.pathname];
+    if (window.__studioContext) parts.push(String(window.__studioContext));
     var cg = window.__cagent;
     if (cg && cg.canvasState) {
       try {
@@ -2075,7 +2076,18 @@
       var reader = resp.body.getReader(), decoder = new TextDecoder(), buf = '';
       function pump() {
         return reader.read().then(function (r) {
-          if (r.done) { finish(msg); return; }
+          if (r.done) {
+            /* 流干净地关了、但没收到 done 事件 = 中途断开（上游/代理掐流）。
+               半截正文不许当完整结论（2026-12-18 QA）：标截断 + 错误卡重试，
+               已收到的部分保留给用户看。用户自己点的停止走 stopped，不算截断。 */
+            if (!msg.done && !msg.err && !msg.stopped) {
+              msg.truncated = true;
+              msg.err = { kind: 'truncated', title: '回复中断了',
+                hint: '连接在回复完成前断开，上面是已收到的部分，可能不完整。点「重试」重新生成。',
+                acts: ['retry'], detail: '' };
+            }
+            finish(msg); return;
+          }
           buf += decoder.decode(r.value, { stream: true });
           var lines = buf.split('\n'); buf = lines.pop();
           lines.forEach(function (line) {
@@ -2148,6 +2160,12 @@
     /* 用户已经点过停止：剩下的步骤一律不再执行。喊停之后还去改画布，
        是最不该有的「听话不及时」。 */
     if (msg.stopped) return;
+    /* 截断同理：声明了一半的步骤不执行（参数可能没吐完），落终态等重试。 */
+    if (msg.truncated) {
+      settleSteps(msg, '回复中断，未执行');
+      renderMessages(); persistMessages();
+      return;
+    }
     var todo = msg.steps.filter(function (s) {
       return s.status === 'declared' && s.tool && CANVAS_TOOLS[s.tool] && !SERVER_TOOLS[s.tool];
     });

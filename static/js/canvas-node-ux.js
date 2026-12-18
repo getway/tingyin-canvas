@@ -404,12 +404,17 @@
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       const fk = fileKindOf(f) || 'image';
-      /* 1. 先建 blob 占位节点，立刻出现在画布上（落点以鼠标为中心） */
+      /* 1. 先建 blob 占位节点，立刻出现在画布上（落点以鼠标为中心；
+         压住已有节点时经基线 freeSpotAt 挪到最近空位，逐个 push 互避） */
       const blobUrl = fk === 'image' ? URL.createObjectURL(f) : '';
+      const wantX = Math.round(cx - 166 + i * 340), wantY = Math.round(cy - 122);
+      const spot = (window.__h3 && typeof window.__h3.freeSpotAt === 'function')
+        ? window.__h3.freeSpotAt(wantX, wantY, 332, 244)
+        : { x: wantX, y: wantY };
       const node = {
         id: uid(fk === 'video' ? 'vid' : fk === 'audio' ? 'aud' : 'img'),
         type: 'image',
-        x: Math.round(cx - 166 + i * 340), y: Math.round(cy - 122),
+        x: spot.x, y: spot.y,
         w: 332, h: 244,
         nodeKind: 'asset',   // 拖进来的文件是素材，不是生成节点
         images: [{ url: blobUrl || '', kind: fk, name: f.name, _pending: true }],

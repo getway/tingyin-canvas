@@ -16,7 +16,8 @@
  *     从上到下、从左到右 —— 与基线 upstreamRefList 的连线顺序同口径，
  *     所以提示词里的 <Picture 1> 就是最上面那张。
  *   · 建完清空多选（选中集交给基线单选：新节点），避免「+」一直挂着旧选中。
- *   · 选中集外圈一道虚线圆角框（视觉上的「自动分组」，不改画布数据），每个选中节点
+ *   · 选中集外圈一道虚线圆角框（视觉上的「自动分组」，不改画布数据），框左上角
+ *     标「已选 N 个 · W×H」（世界坐标尺寸，UX 22），每个选中节点
  *     再画一条汇聚到「+」的预览连线 —— 与用户截图同款。预览连线只画在本脚本的覆盖层，
  *     **绝不写 state.connections、也不调 renderWires**，否则会被当成真连线存盘。
  *
@@ -36,7 +37,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026.12.06.2';
+  var VERSION = '2026.12.18.1';
   var MIN = 2;              /* 至少两个才出 + */
   var GAP = 96;             /* 新节点离包围盒右缘的世界坐标间距 */
   var HOT_MS = 600;         /* 交互后保持逐帧刷新的时长 */
@@ -46,7 +47,7 @@
   var AVOID = 38;           /* 与节点自己的右 + 号撞位时往下让多少 */
 
   var btn = null, menu = null;
-  var decor = null, frame = null, wires = null;
+  var decor = null, frame = null, wires = null, frameLabel = null;
   var decorSig = '', decorWires = 0;
   var menuOpen = false;
   var rafOn = false, hotUntil = 0;
@@ -228,6 +229,16 @@
     wires.className = 'mp-wires';
     wires.setAttribute('aria-hidden', 'true');
     decor.appendChild(wires);
+    /* 包围盒标签（UX 22）：数量 + 世界尺寸。样式走内联——
+       canvas-multi-plus.css 不在本轮所有权内；decor 本身 pointer-events:none。 */
+    frameLabel = document.createElement('div');
+    frameLabel.className = 'mp-frame-label';
+    frameLabel.style.cssText = 'position:absolute;left:0;top:0;padding:2px 8px;'
+      + 'border-radius:999px;font-size:11px;line-height:1.5;white-space:nowrap;'
+      + 'color:var(--h3-text,#eee);background:var(--h3-panel,#1a1a1e);'
+      + 'border:1px solid var(--h3-line,rgba(120,120,130,.45));'
+      + 'box-shadow:0 2px 10px rgba(0,0,0,.22)';
+    decor.appendChild(frameLabel);
   }
   function setVar(el, k, v) {
     var s = v.toFixed(1) + 'px';
@@ -264,6 +275,17 @@
         + ' ' + (ex - k).toFixed(1) + ' ' + ey.toFixed(1)
         + ' ' + ex.toFixed(1) + ' ' + ey.toFixed(1) + '"/>');
     });
+    /* 标签贴框左上角外侧；框顶贴近画布上缘时挪到框内，别被覆盖层裁掉 */
+    if (frameLabel) {
+      var wb = worldBox(ids);
+      var text = '已选 ' + ids.length + ' 个'
+        + (wb ? ' · ' + Math.round(wb.w) + '×' + Math.round(wb.h) : '');
+      if (frameLabel.textContent !== text) frameLabel.textContent = text;
+      var lx = Math.max(2, r.left - FRAME_PAD - b.left);
+      var ly = r.top - FRAME_PAD - b.top - 26;
+      if (ly < 2) ly = r.top - FRAME_PAD - b.top + 4;
+      frameLabel.style.transform = 'translate3d(' + lx.toFixed(1) + 'px,' + ly.toFixed(1) + 'px,0)';
+    }
     decorWires = parts.length;
     var sig = parts.join('');
     if (sig !== decorSig) {
@@ -633,7 +655,8 @@
       items: function () { return itemsOf(selection()); },
       title: function () { return titleOf(selection()); },
       visible: function () { return !!(btn && !btn.hidden); },
-      decor: function () { return { frame: !!(decor && !decor.hidden), wires: decorWires }; },
+      decor: function () { return { frame: !!(decor && !decor.hidden), wires: decorWires,
+        label: frameLabel ? frameLabel.textContent : '' }; },
       menuOpen: function () { return menuOpen; }
     };
   }

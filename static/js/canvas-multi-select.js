@@ -6,10 +6,15 @@
  *   （素材卡、生成节点、提示词节点一视同仁）。
  *
  * 交互：
- *   · Ctrl/⌘ + 左键拖框 = 加选框内节点（拖框过程实时预览命中）；
- *   · Ctrl/⌘ + 左键点节点 = 切换该节点；点空白 = 清空；
+ *   · Ctrl/⌘/Shift + 左键拖框 = 与已有选区取并集加选框内节点（拖框过程实时预览命中）；
+ *   · Ctrl/⌘/Shift + 左键点节点 = 增减选该节点；点空白 = 清空；
  *   · 直接拖动任一已选节点 = 全部选中节点一起移动；
  *   · 普通点空白 / 未选节点 = 清空多选（回到基线单选）；Ctrl+A 全选；Esc 取消。
+ *   · 2026-12-18（UX 4）：多选 Ctrl/⌘+C 复制全部选中（含选区内部连线，写基线
+ *     同款节点剪贴板格式，Ctrl+V 由基线粘贴并重映射 id）；Ctrl/⌘+D 原地复制
+ *     选中（单选走基线 selId、多选走选中集），新 id、内部连线重映射、落点
+ *     偏移 36px 且不与已有节点完全重叠，复制完选中副本。完整包含的分组
+ *     一并复制成新组（只复制一半成员的组不跟）。
  *   · 2026-12-06（用户口径「框选节点后可以按 del 删除节点」）：选中集非空时按 Delete
  *     弹站内确认框，确认后把选中节点连同它们的连线一起删掉。基线 h3-canvas.js 写明
  *     「键盘 Delete、Backspace 一律不删节点」（只删选中的连线），所以这里只认本脚本
@@ -19,8 +24,9 @@
  *     连带它的连线。删哪个不看 wireSel/selId 的固定优先级 —— 基线点连线并不清 selId，
  *     两者能同时为真；按手势记录 lastPick，这次点的是线就交回基线删线，点的是节点就删节点。
  *     删除动作只有 removeIds 一份。
- *   · 2026-11-24：Ctrl/⌘ 起手的选中，msel:change 带 detail.multi=true。对比浮层据此
- *     延迟自动弹——否则 Ctrl+点第二张图就被全屏浮层盖住，第三张根本点不到。
+ *   · 2026-11-24：Ctrl/⌘ 起手的选中，msel:change 带 detail.multi=true。
+ *     2026-12-18 起对比不再自动弹（UX 1，改多选浮条显式「对比」按钮），
+ *     multi 标记保留给其它补丁识别多选手势。
  *
  * 与基线的分工（关键，别改成自己接管拖拽）：
  *   · Ctrl 起手在 document 捕获阶段 stopPropagation，挡掉基线 mousedown（否则会同时拖节点/平移）；
@@ -43,7 +49,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026.12.08.2';
+  var VERSION = '2026.12.18.1';
   var selected = new Set();
   var box = null, tip = null, obs = null;
   var marquee = null, batch = null;
@@ -106,7 +112,7 @@
     if (tip) {
       tip.hidden = selected.size === 0;
       if (selected.size) {
-        tip.textContent = '已选 ' + selected.size + ' 个节点 · 拖动任一节点批量移动 · Del 删除 · Ctrl+框选加选 · Esc 取消';
+        tip.textContent = '已选 ' + selected.size + ' 个节点 · 拖动任一节点批量移动 · Ctrl+D 复制 · Del 删除 · Shift/Ctrl+点选增减 · Esc 取消';
       }
     }
     /* 选中集变化广播：分组脚本（canvas-groups.js）据此画「新建分组」浮条与组框高亮，
@@ -125,8 +131,19 @@
     paint();
   }
 
+  /* 多选集为空时 Shift/Ctrl 点选：先把基线单选（state.selId）并进来，
+     否则「先点选 A、再 Shift 点 B」只剩 B（主流画布是 A+B）。只读 selId 不写。 */
+  function seedFromSingle() {
+    if (selected.size) return;
+    var s = st();
+    if (s && s.selId && (s.nodes || []).some(function (n) { return n.id === s.selId; })) {
+      selected.add(s.selId);
+    }
+  }
+
   function toggle(id) {
-    if (selected.has(id)) selected.delete(id);
+    seedFromSingle();
+    if (selected.has(id) && selected.size > 1) selected.delete(id);
     else selected.add(id);
     paint();
   }
@@ -187,6 +204,7 @@
     marquee = null;                     /* 先清状态，paint 才会把预览 class 摘掉 */
     if (box) box.hidden = true;
     if (m.moved) {
+      seedFromSingle();
       m.hit.forEach(function (id) { selected.add(id); });
       paint();
     } else if (m.startId) {
@@ -281,8 +299,10 @@
        组框例外：不按修饰键时交给分组脚本（按住框内空白 = 整组拖动），
        按住 Ctrl/⌘ 时仍归这里（从框上起手也能框选）。 */
     if (e.target.closest && e.target.closest('.grp-head,.grp-bar')) return;
-    if (e.target.closest && e.target.closest('.grp-box') && !(e.ctrlKey || e.metaKey)) return;
-    if (e.ctrlKey || e.metaKey) {
+    if (e.target.closest && e.target.closest('.grp-box') && !(e.ctrlKey || e.metaKey) && !e.shiftKey) return;
+    /* Shift 与 Ctrl/⌘ 同权（UX 7）：点选增减、框选与已有选区并集
+       （finishMarquee 本来就是往 selected 里 add，不先清空）。 */
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
       multiGesture = true;              /* 一直留到下一次普通点选 / Esc，覆盖整段多选手势 */
       if (uiTarget(e.target)) return;
       startMarquee(e);
@@ -456,8 +476,197 @@
     return true;
   }
 
+  /* --------------------- 复制全部选中 / 原地复制（UX 4） ---------------------
+   * 基线 copyNode 只复制单节点（+一级上游素材），pasteNodeAt 已会把剪贴板
+   * 整组节点重映射新 id、内部连线跟着走、落点避开完全重叠——所以多选
+   * Ctrl+C 只需按同一格式（{v:2,at,anchor,nodes,connections}，双写
+   * localStorage 'h3.nodeClipboard' + PUT /api/clipboard）写全部选中，
+   * 粘贴仍走基线一份实现。Ctrl+D 不经剪贴板：直接克隆落画布。
+   * 两条路共用 cloneNode / internalConnections，运行期字段不带走
+   * （与基线 clipboardPayload 同口径）。 */
+  function uid(prefix) {
+    var c = window.crypto || {};
+    var head = prefix ? prefix + '_' : '';
+    if (typeof c.randomUUID === 'function') return head + c.randomUUID().replace(/-/g, '');
+    var b = new Uint8Array(16);
+    if (typeof c.getRandomValues === 'function') c.getRandomValues(b);
+    else for (var i = 0; i < 16; i += 1) b[i] = Math.floor(Math.random() * 256);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    return head + Array.from(b, function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+  }
+  function nodeById(id) {
+    var s = st();
+    var list = (s && s.nodes) || [];
+    for (var i = 0; i < list.length; i += 1) if (list[i] && list[i].id === id) return list[i];
+    return null;
+  }
+  function cloneNode(n) {
+    var copy = JSON.parse(JSON.stringify(n));
+    ['_pending', 'running', 'error', 'progress', 'taskId'].forEach(function (k) { delete copy[k]; });
+    return copy;
+  }
+  function internalConnections(idSet) {
+    var s = st();
+    return ((s && s.connections) || []).filter(function (c) {
+      return c && idSet.has(c.from) && idSet.has(c.to);
+    }).map(function (c) { return JSON.parse(JSON.stringify(c)); });
+  }
+  function notify(msg, isErr) {
+    var h = window.__h3;
+    if (h && typeof h.toast === 'function') { try { h.toast(msg, !!isErr); } catch (err) { } }
+  }
+
+  /* Ctrl/⌘+C（多选集非空时）：全部选中写节点剪贴板。只带选区内部连线，
+     不擅自把未选中的上游也塞进来（数量与用户看到的选中一致）。 */
+  function copySelected() {
+    var ids = Array.from(selected).filter(function (id) { return !!nodeById(id); });
+    if (!ids.length) return 0;
+    var conns = internalConnections(new Set(ids));
+    var box = {
+      v: 2, at: Date.now(), anchor: ids[0],
+      nodes: ids.map(function (id) { return cloneNode(nodeById(id)); }),
+      connections: conns
+    };
+    try { localStorage.setItem('h3.nodeClipboard', JSON.stringify(box)); } catch (err) { }
+    try {
+      fetch('/api/clipboard', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(box)
+      }).catch(function () { });
+    } catch (err) { /* 服务端副本失败不影响本地粘贴 */ }
+    notify('已复制 ' + ids.length + ' 个节点'
+      + (conns.length ? ' · 含 ' + conns.length + ' 条内部连线' : '')
+      + '（Ctrl+V 粘贴）');
+    return ids.length;
+  }
+
+  /* 新 id 与基线 pasteNodeAt 同口径：视频 H3-C##、音频 tts-##、提示词
+     prompt_、其余按类型前缀 uid；taken 保证整批互不撞、也不撞存量。 */
+  function freshIdFor(n, taken) {
+    var s = st();
+    var numbered = function (re, fmt) {
+      var max = 0;
+      var scan = function (id) {
+        var m = String(id || '').match(re);
+        if (m) max = Math.max(max, Number(m[1]));
+      };
+      ((s && s.nodes) || []).forEach(function (o) { scan(o && o.id); });
+      taken.forEach(scan);
+      var id = fmt(max + 1);
+      while (taken.has(id)) { max += 1; id = fmt(max + 1); }
+      return id;
+    };
+    if (n.type === 'minimax') {
+      return numbered(/^H3-C(\d+)$/i, function (v) { return 'H3-C' + String(v).padStart(2, '0'); });
+    }
+    if (n.type === 'voice') {
+      return numbered(/^tts-(\d+)$/, function (v) { return 'tts-' + String(v).padStart(2, '0'); });
+    }
+    var prefix = n.type === 'prompt' ? 'prompt'
+      : (n.type === 'image' || n.type === 'output' ? 'img'
+        : String(n.type || 'node').replace(/[^a-zA-Z0-9_-]/g, '') || 'node');
+    var id = uid(prefix);
+    while (taken.has(id)) id = uid(prefix);
+    return id;
+  }
+
+  /* 原地复制一组节点：深拷贝 + 新 id + 内部连线重映射 + 偏移落点。
+     偏移先 +36/+36，再按基线粘贴同款判据（与任一存量节点横竖都差 <8px
+     算完全重叠）整批继续挪，直到不重叠或挪满 50 步。
+     完整包含在复制集里的分组复制成新组（settings.canvasGroups 是
+     canvas-groups.js 的数据契约）；只含一半的组不跟，副本不抢成员。 */
+  function duplicateIds(ids) {
+    var s = st();
+    if (!s) return [];
+    var src = (ids || []).map(nodeById).filter(Boolean);
+    if (!src.length) return [];
+    var taken = new Set((s.nodes || []).map(function (n) { return n.id; }));
+    var map = {};
+    var added = src.map(function (n) {
+      var copy = cloneNode(n);
+      copy.id = freshIdFor(n, taken);
+      taken.add(copy.id);
+      map[n.id] = copy.id;
+      copy.x = Math.round((Number(n.x) || 0) + 36);
+      copy.y = Math.round((Number(n.y) || 0) + 36);
+      if (!copy.w) copy.w = 332;
+      if (!copy.h) copy.h = 244;
+      /* 分镜段 id 也要换新（结果保留：原地复制是「再来一份一样的」，
+         与粘贴清结果不同）；选中段跟着重映射。 */
+      if (Array.isArray(copy.segments)) {
+        var segMap = {};
+        copy.segments.forEach(function (seg) {
+          if (!seg) return;
+          var old = seg.id;
+          seg.id = uid('seg');
+          if (old) segMap[old] = seg.id;
+        });
+        if (copy.selectedSegmentId && segMap[copy.selectedSegmentId]) {
+          copy.selectedSegmentId = segMap[copy.selectedSegmentId];
+        }
+      }
+      return copy;
+    });
+    for (var step = 0; step < 50 && added.some(function (n) {
+      return (s.nodes || []).some(function (o) {
+        return Math.abs((Number(o.x) || 0) - n.x) < 8
+          && Math.abs((Number(o.y) || 0) - n.y) < 8;
+      });
+    }); step += 1) {
+      added.forEach(function (n) { n.x += 34; n.y += 34; });
+    }
+    s.nodes = (s.nodes || []).concat(added);
+    var conns = internalConnections(new Set(src.map(function (n) { return n.id; })));
+    s.connections = (s.connections || []).concat(conns.map(function (c) {
+      c.id = uid('c');
+      c.from = map[c.from];
+      c.to = map[c.to];
+      return c;
+    }));
+    try {
+      var gs = s.canvas && s.canvas.settings && s.canvas.settings.canvasGroups;
+      if (Array.isArray(gs)) {
+        gs.slice().forEach(function (g) {
+          var members = (g && g.nodeIds) || [];
+          if (!members.length || !members.every(function (id) { return !!map[id]; })) return;
+          gs.push({
+            id: uid('grp'), name: g.name, color: g.color,
+            nodeIds: members.map(function (id) { return map[id]; }),
+            ts: Date.now()
+          });
+        });
+      }
+    } catch (err) { /* 分组复制失败不挡节点复制本身 */ }
+    var h = window.__h3;
+    try { if (h && h.render) h.render(); } catch (err) { }
+    try { if (h && h.renderWires) h.renderWires(); } catch (err) { }
+    try { if (h && h.scheduleSave) h.scheduleSave(); } catch (err) { }
+    /* 选中副本：接着拖动 / 再复制都作用在新的一份上。state.selId 不碰
+       （补丁层契约），单选复制后副本靠 msel 选中态标示。 */
+    selected.clear();
+    added.forEach(function (n) { selected.add(n.id); });
+    multiGesture = added.length > 1;
+    paint();
+    notify('已复制 ' + added.length + ' 个节点'
+      + (conns.length ? ' · 含 ' + conns.length + ' 条内部连线' : ''));
+    return added.map(function (n) { return n.id; });
+  }
+
+  /* Ctrl/⌘+D 入口：多选复制选中集；没多选时复制基线单选那一个。 */
+  function duplicateSelected() {
+    if (selected.size) return duplicateIds(Array.from(selected));
+    var id = singleId();
+    return id ? duplicateIds([id]) : [];
+  }
+
   function onKey(e) {
     if (e.key === 'Escape' || e.key === 'Esc') {
+      /* Esc 一层一层退：右键菜单开着时先关菜单（基线冒泡阶段处理），
+         本脚本在捕获阶段不许先把多选清掉（2026-12-18 QA 层级反了）。
+         菜单关了再按一次才清多选。 */
+      var ctx = document.querySelector('.h3-ctx:not([hidden])');
+      if (ctx) return;
       multiGesture = false;
       if (marquee) { cancelMarquee(); return; }
       clearSelection();
@@ -469,6 +678,28 @@
     if ((e.key === 'Delete' || e.key === 'Del' || e.key === 'Backspace')
       && !e.ctrlKey && !e.metaKey && !e.altKey) {
       onDeleteKey(e);
+      return;
+    }
+    /* Ctrl/⌘+C：多选集非空时复制全部选中（基线只认 selId 单个，会复制错
+       对象）；多选集为空时放行，基线照旧复制单选（含上游素材）。
+       Ctrl/⌘+D：原地复制，单选多选都支持。输入框 / 浮层 / 有选中文字时
+       一律让路（与基线 Ctrl+C 同口径）。 */
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey
+      && (e.key === 'c' || e.key === 'C' || e.key === 'd' || e.key === 'D')) {
+      if (marquee || batch || inField() || dialogOpen() || overlayOpen()) return;
+      if (e.key === 'c' || e.key === 'C') {
+        if (!selected.size) return;
+        var selText = String((window.getSelection && window.getSelection().toString()) || '');
+        if (selText) return;
+        e.preventDefault();
+        e.stopPropagation();
+        copySelected();
+        return;
+      }
+      if (!selected.size && !singleId()) return;
+      e.preventDefault();          /* 挡浏览器「收藏此页」 */
+      e.stopPropagation();
+      duplicateSelected();
       return;
     }
     if (!(e.ctrlKey || e.metaKey) || (e.key !== 'a' && e.key !== 'A')) return;
@@ -535,6 +766,11 @@
       },
       /* Del 批量删除：自动化验收直接调（跳过确认框）；真按键走 onKey → askDelete */
       deleteSelected: removeSelected,
+      /* UX 4：浮条 / 多选右键菜单的「复制」与 Ctrl+D 共用这一份；
+         copySelected 写节点剪贴板（Ctrl+V 粘贴），duplicate 原地落副本 */
+      copySelected: copySelected,
+      duplicate: duplicateSelected,
+      duplicateIds: duplicateIds,
       marqueeRect: function () {
         return marquee && marquee.moved
           ? normRect(marquee.x0, marquee.y0, marquee.x, marquee.y) : null;

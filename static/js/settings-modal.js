@@ -13,8 +13,9 @@
  *      各长一半表单。所以这里没有第二套「新建连接」。
  *   2. **MCP 是一个开关，不是一张登记表**。打开 = 本项目变成 MCP 服务器，外面的
  *      AI 连 `/api/mcp` 操作画布；关掉端点直接 404。这里只有滑块 + 两个勾选项。
- *   3. **令牌默认遮蔽**。显示 `mcp-••••` + 末四位，点「显示」才去 /api/mcp/token
- *      取明文（后端只对回环请求给）。换令牌立刻生效，旧令牌当场失效。
+ *   3. **令牌默认遮蔽**。显示 `mcp-••••` + 末四位，配置片段里也是掩码；
+ *      点「显示/复制」才 POST /api/mcp/reveal 一次性取明文（后端只对
+ *      回环请求给）。换令牌立刻生效，旧令牌当场失效。
  *
  * 挂载：任意页面引一行 <script src="/static/js/settings-modal.js">，它会自己往
  * 有 .topbar 的页面顶栏插一个设置按钮，并接管侧栏「设置」项（app-nav.js 的
@@ -39,6 +40,8 @@
     box: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
     swap: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
     comfy: '<rect x="3" y="3" width="18" height="18" rx="4"/><rect x="8" y="8" width="8" height="8" rx="1"/><path d="M12 3v5M12 16v5M3 12h5M16 12h5"/>',
+    /* 云端 GPU：一朵云。租的是远端机器，不是本机那块芯片，别和 comfy 图标混。 */
+    cloud: '<path d="M17.5 19a4.5 4.5 0 10-.4-9A6 6 0 006 12a3.5 3.5 0 00.5 7z"/>',
     /* 本机浏览器（豆包账号在这一栏管）：浏览器窗口 + 里面一个人。别用「聊天气泡」
        ——这里管的是账号（哪个窗口登没登录），不是对话。 */
     browser: '<rect x="3" y="4" width="18" height="16" rx="2.6"/><path d="M3 8.6h18"/>'
@@ -113,6 +116,11 @@
        id 仍是 doubao —— 深链 /settings?tab=doubao 与 postMessage 切栏不改。 */
     { id: 'doubao', label: '本机浏览器', icon: 'browser', page: '/doubao',
       count: 'navDoubao', group: 'link' },
+    /* 云端 GPU（仙宫云）：租卡 / 令牌 / 镜像 / 计费 / 开关机单独一栏（2026-12-12
+       用户口径「远端 GPU 单独搞一个设置页」）；排在三档执行厂商之后，不打散
+       ComfyUI / 外部 API / 本机浏览器三栏相邻（c169 锁）。整页 /xiangongyun
+       以 iframe ?embed=1 载入（page 字段即自动生效），不写第二套表单。 */
+    { id: 'xiangongyun', label: '云端 GPU', icon: 'cloud', page: '/xiangongyun', group: 'link' },
     /* 2026-11-28 用户口径「助手配置放到配置 UI 里」：这一栏从「iframe 载 /pipelines」
        改成弹窗内直接管理助手（新建 / 编辑 / 删除 / 测连接）。/pipelines 那页（步骤、
        技能、厂商）仍在，入口收在本栏底部一个链接里——两件事别混成一件。 */
@@ -120,6 +128,8 @@
     /* 技能包（AGENTS 27）：运行数据里的规则库。装 / 覆盖 / 卸载在这一屏，
        源目录只给下拉 —— 路径由后端枚举，不让用户手打本机路径。 */
     { id: 'skills', label: '技能包', icon: 'book', group: 'link' },
+    /* 创作台 Skills：全流程关键点模板，整页 /studio 以 iframe ?embed=1 载入同一份。 */
+    { id: 'studio-skills', label: '创作台 Skills', icon: 'flow', page: '/studio', group: 'link' },
     { id: 'about', label: '关于', icon: 'info', group: 'other' }
   ];
 
@@ -154,17 +164,84 @@
   function esc(v) { return window.TingyinDOM.esc(v); }
   function $(id) { return document.getElementById(id); }
 
-  function toast(msg, bad) {
-    var el = $('smToast');
-    if (!el) return;
-    el.textContent = msg;
-    el.style.borderColor = bad ? 'var(--danger)' : 'var(--line2)';
-    el.hidden = false;
-    clearTimeout(toast._t);
-    toast._t = setTimeout(function () { el.hidden = true; }, bad ? 7000 : 4200);
+  /* 轻提示只有一份实现（lib/dom.js 队列叠加，层级压过本弹窗），一行转发 */
+  function toast(msg, bad) { return window.TingyinDOM.toast(msg, bad); }
+
+  async function api(path, method, body, opts) { return window.TingyinAPI.json(path, method, body, opts); }
+
+  /* ------------------------------------------------------------ 表单草稿
+   * 切 tab / 关弹窗不许洗掉未保存输入（实测：端口改到 3999 切栏回来
+   * 变回 3200——showTab('general') 每次 loadNet/loadAuth 重画表单）。
+   * 口径选「保留草稿」而不是「离开确认」：不打断操作，回来还在，
+   * 左栏对应分类挂一个未保存圆点提醒。只盯主路径两组表单：
+   * 常规（监听 + 鉴权，保存按钮提交的那种；MCP 开关是即时生效不算）
+   * 与 AI 助手编辑表单（值本就在 DOM 里，徽标提醒即可）。
+   * iframe 分类（模型接入等）切走只是隐藏不销毁，草稿天然保留。 */
+  var DIRTY_FIELDS = {
+    general: ['netHost', 'netHostCustom', 'netPort', 'authSwitch', 'authUser', 'authPass'],
+    pipelines: ['smAgName', 'smAgBase', 'smAgKey', 'smAgModels', 'smAgCliModel',
+      'smAgRead', 'smAgWrite', 'smAgDelete', 'smAgEnabled', 'smAgWcReuse']
+  };
+  var dirtyDraft = {};   // 字段 id -> { value } 或 { checked }
+  var escArmedAt = 0;    // 有脏草稿时第一次 Esc 只提示，3 秒内再按才关
+
+  function dirtyTabOf(id) {
+    for (var tab in DIRTY_FIELDS) {
+      if (DIRTY_FIELDS[tab].indexOf(id) >= 0) return tab;
+    }
+    return '';
   }
 
-  async function api(path, method, body) { return window.TingyinAPI.json(path, method, body); }
+  function paintDirty() {
+    Object.keys(DIRTY_FIELDS).forEach(function (tab) {
+      var has = DIRTY_FIELDS[tab].some(function (id) { return id in dirtyDraft; });
+      var btn = document.querySelector('[data-sm-tab="' + tab + '"]');
+      if (!btn) return;
+      btn.classList.toggle('has-dirty', has);
+      var label = (TABS.filter(function (t) { return t.id === tab; })[0] || {}).label || tab;
+      btn.setAttribute('aria-label', has ? label + '（有未保存改动）' : label);
+      btn.title = has ? '有未保存改动，回来还在' : '';
+    });
+  }
+
+  function noteDirty(el) {
+    if (!el || !dirtyTabOf(el.id)) return;
+    dirtyDraft[el.id] = el.type === 'checkbox' ? { checked: !!el.checked } : { value: el.value };
+    paintDirty();
+  }
+
+  function clearDirty(tab) {
+    (DIRTY_FIELDS[tab] || []).forEach(function (id) { delete dirtyDraft[id]; });
+    paintDirty();
+  }
+
+  /* 常规栏里监听与鉴权是两张表单、两个保存键：存一张只清它自己的草稿 */
+  function clearDirtyFields(ids) {
+    ids.forEach(function (id) { delete dirtyDraft[id]; });
+    paintDirty();
+  }
+
+  /* 重画表单后把草稿盖回去：renderNet/renderAuth 末尾调用。
+     只盖用户动过的字段，没动过的继续跟服务端值走。 */
+  function restoreDirty() {
+    var restored = false;
+    Object.keys(dirtyDraft).forEach(function (id) {
+      var el = $(id);
+      if (!el) return;
+      if ('checked' in dirtyDraft[id]) el.checked = dirtyDraft[id].checked;
+      else if (el.value !== dirtyDraft[id].value) el.value = dirtyDraft[id].value;
+      restored = true;
+    });
+    if (!restored) return;
+    var customRow = $('netCustomRow');
+    if (customRow && $('netHost')) customRow.hidden = $('netHost').value !== '__custom';
+    var hint = $('netHint');
+    if (hint && DIRTY_FIELDS.general.some(function (id) { return id in dirtyDraft; })) {
+      hint.className = 'mcp-check';
+      hint.textContent = '有未保存改动（切栏回来还在），点对应「保存」才生效。';
+    }
+    paintDirty();
+  }
 
   function copyText(text) {
     if (!text) return Promise.reject(new Error('没有可复制的内容'));
@@ -819,23 +896,14 @@
       + '  <div class="smodal-body">'
       + '    <div class="smodal-nav"><div class="smodal-nav-list">' + nav + '</div>'
       + '      <div class="smodal-nav-foot"><span class="dot" id="smDot"></span>'
-      + '        <span id="smVer">v0.1.0</span></div></div>'
+      + '        <span id="smVer">v—</span></div></div>'
       + '    <div class="smodal-pane" id="smPane">' + panes + '</div>'
       + '    <i class="smodal-fade" id="smFade" hidden></i>'
       + '  </div>'
       + '</div>';
     document.body.appendChild(root);
 
-    var box = document.createElement('div');
-    box.className = 'sm-toast';
-    box.id = 'smToast';
-    box.hidden = true;
-    document.body.appendChild(box);
-
-    if (bareHost()) {
-      root.classList.add('sm-bare');
-      box.classList.add('sm-bare');
-    }
+    if (bareHost()) root.classList.add('sm-bare');
 
     bind();
     state.built = true;
@@ -1055,6 +1123,40 @@
 
   /* --------------------------------------------------------------- 开关 */
 
+  /* 浏览器后退关弹窗：打开时 push 一条同 URL 的 history 记录，后退
+     先退掉这条（关弹窗）而不是离开当前页；前进再回来则重开。
+     只动 state 不动 URL，路由/深链口径不变。iframe 嵌入态不推
+     （那层设置在外头）。UI 主动关闭时把这条记录 back 掉，
+     免得用户之后后退落到一条「弹窗已关」的幽灵记录上。 */
+  var histActive = false;     // 我们推的那条记录正在当前位且弹窗开着
+  var histForward = false;    // 刚被后退关掉，前进回来可以重开
+
+  function histPush() {
+    if (IN_FRAME || histActive) return;
+    try {
+      history.pushState({ __sm: 1 }, '', location.href);
+      histActive = true;
+      histForward = false;
+    } catch (e) { /* file:// 等环境 push 不了就退回旧口径 */ }
+  }
+
+  window.addEventListener('popstate', function (ev) {
+    var root = $('smRoot');
+    if (ev.state && ev.state.__sm) {
+      if (histForward && root && root.hidden) {
+        histForward = false;
+        histActive = true;
+        open();
+      }
+      return;
+    }
+    if (histActive && root && !root.hidden) {
+      histActive = false;
+      histForward = true;
+      close(true);
+    }
+  });
+
   function open(tab) {
     if (!state.built) build();
     /* 从外面「打开设置到某一栏」时回到该栏的第一段：画布上的执行端入口
@@ -1072,6 +1174,7 @@
       root.hidden = false;
       document.documentElement.setAttribute('data-sm-open', '1');
       document.body.style.overflow = 'hidden';
+      histPush();
     }
     showTab(state.tab);
     loadStatus();
@@ -1087,13 +1190,22 @@
     }
   }
 
-  function close() {
+  /* fromPop=true 表示这次关闭来自浏览器后退，记录已经退掉，不要再 back */
+  function close(fromPop) {
     var root = $('smRoot');
     if (!root || root.hidden) return;
     endBanner();
     root.hidden = true;
     document.documentElement.removeAttribute('data-sm-open');
     document.body.style.overflow = '';
+    if (!fromPop && histActive) {
+      histActive = false;
+      /* 当前位正是我们推的那条才 back；用户中途改过 hash 之类
+         记录不在当前位时只关弹窗，不替用户乱退历史 */
+      try {
+        if (history.state && history.state.__sm) history.back();
+      } catch (e) { /* 忽略 */ }
+    }
     /* 焦点还回去，但**不还给输入框**：用户 2026-11-28 截图「新建助手后
        『新助手』自己出现在画布搜索框里」——画布搜索框没有 name、也没有任何
        代码给它写值，唯一能落进去的路径就是关闭弹窗时焦点还给了它，
@@ -1651,7 +1763,8 @@
 
     var res;
     try {
-      res = await api('/api/home/relocate', 'POST', { target: dir, migrate: true });
+      /* 复制可能几分钟：关掉 api 默认超时，别把还在复制报成失败 */
+      res = await api('/api/home/relocate', 'POST', { target: dir, migrate: true }, { timeoutMs: 0 });
     } catch (err) {
       // 复制失败：数据目录没动，可以直接再来一次。
       toast('复制失败：' + err.message + '（数据目录没变）', true);
@@ -2787,6 +2900,7 @@
   }
 
   function showAgentForm(id) {
+    clearDirty('pipelines');
     var rows = state.agents || [];
     var a = id ? rows.filter(function (x) { return x.id === id; })[0] : null;
     /* 草稿只放「表单里的东西」：厂商与接法是两个草稿字段（vendor / mode），
@@ -3002,6 +3116,7 @@
   }
 
   function hideAgentForm() {
+    clearDirty('pipelines');
     var sec = $('smAgEditSec'), list = $('smAgList');
     if (sec) sec.hidden = true;
     if (list) list.hidden = false;
@@ -3058,20 +3173,40 @@
     return payload;
   }
 
-  async function saveAgent() {
+  /* keepForm=true 是「测试前先保存」那条路：存完不收表单、不弹已保存，
+     结果文案由测试自己报。返回值告诉调用方存没存上——存不上就不许接着测，
+     否则测的还是旧配置，正是 P0-4 的原病。 */
+  async function saveAgent(keepForm) {
     var d = state.agDraft || {};
     var payload = collectAgentForm();
     var btn = $('smAgSave');
     if (btn) btn.disabled = true;
     try {
-      await (d.id
+      var out = await (d.id
         ? api('/api/agents/' + encodeURIComponent(d.id), 'PUT', payload)
         : api('/api/agents', 'POST', payload));
+      clearDirty('pipelines');
       await loadAgents();
-      hideAgentForm();
-      toast(d.id ? '助手已保存' : '助手已创建');
+      if (keepForm) {
+        var saved = (out && out.agent) || {};
+        if (saved.id) {
+          state.agDraft = Object.assign({}, d, saved,
+            { vendor: d.vendor, mode: d.mode });
+        }
+        /* 刚存进去的 Key 从输入框清掉：留着会让下一次测试误判 dirty 反复保存，
+           placeholder 改成「已保存」口径与重开表单一致。 */
+        if (payload.api_key && $('smAgKey')) {
+          $('smAgKey').value = '';
+          $('smAgKey').placeholder = '已保存，留空不修改';
+        }
+      } else {
+        hideAgentForm();
+        toast(d.id ? '助手已保存' : '助手已创建');
+      }
+      return true;
     } catch (err) {
       agMsg(String((err && err.message) || err), true);
+      return false;
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -3095,31 +3230,115 @@
     }
   }
 
+  /* 测试结果文案：必须明说测的型号，后端给的 reason / warning / stages 原样带出。
+     probe 分段报告（连通 / 流式 / tools / 温度）是后端的事，这里只负责不吞：
+     有 stages 就逐段列（name/label/stage + ok + detail/reason），有 warning
+     就附在后面；老后端只有 ok/latency_ms/model/reason 时照旧能显示。 */
+  function agTestDetail(out) {
+    var bits = [];
+    var warn = out && (out.warning || out.warnings);
+    (Array.isArray(warn) ? warn : (warn ? [warn] : [])).forEach(function (w) {
+      var text = String((w && (w.message || w.detail || w.reason)) || w || '').trim();
+      if (text) bits.push('警告：' + text);
+    });
+    var stages = out && out.stages;
+    var rows = Array.isArray(stages) ? stages
+      : (stages && typeof stages === 'object'
+        ? Object.keys(stages).map(function (k) {
+          var v = stages[k];
+          if (v && typeof v === 'object') return Object.assign({ name: k }, v);
+          /* 后端 probe 的 stages 是 {connect:true, stream:false, tools:null} */
+          return { name: k, ok: typeof v === 'boolean' ? v : undefined,
+            detail: typeof v === 'boolean' || v == null ? '' : v };
+        }) : []);
+    rows.forEach(function (s) {
+      if (!s || typeof s !== 'object') return;
+      var name = String(s.label || s.name || s.stage || '').trim();
+      var detail = String(s.detail || s.reason || s.message || '').trim();
+      var mark = s.ok === true ? '✓' : s.ok === false ? '✗' : '';
+      var line = [name, mark, detail].filter(Boolean).join(' ');
+      if (line) bits.push(line);
+    });
+    return bits.length ? '（' + bits.join('；') + '）' : '';
+  }
+
+  function agTestText(out, model, emptyLabel) {
+    var shown = String((out && out.model) || model || emptyLabel || '未指定型号');
+    var detail = agTestDetail(out || {});
+    if (out && out.ok) {
+      return '连接正常 · 型号 ' + shown + ' · ' + (out.latency_ms || 0) + 'ms' + detail;
+    }
+    return '连不上（型号 ' + shown + '）：'
+      + String((out && out.reason) || '未知原因') + detail;
+  }
+
+  /* 表单里钉的型号：接口接法是型号框第一个（占位文案「第一个为默认」），
+     本机 CLI 是它那个输入框。测试测这个，不测候选清单排第一的那个。 */
+  function agFormModel() {
+    var d = state.agDraft || {};
+    var kind = (agModeOf(agVendor(d.vendor), d.mode) || {}).mode;
+    if (kind === AG_MODE_CLI) {
+      return String(($('smAgCliModel') && $('smAgCliModel').value) || '').trim();
+    }
+    if (kind === AG_MODE_WEB) return '';
+    return agModelTokens()[0] || '';
+  }
+
+  /* 表单与已保存配置是否不一致。只比 collectAgentForm 会落盘的字段；
+     Key 框里有字 = 要换 Key，当然算 dirty。vendor 老配置可能没存（编辑时
+     靠反推高亮），没存就不拿它判 dirty，免得没改也先保存一遍。 */
+  function agFormDirty() {
+    var d = state.agDraft || {};
+    if (!d.id) return true;
+    var a = (state.agents || []).filter(function (x) { return x.id === d.id; })[0];
+    if (!a) return true;
+    var p = collectAgentForm();
+    if (p.api_key) return true;
+    var caps = a.capabilities || {};
+    var sameList = function (x, y) {
+      return JSON.stringify((x || []).map(String)) === JSON.stringify((y || []).map(String));
+    };
+    if (String(p.name || '') !== String(a.name || '')) return true;
+    if (a.vendor && String(p.vendor || '') !== String(a.vendor || '')) return true;
+    if (String(p.type || '') !== String(a.type || '')) return true;
+    if (String(p.base_url || '') !== String(a.base_url || '')) return true;
+    if (!sameList(p.models, a.models)) return true;
+    if (!!p.enabled !== (a.enabled !== false)) return true;
+    if (!!p.capabilities.read !== (caps.read !== false)) return true;
+    if (!!p.capabilities.write !== (caps.write !== false)) return true;
+    if (!!p.capabilities.delete !== !!caps.delete) return true;
+    if (String(p.provider_ref || '') !== String(a.provider_ref || '')) return true;
+    if (String(p.model_ref || '') !== String(a.model_ref || '')) return true;
+    if (String(p.site || '') !== String(a.site || '')) return true;
+    if (String(p.account || '') !== String(a.account || '')) return true;
+    return false;
+  }
+
   /* 测一条已保存的助手。测哪个型号是这里最容易错的一步：
    *
-   * 「本机 CLI」只测**用户钉的那个**（留空就交给 CLI 默认档）。以前和接口接法共用
-   * 「取 model_options 第一个」——那是 CLI `--help` 里碰巧排在第一个的名字，2026-12-10
-   * 实测本机是 `auto`，一测就撞 429「额度已用尽」；用户看到的是红色「最近测试失败」，
-   * 而把型号留空直接回「正常」。挑一个他没选过的型号去测，等于替他选模型（§19.2）。
+   * 只测**用户钉的那个**（models[0]，表单里就是型号框第一个；本机 CLI 留空
+   * 就交给 CLI 默认档）。以前接口接法取 model_options[0]——那是候选清单的
+   * 排序，不是用户选的（2026-12-10 CLI 上实测排第一的是 `auto`，一测就撞
+   * 429「额度已用尽」；2026-12-18 审查确认接口接法同病）。挑一个他没选过
+   * 的型号去测，等于替他选模型（§19.2），测绿了聊天照样红。
    *
    * 结果同时写进表单的提示行与 toast：列表行点「测试」时表单是收起的，只看 toast；
    * 表单里点「测试连接」时提示行留在原地，不用回头翻。
    */
-  async function testAgent(id, btn) {
+  async function testAgent(id, btn, modelOverride) {
     var a = (state.agents || []).filter(function (x) { return x.id === id; })[0] || {};
     var isCli = String(a.type || '').toLowerCase() === 'cli-agent';
-    var model = isCli
-      ? String((a.models || [])[0] || '')
-      : (((a.model_options || [])[0] || {}).name || (a.models || [])[0] || '');
+    var model = typeof modelOverride === 'string'
+      ? modelOverride : String((a.models || [])[0] || '');
     var prev = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
     try {
       var out = await api('/api/agents/' + encodeURIComponent(id) + '/test', 'POST',
         { model: model });
-      var okText = '连接正常 · ' + out.latency_ms + 'ms · ' + (out.model || model || 'CLI 默认档');
-      agMsg(out.ok ? okText : ('连不上：' + (out.reason || '未知原因')), !out.ok);
+      agMsg(agTestText(out, model, isCli ? 'CLI 默认档' : ''), !out.ok);
     } catch (err) {
-      agMsg('测试失败：' + err.message, true);
+      agMsg('测试失败（型号 ' + (model || (isCli ? 'CLI 默认档' : '未指定型号'))
+        + '）：' + err.message, true);
     }
     await loadAgents();  // 刷新“已测试 / 未测试”徽标，状态由服务端落盘
     if (btn) { btn.disabled = false; btn.textContent = prev; }
@@ -3134,27 +3353,38 @@
     var prev = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
     agMsg('正在起一次 CLI 试一句：冷启动通常 10 秒左右…');
+    var model = agFormModel();
     try {
       var out = await api('/api/agents/test-draft', 'POST', {
         type: mode.agent_type || 'cli-agent',
-        model: String(($('smAgCliModel') && $('smAgCliModel').value) || '').trim()
+        model: model
       });
-      agMsg(out.ok
-        ? ('连接正常 · ' + out.latency_ms + 'ms · ' + (out.model || 'CLI 默认档'))
-        : ('没通过：' + (out.reason || '未知原因')), !out.ok);
+      agMsg(agTestText(out, model, 'CLI 默认档'), !out.ok);
     } catch (err) {
-      agMsg('测试失败：' + err.message, true);
+      agMsg('测试失败（型号 ' + (model || 'CLI 默认档') + '）：' + err.message, true);
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = prev; }
     }
   }
 
-  /* 「测试连接」按钮的去处：已保存的按 id 测（结果落盘成列表徽标），还没保存的本机 CLI
-     走 draft；OpenAI 接口在新建时不露这个按钮（见 agPaintForm）。 */
-  function testCurrentAgent() {
+  /* 「测试连接」按钮的去处。已保存的：表单 dirty 就**先保存再测**（与画布面板
+     旧表单 saveConfig 后测同一口径，P0-4）——不保存直接测，测的是旧地址/旧
+     Key/旧型号，绿了也不代表眼前这份能聊。后端 test-draft 只收
+     type/base_url/api_key/model，编辑已存 Key 时前端拿不到明文，走它会把
+     已存 Key 测丢，所以这里选先保存。保存失败就停，不拿旧配置冒充结果。
+     还没保存的本机 CLI 走 draft；OpenAI 接口在新建时不露这个按钮（见 agPaintForm）。 */
+  async function testCurrentAgent() {
     var d = state.agDraft || {};
     var kind = (agModeOf(agVendor(d.vendor), d.mode) || {}).mode;
-    if (d.id) return testAgent(d.id, $('smAgTest'));
+    if (d.id) {
+      var model = agFormModel();
+      if (agFormDirty()) {
+        agMsg('表单有未保存改动，先保存再测试…');
+        if (!await saveAgent(true)) return;
+        agMsg('已保存，正在测试型号 ' + (model || 'CLI 默认档') + '…');
+      }
+      return testAgent((state.agDraft || {}).id || d.id, $('smAgTest'), model);
+    }
     if (kind === AG_MODE_CLI) return testCliDraft();
   }
 
@@ -3340,6 +3570,7 @@
       bits.push('配置写在 ' + (d.config_path || 'network.json') + '。');
       foot.textContent = bits.join(' ');
     }
+    restoreDirty();
     syncFade();
   }
 
@@ -3367,6 +3598,7 @@
     try {
       var view = await api(NET, 'POST', { host: host, port: port });
       state.net = view;
+      clearDirtyFields(['netHost', 'netHostCustom', 'netPort']);
       renderNet();
       setNetHint(view.hint || '');
       if (!view.pending) { toast('已保存，与当前监听一致'); return; }
@@ -3417,7 +3649,7 @@
     var user = $('authUser');
     if (user && document.activeElement !== user) user.value = d.username || '';
     var foot = $('authFoot');
-    if (!foot) return;
+    if (!foot) { restoreDirty(); return; }
     if (d.forced_off) {
       foot.textContent = '环境变量 SIMPLE_AUTH_DISABLED=1 正在强制关闭鉴权，'
         + '这个开关现在不生效；去掉它重启才会按这里的设置走。';
@@ -3427,6 +3659,7 @@
     } else {
       foot.textContent = '还没有密码：填好用户名和密码，打开开关，再点保存。';
     }
+    restoreDirty();
   }
 
   function setAuthHint(msg, bad) {
@@ -3450,6 +3683,7 @@
     try {
       state.auth = await api(AUTH, 'POST', body);
       if ($('authPass')) $('authPass').value = '';
+      clearDirtyFields(['authSwitch', 'authUser', 'authPass']);
       renderAuth();
       setAuthHint('');
       toast(turningOn
@@ -3502,7 +3736,7 @@
       return;
     }
     try {
-      var out = await api('/api/mcp/token');
+      var out = await api('/api/mcp/reveal', 'POST', {});
       state.plain = out.token || '';
       state.tokenShown = true;
       renderMcp();
@@ -3689,6 +3923,9 @@
 
   function bind() {
     var root = $('smRoot');
+    /* 草稿记录：input 记文本、change 记开关/下拉（见 DIRTY_FIELDS） */
+    root.addEventListener('input', function (ev) { noteDirty(ev.target); });
+    root.addEventListener('change', function (ev) { noteDirty(ev.target); });
     root.addEventListener('click', function (ev) {
       var t = ev.target;
       if (!t || !t.closest) return;
@@ -3752,7 +3989,16 @@
 
       var copyBtn = t.closest('button[data-copy]');
       if (copyBtn) {
-        var el = $(copyBtn.getAttribute('data-copy'));
+        var copyId = copyBtn.getAttribute('data-copy');
+        if (copyId === 'mcpToken' && !(state.tokenShown && state.plain)) {
+          /* 令牌格里是掩码，复制掩码没用：显式取明文再复制 */
+          api('/api/mcp/reveal', 'POST', {})
+            .then(function (out) { return copyText(out.token || ''); })
+            .then(function () { toast('已复制'); })
+            .catch(function (err) { toast(err.message, true); });
+          return;
+        }
+        var el = $(copyId);
         copyText(el ? (el.textContent || '').trim() : '')
           .then(function () { toast('已复制'); })
           .catch(function (err) { toast(err.message, true); });
@@ -3849,7 +4095,7 @@
         var custom = ev.target.value === '__custom';
         if ($('netCustomRow')) $('netCustomRow').hidden = !custom;
         if (custom && $('netHostCustom')) $('netHostCustom').focus();
-        else if ($('netHostCustom')) $('netHostCustom').value = '';
+        else if ($('netHostCustom')) { $('netHostCustom').value = ''; clearDirtyFields(['netHostCustom']); }
         return;
       }
       if (id === 'mcpSwitch') {
@@ -3894,7 +4140,9 @@
           .catch(function (err) { toast(err.message, true); });
       }
       else if (id === 'mcpCopySnippet') {
-        copyText(($('mcpSnippet') || {}).textContent || '')
+        /* 片段常驻的是掩码版；复制时才显式取完整配置，不落 DOM */
+        api('/api/mcp/reveal', 'POST', {})
+          .then(function (out) { return copyText(out.snippet || ''); })
           .then(function () { toast('配置已复制，粘到客户端里重启就生效'); })
           .catch(function (err) { toast(err.message, true); });
       }
@@ -3903,7 +4151,52 @@
     document.addEventListener('keydown', function (ev) {
       var key = (ev.key || '').toLowerCase();
       if ((ev.ctrlKey || ev.metaKey) && key === ',') { ev.preventDefault(); open(); return; }
-      if (key === 'escape' && root && !root.hidden) { ev.preventDefault(); close(); }
+      if (!root || root.hidden) return;
+      /* 确认框（siteConfirm）压在设置之上时 Esc/Tab 归它，一层一层退 */
+      if (document.querySelector('.cdlg-mask:not([hidden])')) return;
+      if (key === 'escape') {
+        ev.preventDefault();
+        /* 有未保存草稿时 Esc 不许一声不吭关掉（2026-12-18 QA）：草稿机制
+           本身是保留的，但用户不知道。第一次只提示，再按一次才关。 */
+        if (Object.keys(dirtyDraft).length && Date.now() - escArmedAt > 3000) {
+          escArmedAt = Date.now();
+          toast('有未保存改动：草稿已保留，回来还在；再按一次 Esc 关闭', true);
+          return;
+        }
+        escArmedAt = 0;
+        close(); return;
+      }
+      if (key === 'tab') trapTab(ev);
+    });
+
+    /* 焦点陷阱：Tab 只在弹窗内循环（iframe 内部的 Tab 由嵌入页自己
+       循环，焦点落到 iframe 元素本身仍在弹窗内）。focusin 兜底：
+       程序/宿主把焦点挪到遮罩后面时拉回当前分类按钮；
+       确认框与 toast 栈是合法的弹窗外落点，不拦。 */
+    function trapTab(ev) {
+      var items = Array.prototype.filter.call(
+        root.querySelectorAll('button, input, select, textarea, a[href], iframe, [tabindex]:not([tabindex="-1"])'),
+        function (el) { return !el.disabled && el.offsetParent !== null; });
+      if (!items.length) { ev.preventDefault(); return; }
+      var first = items[0];
+      var last = items[items.length - 1];
+      var active = document.activeElement;
+      if (ev.shiftKey && (active === first || !root.contains(active))) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && (active === last || !root.contains(active))) {
+        ev.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener('focusin', function (ev) {
+      if (!root || root.hidden) return;
+      var t = ev.target;
+      if (!t || root.contains(t)) return;
+      if (t.closest && t.closest('.cdlg-mask, .ux-toast-stack')) return;
+      var btn = document.querySelector('[data-sm-tab="' + state.tab + '"]');
+      if (btn && btn.focus) btn.focus({ preventScroll: true });
     });
 
     /* 鉴权表单里敲回车 = 点保存（两个输入框都算），省得每次去够鼠标 */

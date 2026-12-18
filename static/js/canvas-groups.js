@@ -6,7 +6,10 @@
  *   多选 → 建组 → 组框包住成员，组头拖动即整组移动，组头按钮能整组执行或解组。
  *
  * 交互（对齐 libtv 截图）：
- *   · Ctrl/⌘ + 框选或点选 ≥2 个节点 → 底部浮出「已选 N 个节点｜新建分组｜解组」；
+ *   · Ctrl/⌘/Shift + 框选或点选 ≥2 个节点 → 选区上方浮出多选浮条：
+ *     对比（恰好 2 个同类媒体时）/ 复制 / 连到… / 新建分组 / 解组 /
+ *     对齐六向 / 水平·垂直等距分布（≥3 个）/ 取消（UX 1/4/18）；
+ *   · 多选时在选中节点上右键 → 多选菜单（同上能力），不出单节点菜单（UX 8）；
  *   · 建组后组框跟随成员包围盒自适应（拖动节点 / 新增成员立刻跟着长）；
  *   · 拖组头、或按住组框内空白处，都能整组移动（节点卡片仍在框之上，点卡片还是编辑卡片）；
  *     把没分组的节点拖进框里 = 加入这一组；
@@ -35,7 +38,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026.11.16.2';
+  var VERSION = '2026.12.18.1';
   var KEY = 'canvasGroups';
   var PAD = 26;                 /* 组框到节点的留白（世界坐标 px） */
   var HEAD_GAP = 32;            /* 组头浮在框外上方的高度 */
@@ -45,6 +48,9 @@
   var COLORS = ['#6f8dff', '#39b98a', '#e79a3c', '#b483ff', '#ef6b8a', '#3fb6d8'];
 
   var layer = null, headLayer = null, bar = null;
+  var linkMode = null;          /* 多选「连到…」选目标模式：{ids:[...]}，null=关 */
+  var linkBanner = null, multiMenu = null;
+  var suppressClickUntil = 0;
   var drag = null;
   var down = null;            /* 本次按下的是哪个节点（松手判「拖进组框」） */
   var rafOn = false, hotUntil = 0;
@@ -350,9 +356,45 @@
     bar = document.createElement('div');
     bar.className = 'grp-bar';
     bar.hidden = true;
+    /* 浮条按钮变多（对比/复制/对齐/分布）：允许换行成两行，别撑出视口。
+       样式只走内联——canvas-groups.css 不在本轮所有权内。 */
+    bar.style.flexWrap = 'wrap';
+    bar.style.justifyContent = 'center';
+    bar.style.maxWidth = 'min(94vw, 760px)';
+    bar.style.rowGap = '2px';
     document.body.appendChild(bar);
     return bar;
   }
+
+  /* 恰好选中 2 个同类媒体（都是图 / 都是视频）才出「对比」：口径问对比
+     脚本的 pair()，不在这里再数一遍媒体（UX 1）。 */
+  function canCompare(ids) {
+    return ids.length === 2 && !!(window.__cmp2 && typeof window.__cmp2.pair === 'function'
+      && window.__cmp2.pair());
+  }
+  function doCompare() {
+    if (window.__cmp2 && typeof window.__cmp2.open === 'function') window.__cmp2.open();
+  }
+  function doDuplicate() {
+    if (window.__msel && typeof window.__msel.duplicate === 'function') window.__msel.duplicate();
+    pulse(300);
+  }
+  function doAlign(mode) {
+    var lt = window.__ltidy;
+    if (lt && typeof lt.alignSelection === 'function') lt.alignSelection(selection(), mode);
+    else toast('对齐还没就绪，稍后再试', true);
+    pulse(300);
+  }
+  function doDistribute(axis) {
+    var lt = window.__ltidy;
+    if (lt && typeof lt.distributeSelection === 'function') lt.distributeSelection(selection(), axis);
+    else toast('等距分布还没就绪，稍后再试', true);
+    pulse(300);
+  }
+  var ALIGN_BTNS = [
+    ['left', '左', '左对齐'], ['center', '中', '水平居中'], ['right', '右', '右对齐'],
+    ['top', '上', '顶对齐'], ['middle', '中', '垂直居中'], ['bottom', '下', '底对齐']
+  ];
 
   function paintBar() {
     var b = ensureBar();
@@ -362,21 +404,39 @@
     if (ids.length < 2 || busyOverlay) { b.hidden = true; barSig = ''; return; }
 
     var g = commonGroup(ids);
-    var sig = ids.length + '|' + (g ? g.id + '|' + g.name : '');
+    var cmp = canCompare(ids);
+    var sig = ids.length + '|' + (g ? g.id + '|' + g.name : '') + '|'
+      + (linkMode ? 'link' : '') + '|' + (cmp ? 'cmp' : '');
     if (sig !== barSig) {
       barSig = sig;
+      var distOff = ids.length < 3;
       b.innerHTML = '<span class="grp-bar-n">已选 ' + ids.length + ' 个节点</span>'
+        + (cmp ? '<button type="button" data-a="compare" title="滑动对比这两张媒体"><b>对比</b></button>' : '')
+        + '<button type="button" data-a="duplicate" title="原地复制选中的节点（Ctrl/⌘+D）"><b>复制</b></button>'
+        + '<button type="button" data-a="link"><b>'
+        + (linkMode ? '点目标节点…' : '连到…') + '</b></button>'
         + '<button type="button" data-a="group">' + ICO.group + '<b>新建分组</b></button>'
         + (g ? '<button type="button" data-a="ungroup">' + ICO.ungroup + '<b>解组</b></button>' : '')
+        + '<span style="color:var(--h3-text-2,#9a9aa4);padding:0 2px 0 6px">对齐</span>'
+        + ALIGN_BTNS.map(function (a) {
+          return '<button type="button" data-a="align-' + a[0] + '" title="' + a[2]
+            + '" style="padding:0 5px">' + a[1] + '</button>';
+        }).join('')
+        + '<span style="color:var(--h3-text-2,#9a9aa4);padding:0 2px 0 6px">分布</span>'
+        + '<button type="button" data-a="dist-x"' + (distOff ? ' disabled style="opacity:.4;cursor:default"' : '')
+        + ' title="' + (distOff ? '等距分布要选中至少 3 个节点' : '水平等距分布') + '">水平</button>'
+        + '<button type="button" data-a="dist-y"' + (distOff ? ' disabled style="opacity:.4;cursor:default"' : '')
+        + ' title="' + (distOff ? '等距分布要选中至少 3 个节点' : '垂直等距分布') + '">垂直</button>'
         + '<button type="button" data-a="clear">取消</button>';
     }
     var r = selRect();
     if (!r) { b.hidden = true; return; }
     b.hidden = false;
     var bw = b.offsetWidth || 260;
+    var bh = b.offsetHeight || 34;
     var left = clamp(r.left + (r.right - r.left) / 2 - bw / 2, 8, Math.max(8, innerWidth - bw - 8));
-    var top = r.top - 46;
-    if (top < 64) top = Math.min(innerHeight - 60, r.bottom + 12);
+    var top = r.top - bh - 10;
+    if (top < 64) top = Math.min(innerHeight - bh - 8, r.bottom + 12);
     if (bar.style.left !== left + 'px') bar.style.left = left + 'px';
     if (bar.style.top !== top + 'px') bar.style.top = top + 'px';
   }
@@ -541,6 +601,271 @@
     }
   }
 
+  /* --------------------- 多选连到已有节点（P0-6） ---------------------
+     浮条「连到…」→ 选目标模式（横幅 + 十字光标，Esc/横幅按钮取消）→
+     点已有节点把每个选中节点逐条连过去。校验复用资产桥 linkReason
+     （自连/重复/成环同一份口径），再补目标 max_refs：图片目标看模型
+     目录上限（0=没声明/不限，不拦——文生图目标连完由 P0-3 自动适配
+     换编辑模型），视频目标看全局参考上限。汇总 toast 报成功/跳过原因。
+     事件挂 window capture：msel 的 mousedown 在 document capture 会先
+     清掉选中集、img-context 的 contextmenu 也在 document capture，
+     window 阶段在事件路径上更靠前（AGENTS 7.2 同阶段注册顺序的延伸）。 */
+  function ensureLinkBanner() {
+    if (linkBanner) return linkBanner;
+    linkBanner = document.createElement('div');
+    linkBanner.className = 'grp-link-banner';
+    linkBanner.hidden = true;
+    /* display 不写进 cssText：inline display:flex 会盖过 [hidden] 的 display:none，
+       横幅取消后还挂在屏幕上（冒烟截图实测）。显隐只走 style.display。 */
+    linkBanner.style.cssText = 'position:fixed;left:50%;top:64px;transform:translateX(-50%);'
+      + 'z-index:1200;align-items:center;gap:10px;padding:7px 12px;'
+      + 'border-radius:999px;font-size:12px;color:var(--h3-text,#eee);'
+      + 'background:var(--h3-panel,#222);border:1px solid var(--h3-line,rgba(120,120,130,.45));'
+      + 'box-shadow:0 8px 28px rgba(0,0,0,.35)';
+    document.body.appendChild(linkBanner);
+    return linkBanner;
+  }
+  function startLinkMode() {
+    var ids = selection();
+    if (ids.length < 2) { toast('先选中至少 2 个节点（Ctrl/⌘ + 框选）', true); return; }
+    linkMode = { ids: ids.slice() };
+    if (window.__ab && window.__ab.ensureToolCaps) window.__ab.ensureToolCaps();
+    var b = ensureLinkBanner();
+    b.innerHTML = '<span>已选 ' + ids.length + ' 个节点，点击要连到的目标节点（Esc 取消）</span>'
+      + '<button type="button" data-link-cancel="1" style="cursor:pointer;border:1px solid '
+      + 'var(--h3-line,rgba(120,120,130,.45));border-radius:999px;background:transparent;'
+      + 'color:inherit;padding:2px 10px;font-size:12px">取消</button>';
+    b.hidden = false;
+    b.style.display = 'flex';
+    document.body.style.cursor = 'crosshair';
+    barSig = '';
+    pulse(300);
+  }
+  function stopLinkMode() {
+    if (!linkMode) return;
+    linkMode = null;
+    if (linkBanner) { linkBanner.hidden = true; linkBanner.style.display = 'none'; }
+    document.body.style.cursor = '';
+    barSig = '';
+    pulse(300);
+  }
+  function sourceImageCount(n) {
+    if (!n || !Array.isArray(n.images)) return 0;
+    var urlOf = function (it) {
+      return typeof it === 'string' ? it : (it && (it.url || it.path || it.src)) || '';
+    };
+    var picked = n.finalUrl ? n.images.filter(function (m) { return urlOf(m) === n.finalUrl; }) : [];
+    var count = 0;
+    (picked.length ? picked : n.images).forEach(function (m) {
+      var url = urlOf(m);
+      if (!url) return;
+      var kind = String((m && m.kind) || '').toLowerCase();
+      if (kind !== 'video' && kind !== 'audio'
+        && !/\.(mp4|webm|mov|m4v|mp3|wav|m4a|aac|ogg|flac)(\?|$)/i.test(url)) count += 1;
+    });
+    return count;
+  }
+  function targetRefCap(target) {
+    var caps = [];
+    var ab = window.__ab;
+    if (target && target.type === 'image' && target.imageModel
+      && ab && typeof ab.maxRefsOf === 'function') {
+      var cap = ab.maxRefsOf(target.imageModel);
+      if (cap > 0) caps.push(cap);
+    }
+    if (target && target.type === 'minimax' && window.__h3 && window.__h3.limits) {
+      var refs = (window.__h3.limits() || {}).refs || {};
+      if (Number(refs.images) > 0) caps.push(Number(refs.images));
+    }
+    return caps.length ? Math.min.apply(null, caps) : 0;
+  }
+  function linkSelectedTo(targetId) {
+    var s = st();
+    var ids = linkMode ? linkMode.ids.slice() : selection();
+    stopLinkMode();
+    if (!s || !targetId) return { linked: 0, skipped: [] };
+    var target = nodeById(targetId);
+    if (!target) { toast('目标节点已经不在画布上', true); return { linked: 0, skipped: [] }; }
+    /* 参考顺序 = 从上到下、从左到右（与多选新建下游同一口径） */
+    ids.sort(function (a, b) {
+      var na = nodeById(a) || {}, nb = nodeById(b) || {};
+      return ((Number(na.y) || 0) - (Number(nb.y) || 0))
+        || ((Number(na.x) || 0) - (Number(nb.x) || 0));
+    });
+    var ab = window.__ab;
+    var cap = targetRefCap(target);
+    var used = (ab && ab.refImageCount) ? ab.refImageCount(s, targetId) : 0;
+    var linked = 0;
+    var skipped = [];
+    ids.forEach(function (id) {
+      var reason = '';
+      if (ab && typeof ab.linkReason === 'function') {
+        try { reason = ab.linkReason(s, id, targetId) || ''; } catch (e) { reason = ''; }
+      } else if (id === targetId) reason = '不能连到自己';
+      else if ((s.connections || []).some(function (c) {
+        return c.from === id && c.to === targetId;
+      })) reason = '这两个节点已经连过';
+      var add = sourceImageCount(nodeById(id));
+      if (!reason && cap && add && used + add > cap) {
+        reason = '目标最多吃 ' + cap + ' 张参考图';
+      }
+      if (reason) { skipped.push(reason); return; }
+      if (ab && typeof ab.connectBridge === 'function') ab.connectBridge(s, id, targetId);
+      else {
+        s.connections = s.connections || [];
+        s.connections.push({ id: 'conn_' + Date.now() + '_' + linked, from: id, to: targetId });
+      }
+      used += add;
+      linked += 1;
+    });
+    if (linked) {
+      try { if (window.__h3 && window.__h3.renderWires) window.__h3.renderWires(); } catch (e) { }
+      save();
+    }
+    var tally = {};
+    skipped.forEach(function (r) { tally[r] = (tally[r] || 0) + 1; });
+    var parts = Object.keys(tally).map(function (r) {
+      return r + (tally[r] > 1 ? ' ×' + tally[r] : '');
+    });
+    toast('已连 ' + linked + ' 条到目标节点'
+      + (skipped.length ? '，跳过 ' + skipped.length + ' 条（' + parts.join('；') + '）' : ''),
+      linked === 0);
+    pulse(300);
+    return { linked: linked, skipped: skipped };
+  }
+  function onLinkDown(e) {
+    if (!linkMode || e.button !== 0) return;
+    if (e.target.closest && e.target.closest('.grp-link-banner')) return;
+    var nel = e.target.closest ? e.target.closest('.h3-node') : null;
+    if (!nel) return;   /* 点空白不取消：允许平移画布找目标，Esc/横幅取消 */
+    e.preventDefault();
+    e.stopPropagation();
+    suppressClickUntil = Date.now() + 400;
+    linkSelectedTo(nel.dataset.id);
+  }
+  function onLinkKey(e) {
+    if (e.key !== 'Escape' && e.key !== 'Esc') return;
+    /* Esc 一层一层退（2026-12-18 QA）：多选右键菜单开着先关菜单，
+       不许让多选脚本在同一拍把选中集清掉；再按一次才清多选。 */
+    if (multiMenu && !multiMenu.hidden) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMultiMenu();
+      return;
+    }
+    if (!linkMode) return;
+    e.preventDefault();
+    e.stopPropagation();
+    stopLinkMode();
+    toast('已取消连线');
+  }
+  function onSuppressClick(e) {
+    if (Date.now() > suppressClickUntil) return;
+    suppressClickUntil = 0;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  /* 多选右键菜单：选中集 ≥2 且右键落在选中节点上时出多选菜单，
+     不再是单节点菜单（误操作源）。window capture 先于 img-context/
+     基线 board 的 contextmenu，拦下后自己渲染（复用 .h3-ctx 样式）。 */
+  function closeMultiMenu() { if (multiMenu) multiMenu.hidden = true; }
+  function openMultiMenu(cx, cy) {
+    var ids = selection();
+    if (!multiMenu) {
+      multiMenu = document.createElement('div');
+      multiMenu.className = 'h3-ctx grp-multi-menu';
+      multiMenu.hidden = true;
+      document.body.appendChild(multiMenu);
+      multiMenu.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+      multiMenu.addEventListener('click', function (e) {
+        var b = e.target.closest ? e.target.closest('[data-mm]') : null;
+        if (!b) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeMultiMenu();
+        var act = b.dataset.mm;
+        if (b.disabled) return;
+        if (act === 'link') startLinkMode();
+        else if (act === 'duplicate') doDuplicate();
+        else if (act === 'compare') doCompare();
+        else if (act === 'group') createGroup();
+        else if (act === 'ungroup') { var g = commonGroup(selection()); if (g) removeGroup(g); }
+        else if (act.indexOf('align-') === 0) doAlign(act.slice(6));
+        else if (act === 'dist-x') doDistribute('x');
+        else if (act === 'dist-y') doDistribute('y');
+        else if (act === 'clear' && window.__msel) window.__msel.clear();
+        else if (act === 'delete') deleteSelectedWithConfirm();
+      });
+    }
+    var g = commonGroup(ids);
+    var distOff = ids.length < 3;
+    var rowBtn = 'style="width:auto;flex:1;justify-content:center;padding:6px 0"';
+    multiMenu.innerHTML = '<button class="h3-ctx-item" data-mm="duplicate"><span>复制选中的 '
+      + ids.length + ' 个节点</span><em>Ctrl D</em></button>'
+      + '<button class="h3-ctx-item" data-mm="link"><span>连到…（'
+      + ids.length + ' 个节点）</span></button>'
+      + (canCompare(ids)
+        ? '<button class="h3-ctx-item" data-mm="compare"><span>滑动对比</span></button>' : '')
+      + '<button class="h3-ctx-item" data-mm="group"><span>新建分组</span></button>'
+      + (g ? '<button class="h3-ctx-item" data-mm="ungroup"><span>解组「'
+        + esc(g.name || '分组') + '」</span></button>' : '')
+      + '<div class="h3-ctx-sep"></div>'
+      + '<div style="display:flex;align-items:center;gap:2px;padding:0 4px">'
+      + '<span style="font-size:11px;color:var(--h3-text-3,#8a8a94);padding:0 4px">对齐</span>'
+      + ALIGN_BTNS.map(function (a) {
+        return '<button class="h3-ctx-item" data-mm="align-' + a[0] + '" title="' + a[2]
+          + '" ' + rowBtn + '><span>' + a[1] + '</span></button>';
+      }).join('')
+      + '</div>'
+      + '<div style="display:flex;align-items:center;gap:2px;padding:0 4px">'
+      + '<span style="font-size:11px;color:var(--h3-text-3,#8a8a94);padding:0 4px">分布</span>'
+      + '<button class="h3-ctx-item" data-mm="dist-x"' + (distOff ? ' disabled' : '')
+      + ' title="' + (distOff ? '等距分布要选中至少 3 个节点' : '水平等距分布') + '" ' + rowBtn
+      + '><span>水平等距</span></button>'
+      + '<button class="h3-ctx-item" data-mm="dist-y"' + (distOff ? ' disabled' : '')
+      + ' title="' + (distOff ? '等距分布要选中至少 3 个节点' : '垂直等距分布') + '" ' + rowBtn
+      + '><span>垂直等距</span></button>'
+      + '</div>'
+      + '<div class="h3-ctx-sep"></div>'
+      + '<button class="h3-ctx-item danger" data-mm="delete"><span>删除选中的 '
+      + ids.length + ' 个节点</span></button>'
+      + '<button class="h3-ctx-item" data-mm="clear"><span>取消选择</span></button>';
+    multiMenu.hidden = false;
+    var w = multiMenu.offsetWidth, h = multiMenu.offsetHeight;
+    multiMenu.style.left = clamp(cx, 8, Math.max(8, innerWidth - w - 8)) + 'px';
+    multiMenu.style.top = clamp(cy, 8, Math.max(8, innerHeight - h - 8)) + 'px';
+  }
+  async function deleteSelectedWithConfirm() {
+    var ids = selection();
+    if (!ids.length || !window.__msel) return;
+    var ok = true;
+    if (window.siteConfirm) {
+      ok = await window.siteConfirm({
+        title: '删除节点',
+        message: '删除选中的 ' + ids.length + ' 个节点？相关连线会一起移除。',
+        note: '删除后可用 Ctrl+Z 撤销。',
+        okText: '确定删除', danger: true
+      });
+    } else {
+      ok = window.confirm('删除选中的 ' + ids.length + ' 个节点？');
+    }
+    if (!ok) return;
+    var gone = window.__msel.deleteSelected();
+    if (gone > 0) toast('已删除 ' + gone + ' 个节点');
+    pulse(300);
+  }
+  function onContextMenu(e) {
+    if (linkMode) { e.preventDefault(); e.stopPropagation(); return; }
+    var ids = selection();
+    if (ids.length < 2) return;
+    var nel = e.target.closest ? e.target.closest('.h3-node') : null;
+    if (!nel || ids.indexOf(nel.dataset.id) < 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openMultiMenu(e.clientX, e.clientY);
+  }
+
   /* ------------------------------- 事件 ------------------------------- */
   /* 组头按下：捕获阶段拦掉基线「空白处 = 平移画布」；拖动写成员 x/y */
   function onDown(e) {
@@ -556,8 +881,8 @@
     var head = e.target.closest ? e.target.closest('.grp-head') : null;
     var boxEl = head ? null : (e.target.closest ? e.target.closest('.grp-box') : null);
     if (!head && !boxEl) return;
-    /* 组框内按住 Ctrl/⌘ 起手是框选：不接管，放给 canvas-multi-select（要圈选就别拖组） */
-    if (!head && (e.ctrlKey || e.metaKey)) return;
+    /* 组框内按住 Ctrl/⌘/Shift 起手是框选：不接管，放给 canvas-multi-select（要圈选就别拖组） */
+    if (!head && (e.ctrlKey || e.metaKey || e.shiftKey)) return;
     var g = findGroup(head ? head.dataset.gid : boxEl.dataset.gid);
     if (!g) return;
     /* 按钮 / 色点各管各的，不启动拖动（否则点一下也会被判成 drag 而丢掉 click） */
@@ -659,7 +984,14 @@
       e.preventDefault();
       e.stopPropagation();
       var act = b.dataset.a;
-      if (act === 'group') createGroup();
+      if (b.disabled) return;
+      if (act === 'compare') doCompare();
+      else if (act === 'duplicate') doDuplicate();
+      else if (act && act.indexOf('align-') === 0) doAlign(act.slice(6));
+      else if (act === 'dist-x') doDistribute('x');
+      else if (act === 'dist-y') doDistribute('y');
+      else if (act === 'link') { if (linkMode) stopLinkMode(); else startLinkMode(); }
+      else if (act === 'group') createGroup();
       else if (act === 'ungroup') { var g = commonGroup(selection()); if (g) removeGroup(g); }
       else if (act === 'clear' && window.__msel) window.__msel.clear();
       return;
@@ -734,6 +1066,18 @@
     if (window.__grp) return;
     injectCss();
     ensureLayer();
+    /* 多选连线/右键菜单挂 window capture（见上方注释：抢在 msel 与
+       img-context 的 document capture 之前，只在对应模式下才拦） */
+    window.addEventListener('mousedown', onLinkDown, true);
+    window.addEventListener('keydown', onLinkKey, true);
+    window.addEventListener('click', onSuppressClick, true);
+    window.addEventListener('contextmenu', onContextMenu, true);
+    window.addEventListener('blur', function () { stopLinkMode(); closeMultiMenu(); });
+    document.addEventListener('mousedown', function (e) {
+      if (multiMenu && !multiMenu.hidden
+        && !(e.target.closest && e.target.closest('.grp-multi-menu'))) closeMultiMenu();
+      if (e.target.closest && e.target.closest('[data-link-cancel]')) stopLinkMode();
+    }, true);
     document.addEventListener('mousedown', onDown, true);
     document.addEventListener('click', onClick, true);
     document.addEventListener('dblclick', onDblClick, true);
@@ -770,6 +1114,11 @@
       run: function (gid) { return runGroup(findGroup(gid)); },
       select: function (gid) { selectGroup(findGroup(gid)); },
       groupOf: groupOf,
+      /* 多选连线（P0-6）验收钩子 */
+      startLink: startLinkMode,
+      stopLink: stopLinkMode,
+      linkTo: linkSelectedTo,
+      linkActive: function () { return !!linkMode; },
       sync: paintBoxes
     };
   }

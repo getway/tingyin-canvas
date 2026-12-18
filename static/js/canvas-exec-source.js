@@ -72,7 +72,7 @@
        不再跳 /doubao 独立页 —— 2026-12-02 用户：「点击后就切另一个界面，体验非常差」） */
     dbAccounts: null, dbExpanded: false, dbBusy: '', dbMsg: '', dbErr: false
   };
-  const FRESH_MS = 15000, FAIL_MS = 5000, PROV_MS = 30000;
+  const FRESH_MS = 45000, FAIL_MS = 5000, PROV_MS = 90000;  // 空闲降频（原 15s/30s）；弹层打开走 loadProbed 即时探
 
   function rowOf(id) {
     const k = String(id || '');
@@ -889,7 +889,7 @@
       window.addEventListener('keydown', onKey, true);
       window.addEventListener('resize', () => { if (isOpen()) position(); });
       load();
-      setInterval(load, FRESH_MS);
+      setInterval(function () { if (!document.hidden) load(); }, FRESH_MS);
       /* 顶栏极少数情况下由别的补丁晚建：3 秒内重试 */
       let n = 0;
       const t = setInterval(() => { n += 1; if (ensureDom() || n > 30) clearInterval(t); }, 100);

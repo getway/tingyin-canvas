@@ -100,6 +100,7 @@
     // 主页：/ 与 /home 都算。必须排在最前——它和其它规则没有前缀冲突，
     // 但放在最后会被默认的 'canvas' 兜走，侧栏就永远高亮不出「主页」。
     if (path === '/' || path === '/home') return 'home';
+    if (path.indexOf('/studio') === 0) return 'studio';
     if (path.indexOf('/apps') === 0 || path.indexOf('/model-app') === 0) return 'apps';
     // 接入类页面都归到「设置」：它们只是设置里的几个入口，
     // 各自打开时高亮设置，用户才知道自己还在同一片区域里。

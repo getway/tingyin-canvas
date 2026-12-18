@@ -478,6 +478,12 @@ async function boot() {
       if (migrateSegmentResults(n)) migrated++;
     });
     if (migrated) scheduleSave();   // 升级结果落盘，避免每次打开都重算
+    /* 撤销栈种一份载入态基线：快照平时只在 scheduleSave 防抖后记「变更后」，
+       不种基线的话打开画布后的第一个动作（删节点/删连线）没有前态可退，
+       Ctrl+Z 只会说「已经退到最早一步」。 */
+    undoStack.length = 0;
+    redoStack.length = 0;
+    undoPush();
     state.title = c.title || '未命名画布';
     state.baseUpdatedAt = Number(c.updated_at || 0);
     // 从旧版链接打开的画布，自动归入 分镜台（独立画布列表）
@@ -588,6 +594,8 @@ window.__h3 = {
      验收要断言「建出来的节点落在目录默认上」，而不是按 key 建一个再回头查。
      （2026-12-01：这两条路以前写死 krea2，测试只覆盖了带 key 的 addImageGenNodeAt） */
   addImageGenNode, addImageEditNode,
+  // 新节点落点避让（唯一一份）：补丁层自己建节点（拖入文件）也走它，别再抄碰撞逻辑
+  freeSpotAt,
   // 图片工具：清单以目录为准（imageModels 就是被替换过的那一份），
   // 执行靠服务端 compose 组装 —— 补丁层/测试要能直接看当前清单。
   // pickImageModel 也导出去：排障时要能直接验证「未知 id 返回 missing 而不是换一个」

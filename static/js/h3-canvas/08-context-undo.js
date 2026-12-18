@@ -377,6 +377,14 @@ function wireContextMenu(id, cx, cy) {
 
 function openWireDropMenu(cx, cy, wire) {
   const p = screenToWorld(cx, cy);
+  /* 松手在空白 = 就地新建并自动连上：每一项都必须真连上。旧版反向「新建视频
+     片段」与正向「新建提示词节点」只建不连，用户拖了线却得到一个孤节点。 */
+  const spawn = (make) => () => {
+    const n = make(p.x, p.y);
+    if (!n) return;
+    if (wire.reverse) connect(n.id, wire.from);
+    else connect(wire.from, n.id);
+  };
   openContextMenu(cx, cy, wire.reverse
     ? [
       {
@@ -386,16 +394,13 @@ function openWireDropMenu(cx, cy, wire) {
           $('#fileImage').click();
         }
       },
-      { label: '新建视频片段', onClick: () => addVideoNodeAt(p.x, p.y) }
+      { label: '新建提示词节点并连接', onClick: spawn(addPromptNodeAt) },
+      { label: '新建视频片段并连接', onClick: spawn(addVideoNodeAt) }
     ]
     : [
-      {
-        label: '新建视频片段并连接', onClick: () => {
-          const n = addVideoNodeAt(p.x, p.y);
-          if (n) connect(wire.from, n.id);
-        }
-      },
-      { label: '新建提示词节点', onClick: () => addPromptNodeAt(p.x, p.y) }
+      { label: '新建视频片段并连接', onClick: spawn(addVideoNodeAt) },
+      { label: '新建图片生成并连接', onClick: spawn((x, y) => addImageGenNodeAt(x, y)) },
+      { label: '新建提示词节点并连接', onClick: spawn(addPromptNodeAt) }
     ]);
 }
 
@@ -405,16 +410,24 @@ let nodeClipAt = 0;       // 内存副本的时间戳，用来和 localStorage /
 let serverClip = null;    // 最近一次从服务端读到的剪贴板（右键菜单可用性用）
 
 /* ------------------------------ 撤销 / 重做 ------------------------------ */
-/* 内存快照版：节点 + 连线的深拷贝，右键菜单 / Ctrl+Z / Shift+Ctrl+Z 触发。
+/* 内存快照版：节点 + 连线 + 分组的深拷贝，右键菜单 / Ctrl+Z / Shift+Ctrl+Z 触发。
    覆盖建删节点、连线、拖动、改提示词等一切 state 变化；不入 _versions（那是
    手动永久留档），也不依赖 _backups（那是保存前自动留的服务端备份）。
-   上限 40 步，够覆盖一次排版/整理的全部中间态。 */
+   上限 40 步，够覆盖一次排版/整理的全部中间态。
+   分组（settings.canvasGroups，补丁层 canvas-groups.js 的唯一真源）必须一起进
+   快照：删掉组内节点后分组补丁会把成员摘掉、空组整组消失，只恢复 nodes 的话
+   节点回来了却不在组里（2026-12-18 审查）。groups 为 null 表示当时还没有
+   canvasGroups 这个键，恢复时要把键删掉，而不是留一份后来的分组。 */
 const undoStack = [];
 const redoStack = [];
 const UNDO_LIMIT = 40;
 
+function snapGroups() {
+  const set = state.canvas && state.canvas.settings;
+  return set && Array.isArray(set.canvasGroups) ? set.canvasGroups : null;
+}
 function snapState() {
-  return JSON.stringify({ nodes: state.nodes, connections: state.connections });
+  return JSON.stringify({ nodes: state.nodes, connections: state.connections, groups: snapGroups() });
 }
 function undoPush() {
   const snap = snapState();
@@ -427,6 +440,11 @@ function undoApply(snap) {
   const data = JSON.parse(snap);
   state.nodes = data.nodes;
   state.connections = data.connections;
+  if ('groups' in data && state.canvas) {
+    if (!state.canvas.settings || typeof state.canvas.settings !== 'object') state.canvas.settings = {};
+    if (Array.isArray(data.groups)) state.canvas.settings.canvasGroups = data.groups;
+    else delete state.canvas.settings.canvasGroups;
+  }
   if (state.panelId && !nodeById(state.panelId)) { state.panelId = ''; $('#panel').hidden = true; }
   if (state.selId && !nodeById(state.selId)) state.selId = '';
   render(); scheduleSave();
@@ -674,10 +692,15 @@ async function pasteNodeAt(p) {
     map.set(src.id, n.id);
     added.push(n);
   });
-  // 整组一起避开已有节点：反复粘贴同一份不会叠在原来的位置
-  for (let i = 0; i < 50 && added.some(n => state.nodes.some(o =>
-    Math.abs(Number(o.x || 0) - n.x) < 8 && Math.abs(Number(o.y || 0) - n.y) < 8)); i++) {
-    added.forEach(n => { n.x += 34; n.y += 34; });
+  /* 整组一起避开已有节点（内部相对布局不动）：按整组包围盒找最近空位，
+     反复粘贴同一份不会叠在原来的位置、也不会压住邻居半张卡。 */
+  if (added.length) {
+    const bx = Math.min(...added.map(n => n.x));
+    const by = Math.min(...added.map(n => n.y));
+    const bw = Math.max(...added.map(n => n.x + (Number(n.w) || 332))) - bx;
+    const bh = Math.max(...added.map(n => n.y + (Number(n.h) || 244))) - by;
+    const spot = freeSpotAt(bx, by, bw, bh);
+    added.forEach(n => { n.x += spot.x - bx; n.y += spot.y - by; });
   }
   state.nodes.push(...added);
   (box.connections || []).forEach(c => {
@@ -687,6 +710,11 @@ async function pasteNodeAt(p) {
   });
   const rootNew = map.get(anchorId) || added[0].id;
   state.selId = rootNew;
+  /* 多选集跟随新节点（2026-12-18 QA）：不跟的话粘贴完按 Delete/拖动
+     还作用在旧选中集上。补丁层 __msel.set 只收活节点，基线偏移见 AGENTS §7.1。 */
+  try {
+    if (window.__msel && window.__msel.set) window.__msel.set(added.map(n => n.id));
+  } catch (e) { /* 多选补丁没加载时单选照旧 */ }
   render(); scheduleSave(); openPanel(rootNew);
   const refs = added.length - 1;
   toast('已粘贴' + (KIND_LABEL[cardKind(nodeById(rootNew))] || '节点')
@@ -709,7 +737,7 @@ window.addEventListener('keydown', e => {
     if (ctxEl && !ctxEl.hidden) { closeContextMenu(); return; }
     if (dragWire) {
       dragWire = null;
-      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      clearWireHover();
       renderWires();
       return;
     }

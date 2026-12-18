@@ -338,9 +338,12 @@ async function uploadFiles(files, kind) {
       const name = data.files?.[0]?.comfy_name;
       if (!name) throw new Error('上传失败');
       const url = `/api/view?filename=${encodeURIComponent(name)}&type=input`;
+      /* 落点避让：基准位压住已有节点时挪到最近空位（逐个 push，后面的
+         自动避开前面的）；基准位本身空着时原样落，不漂移 */
+      const spot = freeSpotAt(baseX + i * 340, baseY, 332, 244);
       const node = {
         id: uid(fk === 'audio' ? 'aud' : fk === 'video' ? 'vid' : 'img'),
-        type: 'image', x: baseX + i * 340, y: baseY,
+        type: 'image', x: spot.x, y: spot.y,
         w: 332, h: 244,
         nodeKind: 'asset',   // 上传的就是素材，不是生成节点（用户口径 2026-11-08）
         images: [{ url, kind: fk, name: f.name, origin: 'upload' }],

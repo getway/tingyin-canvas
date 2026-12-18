@@ -261,7 +261,10 @@
     bind(document.getElementById(PANEL_ID));
     document.addEventListener('msg:changed', loadCount);
     loadCount();
-    setInterval(loadCount, 30000);
+    setInterval(function () { if (!document.hidden) loadCount(); }, 60000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) loadCount();
+    });
   }
 
   if (document.readyState === 'loading') {

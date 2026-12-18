@@ -529,6 +529,9 @@ function renderWires() {
       line.setAttribute('class', 'h3-wire');
       const hit = document.createElementNS(SVGNS, 'path');
       hit.setAttribute('class', 'h3-wire-hit');
+      /* 命中宽走 applyView 按缩放写的 --wf-hit-w（屏幕恒定约 12px），
+         不再吃基线 CSS 写死的 14 逻辑宽（低缩放点不中） */
+      hit.style.strokeWidth = 'var(--wf-hit-w, 14px)';
       hit.setAttribute('data-wire', c.id);
       hit.addEventListener('mouseenter', () => line.classList.add('hover'));
       hit.addEventListener('mouseleave', () => line.classList.remove('hover'));

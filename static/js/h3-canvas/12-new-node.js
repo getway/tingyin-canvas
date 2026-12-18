@@ -1,4 +1,31 @@
 /* -------------------------------- 新建节点 ------------------------------- */
+/* 落点避让：想要的位置（左上角 x/y、尺寸 w/h）若压住已有节点，在附近找最近的
+   空位；不重叠就原样返回（双击哪建哪、拖线松手哪建哪，不无故漂移）。
+   候选点取已有节点四边的外侧（贴边 + GAP），按离目标的距离排序逐个验；
+   只拿目标附近的节点生成候选，500 节点画布也不会在点击时卡一帧。
+   补丁层经 __h3.freeSpotAt 复用同一份（拖入文件落点，canvas-node-ux.js）。 */
+function freeSpotAt(x, y, w, h) {
+  const GAP = 24;
+  const rects = state.nodes.map(rectOf);
+  const hit = (px, py) => rects.some(r =>
+    px < r.x + r.w + GAP && px + w + GAP > r.x && py < r.y + r.h + GAP && py + h + GAP > r.y);
+  if (!hit(x, y)) return { x, y };
+  const near = rects.filter(r =>
+    Math.abs(r.x + r.w / 2 - (x + w / 2)) < 2600 && Math.abs(r.y + r.h / 2 - (y + h / 2)) < 2600);
+  const xs = [...new Set([x, ...near.flatMap(r => [r.x + r.w + GAP, r.x - w - GAP])])]
+    .sort((a, b) => Math.abs(a - x) - Math.abs(b - x)).slice(0, 48);
+  const ys = [...new Set([y, ...near.flatMap(r => [r.y + r.h + GAP, r.y - h - GAP])])]
+    .sort((a, b) => Math.abs(a - y) - Math.abs(b - y)).slice(0, 48);
+  const cand = [];
+  xs.forEach(px => ys.forEach(py => cand.push([px, py])));
+  cand.sort((a, b) => ((a[0] - x) ** 2 + (a[1] - y) ** 2) - ((b[0] - x) ** 2 + (b[1] - y) ** 2));
+  for (const [px, py] of cand) if (!hit(px, py)) return { x: Math.round(px), y: Math.round(py) };
+  /* 附近全满（极端密集）：往右一格格挪，总能找到 */
+  let px = x;
+  for (let i = 0; i < 64 && hit(px, y); i++) px += w + GAP;
+  return { x: Math.round(px), y };
+}
+
 function boardCenter() {
   const b = boardRect();
   return screenToWorld(b.left + b.width / 2, b.top + b.height / 2);
@@ -60,9 +87,10 @@ function addLongformNode() {
 
 function addVideoNodeAt(wx, wy) {
   const ep = currentEpisode();
+  const spot = freeSpotAt(Math.round(wx - 215), Math.round(wy - 133), 430, 266);
   const n = {
     id: nextVideoId(), type: 'minimax',
-    x: Math.round(wx - 215), y: Math.round(wy - 133),
+    x: spot.x, y: spot.y,
     w: 430, h: 266,
     nodeKind: 'gen',   // 由提示词驱动的生成节点
     minimaxEngine: 'comfyui',
@@ -90,9 +118,10 @@ function addAudioNode() { $('#fileAudio').click(); }
  * 卡片形态走基线 video 卡（有成片时直接播），运行进度由补丁层叠加。 */
 function addLongformNodeAt(wx, wy) {
   const ep = currentEpisode();
+  const spot = freeSpotAt(Math.round(wx - 215), Math.round(wy - 133), 430, 266);
   const n = {
     id: uid('lf'), type: 'longform',
-    x: Math.round(wx - 215), y: Math.round(wy - 133),
+    x: spot.x, y: spot.y,
     w: 430, h: 266,
     nodeKind: 'gen',
     prompt: '', name: '',
@@ -112,10 +141,11 @@ function addLongformNodeAt(wx, wy) {
 function addImageGenNodeAt(wx, wy, modelKey) {
   /* 传了 id 就按它建（目录里没有也照原样存，卡片会照实报缺），不传才用默认 */
   const model = pickImageModel(modelKey);
+  const spot = freeSpotAt(Math.round(wx - 166), Math.round(wy - 122), 332, 244);
   const n = {
     id: uid(isEditModel(model) ? 'edit' : 'img'),
     type: 'image',
-    x: Math.round(wx - 166), y: Math.round(wy - 122),
+    x: spot.x, y: spot.y,
     w: 332, h: 244,
     nodeKind: 'gen',
     images: [], prompt: '',
@@ -149,10 +179,11 @@ function addVoiceNode() {
   return addVoiceNodeAt(c.x, c.y);
 }
 function addVoiceNodeAt(wx, wy) {
+  const spot = freeSpotAt(Math.round(wx - 166), Math.round(wy - 122), 332, 192);
   const node = {
     id: nextVoiceId(),
     type: 'voice',
-    x: Math.round(wx - 166), y: Math.round(wy - 122),
+    x: spot.x, y: spot.y,
     w: 332, h: 168,
     nodeKind: 'gen',
     prompt: '',
@@ -173,7 +204,8 @@ function addPromptNode() {
 }
 
 function addPromptNodeAt(wx, wy) {
-  const n = { id: uid('prompt'), type: 'prompt', x: Math.round(wx - 150), y: Math.round(wy - 60), text: '', nodeKind: 'gen' };
+  const spot = freeSpotAt(Math.round(wx - 150), Math.round(wy - 60), 300, 134);
+  const n = { id: uid('prompt'), type: 'prompt', x: spot.x, y: spot.y, text: '', nodeKind: 'gen' };
   state.nodes.push(n);
   state.selId = n.id;
   render(); scheduleSave(); openPanel(n.id);

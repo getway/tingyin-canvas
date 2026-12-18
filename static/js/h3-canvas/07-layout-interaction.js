@@ -228,6 +228,125 @@ function scheduleFrame(o) {
   });
 }
 
+/* 节点拖动阈值（屏幕 px）：阈值内算点击，手抖 1px 也能打开面板（平移早有
+   3px 阈值，节点拖动以前 mousemove 一动就 moved=true）。 */
+const DRAG_THRESHOLD_PX = 4;
+/* 拖动吸附：离其他节点边/中心线 6 屏幕 px 内吸住并画参考线，Alt 临时禁用。
+   世界坐标容差按缩放反补、封顶 24：全景下节点只有几 px，容差不封顶会
+   把节点吸到几百 px 外的线上去。 */
+const SNAP_SCREEN_PX = 6;
+let snapGuideEls = null;
+function hideSnapGuides() {
+  if (!snapGuideEls) return;
+  snapGuideEls.v.style.display = 'none';
+  snapGuideEls.h.style.display = 'none';
+}
+function paintSnapGuides(gx, gy) {
+  if (!snapGuideEls) {
+    const mk = () => {
+      const d = document.createElement('div');
+      d.style.cssText = 'position:absolute;pointer-events:none;z-index:6;'
+        + 'background:rgba(110,168,255,.85);display:none';
+      $('#board').appendChild(d);
+      return d;
+    };
+    snapGuideEls = { v: mk(), h: mk() };
+  }
+  const s = state.view.s || 1;
+  const v = snapGuideEls.v, h = snapGuideEls.h;
+  if (gx != null) {
+    v.style.display = 'block';
+    v.style.left = (state.view.x + gx * s) + 'px';
+    v.style.top = '0'; v.style.width = '1px'; v.style.height = '100%';
+  } else v.style.display = 'none';
+  if (gy != null) {
+    h.style.display = 'block';
+    h.style.top = (state.view.y + gy * s) + 'px';
+    h.style.left = '0'; h.style.height = '1px'; h.style.width = '100%';
+  } else h.style.display = 'none';
+}
+/* 吸附候选线在按下时算好（拖动中其他节点不动）：每节点的左/中/右、上/中/下 */
+function snapLinesFor(id) {
+  const xs = [], ys = [];
+  state.nodes.forEach(o => {
+    if (o.id === id) return;
+    const r = rectOf(o);
+    xs.push(r.x, r.x + r.w / 2, r.x + r.w);
+    ys.push(r.y, r.y + r.h / 2, r.y + r.h);
+  });
+  return { xs, ys };
+}
+function snapDragPos(d, n, nx, ny) {
+  const r = rectOf(n);
+  const tol = Math.min(24, SNAP_SCREEN_PX / Math.max(state.view.s || 1, 0.01));
+  let bx = null, by = null;
+  for (const line of d.snapXs || []) {
+    for (const off of [0, r.w / 2, r.w]) {
+      const delta = line - (nx + off);
+      if (Math.abs(delta) <= tol && (!bx || Math.abs(delta) < Math.abs(bx.delta))) bx = { delta, line };
+    }
+  }
+  for (const line of d.snapYs || []) {
+    for (const off of [0, r.h / 2, r.h]) {
+      const delta = line - (ny + off);
+      if (Math.abs(delta) <= tol && (!by || Math.abs(delta) < Math.abs(by.delta))) by = { delta, line };
+    }
+  }
+  return {
+    x: Math.round(nx + (bx ? bx.delta : 0)),
+    y: Math.round(ny + (by ? by.delta : 0)),
+    gx: bx ? bx.line : null,
+    gy: by ? by.line : null
+  };
+}
+
+/* 拖线悬停提示：目标端口高亮（.h3-port.hot）+ 可连接性（兼容绿框 /
+   不兼容红框 + 原因跟随光标）。以前悬停任何节点都只亮 drop-target，
+   重复边/成环要松手才知道连不上。 */
+let wireHintEl = null;
+function clearWireHover() {
+  document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+  document.querySelectorAll('.h3-port.hot').forEach(el => el.classList.remove('hot'));
+  document.querySelectorAll('.h3-node[data-wire-bad]').forEach(el => {
+    el.style.outline = '';
+    delete el.dataset.wireBad;
+  });
+  if (wireHintEl) wireHintEl.hidden = true;
+}
+function paintWireHover(hoverId, from, to, reverse, cx, cy) {
+  clearWireHover();
+  if (!wireHintEl) {
+    wireHintEl = document.createElement('div');
+    wireHintEl.style.cssText = 'position:fixed;z-index:90;pointer-events:none;'
+      + 'background:rgba(28,28,33,.94);border:1px solid rgba(255,255,255,.22);'
+      + 'color:#fff;font-size:12px;padding:4px 9px;border-radius:7px;white-space:nowrap';
+    document.body.appendChild(wireHintEl);
+  }
+  let text = '松手在空白处新建并连接';
+  let bad = false;
+  if (hoverId) {
+    const reason = connectReason(from, to);
+    const el = document.getElementById('n_' + hoverId);
+    if (reason) {
+      bad = true;
+      text = reason + '，松手不会连接';
+      if (el) { el.dataset.wireBad = '1'; el.style.outline = '2px solid rgba(255,92,92,.85)'; }
+    } else {
+      text = '松手完成连线';
+      if (el) {
+        el.classList.add('h3-drop-target');
+        const port = el.querySelector(reverse ? '.h3-port.out' : '.h3-port.in');
+        if (port) port.classList.add('hot');
+      }
+    }
+  }
+  wireHintEl.textContent = text;
+  wireHintEl.style.borderColor = bad ? 'rgba(255,92,92,.65)' : 'rgba(255,255,255,.22)';
+  wireHintEl.style.left = (cx + 14) + 'px';
+  wireHintEl.style.top = (cy + 16) + 'px';
+  wireHintEl.hidden = false;
+}
+
 function bindBoard() {
   const board = $('#board');
 
@@ -241,9 +360,10 @@ function bindBoard() {
     const wasMoved = !!(drag && drag.moved);
     if (dragWire) {
       dragWire = null;
-      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      clearWireHover();
       renderWires();
     }
+    hideSnapGuides();
     cardResize = null;
     drag = null;
     board.classList.remove('panning');
@@ -282,7 +402,17 @@ function bindBoard() {
       const n = nodeById(nodeEl.dataset.id);
       if (!n) return;
       const p0 = screenToWorld(e.clientX, e.clientY);
-      drag = { id: n.id, dx: p0.x - n.x, dy: p0.y - n.y, moved: false, isBtn: !!e.target.closest('button') };
+      /* 多选批量拖动（多选补丁层）时被抓节点归这里、其余归补丁层
+         按同一位移走：吸附只挪被抓的那个会把整组相对位置扯歪，故多选不吸附 */
+      const msel = window.__msel && window.__msel.selection ? window.__msel.selection() : [];
+      const multi = msel.length > 1 && msel.indexOf(n.id) >= 0;
+      const lines = multi ? { xs: [], ys: [] } : snapLinesFor(n.id);
+      drag = {
+        id: n.id, dx: p0.x - n.x, dy: p0.y - n.y, moved: false,
+        sx: e.clientX, sy: e.clientY, multi,
+        snapXs: lines.xs, snapYs: lines.ys,
+        isBtn: !!e.target.closest('button')
+      };
       return;
     }
     if (e.target.closest('.h3-fab') || e.target.closest('.h3-empty-in')) return;
@@ -303,11 +433,16 @@ function bindBoard() {
       const w = lastWorld;
       dragWire.d = dragWire.reverse ? wirePathD(w, anchor) : wirePathD(anchor, w);
       const hoverEl = e.target.closest('.h3-node');
-      const hoverId = hoverEl && hoverEl.dataset.id !== dragWire.from ? hoverEl.dataset.id : '';
+      /* 源节点自身也算悬停：connectReason 给「不能连到自己」，比误报空白新建准 */
+      const hoverId = hoverEl ? hoverEl.dataset.id : '';
       if (hoverId !== (dragWire.hover || '')) {
-        document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
-        if (hoverId) { const el = document.getElementById('n_' + hoverId); if (el) el.classList.add('h3-drop-target'); }
         dragWire.hover = hoverId;
+        const from = dragWire.reverse ? hoverId : dragWire.from;
+        const to = dragWire.reverse ? dragWire.from : hoverId;
+        paintWireHover(hoverId, from, to, dragWire.reverse, e.clientX, e.clientY);
+      } else if (wireHintEl && !wireHintEl.hidden) {
+        wireHintEl.style.left = (e.clientX + 14) + 'px';
+        wireHintEl.style.top = (e.clientY + 16) + 'px';
       }
       scheduleFrame({ wires: true });
       return;
@@ -338,10 +473,22 @@ function bindBoard() {
     }
     const n = nodeById(drag.id);
     if (!n) return;
+    if (!drag.moved) {
+      if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < DRAG_THRESHOLD_PX) return;
+      drag.moved = true;
+    }
     const p = screenToWorld(e.clientX, e.clientY);
-    n.x = Math.round(p.x - drag.dx);
-    n.y = Math.round(p.y - drag.dy);
-    drag.moved = true;
+    let nx = Math.round(p.x - drag.dx);
+    let ny = Math.round(p.y - drag.dy);
+    if (e.altKey || drag.multi) {
+      hideSnapGuides();
+    } else {
+      const snapped = snapDragPos(drag, n, nx, ny);
+      nx = snapped.x; ny = snapped.y;
+      paintSnapGuides(snapped.gx, snapped.gy);
+    }
+    n.x = nx;
+    n.y = ny;
     const el = document.getElementById('n_' + n.id);
     if (el) el.style.transform = `translate3d(${n.x}px,${n.y}px,0)`;
     scheduleFrame({ wires: true, panel: true });
@@ -364,7 +511,7 @@ function bindBoard() {
     if (dragWire) {
       const wire = dragWire;
       dragWire = null;
-      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      clearWireHover();
       renderWires();
       const tgt = e.target.closest('.h3-node');
       if (tgt) {
@@ -385,6 +532,7 @@ function bindBoard() {
     const isBtn = !!drag.isBtn;
     const id = drag.id;
     drag = null;
+    hideSnapGuides();
     $('#board').classList.remove('panning');
     if (wasPan) {
       if (!moved) { closePanel(); state.selId = ''; paintSelection(); }
@@ -542,17 +690,74 @@ function fitTo(n) {
   applyView(); placePanel();
 }
 
+/* 连线校验口径（与补丁层 canvas-asset-bridge.js::linkReason 同一套理由文案）：
+   返回 '' 表示可以连。基线以前只防重复边、允许成环——执行图成环会让上游
+   参考素材自引用，资产桥早就拦了，拖线这条路却能绕过去。 */
+function connectReason(from, to) {
+  if (!from || !to) return '连线端点无效';
+  if (from === to) return '不能连到自己';
+  if (state.connections.some(c => c.from === from && c.to === to)) return '这条连线已存在';
+  const adj = new Map();
+  state.connections.forEach(c => {
+    if (!adj.has(c.from)) adj.set(c.from, []);
+    adj.get(c.from).push(c.to);
+  });
+  const seen = new Set([to]);
+  const stack = [to];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (cur === from) return '这条连线会造成循环';
+    (adj.get(cur) || []).forEach(nx => { if (!seen.has(nx)) { seen.add(nx); stack.push(nx); } });
+  }
+  return '';
+}
 function connect(from, to) {
-  if (!from || !to || from === to) return;
-  if (state.connections.some(c => c.from === from && c.to === to)) { toast('这条连线已存在'); return; }
+  const reason = connectReason(from, to);
+  if (reason) { toast(reason, reason !== '这条连线已存在'); return false; }
   state.connections.push({ id: uid('conn'), from, to });
   render(); scheduleSave();
   toast('已连接');
+  return true;
 }
+/* 带「撤销」按钮的 toast：#toast 本体 pointer-events:none，按钮自己开回来。
+   普通 toast() 写 textContent 会把按钮一并清掉，不会残留。 */
+function toastUndo(msg, onUndo) {
+  const t = $('#toast');
+  t.textContent = msg;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = '撤销';
+  b.style.cssText = 'pointer-events:auto;margin-left:10px;padding:2px 10px;'
+    + 'border-radius:6px;border:1px solid rgba(255,255,255,.4);'
+    + 'background:transparent;color:#fff;cursor:pointer;font:inherit';
+  b.onclick = () => {
+    clearTimeout(toast._t);
+    t.classList.remove('show');
+    onUndo();
+  };
+  t.appendChild(b);
+  t.classList.remove('err');
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), 6000);
+}
+/* 删连线（双击 / 右键菜单 / 选中后 Delete 都走这里）：删完给 6 秒撤销窗口，
+   恢复的是原连线对象（id 与位置不变）；Ctrl+Z 撤销栈照旧可用。
+   以前双击直接删、无任何提示，第一步操作时撤销栈还没有前态，等于不可恢复。 */
 function removeConnection(id) {
-  state.connections = state.connections.filter(c => c.id !== id);
+  const idx = state.connections.findIndex(c => c.id === id);
+  if (idx < 0) return;
+  const conn = state.connections[idx];
+  state.connections.splice(idx, 1);
   state.wireSel = '';
   render(); scheduleSave();
+  toastUndo('已删除连线', () => {
+    if (state.connections.some(c => c.id === conn.id
+      || (c.from === conn.from && c.to === conn.to))) return;
+    state.connections.splice(Math.min(idx, state.connections.length), 0, conn);
+    render(); scheduleSave();
+    toast('已恢复连线');
+  });
 }
 function deleteNode(id) {
   const n = nodeById(id);

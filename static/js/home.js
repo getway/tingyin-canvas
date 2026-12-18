@@ -130,6 +130,22 @@
     const row = $('#recentRow');
     const sub = $('#recentSub');
     if (!row) return;
+    /* 接口失败 ≠ 还没有画布（2026-12-18 QA）：失败显错误态 + 重试，
+       不许把「读不到」画成「你什么都没有」。 */
+    if (state.canvasesFailed) {
+      if (sub) sub.textContent = '画布读取失败';
+      row.innerHTML = `<div class="empty" style="grid-column:1/-1">
+        <b>画布没读出来</b><small>服务暂时没响应，你的画布还在。点重试再读一次。</small>
+        <button class="rv-new" id="recentRetry" type="button">重试</button></div>`;
+      const retry = $('#recentRetry');
+      if (retry) retry.onclick = async () => {
+        retry.disabled = true;
+        await loadCanvases();
+        state.fuseAll = fuseItems(state.canvases, state.market);
+        renderFuse();
+      };
+      return;
+    }
     if (sub) sub.textContent = list.length ? `${list.length} 台最近打开` : '还没有画布';
 
     const cards = list.slice(0, 8).map(c => {
@@ -244,7 +260,9 @@
       : state.fuseAll.filter(it => it.type === state.filter);
     if (!pool.length) {
       /* 空态按当前筛选说话：筛「画布」时劝人去市集挑配方是错的口径 */
-      const hint = state.filter === 'canvas'
+      const hint = state.canvasesFailed && state.filter !== 'insp'
+        ? ['画布没读出来', '服务暂时没响应，在上方「继续创作」点重试']
+        : state.filter === 'canvas'
         ? ['还没有画布', '新建一台，它会出现在这堵墙上']
         : state.filter === 'insp'
           ? ['市集里还没有带图的样片', '去灵感市集翻一条带样片的配方']
@@ -506,9 +524,12 @@
   async function loadCanvases() {
     try {
       const data = await api('/api/canvases');
+      state.canvasesFailed = false;
       state.canvases = (data.canvases || []).filter(c => !c.deleted_at);
       setStat('stCanvas', num(state.canvases.length));
     } catch {
+      state.canvasesFailed = true;
+      setStat('stCanvas', '—');
       toast('暂时无法读取最近画布', true);
     }
     renderRecent(state.canvases);
@@ -575,7 +596,7 @@
       setStat('stAsset', num(stats.value.assets ?? total));
     }
     const crumb = $('#crumbCount');
-    if (crumb) crumb.textContent = `${state.canvases.length} 台画布 · ${num(state.totalInsp)} 条灵感`;
+    if (crumb) crumb.textContent = state.canvasesFailed ? '画布读取失败 · 点刷新重试' : `${state.canvases.length} 台画布 · ${num(state.totalInsp)} 条灵感`;
 
     /* 版本 */
     if (edition.status === 'fulfilled') {

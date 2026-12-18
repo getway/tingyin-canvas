@@ -182,8 +182,7 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
    一条规则都不写。于是弹窗在 /h3 上会整块透明（实测：窗口和遮罩都看不见，画布直接
    透出来）。这里给一套自带兜底的变量，全部走画布自己的 --h3-*，原味主题也有值，
    换主题时跟着一起变。加不加由 settings-modal.js 按 `--card` 是否为空判定。 */
-.smodal.sm-bare,
-.sm-toast.sm-bare {
+.smodal.sm-bare {
   /* 只映射「画布皮肤一定有」的那批色板量：--h3-* 会随主题变，所以这两条规则
      同时管住了原味和纸白/星图/霓虹等六套主题。 */
   --bg: var(--h3-bg, #0a0a0b);
@@ -737,14 +736,19 @@ input.auth-input[type="number"]::-webkit-inner-spin-button {
 .sm-reward-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 2px; }
 .sm-reward-links > a.btn { margin-top: 0; }
 
-/* 弹窗内提示：贴弹窗底部，不遮内容 */
-.sm-toast {
-  position: fixed; left: 50%; bottom: 34px; transform: translateX(-50%);
-  max-width: min(520px, 88vw); padding: 9px 15px; border-radius: 10px; z-index: 270;
-  background: var(--card); border: 1px solid var(--line2); color: var(--text);
-  font-size: 12.5px; line-height: 1.6; box-shadow: 0 14px 38px var(--st-shadow);
+/* 弹窗内提示已收敛到 lib/dom.js 的 toast 栈（层级压过本弹窗），
+   这里不再有 .sm-toast 一份。 */
+
+/* 未保存草稿圆点：切栏不洗表单，左栏分类名后挂点提醒回来保存 */
+.smodal-item.has-dirty > span::after {
+  content: '';
+  display: inline-block;
+  width: 6px; height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--tone-warn, #f4c96b);
+  vertical-align: 2px;
 }
-.sm-toast[hidden] { display: none; }
 
 /* 窄屏 / 矮屏：整层铺满，一个像素都不留给遮罩。1080×720 这种小笔记本窗口
    以前只剩 640 高，右栏里「编辑执行端」的表单只露半截；铺满后靠右栏自己滚。 */

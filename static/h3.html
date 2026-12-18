@@ -2,8 +2,10 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="theme-color" content="#0f6e56">
 <title>分镜台</title>
 <link rel="stylesheet" href="/static/css/h3-canvas.css">
 <!-- 画布补丁层：下面这几个样式表静态引入，其余 canvas-*.css 由各自脚本运行时注入 -->
@@ -30,6 +32,10 @@
 <link rel="stylesheet" href="/static/css/canvas-guide.css">
 <!-- 顶栏胶囊组：系统状态 / 一键清理 / 打赏 / GitHub（不改基线） -->
 <link rel="stylesheet" href="/static/css/canvas-topbar-hub.css">
+<!-- 全局交互兜底：窄屏顶栏/侧栏收纳、focus-visible（不改基线脚本顺序） -->
+<link rel="stylesheet" href="/static/css/ux-global.css">
+<!-- 画布触摸手势配套：舞台 touch-action、端口热区放大、菜单贴底大按钮（不改基线） -->
+<link rel="stylesheet" href="/static/css/canvas-touch.css">
 </head>
 <body>
 <div id="h3app">
@@ -88,7 +94,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
       </button>
       <div class="h3-title-wrap">
-        <input id="canvasTitle" class="h3-title" value="未命名画布" spellcheck="false" data-guide="canvasTitle">
+        <input id="canvasTitle" class="h3-title" value="未命名画布" spellcheck="false" data-guide="canvasTitle" aria-label="画布标题">
         <div class="h3-sub"><span id="canvasMeta">0 段</span><span class="h3-dot"></span><span id="saveState">已同步</span></div>
       </div>
     </div>
@@ -123,12 +129,12 @@
       <!-- 快捷键入口已收进「更多」菜单（2026-12-11 用户口径）；按 ? 仍随时可开，
            键位表在 #keysModal，全仓只有这一份。 -->
       <div class="h3-zoom">
-        <button class="h3-icon-btn" id="btnZoomOut"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12h14"/></svg></button>
+        <button class="h3-icon-btn" id="btnZoomOut" title="缩小" aria-label="缩小"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12h14"/></svg></button>
         <span id="zoomLabel">100%</span>
-        <button class="h3-icon-btn" id="btnZoomIn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button class="h3-icon-btn" id="btnZoomIn" title="放大" aria-label="放大"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg></button>
       </div>
-      <button class="h3-icon-btn" id="btnOpLog" title="操作日志（含接口提交的提示词）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18.5" cy="17.5" r="2.5"/></svg></button>
-      <button class="h3-icon-btn" id="btnHelp" title="说明"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 16v.01M12 13c0-1.7 2-2 2-3.6A2.4 2.4 0 0011.6 7 2.4 2.4 0 009.2 9.4"/></svg></button>
+      <button class="h3-icon-btn" id="btnOpLog" title="操作日志（含接口提交的提示词）" aria-label="操作日志"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18.5" cy="17.5" r="2.5"/></svg></button>
+      <button class="h3-icon-btn" id="btnHelp" title="说明" aria-label="说明"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 16v.01M12 13c0-1.7 2-2 2-3.6A2.4 2.4 0 0011.6 7 2.4 2.4 0 009.2 9.4"/></svg></button>
     </div>
   </header>
 
@@ -512,6 +518,8 @@
      本脚本会包一层 window.fetch 给 /api/gen/tasks 补 channel_id，所以必须排在所有
      包过 fetch 的补丁之后（gen-capture / gen-preview / model-menu 都在上面）。 -->
 <script src="/static/js/canvas-exec-source.js" defer></script>
+<!-- 云端 GPU 状态片：抢卡 / 部署 / 运行中时顶栏中列报状态，点击直达设置云端 GPU 栏 -->
+<script src="/static/js/canvas-xgy-status.js" defer></script>
 <script src="/static/js/settings-modal.js"></script>
 <!-- 听音 追加：节点参数浮层里的自定义 LoRA（最多 3 路，候选来自 /api/lora/options；
      不改基线，须排在 model-menu 之后 —— 换模型时它要清掉过期的 LoRA 字段） -->
@@ -520,5 +528,7 @@
 <script src="/static/js/canvas-keys.js" defer></script>
 <!-- 听音 追加：顶栏「新手引导」chip → 分步遮罩引导（补丁层，不改基线） -->
 <script src="/static/js/canvas-guide.js" defer></script>
+<!-- 画布触摸手势：触摸翻译成合成鼠标事件复用基线状态机 + 双指捏合/长按/框选（补丁层末尾，不改基线） -->
+<script src="/static/js/canvas-touch.js" defer></script>
 </body>
 </html>

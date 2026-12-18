@@ -60,6 +60,7 @@
       { id: 'home', label: '主页', href: '/', icon: ICON_HOME },
       /* 分镜台紧跟主页，是整条工序里最长的一段活。 */
       { id: 'h3', label: '分镜台', href: '/h3', icon: ICON_H3 },
+      { id: 'studio', label: 'AI 创作台', href: '/studio', icon: ICON_APPS },
       { id: 'canvas', label: '全部画布', href: '/canvas-list.html', icon: ICON_CANVAS },
       { id: 'assets', label: '素材库', href: '/asset-manager.html', icon: ICON_ASSETS },
       { id: 'apps', label: 'AI 应用', href: '/apps', badge: 'sideAppCount', icon: ICON_APPS },
@@ -113,7 +114,10 @@
         path.indexOf('/workflow-hub') === 0 || path.indexOf('/param-panel') === 0 ||
         /* 执行端（/comfy-simple）也是设置里的入口页，自己打开时归「设置」，
            别落到兜底的「全部画布」上（那会让侧栏指着不相干的一项）。 */
-        path.indexOf('/comfy-simple') === 0) {
+        path.indexOf('/comfy-simple') === 0 ||
+        /* 云端 GPU（/xiangongyun）同理：设置弹窗的入口页，高亮「设置」，
+           别落到兜底的「全部画布」（QA 2026-12-18）。 */
+        path.indexOf('/xiangongyun') === 0) {
       return 'settings';
     }
     if (path.indexOf('/asset-manager') === 0 || path.indexOf('/assets') === 0) return 'assets';

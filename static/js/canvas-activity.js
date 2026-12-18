@@ -26,7 +26,7 @@
   if (window.__canvasActivity) return;
 
   var LIST_MS = 3000;      // 面板开着时的刷新间隔（有任务在跑就更快）
-  var BADGE_MS = 15000;    // 关着时只刷新胶囊上的数字
+  var BADGE_MS = 15000;    // 有任务在跑时刷新胶囊数字的间隔（空闲翻倍，见 ready）
   var API = '/api/task-center/tasks';
 
   var state = { rows: [], summary: null, filter: 'all', total: 0, timer: 0, busy: false };
@@ -737,9 +737,14 @@
   function ready() {
     if (mount()) {
       /* 关着的时候也要更新胶囊上那个数字，否则用户不知道有新任务跑起来 */
+      var badgeTick = 0;
       setInterval(function () {
         if (document.visibilityState === 'hidden') return;
         if (panel && !panel.hidden) { void load(); return; }
+        /* 空闲降频：没任务在跑时隔一拍（30s）才刷徽标，活跃时保持 15s */
+        badgeTick += 1;
+        var active = state.summary && Number(state.summary.active || 0);
+        if (!active && badgeTick % 2 === 0) return;
         void load();
       }, BADGE_MS);
       return;

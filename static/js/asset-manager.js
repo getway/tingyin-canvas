@@ -67,9 +67,38 @@ function posterUrl(asset, w) {
 
 /* ------------------------------- 左栏 ------------------------------- */
 
+/* 计数失败不许假零（2026-12-18 QA）：显「—」+ 一颗重试，
+   别让用户以为库被清空了。重试成功后按钮自己摘掉。 */
+function countFailed(id, retry) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = '—';
+  const old = el.parentNode.querySelector('.count-retry');
+  if (old) old.remove();
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'count-retry';
+  btn.textContent = '重试';
+  btn.title = '计数没读出来，点这里再读一次';
+  btn.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); retry(); };
+  el.after(btn);
+}
+function countOk(id, value) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = value;
+  const old = el.parentNode.querySelector('.count-retry');
+  if (old) old.remove();
+}
+
 async function loadFacets() {
-  state.facets = await api('/api/assets/facets');
-  $('#mediaCount').textContent = state.facets.total || 0;
+  try {
+    state.facets = await api('/api/assets/facets');
+  } catch (e) {
+    countFailed('#mediaCount', () => loadFacets());
+    return;
+  }
+  countOk('#mediaCount', state.facets.total || 0);
   renderTree();
   renderTags();
   renderModels();
@@ -193,13 +222,29 @@ async function reload() {
   await loadAssets();
 }
 
-/* 空态分两种：库真空 vs 「按来源筛出来是空」。
-   后者如果还写「资产库还是空的」，用户会以为素材丢了。 */
+/* 空态分三类：库真空 / 按来源筛空 / 搜索筛选无结果。
+   后两类还写「资产库还是空的」，用户会以为素材丢了（2026-12-18 QA）。 */
 function renderEmpty() {
   const box = $('#assetEmpty');
   const empty = state.assets.length === 0;
   box.hidden = !empty;
   if (!empty) { box.innerHTML = ''; return; }
+  const filtered = state.query || state.kind || state.category || state.tag
+    || state.model || state.promptOnly || state.favOnly;
+  if (filtered && !state.trash) {
+    const what = state.query ? `没有找到和「${esc(state.query)}」相关的素材` : '没有符合当前筛选的素材';
+    box.innerHTML = `<b>${what}</b>
+      <small>资产库本身不是空的，只是这组条件没命中。换个关键词，或清除筛选看全部。</small>
+      <button class="btn ghost" id="clearAllFilters">清除筛选</button>`;
+    const btn = $('#clearAllFilters');
+    if (btn) btn.onclick = () => {
+      state.query = ''; state.kind = ''; state.category = ''; state.tag = '';
+      state.model = ''; state.promptOnly = false; state.favOnly = false;
+      const q = $('#searchInput'); if (q) q.value = '';
+      reload();
+    };
+    return;
+  }
   if (state.source) {
     const label = SOURCE_LABEL[state.source] || state.source;
     box.innerHTML = `<b>还没有来自「${esc(label)}」的素材</b>
@@ -779,11 +824,11 @@ function bindDrawer(asset) {
       const ok = window.siteConfirm
         ? await window.siteConfirm({
           title: '移入回收站',
-          message: '把这个素材移入回收站？',
+          message: `把素材「${asset.name || '未命名素材'}」移入回收站？`,
           note: '文件与画布引用都保留，随时可以恢复。',
           okText: '移入回收站'
         })
-        : confirm('移入回收站？文件与画布引用都保留，可随时恢复。');
+        : confirm(`把素材「${asset.name || '未命名素材'}」移入回收站？文件与画布引用都保留，可随时恢复。`);
       if (!ok) return;
       try {
         await api(`/api/assets/${encodeURIComponent(asset.id)}`, { method: 'DELETE' });
@@ -810,10 +855,10 @@ function bindDrawer(asset) {
     const first = window.siteConfirm
       ? await window.siteConfirm({
         title: '彻底删除素材',
-        message: '文件会被物理删除，不可恢复。',
+        message: `素材「${asset.name || '未命名素材'}」的文件会被物理删除，不可恢复。`,
         okText: '彻底删除', danger: true
       })
-      : confirm('彻底删除？文件会被物理删除，不可恢复。');
+      : confirm(`彻底删除素材「${asset.name || '未命名素材'}」？文件会被物理删除，不可恢复。`);
     if (!first) return;
     const run = async force => api(
       `/api/assets/${encodeURIComponent(asset.id)}?purge=1${force ? '&force=1' : ''}`,
@@ -857,13 +902,19 @@ async function copyText(text, okMsg) {
 async function loadStats() {
   // 灵感市集也是资产库的一部分：存储概览要把它那 80MB 封面缓存算进来，
   // 否则「占用空间」永远比实际小一截。取不到就只显示资产库，不挡主路径。
-  const [stats, market] = await Promise.all([
-    api('/api/assets/stats'),
-    api('/api/inspirations/cache').catch(() => null),
-  ]);
+  let stats, market;
+  try {
+    [stats, market] = await Promise.all([
+      api('/api/assets/stats'),
+      api('/api/inspirations/cache').catch(() => null),
+    ]);
+  } catch (e) {
+    countFailed('#mediaCount', () => loadStats());
+    return;
+  }
   state.stats = stats;
   state.marketStats = market;
-  $('#mediaCount').textContent = stats.assets || 0;
+  countOk('#mediaCount', stats.assets || 0);
   renderStats();
   primeMarketCount();
 }
@@ -879,8 +930,8 @@ async function primeMarketCount() {
     ]);
     const remote = (sources.sources || []).filter(row => row.enabled)
       .reduce((sum, row) => sum + (row.count || 0), 0);
-    $('#marketCount').textContent = (local.total || 0) + remote;
-  } catch (e) { /* 计数拿不到不影响列表 */ }
+    countOk('#marketCount', (local.total || 0) + remote);
+  } catch (e) { countFailed('#marketCount', () => primeMarketCount()); }
 }
 
 function renderStats() {

@@ -1,0 +1,202 @@
+/* 云端 GPU（仙宫云）：整页 + 设置弹窗 iframe ?embed=1 共用一份。
+   颜色一律走 shell.css 令牌，纸白 / 深色主题都能直接用；类名 xgy- 前缀自成一套。 */
+.xgy-body {
+  padding: 22px 26px 40px; max-width: 920px; width: 100%; margin: 0 auto;
+  flex: 1; min-height: 0; overflow-y: auto;
+}
+html[data-embed="1"] .xgy-body { padding: 14px 14px 28px; flex: none; overflow: visible; }
+
+.xgy-sec {
+  border: 1px solid var(--line); background: var(--card); border-radius: var(--r);
+  padding: 15px 18px; margin-bottom: 12px;
+}
+.xgy-sec-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
+.xgy-sec-head h3 { font-size: 13px; font-weight: 600; color: var(--text); margin: 0 0 4px; }
+.xgy-sec-head p { font-size: 11.5px; line-height: 1.6; color: var(--text3); margin: 0; max-width: 640px; }
+.xgy-sub { font-size: 12px; font-weight: 600; color: var(--text); margin: 14px 0 8px; }
+.xgy-sub span { display: inline-block; margin-left: 8px; font-size: 11px; font-weight: 400; color: var(--text3); }
+.xgy-note { font-size: 11.5px; color: var(--text3); line-height: 1.65; margin: 10px 0 0; }
+.xgy-empty { font-size: 12px; color: var(--text3); line-height: 1.7; padding: 4px 0; }
+.xgy-badge {
+  flex: none; font-size: 10.5px; padding: 2px 9px; border-radius: 20px;
+  border: 1px solid var(--line2); color: var(--text3); white-space: nowrap;
+}
+.xgy-badge.ok { color: var(--tone-ok); border-color: var(--ok); }
+.xgy-badge.bad { color: var(--tone-danger); border-color: var(--danger); }
+.xgy-badge.warn { color: var(--tone-warn); }
+.xgy-badge.live { color: var(--tone-accent); border-color: var(--accent); background: var(--accent-soft); }
+
+/* ---------------- 顶部状态卡 ---------------- */
+.xgy-status { border-color: var(--accent); background: var(--accent-soft); }
+.xgy-status h2 { font-size: 15px; font-weight: 600; color: var(--text); margin: 0 0 7px; }
+.xgy-status p { font-size: 12px; line-height: 1.7; color: var(--text2); margin: 0 0 8px; max-width: 680px; }
+.xgy-steps { display: grid; gap: 6px; margin: 10px 0 12px; font-size: 12px; color: var(--text2); line-height: 1.6; }
+.xgy-steps b { color: var(--text); font-weight: 600; }
+.xgy-link { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.xgy-token-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.xgy-token-row input {
+  flex: 1; min-width: 220px; height: 34px; padding: 0 11px; border-radius: 9px;
+  border: 1px solid var(--line2); background: var(--card); color: var(--text);
+  font-size: 12.5px; font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+.xgy-token-row input:focus { outline: none; border-color: var(--accent); }
+.xgy-balance-row { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+.xgy-balance b { font-size: 24px; font-weight: 600; color: var(--text); }
+.xgy-balance b.warn { color: var(--tone-warn); }
+.xgy-balance span { display: block; font-size: 11px; color: var(--text3); margin-top: 2px; }
+.xgy-status-meta { display: grid; gap: 4px; font-size: 12px; color: var(--text2); }
+.xgy-status-meta code {
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px;
+  background: var(--card2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px;
+}
+.xgy-status-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+
+/* ---------------- 表单 ---------------- */
+.xgy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-top: 12px; }
+.xgy-field { display: grid; gap: 6px; align-content: start; font-size: 12px; color: var(--text2); }
+.xgy-field > span { font-weight: 500; color: var(--text); }
+.xgy-field small { font-size: 11px; color: var(--text3); line-height: 1.55; }
+.xgy-field.xgy-wide { grid-column: span 2; }
+.xgy-field input[type="text"], .xgy-field input[type="number"], .xgy-field input[type="password"],
+.xgy-field input[type="email"], .xgy-field input[type="url"], .xgy-field input[type="datetime-local"],
+.xgy-field select {
+  height: 32px; padding: 0 10px; border-radius: 9px; width: 100%;
+  border: 1px solid var(--line); background: var(--card2); color: var(--text); font-size: 12.5px;
+}
+.xgy-field input:focus, .xgy-field select:focus { outline: none; border-color: var(--accent); }
+.xgy-field input.xgy-invalid { border-color: var(--danger); }
+.xgy-form-err {
+  font-size: 12px; color: var(--tone-danger); border: 1px solid var(--danger);
+  border-radius: 9px; padding: 8px 12px; margin: 12px 0 0; line-height: 1.6;
+}
+.xgy-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+.xgy-grab-btn { height: 36px; padding: 0 20px; font-size: 13px; font-weight: 600; }
+.xgy-actions-note { margin: 0; flex: 1; min-width: 220px; }
+.xgy-advanced { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.xgy-advanced summary { cursor: pointer; font-size: 12.5px; color: var(--text2); }
+.xgy-advanced summary:hover { color: var(--text); }
+
+/* 开关：与设置弹窗 .st-switch 同形，颜色走 shell 令牌 */
+.xgy-switch-row { display: flex; align-items: center; gap: 11px; margin-top: 14px; cursor: pointer; }
+.xgy-switch-row > span:last-child b { display: block; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.xgy-switch-row > span:last-child small { display: block; margin-top: 2px; font-size: 11px; color: var(--text3); line-height: 1.55; }
+.xgy-switch { position: relative; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; flex: none; }
+/* input 铺满整个开关（含轨道）：点轨道就是点 input 本身。以前 input 0×0、
+   父级又不是 label，通知「启用」开关鼠标点不动（QA 2026-12-18 P1）。 */
+.xgy-switch input {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  opacity: 0; margin: 0; cursor: pointer;
+}
+.xgy-switch-label { font-size: 12px; color: var(--text2); padding: 4px 2px; }
+.xgy-switch-track {
+  width: 46px; height: 24px; border-radius: 999px; border: 1px solid var(--line2);
+  background: var(--card2); display: inline-flex; align-items: center; padding: 2px;
+  transition: background .15s, border-color .15s;
+}
+.xgy-switch-track i {
+  width: 18px; height: 18px; border-radius: 50%; background: var(--text3);
+  transition: transform .15s, background .15s;
+}
+.xgy-switch input:checked + .xgy-switch-track { background: var(--accent-soft); border-color: var(--accent); }
+.xgy-switch input:checked + .xgy-switch-track i { transform: translateX(22px); background: var(--accent); }
+.xgy-switch input:focus-visible + .xgy-switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------------- GPU 优先级 ---------------- */
+.xgy-presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.xgy-presets:empty { display: none; }
+.xgy-gpu-list { display: grid; gap: 8px; }
+.xgy-gpu-row {
+  display: flex; align-items: center; gap: 11px; padding: 9px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card2);
+}
+.xgy-gpu-row.on { border-color: var(--accent); background: var(--accent-soft); }
+.xgy-gpu-row input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); flex: none; }
+.xgy-gpu-rank {
+  flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 11px; color: var(--text3); border: 1px solid var(--line2);
+}
+.xgy-gpu-row.on .xgy-gpu-rank { color: var(--st-on-accent); border-color: var(--accent); }
+.xgy-gpu-main { flex: 1; min-width: 0; }
+.xgy-gpu-main b { display: block; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.xgy-gpu-main span { display: block; margin-top: 1px; font-size: 11px; color: var(--text3); }
+.xgy-gpu-price { flex: none; font-size: 12px; color: var(--text2); white-space: nowrap; }
+.xgy-gpu-price b { color: var(--text); font-weight: 600; }
+.xgy-gpu-move { display: flex; gap: 4px; flex: none; }
+.xgy-gpu-move button {
+  width: 26px; height: 26px; border-radius: 7px; border: 1px solid var(--line2);
+  color: var(--text2); font-size: 12px; display: grid; place-items: center;
+}
+.xgy-gpu-move button:hover:not([disabled]) { color: var(--text); background: var(--st-wash); }
+.xgy-gpu-move button[disabled] { opacity: .35; cursor: not-allowed; }
+
+/* ---------------- 当前任务 ---------------- */
+.xgy-job {
+  border: 1px solid var(--line); background: var(--card2); border-radius: 10px;
+  padding: 12px 14px; margin-bottom: 4px;
+}
+.xgy-job.live { border-color: var(--accent); }
+.xgy-job.bad { border-color: var(--danger); }
+.xgy-job-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.xgy-job-head b { font-size: 13px; font-weight: 600; color: var(--text); }
+.xgy-job-stats { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 10px; }
+.xgy-job-stats div { display: flex; flex-direction: column; gap: 2px; }
+.xgy-job-stats b { font-size: 15px; font-weight: 600; color: var(--text); }
+.xgy-job-stats span { font-size: 10.5px; color: var(--text3); }
+.xgy-job-err { font-size: 12px; color: var(--tone-danger); line-height: 1.6; margin: 10px 0 0; word-break: break-word; }
+.xgy-job-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
+.xgy-job-acts .xgy-sep { width: 1px; height: 20px; background: var(--line2); margin: 0 2px; }
+.xgy-schedule { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; font-size: 12px; color: var(--text2); }
+.xgy-schedule input {
+  height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--card); color: var(--text); font-size: 12px;
+}
+.xgy-schedule input:focus { outline: none; border-color: var(--accent); }
+
+/* 镜像列表（拉取后点选填入） */
+.xgy-images { display: grid; gap: 6px; margin-top: 12px; }
+.xgy-image-row {
+  display: flex; align-items: center; gap: 10px; text-align: left; width: 100%;
+  border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; background: var(--card2);
+  font-size: 12px; color: var(--text2);
+}
+.xgy-image-row:hover { border-color: var(--accent); color: var(--text); }
+.xgy-image-row b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xgy-image-row code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; color: var(--text3); word-break: break-all; }
+
+/* ---------------- 通知渠道 ---------------- */
+.xgy-notify-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.xgy-notify-card { border: 1px solid var(--line); background: var(--card2); border-radius: 10px; padding: 13px 14px; }
+.xgy-notify-card.on { border-color: var(--accent); }
+.xgy-notify-head { display: flex; align-items: center; gap: 10px; }
+.xgy-notify-head b { flex: 1; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.xgy-notify-desc { font-size: 11px; color: var(--text3); line-height: 1.6; margin: 7px 0 0; }
+.xgy-notify-card .xgy-grid { grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.xgy-notify-card .xgy-field.xgy-wide { grid-column: 1 / -1; }
+.xgy-notify-card .xgy-field input { background: var(--card); }
+.xgy-notify-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.xgy-notify-result { font-size: 11.5px; line-height: 1.6; margin: 9px 0 0; color: var(--text2); word-break: break-word; }
+.xgy-notify-result.ok { color: var(--tone-ok); }
+.xgy-notify-result.bad { color: var(--tone-danger); }
+
+/* ---------------- 实例 / 通知记录 ---------------- */
+.xgy-table { display: grid; gap: 6px; }
+.xgy-inst-row, .xgy-log-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; background: var(--card2);
+  font-size: 12px; color: var(--text2);
+}
+.xgy-inst-row b, .xgy-log-row b { color: var(--text); font-weight: 500; }
+.xgy-inst-row code, .xgy-log-row code {
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; color: var(--text3); word-break: break-all;
+}
+.xgy-row-sub { flex-basis: 100%; font-size: 11px; color: var(--text3); line-height: 1.6; word-break: break-word; }
+
+/* 轻提示走全局 TingyinDOM.toast 队列（canvas-dialog.css），本页不再自带单槽 */
+.xgy-dirty-note { font-size: 11.5px; color: var(--tone-warn); white-space: nowrap; }
+
+@media (max-width: 820px) {
+  .xgy-body { padding: 16px 14px 30px; }
+  .xgy-field.xgy-wide { grid-column: span 1; }
+  .xgy-status-acts { margin-left: 0; }
+  .xgy-gpu-price { display: none; }
+}

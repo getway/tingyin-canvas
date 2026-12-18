@@ -1,0 +1,133 @@
+/* ux-global.css —— 全局 UI 交互兜底（2026-12-18 优化清单 10/14/16）
+ *
+ * 为什么单独一份：窄屏顶栏、键盘焦点、hover-only 控件这三类问题横跨
+ * shell 页（home / canvas-list / asset-manager）与画布页（h3），各自的
+ * 页面样式里补一遍必然漂移；基线 h3-canvas.css 又不许改（R3）。
+ * 引入方式：home / canvas-list / asset-manager / h3 四页在 <head> 静态
+ * 引入（无 ?v=，出口统一补戳，R16）；其余页面由 lib/dom.js 运行时兜底
+ * 注入同一份（焦点环与 toast 栈全站都要有）。toast 栈的样式本体在
+ * canvas-dialog.css（出口每页必注入），这里只管布局与可达性。
+ */
+
+/* ---- 16. 全局 focus-visible：键盘焦点必须看得见 ----
+ * 只给 :focus-visible 上环，鼠标点击不描边（不改变现有观感）。
+ * 颜色吃主题令牌，画布页回落到 --h3-accent，再回落到固定蓝。 */
+:focus-visible {
+  outline: 2px solid var(--accent, var(--h3-accent, #5b8cff));
+  outline-offset: 2px;
+}
+/* 输入框自带 focus 描边/阴影的页面不在这里叠第二圈 */
+input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline-offset: 0;
+}
+
+/* ---- 16. hover-only 控件：键盘聚焦到卡片内时同样露出 ----
+ * 这些操作条平时 opacity:0，只在 :hover 时显形；键盘 Tab 进去时
+ * 焦点落在隐形按钮上等于盲操作。补 :focus-within 与 hover 同权。 */
+.card:focus-within .card-actions,
+.card:focus-within .card-cover .ct-export,
+.mk-card:focus-within .mk-cover .mk-hover,
+.rv-card:focus-within .rv-go,
+.fz-tile:focus-within .fz-act,
+.asset:focus-within .quick-del {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.asset:focus-within .quick-del { display: grid; }
+
+/* ---- 10. 窄屏顶栏：换行收纳，主操作不许被裁出屏外 ----
+ * 原顶栏是单行 flex + 固定宽搜索框，375px 下导入/导出/新建整组
+ * 被挤到屏外且不能横滚。现在：顶栏允许换行，搜索框占满第二行，
+ * 按钮组留在第一行右侧（放不下就跟着换行），主按钮始终可达。 */
+@media (max-width: 820px) {
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .topbar .spacer { display: none; }
+  .topbar h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* 搜索框在 HTML 里写了内联 width，窄屏必须让它能缩/能占满一行 */
+  .topbar .field {
+    order: 10;
+    flex: 1 1 100%;
+    width: auto !important;
+    min-width: 0;
+  }
+  .topbar .menu-pop { max-width: calc(100vw - 24px); }
+  /* 素材库对象树（分类/模型/标签）在图标条侧栏里只会竖排成乱码：
+     小屏整块隐藏，筛选改走主区 chips + 搜索（功能不丢，只是收纳） */
+  #assetFacets { display: none; }
+}
+
+@media (max-width: 560px) {
+  .topbar { padding: 10px 12px; gap: 6px; }
+  .topbar .btn { padding: 6px 9px; font-size: 12px; }
+  /* 主页顶栏：搜索同样占第二行，快捷键提示在触屏上没意义 */
+  .home-topbar .hero-search { order: 10; flex: 1 1 100%; min-width: 0; }
+  .home-topbar .hero-kbd { display: none; }
+  .bn-actions { flex-wrap: wrap; }
+  /* 画布列表网格：一列也别溢出（minmax(298px,1fr) 在 375-56 侧栏下超宽） */
+  .grid, .grid.as-folder { grid-template-columns: minmax(0, 1fr); }
+  .library-bar { row-gap: 8px; }
+  .lib-tools { margin-left: 0; }
+}
+
+/* ---- 10. 画布页（h3）窄屏：顶栏两行 + 侧栏收成图标条 ----
+ * 基线 .h3-top 是定高 56px 三段 grid，375px 下右列胶囊被裁；
+ * .h3-side 定宽 208px 占屏宽一半以上。这里只在窄屏覆盖，
+ * 桌面观感一像素不动；侧栏收纳镜像基线 .side-min 的口径。 */
+@media (max-width: 720px) {
+  .h3-top {
+    height: auto;
+    min-height: 56px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 8px 10px;
+    row-gap: 6px;
+  }
+  .h3-top-center {
+    grid-column: 1 / -1;
+    justify-self: start;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .h3-top-right { flex-wrap: wrap; justify-content: flex-end; }
+  /* 「帮助联系」窄屏只留图标（aria-label 在 canvas-topbar-hub.js 补） */
+  .h3-hub-help-text { display: none; }
+}
+
+@media (max-width: 640px) {
+  #h3app { --h3-side-w: 56px; }
+  #h3app .h3-side-name,
+  #h3app .h3-nav span,
+  #h3app .h3-side-group,
+  #h3app .h3-side-filter,
+  #h3app .h3-side-nodes,
+  #h3app .h3-side-clips { display: none; }
+  #h3app .h3-nav { justify-content: center; padding: 0; }
+  #h3app .h3-side-top { justify-content: center; padding: 2px 0 11px; }
+  #h3app .h3-side { padding: 10px 7px; }
+}
+
+/* ---- 13. 列表三态（骨架/错误）共用小样式 ---- */
+.ux-loading {
+  grid-column: 1 / -1;
+  padding: 64px 0;
+  text-align: center;
+  color: var(--text3, #8a8f9c);
+  font-size: 13px;
+}
+.ux-error-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(226, 92, 92, .55);
+  border-radius: 10px;
+  background: rgba(226, 92, 92, .08);
+  color: var(--text2, #c9ccd6);
+  font-size: 12.5px;
+}
+.ux-error-bar span { flex: 1; min-width: 220px; }

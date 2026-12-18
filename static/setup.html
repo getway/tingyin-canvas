@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
 <title>首次设置 · 数据目录与管理员密码</title>
 <link rel="stylesheet" href="/static/css/shell.css">
@@ -66,6 +66,7 @@
     plan: null,       // 预检结果（migrate:false）
     applied: null,    // 复制结果（migrate:true）
     target: '',       // 输入框里那一条路径（重绘时保住）
+    user: 'admin',    // 管理员账号（校验失败重绘时保住，别变回 admin 害人登不上）
     busy: false,
     error: ''
   };
@@ -145,7 +146,7 @@
       + '这台机器谁拿到地址都能进，之后在「设置 → 常规 → 访问鉴权」补上即可。'
       + '密码只存 PBKDF2 派生值，配置文件里看不到明文。</p>'
       + '<div class="su-field"><label for="suUser">账号</label>'
-      + '<input id="suUser" type="text" value="admin" autocomplete="username" spellcheck="false"></div>'
+      + '<input id="suUser" type="text" value="' + esc(S.user) + '" autocomplete="username" spellcheck="false"></div>'
       + '<div class="su-field"><label for="suPass">密码</label>'
       + '<input id="suPass" type="password" autocomplete="new-password" placeholder="不填就点下面的「跳过」">'
       + '</div>'
@@ -218,7 +219,10 @@
       });
     }
     var user = el('suUser');
-    if (user) user.addEventListener('keydown', function (e) { if (e.key === 'Enter') act('account'); });
+    if (user) {
+      user.addEventListener('input', function () { S.user = user.value; });
+      user.addEventListener('keydown', function (e) { if (e.key === 'Enter') act('account'); });
+    }
     var pass2 = el('suPass2');
     if (pass2) pass2.addEventListener('keydown', function (e) { if (e.key === 'Enter') act('account'); });
   }
@@ -286,6 +290,7 @@
 
   function doAccount() {
     var user = (el('suUser') && el('suUser').value || '').trim() || 'admin';
+    S.user = user;   // 先记下再校验：密码不一致重绘时账号不许变回 admin
     var pass = el('suPass') ? el('suPass').value : '';
     var pass2 = el('suPass2') ? el('suPass2').value : '';
     if (pass !== pass2) { S.error = '两次输入的密码不一致'; paint(); return; }

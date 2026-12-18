@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="/static/images/logo.png" type="image/png">
+<title>AI 创作台</title>
+<link rel="stylesheet" href="/static/css/shell.css">
+<link rel="stylesheet" href="/static/css/app-nav.css">
+<link rel="stylesheet" href="/static/css/studio.css">
+<script src="/static/js/theme-registry.js"></script>
+<script src="/static/js/site-theme.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-name">听音</div>
+      <div class="brand-sub">AI 创作台</div>
+    </div>
+    <div class="side-scroll" id="appNav"></div>
+    <div class="side-foot">
+      <div class="side-meta"><span class="dot"></span><span id="studioSideText">标准化流水线 · 与画布同一项目</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <h1>AI 创作台</h1>
+      <span class="count" id="studioCount">读取中…</span>
+      <div class="spacer"></div>
+      <button class="btn ghost" type="button" id="btnSkills">Skills 配置</button>
+      <button class="btn" type="button" id="btnNew">新建项目</button>
+    </header>
+
+    <!-- 一个提示词框：图/视频/音频切换 + 参考素材 + 参数胶囊 -->
+    <section class="st-promptbox" id="promptBox">
+      <div class="st-modes" role="tablist" aria-label="生成模式">
+        <button type="button" data-mode="image" class="on">图片</button>
+        <button type="button" data-mode="video">视频</button>
+        <button type="button" data-mode="audio">音频</button>
+      </div>
+      <textarea id="pbText" rows="2" placeholder="一句话生成：描述画面 / 动作 / 声音，可挂参考素材 URL（每行一个）"></textarea>
+      <div class="st-pb-row">
+        <input id="pbRefs" type="text" placeholder="参考素材 URL（可选，逗号分隔）">
+        <select id="pbAspect" aria-label="比例">
+          <option>16:9</option><option>9:16</option><option>21:9</option>
+          <option>1:1</option><option>4:3</option>
+        </select>
+        <select id="pbDuration" aria-label="时长">
+          <option value="5">5 秒</option><option value="10">10 秒</option>
+          <option value="15">15 秒</option>
+        </select>
+        <button class="btn" type="button" id="pbSubmit">生成</button>
+      </div>
+      <div class="st-pb-msg" id="pbMsg"></div>
+    </section>
+
+    <div class="st-layout">
+      <section class="st-projects">
+        <h3>项目</h3>
+        <div id="projectList"><div class="st-empty">读取中…</div></div>
+      </section>
+      <section class="st-detail" id="projectDetail">
+        <div class="st-empty">选一个项目，或新建：填一个想法、一段小说或一份剧本，
+          确认立项锁后，剧本 → 资产 → 分镜 → 生成逐步或全自动完成，随时同步到画布精修。</div>
+      </section>
+    </div>
+
+    <section class="st-skills" id="skillsPanel" hidden>
+      <h3>创作台 Skills（全流程关键点，后台可配置）</h3>
+      <p class="st-hint">变量 {source} {locks} {style} {upstream} {item}；停用后对应阶段拒绝执行并说明。</p>
+      <div id="skillsList"></div>
+    </section>
+  </main>
+</div>
+<script src="/static/js/app-nav.js"></script>
+<script src="/static/js/canvas-dialog.js"></script>
+<script src="/static/js/studio.js"></script>
+<script src="/static/js/settings-modal.js"></script>
+</body>
+</html>

@@ -279,3 +279,8 @@ body.st-embed .st-skills{padding-top:28px}
   .st-topbar{padding-left:14px;padding-right:14px}
   .st-main .btn{padding:0 16px}
 }
+.st-views{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.st-view{display:inline-flex;flex-direction:column;align-items:center;gap:2px}
+.st-view-missing{border:1px dashed rgba(233,169,78,.6);border-radius:12px;
+  padding:18px 10px;color:#e9a94e}
+.st-view .st-thumb{width:96px;aspect-ratio:3/4;margin-bottom:0}

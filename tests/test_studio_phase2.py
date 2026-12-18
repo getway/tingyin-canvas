@@ -39,11 +39,15 @@ class Phase2Base(unittest.TestCase):
         studio_store.set_stage(self.pid, "board", {
             "content": "x", "status": "done", "items": [
                 {"id": "b1", "no": 1, "shot": "特写", "camera": "推镜",
-                 "action": "抬头", "dialogue": "你来了", "duration_s": 6,
+                 "blocking": "林晚画面中央面朝镜头", "action": "红围巾林晚抬头",
+                 "action_start": "低头", "action_end": "抬头看镜头",
+                 "seam": "开场", "dialogue": "你来了", "duration_s": 6,
                  "asset_names": ["林晚"], "prompt": "", "task_id": "",
                  "output_url": "", "node_id": ""},
                 {"id": "b2", "no": 2, "shot": "全景", "camera": "固定",
-                 "action": "雨夜街道", "dialogue": "", "duration_s": 4,
+                 "blocking": "街道全景无人", "action": "雨夜街道",
+                 "action_start": "雨落", "action_end": "雨停",
+                 "seam": "硬切全景", "dialogue": "", "duration_s": 4,
                  "asset_names": [], "prompt": "", "task_id": "",
                  "output_url": "/assets/output/b2.mp4", "node_id": ""}]})
         # 假渠道：提交即 running，状态由 self.task_states 控制
@@ -66,6 +70,18 @@ class Phase2Base(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def _complete_views(self, asset_id):
+        project = studio_store.get_project(self.pid)
+        for item in project["stages"]["asset"]["items"]:
+            if item["id"] == asset_id:
+                item["views"] = {v: {"url": f"/assets/output/{asset_id}-{v}.png",
+                                     "status": "done"}
+                                 for v in ("front", "side", "back", "face")}
+                item["image_url"] = item["views"]["front"]["url"]
+        studio_store.set_stage(self.pid, "asset", {
+            "content": "x", "status": "done",
+            "items": project["stages"]["asset"]["items"]})
+
     def succeed(self, task_id, url):
         self.task_states[task_id] = {
             "status": "succeeded",
@@ -75,8 +91,8 @@ class Phase2Base(unittest.TestCase):
 class QueueTests(Phase2Base):
     def test_asset_enqueue_concurrency1_and_backfill(self):
         out = studio_queue.enqueue(self.pid, "asset", concurrency=1)
-        # 并发 1：只放行第一条，第二条等待
-        self.assertEqual(out["counts"], {"waiting": 1, "running": 1,
+        # 角色四视图+场景两视图=6 条；并发 1 只放行第一条
+        self.assertEqual(out["counts"], {"waiting": 5, "running": 1,
                                          "done": 0, "failed": 0})
         payload = self.submitted[0][1]
         self.assertEqual(payload["model_id"], "builtin/qwen21-turbo-t2i")
@@ -88,9 +104,11 @@ class QueueTests(Phase2Base):
         self.assertEqual(out["counts"]["running"], 1)  # 第二条自动放行
         items = out["project"]["stages"]["asset"]["items"]
         self.assertEqual(items[0]["image_url"], "/assets/output/a1.png")
-        self.assertEqual(items[0]["gen_status"], "done")
+        self.assertEqual(items[0]["views"]["front"]["url"],
+                         "/assets/output/a1.png")
 
     def test_batch_shots_skip_done_and_retry_failed(self):
+        self._complete_views("a1")
         out = studio_queue.enqueue(self.pid, "shot")  # b2 已有产物，只排 b1
         self.assertEqual(len(out["queue"]["jobs"]), 1)
         self.task_states["task1"] = {"status": "failed", "error": "渠道离线"}
@@ -108,7 +126,7 @@ class QueueTests(Phase2Base):
         with patch.object(studio_queue, "_submit_gen",
                           side_effect=RuntimeError("没有可用渠道")):
             out = studio_queue.enqueue(self.pid, "asset", ["a1"])
-        self.assertEqual(out["counts"]["failed"], 1)
+        self.assertEqual(out["counts"]["failed"], 4)  # 四视图逐条记失败
         self.assertIn("没有可用渠道", out["queue"]["jobs"][0]["error"])
 
     def test_lock_gate_still_blocks_queue(self):
@@ -120,7 +138,7 @@ class QueueTests(Phase2Base):
     def test_duplicate_enqueue_not_repeated(self):
         studio_queue.enqueue(self.pid, "asset", ["a1"])
         out = studio_queue.enqueue(self.pid, "asset", ["a1"])
-        self.assertEqual(len(out["queue"]["jobs"]), 1)
+        self.assertEqual(len(out["queue"]["jobs"]), 4)  # 四视图各一条，不重复排
 
 
 class GenreSkillTests(Phase2Base):
@@ -146,8 +164,10 @@ class GenreSkillTests(Phase2Base):
             out = studio_queue.topic_advice(self.pid, benchmark="某爆款短剧")
         self.assertEqual(out["advice"]["题材"], "都市逆袭")
         locks = out["project"]["locks"]
-        self.assertEqual(locks["genre"], "都市逆袭")
-        self.assertFalse(locks["confirmed"])  # 草稿，硬门仍要用户确认
+        # 锁已确认（都市奇幻）：助手建议冲突以锁为准，不静默改写
+        self.assertEqual(locks["genre"], "都市奇幻")
+        self.assertTrue(locks["confirmed"])
+        self.assertTrue(out["conflicts"])
 
 
 class ComposeTests(Phase2Base):
@@ -174,6 +194,68 @@ class ComposeTests(Phase2Base):
         self.assertIsNone(studio_store.find_by_canvas("nope"))
         studio_store.update_project(self.pid, {"canvas_id": "c9"})
         self.assertEqual(studio_store.find_by_canvas("c9")["id"], self.pid)
+
+
+class ShotRefMountTests(Phase2Base):
+    """分镜生成真挂载出镜资产参考图（人物一致性）。"""
+
+    def _project_with_images(self):
+        studio_store.set_stage(self.pid, "asset", {
+            "content": "x", "status": "done", "items": [
+                {"id": "a1", "kind": "角色", "name": "林晚", "anchor": "红围巾",
+                 "prompt": "定妆图", "image_url": "/assets/output/lin.png",
+                 "node_id": ""},
+                {"id": "a2", "kind": "场景", "name": "便利店", "anchor": "暖黄灯",
+                 "prompt": "全景", "image_url": "/assets/output/shop.png",
+                 "node_id": ""},
+                {"id": "a3", "kind": "道具", "name": "长剑（林晚腰剑）",
+                 "anchor": "青铜剑", "prompt": "特写", "image_url": "",
+                 "node_id": ""}]})
+        return studio_store.get_project(self.pid)
+
+    def test_shot_payload_mounts_refs_and_picture_decl(self):
+        project = self._project_with_images()
+        item = {"id": "b1", "no": 1, "shot": "特写", "camera": "推镜",
+                "action": "林晚抬头", "dialogue": "", "duration_s": 5,
+                "asset_names": ["便利店", "林晚", "长剑"], "prompt": "主体与动作：抬头"}
+        payload, meta = studio_queue._shot_payload_meta(project, item)
+        # 角色优先排前，场景其次；没图的道具回退并标注
+        self.assertEqual(payload["refs"]["images"],
+                         ["/assets/output/lin.png", "/assets/output/shop.png"])
+        self.assertIn("林晚（正面全身）=<Picture 1>", payload["prompt"])
+        self.assertIn("便利店（全景）=<Picture 2>", payload["prompt"])
+        self.assertEqual(meta["ref_names"], ["林晚", "便利店"])
+        self.assertEqual(meta["ref_missing"], ["长剑"])
+        self.assertEqual(payload["params"]["resolution"], "768x1376")
+
+    def test_shot_refs_cap_and_no_image_fallback(self):
+        assets = [{"id": f"a{i}", "kind": "角色", "name": f"角{i}",
+                   "anchor": "", "prompt": "", "node_id": "",
+                   "image_url": f"/assets/output/{i}.png"} for i in range(7)]
+        studio_store.set_stage(self.pid, "asset",
+                               {"content": "x", "status": "done", "items": assets})
+        project = studio_store.get_project(self.pid)
+        item = {"asset_names": [f"角{i}" for i in range(7)], "prompt": "x",
+                "duration_s": 5}
+        payload, meta = studio_queue._shot_payload_meta(project, item)
+        self.assertEqual(len(payload["refs"]["images"]), studio_queue.SHOT_REF_CAP)
+        self.assertEqual(meta["ref_missing"], ["角5", "角6"])
+        # 资产全没图：不带 refs，纯提示词回退
+        item2 = {"asset_names": ["不存在"], "prompt": "x", "duration_s": 5}
+        payload2, meta2 = studio_queue._shot_payload_meta(project, item2)
+        self.assertNotIn("refs", payload2)
+        self.assertEqual(meta2["ref_missing"], ["不存在"])
+
+    def test_enqueue_records_ref_meta_on_job(self):
+        self._project_with_images()
+        self._complete_views("a1")
+        out = studio_queue.enqueue(self.pid, "shot", ["b1"])
+        job = out["queue"]["jobs"][0]
+        self.assertEqual(job["ref_names"], ["林晚", "林晚"])  # 面部+正面
+        self.assertEqual(self.submitted[0][1]["refs"]["images"],
+                         ["/assets/output/a1-face.png",
+                          "/assets/output/a1-front.png"])
+
 
 
 if __name__ == "__main__":

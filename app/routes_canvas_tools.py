@@ -838,7 +838,7 @@ def _compose(paths: list[Path], subtitle: str, transition: str, resolution: str,
     """兼容旧调用方：用默认 step 序列跑解释器。"""
     body = {"subtitle": subtitle, "transition": transition,
             "resolution": resolution, "fps": fps}
-    steps = list(DEFAULT_STEPS)
+    steps = [_parse_step(s) for s in DEFAULT_STEPS]
     if not cover:
         steps = [s for s in steps if (s if isinstance(s, str) else s.get("op")) != "cover"]
     return _compose_by_steps(paths, body, steps, style)

@@ -3126,4 +3126,6 @@ skills 注册表在 `app/studio_skills.py`，用户覆盖存 `data/studio-skills
 `genre_pack` 选中后规则进提示词、停用不生效；合成清单+一键合成接 canvas
 compose；画布顶栏返回入口判据 `/api/studio/by-canvas/<id>`。
 模板规则出处与许可见 NOTICE，只吸收结构不抄原文、不带第三方脚本（R6）。
-用例：`tests/test_studio.py`、`tests/test_studio_phase2.py`。
+执行层硬门在 `app/studio_gates.py`：角色四视图未齐不许进分镜生成、
+分镜结构化校验/质检前置打回重写、锁非法值报错、题材助手冲突以锁为准。
+用例：`tests/test_studio.py`、`tests/test_studio_phase2.py`、`tests/test_studio_gates.py`。

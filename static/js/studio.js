@@ -151,6 +151,7 @@
       '<label>目标模型' + sel('lkModel', ['h3', 'krea2', 'qwen2.1', 'moss', 'seedance'], l.model) + '</label>' +
       '<label>段缝衔接' + sel('lkSeam', ['tail-frame', 'hard-cut', 'empty-shot', 'transition'], l.seam) + '</label>' +
       '<label>目标时长（秒）<input id="lkDur" type="number" value="' + esc(l.duration_s || 60) + '"></label>' +
+      '<label>镜数上限（0=按时长折算）<input id="lkMaxShots" type="number" min="0" value="' + esc(l.max_shots || 0) + '"></label>' +
       '<label>类型包<select id="lkGenrePack">' +
       [['', '无'], ['combat', '战斗'], ['xuanhuan', '玄幻'], ['real', '真人写实']].map(function (o) {
         return '<option value="' + o[0] + '"' + (o[0] === (l.genre_pack || '') ? ' selected' : '') + '>' + o[1] + '</option>';
@@ -180,17 +181,40 @@
     var row = (p.stages || {})[state.stage] || {};
     var items = (row.items || []).map(function (i) {
       if (state.stage === 'asset') {
-        return '<div class="st-item">' +
-          (i.image_url ? '<img class="st-thumb" src="' + esc(i.image_url) + '" alt="">' : '') +
-          '<b>' + esc(i.kind) + ' · ' + esc(i.name) + '</b> ' + esc(i.anchor || '') +
-          genBadge(i) + '<br><small>' + esc(i.prompt || '') + '</small>' +
+        var VIEW_LABEL = { front: '正面', side: '侧面', back: '背面', face: '面部',
+                           wide: '全景', detail: '细节', single: '单体' };
+        var need = i.kind === '角色' ? ['front', 'side', 'back', 'face']
+          : i.kind === '场景' ? ['wide', 'detail'] : ['single'];
+        var views = need.map(function (v) {
+          var url = ((i.views || {})[v] || {}).url ||
+            ((v === 'front' || v === 'wide' || v === 'single') ? i.image_url : '');
+          return url
+            ? '<span class="st-view"><img class="st-thumb" src="' + esc(url) +
+              '" alt=""><small>' + VIEW_LABEL[v] + '</small></span>'
+            : '<span class="st-view st-view-missing"><small>缺' +
+              VIEW_LABEL[v] + '</small></span>';
+        }).join('');
+        var missing = need.filter(function (v) {
+          return !(((i.views || {})[v] || {}).url ||
+            ((v === 'front' || v === 'wide' || v === 'single') && i.image_url));
+        });
+        return '<div class="st-item"><b>' + esc(i.kind) + ' · ' + esc(i.name) +
+          '</b> ' + esc(i.anchor || '') + genBadge(i) +
+          '<div class="st-views">' + views + '</div>' +
+          (missing.length
+            ? '<div class="st-err">视图未齐（缺' +
+              missing.map(function (v) { return VIEW_LABEL[v]; }).join('、') +
+              '），未齐不许进分镜生成</div>' : '') +
+          '<small>' + esc(i.prompt || '') + '</small>' +
           (i.gen_error ? '<br><span class="st-err">' + esc(i.gen_error) + '</span>' : '') +
           '<br><button class="btn ghost" data-asset-gen="' + esc(i.id) + '">' +
-          (i.image_url ? '重生图' : '生图') + '</button></div>';
+          (i.image_url ? '重生全部视图' : '生四视图') + '</button></div>';
       }
       if (state.stage === 'board' || state.stage === 'generate') {
         return '<div class="st-item"><b>镜' + esc(i.no) + '</b> ' + esc(i.shot || '') +
           ' ' + esc(i.camera || '') + ' · ' + esc(i.action || '') +
+          (i.blocking ? '<br><small>站位：' + esc(i.blocking) + '</small>' : '') +
+          (i.seam ? '<br><small>段缝：' + esc(i.seam) + '</small>' : '') +
           (i.dialogue ? ' 台词：' + esc(i.dialogue) : '') + genBadge(i) +
           '（' + esc(i.duration_s) + 's）<br><small>' + esc(i.prompt || '') + '</small>' +
           (state.stage === 'generate'
@@ -232,7 +256,7 @@
         return { genre: $('lkGenre').value, aspect: $('lkAspect').value,
                  style: $('lkStyle').value, style_prompt: $('lkStylePrompt').value,
                  model: $('lkModel').value, seam: $('lkSeam').value,
-                 duration_s: Number($('lkDur').value), genre_pack: $('lkGenrePack').value, confirm: confirm };
+                 duration_s: Number($('lkDur').value), max_shots: Number($('lkMaxShots').value), genre_pack: $('lkGenrePack').value, confirm: confirm };
       };
       var save = async function (confirm) {
         try {
@@ -248,7 +272,9 @@
           var d = await api('/api/studio/projects/' + p.id + '/topic-advice', 'POST',
             { idea: $('tpIdea').value, benchmark: $('tpBench').value });
           state.project = d.project;
-          toast('题材建议已写入锁草稿，确认无误后点确认');
+          toast((d.conflicts && d.conflicts.length)
+            ? '与立项锁冲突以锁为准：' + d.conflicts.join('；')
+            : '题材建议已写入锁草稿，确认无误后点确认');
           renderDetail();
         } catch (e) { $('topicOut').textContent = errText(e); }
       });
@@ -323,14 +349,16 @@
       state.project = d.project;
       var c = d.counts || {};
       var jobs = (d.queue.jobs || []).slice(-12).map(function (j) {
-        return '<div>' + (j.kind === 'asset' ? '资产' : '镜头') + ' ' +
+        return '<div>' + (j.kind === 'asset' ? '资产' : '镜头') +
+          (j.view ? '·' + esc(j.view) : '') + ' ' +
           esc(GEN_LABEL[j.status] || j.status) +
           (j.error ? ' <span class="st-err">' + esc(j.error) + '</span>' : '') +
           (j.status === 'failed'
             ? ' <button class="btn ghost" data-retry="' + esc(j.id) + '">重试</button>' : '') +
           '</div>';
       }).join('');
-      panel.innerHTML = '<b>生成队列</b> 等待 ' + (c.waiting || 0) + ' · 生成中 ' +
+      panel.innerHTML = '<b>生成队列 ' + (d.progress != null ? d.progress : 0) +
+        '%</b> 等待 ' + (c.waiting || 0) + ' · 生成中 ' +
         (c.running || 0) + ' · 完成 ' + (c.done || 0) + ' · 失败 ' + (c.failed || 0) + jobs;
       Array.prototype.forEach.call(panel.querySelectorAll('[data-retry]'), function (b) {
         b.addEventListener('click', async function () {

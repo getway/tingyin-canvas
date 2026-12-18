@@ -97,6 +97,9 @@
 
   function currentId(path) {
     path = (path || location.pathname).replace(/\.html$/, '').replace(/\/$/, '') || '/';
+    // /static/<page>.html 是同一页的别名出口（app/main.py static_page），
+    // 高亮判据按页面本身走，别让别名落到兜底的「全部画布」。
+    if (path.indexOf('/static/') === 0) path = path.slice('/static'.length);
     // 主页：/ 与 /home 都算。必须排在最前——它和其它规则没有前缀冲突，
     // 但放在最后会被默认的 'canvas' 兜走，侧栏就永远高亮不出「主页」。
     if (path === '/' || path === '/home') return 'home';
@@ -111,7 +114,8 @@
     if (path.indexOf('/settings') === 0 || path.indexOf('/model-providers') === 0 ||
         path.indexOf('/pipelines') === 0 ||
         path.indexOf('/channels') === 0 || path.indexOf('/doubao') === 0 ||
-        path.indexOf('/plugin-roots') === 0 || path.indexOf('/workflow-exchange') === 0 ||
+        path.indexOf('/plugin-roots') === 0 || path.indexOf('/internal') === 0 ||
+        path.indexOf('/workflow-exchange') === 0 ||
         path.indexOf('/workflow-hub') === 0 || path.indexOf('/param-panel') === 0 ||
         /* 执行端（/comfy-simple）也是设置里的入口页，自己打开时归「设置」，
            别落到兜底的「全部画布」上（那会让侧栏指着不相干的一项）。 */

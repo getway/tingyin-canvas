@@ -67,7 +67,7 @@ def default_locks() -> dict[str, Any]:
     return {"source": "original", "genre": "", "aspect": "16:9", "style": "",
             "style_prompt": "", "model": "h3",  # hardcode-ok: 立项锁默认目标模型，用户可改
             "seam": "tail-frame",
-            "duration_s": 60, "genre_pack": "", "confirmed": False}
+            "duration_s": 60, "max_shots": 0, "genre_pack": "", "confirmed": False}
 
 
 def create_project(title: str, source_kind: str, source_text: str) -> dict[str, Any]:
@@ -170,19 +170,27 @@ def set_locks(project_id: str, patch: dict[str, Any],
         for key in ("source", "genre", "style", "style_prompt"):
             if key in patch:
                 locks[key] = str(patch[key] or "").strip()[:500]
-        if patch.get("aspect") in ASPECTS:
-            locks["aspect"] = patch["aspect"]
-        if patch.get("model") in MODELS:
-            locks["model"] = patch["model"]
-        if patch.get("seam") in SEAMS:
-            locks["seam"] = patch["seam"]
-        if patch.get("genre_pack") in GENRE_PACKS:
-            locks["genre_pack"] = patch["genre_pack"]
+        # 锁字段非法值明确报错，不静默丢弃（genre-real 曾被吞掉无提示）
+        for key, allowed, label in (("aspect", ASPECTS, "画幅"),
+                                    ("model", MODELS, "目标模型"),
+                                    ("seam", SEAMS, "段缝衔接"),
+                                    ("genre_pack", GENRE_PACKS, "类型包")):
+            if key in patch and patch[key] is not None:
+                if patch[key] not in allowed:
+                    raise StudioError(
+                        f"{label}「{patch[key]}」不合法，可选："
+                        + "、".join(a or "（无）" for a in allowed))
+                locks[key] = patch[key]
         if "duration_s" in patch:
             try:
                 locks["duration_s"] = max(5, min(3600, int(patch["duration_s"])))
             except (TypeError, ValueError):
-                pass
+                raise StudioError(f"目标时长「{patch['duration_s']}」不是数字")
+        if "max_shots" in patch:
+            try:
+                locks["max_shots"] = max(0, min(500, int(patch["max_shots"])))
+            except (TypeError, ValueError):
+                raise StudioError(f"镜数上限「{patch['max_shots']}」不是数字")
         p["locks"] = locks
         if confirm:
             missing = missing_locks(p)

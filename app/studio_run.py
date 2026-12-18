@@ -13,7 +13,8 @@ import time
 import uuid
 from typing import Any
 
-from . import agent_store, canvas_store, studio_skills, studio_store
+from . import (agent_store, canvas_store, studio_gates, studio_skills,
+               studio_store)
 from .agent_protocol import plain_text
 from . import agent_providers as providers
 from .studio_store import StudioError
@@ -49,6 +50,7 @@ def locks_text(project: dict[str, Any]) -> str:
     return (f"题材={locks.get('genre')}；画幅={locks.get('aspect')}；"
             f"风格={locks.get('style')}；模型={locks.get('model')}；"
             f"段缝={locks.get('seam')}；目标时长={locks.get('duration_s')}秒；"
+            f"镜数上限={studio_gates.max_shots(project)}；"
             f"素材来源={locks.get('source')}")
 
 
@@ -90,7 +92,13 @@ def build_prompt(project: dict[str, Any], stage: str) -> tuple[str, str]:
 
 
 _ASSET_RE = re.compile(r"^[-*]\s*\[(角色|场景|道具)\]\s*([^|]+)\|([^|]*)\|(.*)$", re.M)
+# 新格式 9 段：镜N|景别|运镜|站位|动作起→动作止|段缝|台词|时长|资产:..
 _BOARD_RE = re.compile(
+    r"^镜\s*(\d+)\s*\|\s*([^|]*)\|\s*([^|]*)\|\s*([^|]*)\|\s*([^|]*)\|\s*"
+    r"([^|]*)\|\s*([^|]*)\|\s*([\d.]+)\s*(?:秒|s)?\s*"
+    r"(?:\|\s*资产[:：]\s*(.*))?$", re.M)
+# 旧格式 7 段（存量项目兼容解析；结构化字段为空，生成门会拦并提示重跑分镜）
+_BOARD_OLD_RE = re.compile(
     r"^镜\s*(\d+)\s*\|\s*([^|]*)\|\s*([^|]*)\|\s*([^|]*)\|\s*([^|]*)\|\s*"
     r"([\d.]+)\s*(?:秒|s)?\s*(?:\|\s*资产[:：]\s*(.*))?$", re.M)
 
@@ -101,25 +109,42 @@ def parse_assets(text: str) -> list[dict[str, Any]]:
         items.append({"id": uuid.uuid4().hex[:10], "kind": kind,
                       "name": name.strip()[:60], "anchor": anchor.strip()[:300],
                       "desc": anchor.strip()[:300], "prompt": prompt.strip()[:1000],
-                      "image_url": "", "node_id": ""})
+                      "image_url": "", "node_id": "",
+                      "views": {v: {"url": "", "status": ""}
+                                for v in studio_gates.required_views(kind)}})
     return items
 
 
+def _board_item(no, scale, camera, blocking, action, seam, dialogue,
+                dur, assets) -> dict[str, Any]:
+    try:
+        seconds = max(1.0, min(60.0, float(dur)))
+    except ValueError:
+        seconds = 5.0
+    start, _, end = action.partition("→")
+    if not end:
+        start, _, end = action.partition("->")
+    return {"id": uuid.uuid4().hex[:10], "no": int(no),
+            "shot": scale.strip(), "camera": camera.strip(),
+            "blocking": blocking.strip()[:300],
+            "action": action.strip()[:1000],
+            "action_start": start.strip()[:500],
+            "action_end": (end or start).strip()[:500],
+            "seam": seam.strip()[:300],
+            "dialogue": dialogue.strip()[:300],
+            "duration_s": seconds,
+            "asset_names": [a.strip() for a in re.split(r"[,，、]", assets or "")
+                            if a.strip()],
+            "prompt": "", "task_id": "", "output_url": "", "node_id": ""}
+
+
 def parse_board(text: str) -> list[dict[str, Any]]:
-    items = []
-    for no, scale, camera, action, dialogue, dur, assets in _BOARD_RE.findall(text or ""):
-        try:
-            seconds = max(1.0, min(60.0, float(dur)))
-        except ValueError:
-            seconds = 5.0
-        items.append({"id": uuid.uuid4().hex[:10], "no": int(no),
-                      "shot": scale.strip(), "camera": camera.strip(),
-                      "action": action.strip()[:1000],
-                      "dialogue": dialogue.strip()[:300],
-                      "duration_s": seconds,
-                      "asset_names": [a.strip() for a in re.split(r"[,，、]", assets or "")
-                                      if a.strip()],
-                      "prompt": "", "task_id": "", "output_url": "", "node_id": ""})
+    items = [_board_item(*row) for row in _BOARD_RE.findall(text or "")]
+    if not items:
+        items = [_board_item(no, scale, camera, "", action, "", dialogue,
+                             dur, assets)
+                 for no, scale, camera, action, dialogue, dur, assets
+                 in _BOARD_OLD_RE.findall(text or "")]
     items.sort(key=lambda i: i["no"])
     return items
 
@@ -134,19 +159,50 @@ def run_text_stage(project_id: str, stage: str) -> dict[str, Any]:
     studio_store.stage_started(project_id, stage, skill_id)
     safe = dict(agent)
     safe["native_tools"] = False
-    try:
-        text = asyncio.run(_collect(safe, prompt, model))
-    except providers.ProviderError as exc:
-        studio_store.stage_finished(project_id, stage, error=f"模型调用失败：{exc}")
-        raise StudioError(f"模型调用失败：{exc}", 502) from exc
-    if not text.strip():
-        studio_store.stage_finished(project_id, stage, error="模型没有返回内容")
-        raise StudioError("模型没有返回内容", 502)
-    items = None
-    if stage == "asset":
-        items = parse_assets(text)
-    elif stage == "board":
-        items = parse_board(text)
+    # 机器硬门：剧本自检 / 分镜结构化+质检前置，不合格打回重写（最多 2 次）
+    issues: list[str] = []
+    text, items = "", None
+    for attempt in range(3):
+        ask = prompt if attempt == 0 else (
+            prompt + "\n\n【上一稿被机器质检打回，逐项修正后重新输出完整稿】\n"
+            + "\n".join(f"- {i}" for i in issues)
+            + "\n【上一稿】\n" + text)
+        try:
+            text = asyncio.run(_collect(safe, ask, model))
+        except providers.ProviderError as exc:
+            studio_store.stage_finished(
+                project_id, stage, error=f"模型调用失败：{exc}")
+            raise StudioError(f"模型调用失败：{exc}", 502) from exc
+        if not text.strip():
+            studio_store.stage_finished(project_id, stage,
+                                        error="模型没有返回内容")
+            raise StudioError("模型没有返回内容", 502)
+        items = None
+        if stage == "asset":
+            items = parse_assets(text)
+            issues = [] if items else ["资产为空：没有解析到任何资产条目"]
+        elif stage == "board":
+            items = parse_board(text)
+            issues = studio_gates.board_issues(project, items)
+        elif stage == "script":
+            issues = studio_gates.script_issues(text)
+        elif stage == "qc":
+            # 生成后复查：机器清单先行，模型报告附后
+            board = ((project.get("stages") or {}).get("board") or {})
+            machine = studio_gates.board_issues(
+                project, board.get("items") or [])
+            head = ("【机器质检】" + ("通过" if not machine else
+                    "\n" + "\n".join(f"✗ {i}" for i in machine)) + "\n\n")
+            text = head + text
+            issues = []
+        if not issues:
+            break
+    if issues:
+        msg = (f"「{studio_store.STAGE_LABELS[stage]}」两轮打回仍不合格，停在"
+               "本阶段：" + "；".join(issues[:8]))
+        studio_store.stage_finished(project_id, stage, error=msg)
+        raise StudioError(msg)
+    if stage == "board" and items:
         _fill_board_prompts(project, items)
     return studio_store.stage_finished(project_id, stage, content=text, items=items)
 

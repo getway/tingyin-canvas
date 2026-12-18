@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Any
 
-from . import studio_run, studio_skills, studio_store
+from . import studio_gates, studio_run, studio_skills, studio_store
 from . import agent_providers as providers
 from .studio_run import (_collect, _fill_board_prompts, _pick_agent,
                          genre_rules, locks_text, style_text)
@@ -27,9 +27,27 @@ from .studio_store import StudioError
 QUEUE_KINDS = ("asset", "shot")
 _JOB_ACTIVE = ("waiting", "running")
 
+_RETRYABLE = ("connection refused", "connection reset", "connection aborted",
+              "timed out", "timeout", "temporarily", "502", "503", "504",
+              "eof occurred", "remote end closed", "connection refused",
+              "连接被拒绝", "没能查清是否已入队")
+_submit_sleep = time.sleep  # 单测可注入
+
+
 def _submit_gen(payload: dict[str, Any]) -> dict[str, Any]:
+    """提交生成：连接类瞬时错误自动重试 2 次（网关连接复用问题实测频发）。"""
     from . import gen_api
-    return gen_api.submit(payload)
+    last: Exception | None = None
+    for attempt in range(3):
+        try:
+            return gen_api.submit(payload)
+        except Exception as exc:
+            last = exc
+            if attempt == 2 or not any(k in str(exc).lower()
+                                       for k in _RETRYABLE):
+                raise
+            _submit_sleep(3 * (attempt + 1))
+    raise last  # pragma: no cover
 
 def _task_state(task_id: str) -> dict[str, Any] | None:
     from . import tasks
@@ -65,32 +83,130 @@ def _item_of(project: dict[str, Any], kind: str, item_id: str) -> dict | None:
     items = ((project.get("stages") or {}).get(stage) or {}).get("items") or []
     return next((i for i in items if i.get("id") == item_id), None)
 
-def _asset_payload(project: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+_VIEW_PROMPT = {
+    "front": "单人正面全身定妆照，只有一个人，中性站姿正对镜头，纯色背景，均匀光，服装全貌清晰",
+    "side": "单人严格侧面全身定妆照，只有一个人，身体与面部完全朝向画面左侧呈90度侧影，"
+            "看不到正脸，纯色背景，均匀光，服装侧面轮廓清晰",
+    "back": "单人背面全身定妆照，只有一个人，完全背对镜头看不到脸，纯色背景，均匀光，"
+            "发型与服装背面细节清晰，不要第二个人，不要正反面拼图",
+    "face": "面部大特写，只拍头部与肩部，脸占满画面，五官发型发饰清晰，正对镜头，"
+            "中性表情，纯色背景，不要全身",
+    "wide": "场景全景空镜，无人物，空间结构与光源方向清晰",
+    "detail": "场景细节特写空镜，无人物，关键陈设与质感清晰",
+    "single": "道具单体特写，纯色背景，均匀光，材质纹理清晰",
+}
+_VIEW_ASPECT = {"face": "1:1", "front": "3:4", "side": "3:4", "back": "3:4"}
+
+
+def _asset_payload(project: dict[str, Any], item: dict[str, Any],
+                   view: str = "") -> dict[str, Any]:
     locks = project.get("locks") or {}
     model = str(locks.get("model") or "h3")
     template = {"krea2": "builtin/krea2-character",
                 "moss": "builtin/moss-t2i"}.get(model, "builtin/qwen21-turbo-t2i")
     prompt = str(item.get("prompt") or item.get("desc") or item.get("name") or "")
+    anchor = str(item.get("anchor") or "")
+    if anchor and anchor not in prompt:
+        prompt = f"{prompt}。外观锚点：{anchor}"
+    view = view or studio_gates.required_views(
+        str(item.get("kind") or ""))[0]
+    prompt = f"{prompt}。{_VIEW_PROMPT.get(view, '')}，同一角色同一服装跨视图不变"
     style = style_text(project)
     if style and style not in prompt:
         prompt = f"{prompt}，{style}" if prompt else style
     rules = genre_rules(project)
     if rules:
         prompt += "。" + rules
-    return {"model_id": template, "prompt": prompt,
-            "params": {"aspect": locks.get("aspect")}}
+    payload: dict[str, Any] = {"model_id": template, "prompt": prompt,
+            "params": {"aspect_ratio": _VIEW_ASPECT.get(
+                view, locks.get("aspect"))}}
+    # 其余视图以正面/全景为参考图编辑派生：同一人同一服装靠图像锚点，
+    # 纯文生图逐张抽卡必然换脸（实测侧面不侧、背面双人）。
+    base_view = "front" if item.get("kind") == "角色" else "wide"
+    base_url = studio_gates.view_url(item, base_view)
+    if view != base_view and base_url and model not in ("krea2", "moss"):
+        payload["model_id"] = "builtin/qwen21-turbo-edit"
+        payload["refs"] = {"images": [base_url]}
+        payload["params"] = {"megapixels": 1}  # edit 模板不收 aspect_ratio
+        payload["prompt"] = ("参考图中的同一个人/同一场景，保持长相发型服装完全不变，"
+                             f"只改变视角：{_VIEW_PROMPT.get(view, '')}。{prompt}")
+    return payload
+
+# 分镜参考图挂载：h3-full-single 参考槽 5 张；角色优先于场景/道具，
+# 超上限截断并在队列任务里记录；资产没图回退纯提示词并标注。
+SHOT_REF_CAP = 5
+_REF_KIND_ORDER = {"角色": 0, "场景": 1, "道具": 2}
+# 1.0MP 档（比模板默认 0.7MP 高一档），按立项锁画幅取真实像素
+_SHOT_RESOLUTION = {"9:16": "768x1376", "16:9": "1376x768",
+                    "1:1": "1024x1024", "4:3": "1184x896",
+                    "3:4": "896x1184", "21:9": "1568x672"}
+
+def _shot_refs(project: dict[str, Any],
+               item: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """分镜出镜资产 → 参考图：角色优先面部特写+正面全身，场景全景，道具单体。
+
+    返回 (挂载列表, 没图/被截断的名字)。上限 5 张，主角在前。"""
+    assets = ((project.get("stages") or {}).get("asset") or {}).get("items") or []
+    picked, missing = [], []
+    for name in item.get("asset_names") or []:
+        name = str(name).strip()
+        if not name:
+            continue
+        hit = studio_gates.find_asset(assets, name)
+        if hit is None:
+            missing.append(name)
+            continue
+        kind = str(hit.get("kind") or "")
+        want = ("face", "front") if kind == "角色" else \
+            studio_gates.required_views(kind)[:1]
+        got = []
+        for view in want:
+            url = studio_gates.view_url(hit, view)
+            if url and all(x["url"] != url for x in picked):
+                got.append({"name": str(hit.get("name")), "kind": kind,
+                            "view": view, "url": url})
+        if got:
+            picked.extend(got)
+        elif all(x["name"] != hit.get("name") for x in picked):
+            missing.append(name)
+    picked.sort(key=lambda x: (_REF_KIND_ORDER.get(x["kind"], 3),
+                               studio_gates.VIEW_PRIORITY.index(x["view"])
+                               if x["view"] in studio_gates.VIEW_PRIORITY else 9))
+    dropped = sorted({x["name"] for x in picked[SHOT_REF_CAP:]})
+    return picked[:SHOT_REF_CAP], missing + dropped
 
 def _shot_payload(project: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    payload, _meta = _shot_payload_meta(project, item)
+    return payload
+
+def _shot_payload_meta(project: dict[str, Any],
+                       item: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     if not item.get("prompt"):
         _fill_board_prompts(project, [item])
-    model = str((project.get("locks") or {}).get("model") or "h3")
-    payload: dict[str, Any] = {
-        "prompt": item["prompt"],
-        "params": {"duration": item.get("duration_s") or 5,
-                   "aspect": (project.get("locks") or {}).get("aspect")}}
+    locks = project.get("locks") or {}
+    model = str(locks.get("model") or "h3")
+    prompt = str(item["prompt"])
+    refs, missing = _shot_refs(project, item)
+    if refs:
+        decl = "、".join(
+            f"{r['name']}（{studio_gates.VIEW_LABELS.get(r.get('view'), '')}）"
+            f"=<Picture {i + 1}>" for i, r in enumerate(refs))
+        prompt = (f"参考图：{decl}。出镜人物长相、发型、服装与对应参考图"
+                  f"严格一致，不要换脸。{prompt}")
+    params: dict[str, Any] = {
+        "duration_seconds": item.get("duration_s") or 5,
+        "aspect_ratio": locks.get("aspect")}
+    resolution = _SHOT_RESOLUTION.get(str(locks.get("aspect") or ""))
+    if resolution:
+        params["resolution"] = resolution
+    payload: dict[str, Any] = {"prompt": prompt, "params": params}
+    if refs:
+        payload["refs"] = {"images": [r["url"] for r in refs]}
     if model in ("h3", "seedance"):
         payload["model_id"] = "builtin/h3-full-single"
-    return payload
+    meta = {"ref_names": [r["name"] for r in refs],
+            "ref_missing": missing}
+    return payload, meta
 
 def enqueue(project_id: str, kind: str, item_ids: list[str] | None = None,
             concurrency: int | None = None) -> dict[str, Any]:
@@ -111,26 +227,63 @@ def enqueue(project_id: str, kind: str, item_ids: list[str] | None = None,
         if missing:
             raise StudioError("有条目不存在：" + "、".join(missing), 404)
         targets = wanted
+    elif kind == "asset":
+        targets = [i["id"] for i in items if studio_gates.missing_views(i)]
+        if not targets:
+            raise StudioError("全部资产视图都已齐；要重生请逐条点「重生」")
     else:
-        done_key = "image_url" if kind == "asset" else "output_url"
-        targets = [i["id"] for i in items if not i.get(done_key)]
+        targets = [i["id"] for i in items if not i.get("output_url")]
         if not targets:
             raise StudioError("全部条目都已有产物；要重生请逐条点「重生」")
+    if kind == "shot":
+        # 生成硬门：质检前置 + 出镜资产四视图齐全，不过不许烧 GPU
+        target_nos = {i.get("no") for i in items if i.get("id") in targets}
+        board_issues = [i for i in studio_gates.board_issues(project, items)
+                        if not i.startswith("镜")
+                        or any(i.startswith(f"镜{no} ") or
+                               i.startswith(f"镜{no}未") or
+                               i.startswith(f"镜{no}引") or
+                               i.startswith(f"镜{no}台") or
+                               i.startswith(f"镜{no}缺") or
+                               i.startswith(f"镜{no}时")
+                               for no in target_nos)]
+        if board_issues:
+            raise StudioError("分镜质检未过，先回改分镜："
+                              + "；".join(board_issues[:6]))
+        names: list[str] = []
+        for item in items:
+            if item.get("id") in targets:
+                names += [str(n) for n in item.get("asset_names") or []]
+        gate = studio_gates.asset_gate_issues(project, names)
+        if gate:
+            raise StudioError("资产视图未齐，不许进分镜生成："
+                              + "；".join(gate[:6]))
 
     def apply(p: dict[str, Any]) -> None:
         queue = _queue_of(p)
         if concurrency is not None:
             queue["concurrency"] = max(1, min(8, int(concurrency)))
-        active = {(j["kind"], j["item_id"]) for j in queue["jobs"]
-                  if j["status"] in _JOB_ACTIVE}
+        active = {(j["kind"], j["item_id"], j.get("view", ""))
+                  for j in queue["jobs"] if j["status"] in _JOB_ACTIVE}
         for item_id in targets:
-            if (kind, item_id) in active:
-                continue  # 已在队里不重复排
-            queue["jobs"].append({
-                "id": uuid.uuid4().hex[:10], "kind": kind, "item_id": item_id,
-                "status": "waiting", "task_id": "", "error": "",
-                "created_at": int(time.time() * 1000), "updated_at": 0})
             item = _item_of(p, kind, item_id)
+            if kind == "asset" and item is not None:
+                # 批量只补缺视图；逐条点重生（显式 id）=全部视图重生
+                views = (studio_gates.required_views(str(item.get("kind") or ""))
+                         if wanted else studio_gates.missing_views(item))
+            else:
+                views = ("",)
+            for view in views:
+                if (kind, item_id, view) in active:
+                    continue  # 已在队里不重复排
+                queue["jobs"].append({
+                    "id": uuid.uuid4().hex[:10], "kind": kind,
+                    "item_id": item_id, "view": view,
+                    "status": "waiting", "task_id": "", "error": "",
+                    "created_at": int(time.time() * 1000), "updated_at": 0})
+                if item is not None and view:
+                    item.setdefault("views", {}).setdefault(
+                        view, {"url": "", "status": ""})["status"] = "waiting"
             if item is not None:
                 item["gen_status"] = "waiting"
                 item["gen_error"] = ""
@@ -163,16 +316,39 @@ def _reap(project: dict[str, Any], queue: dict[str, Any]) -> bool:
             if url:
                 job.update(status="done", error="")
                 if item is not None:
-                    item["image_url" if job["kind"] == "asset"
-                         else "output_url"] = url
-                    item.update(gen_status="done", gen_error="")
+                    if job["kind"] == "asset":
+                        view = job.get("view") or studio_gates.required_views(
+                            str(item.get("kind") or ""))[0]
+                        item.setdefault("views", {})[view] = {
+                            "url": url, "status": "done"}
+                        # image_url 保持正面/全景/单体，旧界面与画布同步兼容
+                        main = studio_gates.view_url(
+                            item, studio_gates.required_views(
+                                str(item.get("kind") or ""))[0])
+                        if main:
+                            item["image_url"] = main
+                        item["gen_status"] = ("done" if not
+                            studio_gates.missing_views(item) else "running")
+                        item["gen_error"] = ""
+                    else:
+                        item["output_url"] = url
+                        item.update(gen_status="done", gen_error="")
             else:
                 job.update(status="failed", error="任务成功但没有产物链接")
         elif str(task.get("status") or "") in ("failed", "cancelled"):
-            job.update(status="failed",
-                       error=str(task.get("error") or "生成失败")[:500])
-            if item is not None:
-                item.update(gen_status="failed", gen_error=job["error"])
+            error = str(task.get("error") or "生成失败")[:500]
+            attempts = int(job.get("attempts") or 0)
+            # 连接类瞬时失败自动重排队（最多 2 次），不让用户逐条点重试；
+            # 业务失败（参数/模型）如实记 failed。
+            if attempts < 2 and any(k in error.lower() for k in _RETRYABLE):
+                job.update(status="waiting", task_id="", attempts=attempts + 1,
+                           error=f"连接失败自动重试 {attempts + 1}/2：{error}"[:500])
+                if item is not None:
+                    item.update(gen_status="waiting", gen_error=job["error"])
+            else:
+                job.update(status="failed", error=error)
+                if item is not None:
+                    item.update(gen_status="failed", gen_error=error)
         else:
             continue
         changed = True
@@ -193,8 +369,12 @@ def _release(project: dict[str, Any], queue: dict[str, Any]) -> bool:
             job.update(status="failed", error="条目已被删除")
             changed = True
             continue
-        payload = (_asset_payload(project, item) if job["kind"] == "asset"
-                   else _shot_payload(project, item))
+        if job["kind"] == "asset":
+            payload = _asset_payload(project, item, job.get("view") or "")
+        else:
+            payload, meta = _shot_payload_meta(project, item)
+            job["ref_names"] = meta["ref_names"]
+            job["ref_missing"] = meta["ref_missing"]
         try:
             task = _submit_gen(payload)
         except Exception as exc:  # 无渠道/模型停用等如实记失败，不假装排队
@@ -282,7 +462,11 @@ def queue_status(project_id: str) -> dict[str, Any]:
     queue = _queue_of(project)
     counts = {s: sum(1 for j in queue["jobs"] if j["status"] == s)
               for s in ("waiting", "running", "done", "failed")}
-    return {"queue": queue, "counts": counts, "project": project}
+    total = len(queue["jobs"])
+    finished = counts["done"] + counts["failed"]
+    progress = round(finished * 100 / total) if total else 100
+    return {"queue": queue, "counts": counts, "progress": progress,
+            "project": project}
 
 # ---------------------------------------------------------------- 二期：题材助手
 _ADVICE_RE = re.compile(r"^(题材|受众|卖点|风险|风格|画幅|理由)[:：]\s*(.+)$", re.M)
@@ -311,19 +495,31 @@ def topic_advice(project_id: str, idea: str = "",
     if not text.strip():
         raise StudioError("模型没有返回内容", 502)
     fields = {k: v.strip() for k, v in _ADVICE_RE.findall(text)}
-    patch: dict[str, Any] = {}
+    proposed: dict[str, Any] = {}
     if fields.get("题材"):
-        patch["genre"] = fields["题材"][:120]
+        proposed["genre"] = fields["题材"][:120]
     if fields.get("风格"):
-        patch["style"] = fields["风格"][:200]
+        proposed["style"] = fields["风格"][:200]
     if fields.get("画幅") in studio_store.ASPECTS:
-        patch["aspect"] = fields["画幅"]
-    # 写草稿：set_locks 不带 confirm；已确认的锁会被撤销（改锁口径一致）
+        proposed["aspect"] = fields["画幅"]
+    # 锁硬约束：已有题材/风格或已确认的锁不被助手改写，冲突明示返回；
+    # 只有空白项才填草稿（不确认，硬门仍由用户点确认）。
+    locks = project.get("locks") or {}
+    conflicts = studio_gates.lock_conflicts(project, proposed)
+    patch = {k: v for k, v in proposed.items()
+             if not str(locks.get(k) or "").strip()
+             or (k == "aspect" and not locks.get("confirmed")
+                 and not str(locks.get("genre") or "").strip())}
+    kept = [c for c in conflicts
+            if not any(k in c for k in ("题材", "风格", "画幅")
+                       if {"题材": "genre", "风格": "style",
+                           "画幅": "aspect"}[k] in patch)]
     if patch:
         studio_store.set_locks(project_id, patch, confirm=False)
     studio_store.set_stage(project_id, "lock",
                            {"content": text, "status": "draft"})
-    return {"advice": fields, "content": text,
+    return {"advice": fields, "content": text, "conflicts": kept,
+            "applied": patch,
             "project": studio_store.get_project(project_id)}
 
 # ---------------------------------------------------------------- 二期：合成清单

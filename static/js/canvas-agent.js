@@ -35,6 +35,13 @@
      调度器）。整批全失败就不续了 —— 那不是轮次不够，是它卡住了。 */
   const MAX_ROUNDS = 6;
   const MAX_BATCHES = 3;
+  /* 画布上下文总预算（字）：buildContext 的截断与界面文案共用这一个常量。
+     以前界面写「超过 12k 截断」、实际 slice(0, 3000)，模型每轮只看到三千字
+     还被无声截掉尾巴的上下游/模型信息（P0-5）。12k 与界面原口径一致；
+     结构信息先占位，提示词正文吃剩下的，超了带「已截断」标记。 */
+  const CTX_LIMIT = 12000;
+  const CTX_NODE_LIST_MAX = 30;   // 节点 ≤30 直接发 brief 清单，超过让模型 node.list
+  const CTX_MULTI_MAX = 30;       // 多选清单最多列这么多，余下报总数
 
   /* 快捷指令是“交互借形”的最小集：不引入外部聊天库，先解决小白不知道能问什么。 */
   const QUICK_PROMPTS = [
@@ -285,40 +292,87 @@
     };
   }
 
+  /* 多选集只读补丁层暴露的 window.__msel.selection()（与 canvas-groups /
+     canvas-multi-plus 同一取法）；没加载就当没有多选，不猜基线字段。 */
+  function multiSelectedIds() {
+    try {
+      const m = window.__msel;
+      if (!m || typeof m.selection !== 'function') return [];
+      const seen = new Set();
+      return (m.selection() || []).map(String).filter((id) => {
+        if (!id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    } catch (err) { return []; }
+  }
+
+  function ctxNodeLine(n) {
+    return `- ${n.id} [${n.type}] ${nodeName(n).slice(0, 40)}`;
+  }
+
+  /* id 清单封顶：上下游连了上百条时只列前 20 个并报总数，结构信息不许
+     把整个预算吃光，更不许被总截断无声切掉一半。 */
+  function ctxIdList(ids) {
+    if (!ids.length) return '无';
+    const head = ids.slice(0, 20).join(', ');
+    return ids.length > 20 ? `${head} …（共 ${ids.length} 个，已截断）` : head;
+  }
+
   function buildContext() {
     const s = st();
     if (!s) return '画布尚未载入';
     const nodes = s.nodes || [];
+    const byId = {};
+    nodes.forEach((n) => { byId[n.id] = n; });
     const counts = {};
     nodes.forEach((n) => { counts[n.type] = (counts[n.type] || 0) + 1; });
+    /* 结构信息先拼、提示词正文最后吃剩余预算：以前整串 slice 把排在后面的
+       上下游与可用模型无声截掉，模型还以为自己看全了（P0-5）。 */
     const lines = [
       `画布 id：${state.canvasId}`,
-      `标题：${(s.canvas && s.canvas.title) || '(未命名)'}`,
+      `标题：${String((s.canvas && s.canvas.title) || '(未命名)').slice(0, 120)}`,
       `节点总数 ${nodes.length}，连线 ${(s.connections || []).length}`,
       `类型分布：${Object.keys(counts).map((k) => `${k}=${counts[k]}`).join(', ') || '空画布'}`,
     ];
     const sel = nodes.find((n) => n.id === s.selId);
     if (sel) {
       lines.push(`【当前选中节点】${nodeBrief(sel)}`);
-      const prompt = promptOf(sel) || '(空)';
-      lines.push(`选中节点提示词${prompt.length > 4000 ? '（超长截断）' : '全文'}：\n${
-        prompt.length > 4000
-          ? prompt.slice(0, 4000) + `\n…（还有 ${prompt.length - 4000} 字，用 node.get 读全文）`
-          : prompt}`);
+      const model = modelOfNode(sel);
+      lines.push(`选中节点模型：${model || '(未钉，生成时走默认)'}`
+        + (sel.workflow ? `；工作流：${String(sel.workflow).slice(0, 80)}` : ''));
       const up = (s.connections || []).filter((c) => c.to === sel.id).map((c) => c.from);
       const down = (s.connections || []).filter((c) => c.from === sel.id).map((c) => c.to);
-      lines.push(`选中节点上游：${up.join(', ') || '无'}；下游：${down.join(', ') || '无'}`);
+      lines.push(`选中节点上游：${ctxIdList(up)}；下游：${ctxIdList(down)}`);
     } else {
       lines.push('【当前选中节点】无');
     }
-    /* 节点清单不再每轮重发：大模型画布动辄上百节点，50 条 brief 会白烧几千
-       token。列表本来就有 node.list / node.get 工具，让模型按需查更划算；
-       system prompt 里也写了「不确定 id 先 node.list，不要凭记忆猜」。 */
-    lines.push('【节点清单】不随每轮重发。需要全量时调 node.list(query,type,limit)；'
-      + '需要某个节点的完整参数或提示词时调 node.get(node_id)。');
+    /* 多选状态进上下文：用户说「把这几个连起来」时，模型得知道「这几个」是谁，
+       以前多选只在补丁层里，上下文一个字没提（P0-5）。 */
+    const multi = multiSelectedIds();
+    if (multi.length) {
+      lines.push(`【多选节点】共 ${multi.length} 个：`);
+      multi.slice(0, CTX_MULTI_MAX).forEach((id) => {
+        lines.push(byId[id] ? ctxNodeLine(byId[id]) : `- ${id} [已不在画布]`);
+      });
+      if (multi.length > CTX_MULTI_MAX) {
+        lines.push(`…多选清单已截断：共 ${multi.length} 个，只列前 ${CTX_MULTI_MAX} 个`);
+      }
+    } else {
+      lines.push('【多选节点】无');
+    }
+    /* 节点不多就直接发 brief 清单（id/类型/标题），省掉每轮先 node.list 探路；
+       超过上限不发并明说可用 node.list——大画布全量 brief 会白烧几千 token。 */
+    if (nodes.length <= CTX_NODE_LIST_MAX) {
+      lines.push(`【节点清单】共 ${nodes.length} 个：`);
+      nodes.forEach((n) => lines.push(ctxNodeLine(n)));
+    } else {
+      lines.push(`【节点清单】共 ${nodes.length} 个，超过 ${CTX_NODE_LIST_MAX} 个不随每轮重发。`
+        + '需要全量时调 node.list(query,type,limit)；'
+        + '需要某个节点的完整参数或提示词时调 node.get(node_id)。');
+    }
     /* 生成前要让用户拍板模型，助手就得知道目录里有哪些（写死型号清单是另一份
-       来源，永远会与目录不一致）。放在末尾：长提示词优先，清单被截掉时助手
-       仍可只用 node.get 回显的当前模型发确认卡。 */
+       来源，永远会与目录不一致）。 */
     try {
       const models = (window.__h3 && window.__h3.imageModels) || [];
       if (models.length) {
@@ -326,7 +380,20 @@
           + (m.default ? '（默认）' : '') + (m.mode === 'edit' ? '[编辑]' : '')).join('、'));
       }
     } catch (err) { /* 清单读不到不影响对话 */ }
-    return lines.join('\n').slice(0, 3000);
+    const head = lines.join('\n');
+    /* 结构段本身都超预算（id/型号名异常长）时的最后兜底：截断必须带标记，
+       不许无声切掉。正常画布走不到这里——各清单都已封顶。 */
+    if (head.length > CTX_LIMIT - 128) {
+      return head.slice(0, CTX_LIMIT - 24) + '\n…（上下文已截断）';
+    }
+    if (!sel) return head;
+    const prompt = promptOf(sel) || '(空)';
+    const label = '\n选中节点提示词';
+    /* 给截断标记留位，保证拼完仍在 CTX_LIMIT 内且标记不被切掉。 */
+    const room = Math.max(0, CTX_LIMIT - head.length - label.length - 64);
+    if (prompt.length <= room) return `${head}${label}全文：\n${prompt}`;
+    return `${head}${label}（已截断）：\n${prompt.slice(0, room)}`
+      + `\n…（提示词已截断，还有 ${prompt.length - room} 字，用 node.get 读全文）`;
   }
 
   /* 画布概览：把「当前视口里能看到的卡片」按 DOM 实测矩形拼成一张 JPEG。
@@ -340,7 +407,7 @@
      像素，模型什么也看不清。而「用户正看着的这一屏」恰好就是他说「这几个镜头」
      时指的范围 —— 视口语义比「全图」更贴近问题。
 
-     为什么不把节点名写进正文图例：正文预算只有 3000 字，一份图例就吃掉小半；
+     为什么不把节点名写进正文图例：正文预算是 CTX_LIMIT，一份图例就吃掉小半；
      名字画在卡片自己的位置上，图本身就自带「哪块是哪条」。 */
   function fitText(g, text, maxW) {
     if (g.measureText(text).width <= maxW) return text;
@@ -2585,7 +2652,9 @@
       ? stepHtml(b, mi, bi)
       : b.kind === 'think'
         ? thinkHtml(b, bi, msg)
-        : `<div class="ag-btext" data-blk="${bi}">${mdToHtml(b.text)}</div>`)).join('');
+        : b.kind === 'notice'
+          ? `<div class="ag-note" data-blk="${bi}">${esc(b.text || '')}</div>`
+          : `<div class="ag-btext" data-blk="${bi}">${mdToHtml(b.text)}</div>`)).join('');
   }
 
   /* ---------------- 过程聚合：把一串步骤卡收成一条 ----------------
@@ -2602,6 +2671,8 @@
     let run = null;
     (msg.blocks || []).forEach((block, bi) => {
       if (block.kind === 'text') { run = null; out.push({ kind: 'text', bi, block }); return; }
+      /* notice 不进过程聚合：降级提示被折进「已完成 N 步」里等于没提示 */
+      if (block.kind === 'notice') { run = null; out.push({ kind: 'notice', bi, block }); return; }
       if (!run) { run = { kind: 'run', first: bi, items: [] }; out.push(run); }
       run.items.push({ bi, block });
     });
@@ -2676,7 +2747,9 @@
     if (!segs.length) return '';
     return segs.map((seg) => (seg.kind === 'run'
       ? runHtml(seg, msg, mi)
-      : `<div class="ag-btext" data-blk="${seg.bi}">${plain ? plainHtml(seg.block.text) : mdToHtml(seg.block.text)}</div>`)).join('');
+      : seg.kind === 'notice'
+        ? `<div class="ag-note" data-blk="${seg.bi}">${esc(seg.block.text || '')}</div>`
+        : `<div class="ag-btext" data-blk="${seg.bi}">${plain ? plainHtml(seg.block.text) : mdToHtml(seg.block.text)}</div>`)).join('');
   }
 
   /* 等待态要把「在等什么、等了多久」说出来。原来只有一句「正在作答」，
@@ -2797,6 +2870,18 @@
       last.raw = (last.raw || '') + text;
       last.text = scrub(last.raw);
     } else msg.blocks.push({ kind: 'think', text: scrub(text), raw: text });
+  }
+
+  /* 后端系统提示（契约：{"type":"notice","text":"..."}，如 tools 被上游拒绝后
+     降级为无工具重试）。单独成块（kind='notice'）只给人看：textOf/thinkOf/
+     saveSession 都不读它，所以不进历史正文、不回喂模型污染上下文——
+     与 think 块同一待遇，只是渲染成常显的一行系统提示而不是折叠思考。 */
+  function pushNotice(msg, text) {
+    const value = String(text || '').trim();
+    if (!value) return;
+    const last = msg.blocks[msg.blocks.length - 1];
+    if (last && last.kind === 'notice' && last.text === value) return;
+    msg.blocks.push({ kind: 'notice', text: value });
   }
 
   function pushText(msg, delta) {
@@ -3021,9 +3106,10 @@
        不兜这一下，升级顺序反过来（服务端未更新）就会变成「工具静默消失」。 */
     if (!stepsOf(msg).length && textOf(msg).indexOf('```agent-tool') >= 0) {
       const parsed = parseToolCalls(textOf(msg));
-      /* 思考过程块要留着：这条兜底只该重建正文与步骤，把 think 块一起抹掉，
-         界面上「思考过程」会在流结束后凭空消失。 */
-      const keepThink = (msg.blocks || []).filter((b) => b.kind === 'think');
+      /* 思考过程与 notice 块要留着：这条兜底只该重建正文与步骤，把它们一起
+         抹掉，界面上「思考过程」/降级提示会在流结束后凭空消失。 */
+      const keepThink = (msg.blocks || [])
+        .filter((b) => b.kind === 'think' || b.kind === 'notice');
       msg.blocks = [...keepThink, { kind: 'text', text: parsed.text }];
       parsed.calls.forEach((call) => msg.blocks.push({ kind: 'step', tool: call.name,
         label: TOOL_LABEL[call.name] || call.name, brief: '', args: call.args,
@@ -3158,6 +3244,7 @@
           if (obj.type === 'step') { pushStep(msg, obj); renderMessages(); continue; }
           if (obj.type === 'step_done') { pushServerStep(msg, obj); renderMessages(); continue; }
           if (obj.type === 'thinking') { pushThinking(msg, obj.delta); scheduleFlush(msg, index); continue; }
+          if (obj.type === 'notice') { pushNotice(msg, obj.text); renderMessages(); continue; }
           if (obj.type === 'text') {
             /* 字一出来，等待态就该消失：计时器停在「等待首字 6s」只会碍眼 */
             if (msg.phase) { msg.phase = ''; renderMessages(); }
@@ -3635,7 +3722,16 @@
       vendor: val('vendor'),
       type: val('type') || 'openai-http',
       system_prompt: val('system_prompt'),
-      temperature: Number(val('temperature')) || 0.7,
+      /* 0 是合法温度（只接受 temperature=1 的模型另说，0 本身不许被 || 0.7
+         改掉，P0-4）；空/读不到才回落草稿现值，再没有才用默认 0.7，
+         与后端 agent_store._clamp(..., 0.0, 2.0, 0.7) 同口径。旧表单没有
+         温度输入框时 val 恒为空——以前每次保存都把已存温度打回 0.7。 */
+      temperature: (() => {
+        const raw = val('temperature');
+        if (raw !== '' && Number.isFinite(Number(raw))) return Number(raw);
+        const cur = state.draft && Number(state.draft.temperature);
+        return Number.isFinite(cur) ? cur : 0.7;
+      })(),
       // 留空 / 0 = 自动：后端不发 max_tokens，按模型默认上限输出
       max_tokens: Number(val('max_tokens')) > 0 ? Number(val('max_tokens')) : 0,
       enabled: checked('enabled'),
@@ -3754,11 +3850,14 @@
       const saved = await saveConfig();
       if (!saved) return;
       try {
+        const wantModel = state.model || (saved.models || [])[0] || '';
         const result = await postJson(`${API}/agents/${encodeURIComponent(saved.id)}/test`,
-          { model: state.model || (saved.models || [])[0] });
+          { model: wantModel });
+        const shownModel = result.model || wantModel || '未指定型号';
+        const warn = result.warning ? `（警告：${result.warning}）` : '';
         cfgMsg(result.ok
-          ? `连接正常 · ${result.latency_ms}ms · ${result.model} ${result.preview || ''}`
-          : `失败：${result.reason}`, !result.ok);
+          ? `连接正常 · 型号 ${shownModel} · ${result.latency_ms}ms${warn} ${result.preview || ''}`
+          : `连不上（型号 ${shownModel}）：${result.reason || '未知原因'}${warn}`, !result.ok);
       } catch (err) { cfgMsg(String((err && err.message) || err), true); }
     }
   }
@@ -4772,7 +4871,7 @@
       el.ctxBar.textContent = state.ctxOn ? `上下文 ${(size / 1000).toFixed(1)}k 字` : '上下文已关';
       el.ctxBar.classList.toggle('is-off', !state.ctxOn);
       el.ctxBar.title = state.ctxOn
-        ? '每条消息都会把画布结构注入系统提示；超过 12k 字会被截断'
+        ? `每条消息都会把画布结构注入系统提示；超过 ${CTX_LIMIT / 1000}k 字会被截断`
         : '不注入画布结构，助手只能按你的文字理解';
     }
     if (el.send) el.send.disabled = state.busy || !state.agentId;
@@ -5212,7 +5311,8 @@
 
   /* 测试钩子（vm 回归用）：阶段 2 的纯函数（切块后的解析、差异、卡片）都在这里，
      浏览器里跑不了单测，但它们是「看得对不对」的全部依据。 */
-  window.__agent = { state, buildContext, canvasOverview, paintOverview, fitText,
+  window.__agent = { state, buildContext, CTX_LIMIT, pushNotice,
+    canvasOverview, paintOverview, fitText,
     parseToolCalls, runTool,
     promptOf, nodeBrief,
     isAllowed, groupOf, renderMessages, render, renderConfig, mount, toggle,

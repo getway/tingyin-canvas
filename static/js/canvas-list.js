@@ -3,7 +3,7 @@
 'use strict';
 
 const $ = s => document.querySelector(s);
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const esc = s => window.TingyinDOM.esc(s);
 const KIND = 'h3';
 /* 「未分组」在 activeProject 里的哨兵值：它不是真实项目名，只用来把缺省分组
    当成一个文件夹入口（顶层给它一张卡，点进去看里面画布）。 */
@@ -23,6 +23,11 @@ const state = {
   view: 'all',
   sort: 'updated',
   layout: 'grid',
+  /* 三态：loaded=false 是「还在读」（不许先画「还没有画布」/0 台），
+     loadError 非空是「读失败」（错误态 + 重试，不许装空）。
+     只有 loaded 且无错且列表真空，才是真空状态。 */
+  loaded: false,
+  loadError: '',
 };
 
 /* 文件夹管理键（重命名 / 删除）的小图标：项目即文件夹，入口现在挂在文件夹标题上。 */
@@ -53,14 +58,8 @@ function describeCanvas(c) {
   return `${shots} 段镜头 · ${nodes} 个节点${c.project ? ' · ' + projectLabel(c.project) : ''}`;
 }
 
-function toast(msg, isErr) {
-  const el = $('#toast');
-  el.textContent = msg;
-  el.classList.toggle('err', !!isErr);
-  el.classList.add('show');
-  clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.remove('show'), isErr ? 4200 : 2000);
-}
+/* 轻提示只有一份实现（lib/dom.js 队列叠加 + aria-live），这里一行转发 */
+function toast(msg, bad, opts) { return window.TingyinDOM.toast(msg, bad, opts); }
 
 async function api(url, opt = {}) { return window.TingyinAPI.getDetail(url, opt); }
 
@@ -100,7 +99,10 @@ async function renameProject(oldName) {
       note: '该文件夹下的画布会一起改到新名字。', okText: '保存'
     })
     : prompt('新文件夹名称', cleanOld);
-  if (newName === null || !String(newName || '').trim()) return;
+  if (newName === null) return;
+  if (!String(newName || '').trim()) {
+    toast(`文件夹名称不能为空，已保留原名「${projectLabel(cleanOld)}」`, true); return;
+  }
   const cleanNew = String(newName).trim();
   if (cleanNew === cleanOld) return;
   if (state.customProjects.includes(cleanNew)) {
@@ -188,16 +190,68 @@ async function moveCanvas(canvas) {
   } catch (err) { toast('移动失败：' + err.message, true); }
 }
 
+/* 加载三态：失败不抛给调用方（各动作的 catch 会重复弹 toast），
+   而是落进 state.loadError 由 renderGrid 画错误态 + 重试；
+   已有旧数据时保留旧列表只挂错误条，不把好数据洗成空。
+   序号防竞态：慢的旧请求回来不许覆盖新一轮结果。 */
+let loadSeq = 0;
 async function load() {
-  const data = await api(`/api/canvases?kind=${KIND}`);
-  state.canvases = Array.isArray(data.canvases) ? data.canvases : [];
-  state.corrupt = Array.isArray(data.corrupt) ? data.corrupt : [];
-  const trash = await api(`/api/canvases/trash?kind=${KIND}`);
-  state.trash = Array.isArray(trash.canvases) ? trash.canvases : [];
+  const seq = ++loadSeq;
+  try {
+    const data = await api(`/api/canvases?kind=${KIND}`);
+    if (seq !== loadSeq) return false;
+    state.canvases = Array.isArray(data.canvases) ? data.canvases : [];
+    state.corrupt = Array.isArray(data.corrupt) ? data.corrupt : [];
+    state.loaded = true;
+    state.loadError = '';
+  } catch (err) {
+    if (seq !== loadSeq) return false;
+    state.loaded = true;
+    state.loadError = err.message || '读取失败';
+    if (state.canvases.length || state.customProjects.length) {
+      toast('画布列表刷新失败：' + state.loadError, true);
+    }
+    renderSide();
+    renderGrid();
+    renderLoadError();
+    return false;
+  }
+  try {
+    const trash = await api(`/api/canvases/trash?kind=${KIND}`);
+    if (seq !== loadSeq) return false;
+    state.trash = Array.isArray(trash.canvases) ? trash.canvases : [];
+    $('#trashCount').textContent = state.trash.length;
+  } catch (err) {
+    /* 回收站读不到只影响它自己的计数：显「—」，不冒充 0 */
+    if (seq === loadSeq) $('#trashCount').textContent = '—';
+  }
   renderSide();
   renderGrid();
   renderCorrupt();
-  $('#trashCount').textContent = state.trash.length;
+  renderLoadError();
+  return true;
+}
+
+/* 错误条：有旧数据时列表照常看，条上说明这次刷新没读到 + 重试；
+   没数据时 renderGrid 的空状态区本身就是错误态，这里不重复挂。 */
+function renderLoadError() {
+  let bar = $('#loadErrorBar');
+  const show = !!state.loadError && state.canvases.length > 0;
+  if (!show) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'loadErrorBar';
+    bar.className = 'ux-error-bar';
+    bar.setAttribute('role', 'alert');
+    const content = $('.content');
+    content.insertBefore(bar, content.firstChild);
+  }
+  bar.innerHTML = `<span>画布列表刷新失败（${esc(state.loadError)}），下面是上次读到的数据。</span>`
+    + '<button class="btn ghost" data-load-retry>重试</button>';
+  bar.querySelector('[data-load-retry]').onclick = () => { load(); };
 }
 
 /* 坏掉的画布文件：说明一句 + 每台一个「从备份修复」。修复走
@@ -392,8 +446,8 @@ function folderCardHtml(g) {
     ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.remove()">`
     : `<div class="folder-card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg></div>`;
   const mgmt = ungrouped ? '' : `<span class="folder-mgmt">
-    <button class="folder-mgmt-btn" data-folder-rename="${esc(g.name)}" title="重命名文件夹">${ICON_EDIT}</button>
-    <button class="folder-mgmt-btn" data-folder-del="${esc(g.name)}" title="删除文件夹（画布移回未分组）">${ICON_DEL}</button>
+    <button class="folder-mgmt-btn" data-folder-rename="${esc(g.name)}" title="重命名文件夹" aria-label="重命名文件夹「${esc(label)}」">${ICON_EDIT}</button>
+    <button class="folder-mgmt-btn" data-folder-del="${esc(g.name)}" title="删除文件夹（画布移回未分组）" aria-label="删除文件夹「${esc(label)}」（画布移回未分组）">${ICON_DEL}</button>
   </span>`;
   const latest = g.canvases.reduce((m, c) => Math.max(m, Number(c.updated_at) || 0), 0);
   const meta = !g.canvases.length ? '空文件夹 · 点击进入' : `${g.canvases.length} 台画布 · 编辑于 ${timeAgo(latest)}`;
@@ -418,26 +472,67 @@ function renderGrid() {
      点进某个文件夹后才显示该文件夹的画布卡。 */
   const atFolderHome = state.view === 'folder' && !state.activeProject;
   const folders = atFolderHome ? folderGroupsForHome() : [];
-  $('#boardCount').textContent = atFolderHome ? `${folders.length} 个文件夹` : `${list.length} 台`;
-  /* 空状态口径跟着视图：文件夹顶层空的是「文件夹」，说「还没有画布」会误导。 */
-  const empty = $('#emptyState');
-  empty.hidden = atFolderHome ? folders.length > 0 : list.length > 0;
-  empty.querySelector('b').textContent = atFolderHome ? '还没有文件夹' : '还没有画布';
-  empty.querySelector('small').textContent = atFolderHome
-    ? '点上方「新建文件夹」，把画布分组'
-    : '新建一块画布，或从旧工程导入';
-  const emptyBtn = $('#emptyCreate');
-  emptyBtn.textContent = atFolderHome ? '新建文件夹' : '新建画布';
-  emptyBtn.onclick = atFolderHome ? () => $('#newFolderBtn').click() : createCanvas;
   const grid = $('#grid');
   /* 文件夹卡的列表形态由 .as-folder.as-list 自己接管，所以 as-list 两种视图都生效。 */
   grid.className = 'grid' + (state.layout === 'list' ? ' as-list' : '') + (atFolderHome ? ' as-folder' : '');
+  const empty = $('#emptyState');
+  const emptyBtn = $('#emptyCreate');
+
+  /* 还在读：计数与空状态都不许抢跑成「0 台 / 还没有画布」 */
+  if (!state.loaded) {
+    $('#boardCount').textContent = '正在读取…';
+    empty.hidden = true;
+    grid.innerHTML = '<div class="ux-loading" role="status">正在读取画布…</div>';
+    return;
+  }
+
+  const shown = atFolderHome ? folders.length : list.length;
+  /* 读失败且手里没数据：计数显「—」，空状态区变错误态带重试，
+     不许装成真空（用户会以为画布全没了）。有旧数据走错误条。 */
+  const failedEmpty = !!state.loadError && shown === 0;
+  $('#boardCount').textContent = failedEmpty ? '—'
+    : atFolderHome ? `${folders.length} 个文件夹` : `${list.length} 台`;
+
+  /* 搜索无结果 ≠ 还没有画布：带上搜索词 + 清除按钮，
+     否则用户搜错字会被告知「还没有画布」以为数据丢了。 */
+  const query = state.search.trim();
+  const searching = !!query && shown === 0 && !failedEmpty;
+
+  empty.hidden = shown > 0;
+  if (failedEmpty) {
+    empty.querySelector('b').textContent = '画布列表没读出来';
+    empty.querySelector('small').textContent = state.loadError + '。画布数据还在，先重试一次。';
+    emptyBtn.textContent = '重试';
+    emptyBtn.onclick = () => { load(); };
+  } else if (searching) {
+    empty.querySelector('b').textContent = `没有找到「${query}」`;
+    empty.querySelector('small').textContent = atFolderHome
+      ? '没有文件夹或画布标题匹配这个词，换个词或清除搜索'
+      : '没有画布标题匹配这个词，换个词或清除搜索';
+    emptyBtn.textContent = '清除搜索';
+    emptyBtn.onclick = () => {
+      state.search = '';
+      const input = $('#searchInput');
+      if (input) { input.value = ''; input.focus(); }
+      renderGrid();
+    };
+  } else {
+    /* 空状态口径跟着视图：文件夹顶层空的是「文件夹」，说「还没有画布」会误导。 */
+    empty.querySelector('b').textContent = atFolderHome ? '还没有文件夹' : '还没有画布';
+    empty.querySelector('small').textContent = atFolderHome
+      ? '点上方「新建文件夹」，把画布分组'
+      : '新建一块画布，或从旧工程导入';
+    emptyBtn.textContent = atFolderHome ? '新建文件夹' : '新建画布';
+    emptyBtn.onclick = atFolderHome ? () => $('#newFolderBtn').click() : createCanvas;
+  }
+
   let html = '';
   if (atFolderHome) {
     html = folders.map(folderCardHtml).join('');
-  } else {
+  } else if (shown > 0) {
     html = newCardHtml() + list.map(cardHtml).join('');
   }
+  /* shown===0 时空状态区已经给了唯一入口，不再叠一张「新建画布」卡 */
   grid.innerHTML = html;
 
   const create = $('#gridCreate');
@@ -487,18 +582,32 @@ function renderGrid() {
   });
   grid.querySelectorAll('[data-del]').forEach(el => {
     el.onclick = async () => {
+      const canvas = state.canvases.find(item => item.id === el.dataset.del);
+      const name = (canvas && canvas.title) || '未命名画布';
       const ok = window.siteConfirm
         ? await window.siteConfirm({
           title: '移入回收站',
-          message: '把这块画布移入回收站？',
+          message: `把画布「${name}」移入回收站？`,
           note: '画布里的素材不会被删除，之后能在回收站恢复。',
           okText: '移入回收站'
         })
-        : confirm('移入回收站？画布里的素材不会被删除。');
+        : confirm(`把画布「${name}」移入回收站？画布里的素材不会被删除。`);
       if (!ok) return;
       try {
         await api(`/api/canvases/${encodeURIComponent(el.dataset.del)}`, { method: 'DELETE' });
-        toast('已移入回收站');
+        toast(`已把「${name}」移入回收站`, false, {
+          action: {
+            label: '撤销',
+            onClick: async () => {
+              try {
+                await api(`/api/canvases/${encodeURIComponent(el.dataset.del)}/restore`,
+                  { method: 'POST' });
+                toast(`已恢复「${name}」`);
+                await load();
+              } catch (err) { toast('恢复失败：' + err.message, true); }
+            },
+          },
+        });
         await load();
       } catch (err) { toast('删除失败：' + err.message, true); }
     };
@@ -531,13 +640,15 @@ function startRename(el) {
   input.focus(); input.select();
   const commit = async () => {
     const value = input.value.trim();
-    if (!value || value === old) { renderGrid(); return; }
+    /* 空名/没改不许静默保留还报「已重命名」（2026-12-18 QA）：如实说。 */
+    if (!value) { toast(`名称不能为空，已保留原名「${old}」`, true); renderGrid(); return; }
+    if (value === old) { renderGrid(); return; }
     try {
       await api(`/api/canvases/${encodeURIComponent(id)}/meta`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: value }),
       });
-      toast('已重命名');
+      toast(`已重命名为「${value}」`);
     } catch (err) { toast('重命名失败：' + err.message, true); }
     await load();
   };
@@ -592,13 +703,15 @@ function renderTrash() {
   });
   box.querySelectorAll('[data-purge]').forEach(el => {
     el.onclick = async () => {
+      const canvas = state.trash.find(item => item.id === el.dataset.purge);
+      const name = (canvas && canvas.title) || '未命名画布';
       const ok = window.siteConfirm
         ? await window.siteConfirm({
           title: '彻底删除画布',
-          message: '这块画布和它的节点会从磁盘移除，无法恢复。',
+          message: `画布「${name}」和它的节点会从磁盘移除，无法恢复。`,
           okText: '彻底删除', danger: true
         })
-        : confirm('彻底删除后不可恢复，确定？');
+        : confirm(`彻底删除画布「${name}」后不可恢复，确定？`);
       if (!ok) return;
       try {
         await api(`/api/canvases/${encodeURIComponent(el.dataset.purge)}/purge`, { method: 'DELETE' });
@@ -815,7 +928,17 @@ function bind() {
     if (e.target.id === 'coverModal') closeCoverDialog();
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !$('#coverModal').hidden) closeCoverDialog();
+    if (e.key !== 'Escape') return;
+    if (!$('#coverModal').hidden) { closeCoverDialog(); return; }
+    /* 导入/导出下拉 Esc 关得掉，焦点还给展开它的箭头 */
+    for (const [menu, caret] of [['#importMenu', '#importMoreBtn'], ['#exportMenu', '#exportMoreBtn']]) {
+      if (!$(menu).hidden) {
+        $(menu).hidden = true;
+        $(caret).setAttribute('aria-expanded', 'false');
+        $(caret).focus();
+        return;
+      }
+    }
   });
   $('#historyClose').onclick = () => { $('#historyPanel').hidden = true; };
 }
@@ -1243,5 +1366,6 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') resetRestoredSearch();
 });
 loadAbout();
-load().then(resumeActiveImports).catch(err => toast('加载失败：' + err.message, true));
+/* load() 自己落错误态不抛错；读成功才去捡未完成的导入任务 */
+load().then(ok => { if (ok) resumeActiveImports(); });
 })();

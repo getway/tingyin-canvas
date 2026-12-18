@@ -7,6 +7,9 @@
  * 交互：
  *   · 点小地图空白 = 把该点居中；按住拖动 = 连续平移（点哪去哪，与基线 focusNode 同口径）；
  *   · 双击 = 全览所有节点（按包围盒算缩放，边界读 __h3.viewLimits()）；
+ *   · 标题栏「适应全部」= 双击同效（双击不好发现，给个看得见的按钮）；
+ *     「定位选区」= 缩放到多选集/单选包围盒（同快捷键 2，无选区时提示）；
+ *     选中节点在小地图里亮色描边，一眼看出选区在哪；
  *   · 标题栏右侧 ▾ 收起成小方块，状态记在 localStorage（默认展开）；
  *   · 画布没有节点时整块隐藏（空框没有信息量）。
  *
@@ -29,7 +32,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026.12.07.1';
+  var VERSION = '2026.12.18.1';
   var HOT_MS = 600;          /* 交互后保持逐帧检查的时长 */
   var PAD_RATIO = 0.06;      /* 世界范围留白：包围盒边长的一定比例 */
   var PAD_MIN = 40;          /* 至少留 40px，单节点画布才不会顶满边框 */
@@ -74,6 +77,17 @@
     };
   }
 
+  /* 选中集（多选优先，否则单选）：只读 __msel / state.selId，不写选中态 */
+  function selectionIds() {
+    var m = window.__msel;
+    if (m && typeof m.selection === 'function') {
+      var ids = m.selection() || [];
+      if (ids.length) return ids;
+    }
+    var s = st();
+    return s && s.selId ? [s.selId] : [];
+  }
+
   /* ------------------------------- 渲染 ------------------------------- */
   function paint() {
     var s = st();
@@ -91,6 +105,8 @@
     var vx = -num(view.x, 0) / vs, vy = -num(view.y, 0) / vs;
     var vw = bw / vs, vh = bh / vs;
 
+    var selSet = {};
+    selectionIds().forEach(function (id) { selSet[id] = 1; });
     var minX = vx, minY = vy, maxX = vx + vw, maxY = vy + vh;
     var hash = nodes.length | 0, count = 0;
     var i, n, x, y, w, h;
@@ -110,6 +126,7 @@
       hash = ((hash * 33) ^ (w | 0)) >>> 0;
       hash = ((hash * 33) ^ (h | 0)) >>> 0;
       hash = ((hash * 33) ^ String(n.id || '').length) >>> 0;
+      if (selSet[n.id]) hash = ((hash * 33) ^ 0x5e1) >>> 0;   /* 选区变化也要重建块 */
       count += 1;
     }
 
@@ -133,7 +150,8 @@
         x = num(n.x, 0); y = num(n.y, 0);
         w = clamp(num(n.w, 332), 60, 1600);
         h = clamp(num(n.h, 244), 50, 1200);
-        parts.push('<rect x="' + x + '" y="' + y + '" width="' + w +
+        parts.push('<rect' + (selSet[n.id] ? ' class="is-sel"' : '') +
+          ' x="' + x + '" y="' + y + '" width="' + w +
           '" height="' + h + '" rx="3"></rect>');
       }
       gNodes.innerHTML = parts.join('');
@@ -178,12 +196,11 @@
     return { x: p.x, y: p.y };
   }
 
-  /* 双击：全览所有节点（同 fitTo 的口径，但按整个包围盒算） */
-  function fitAll() {
+  /* 把一组节点的包围盒适配进画布（双击全览 / 适应全部 / 定位选区共用一份） */
+  function fitNodes(nodes, maxScale) {
     var s = st(), b = board(), h = window.__h3;
-    if (!s || !b || !h || typeof h.applyView !== 'function') return;
-    var nodes = (s.nodes || []).filter(function (n) { return n && !n.hidden; });
-    if (!nodes.length) return;
+    if (!s || !b || !h || typeof h.applyView !== 'function') return false;
+    if (!nodes.length) return false;
     var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     nodes.forEach(function (n) {
       var r = nodeBox(n);
@@ -192,17 +209,61 @@
     });
     var w = Math.max(maxX - minX, 1), hh = Math.max(maxY - minY, 1);
     var bw = b.clientWidth, bh = b.clientHeight;
+    var lim = scaleLimits();
     var vs = clamp(Math.min((bw - 80) / w, (bh - 120) / hh),
-                   scaleLimits().min, scaleLimits().max);
+                   lim.min, maxScale ? Math.min(lim.max, maxScale) : lim.max);
     s.view.s = vs;
     s.view.x = bw / 2 - (minX + w / 2) * vs;
     s.view.y = bh / 2 - (minY + hh / 2) * vs;
     try { h.applyView(); } catch (e) { /* 视图钩子缺失 */ }
     pulse(200);
+    return true;
+  }
+
+  /* 双击 / 「适应全部」：全览所有节点（按整个包围盒算，不跟适配视图的 10% 下限） */
+  function fitAll() {
+    var s = st();
+    if (!s) return false;
+    return fitNodes((s.nodes || []).filter(function (n) { return n && !n.hidden; }));
+  }
+
+  /* 「定位选区」：缩放到多选集/单选包围盒（同快捷键 2，上限 1.6 别放大到糊） */
+  function fitSelection() {
+    var s = st();
+    if (!s) return false;
+    var want = {};
+    selectionIds().forEach(function (id) { want[id] = 1; });
+    var nodes = (s.nodes || []).filter(function (n) {
+      return n && !n.hidden && want[n.id];
+    });
+    if (!nodes.length) {
+      var h = window.__h3;
+      if (h && typeof h.toast === 'function') {
+        try { h.toast('先选中节点，再定位选区'); } catch (e) { /* 忽略 */ }
+      }
+      return false;
+    }
+    return fitNodes(nodes, 1.6);
   }
 
   /* ------------------------------- 结构 ------------------------------- */
   function injectCss() {
+    /* 标题栏动作按钮 + 选区块样式：canvas-minimap.css 不在本补丁所有权内，
+       运行时注入一小段（颜色只读主题令牌，同原 css 口径） */
+    if (document.createElement && document.head
+        && !(document.querySelector && document.querySelector('style[data-mm-nav-css]'))) {
+      var stEl = document.createElement('style');
+      stEl.setAttribute('data-mm-nav-css', '1');
+      stEl.textContent = [
+        '.h3-mm-acts{display:inline-flex;gap:2px;margin-left:auto}',
+        '.h3-mm-act{height:18px;padding:0 6px;border:0;border-radius:5px;background:transparent;',
+        'color:var(--h3-text-2,#9a9aa4);font-size:10.5px;line-height:18px;cursor:pointer;white-space:nowrap}',
+        '.h3-mm-act:hover{background:var(--h3-accent-soft,rgba(90,130,255,.14));color:var(--h3-accent,#7ea2ff)}',
+        '.h3-mm.is-collapsed .h3-mm-acts{display:none}',
+        '.h3-mm-nodes rect.is-sel{fill:var(--h3-accent,#7ea2ff);color:var(--h3-accent,#7ea2ff);opacity:.9}'
+      ].join('');
+      document.head.appendChild(stEl);
+    }
     if (document.querySelector('link[data-mm-css]')) return;
     var link = document.createElement('link');
     link.rel = 'stylesheet';
@@ -227,6 +288,12 @@
     box.innerHTML = [
       '<div class="h3-mm-head">',
       '  <span class="h3-mm-title">小地图</span>',
+      '  <span class="h3-mm-acts">',
+      '    <button class="h3-mm-act" type="button" data-mm-act="fit-all"',
+      '      title="适应全部：全览所有节点（双击小地图同效）" aria-label="适应全部">适应全部</button>',
+      '    <button class="h3-mm-act" type="button" data-mm-act="fit-sel"',
+      '      title="定位选区：缩放到选中节点（快捷键 2）" aria-label="定位选区">定位选区</button>',
+      '  </span>',
       '  <button class="h3-mm-toggle" type="button" title="收起 / 展开小地图" aria-label="收起小地图">',
       '    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">',
       '      <path d="M6 15l6-6 6 6"></path>',
@@ -251,6 +318,14 @@
       ev.preventDefault();
       ev.stopPropagation();
       setCollapsed(!collapsed);
+    });
+    box.querySelectorAll('[data-mm-act]').forEach(function (el) {
+      el.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (el.getAttribute('data-mm-act') === 'fit-sel') fitSelection();
+        else fitAll();
+      });
     });
     if (collapsed) box.classList.add('is-collapsed');
 
@@ -325,7 +400,9 @@
           collapse: setCollapsed,
           isCollapsed: function () { return collapsed; },
           paint: paint,
-          fitAll: fitAll
+          fitAll: fitAll,
+          fitSelection: fitSelection,
+          centerOn: centerOn
         };
       } else if (tries > 60) clearInterval(t);
     }, 100);
@@ -333,6 +410,8 @@
     /* 键盘（方向键微调 / Ctrl+0 等）与滚轮也改变视口 */
     window.addEventListener('wheel', function () { pulse(320); }, { capture: true, passive: true });
     window.addEventListener('keydown', function () { pulse(320); }, true);
+    /* 选区变化（框选/点选/Ctrl+A）要刷新选区块高亮 */
+    window.addEventListener('msel:change', function () { pulse(200); });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });

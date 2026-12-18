@@ -564,6 +564,100 @@
 
   function heightOf(n) { return boxOf(n).h; }
 
+  /* —— 多选对齐 / 等距分布（UX 18）——
+     纯函数 plan 只吃 [{id,x,y,w,h}] 出 [{id,x,y}]，可单测；落位走既有
+     place()（同步 w/h）+ paintAll()（局部重绘 + 连线 + 存盘），与其它
+     排版同一条通道。对齐基准是选区包围盒；分布是「等间隙」口径
+     （首尾两端不动，中间按各自尺寸匀分空隙），≥3 个才有意义。 */
+  function alignPlan(items, mode) {
+    if (!items || items.length < 2) return [];
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    items.forEach(function (it) {
+      minX = Math.min(minX, it.x); minY = Math.min(minY, it.y);
+      maxX = Math.max(maxX, it.x + it.w); maxY = Math.max(maxY, it.y + it.h);
+    });
+    return items.map(function (it) {
+      var x = it.x, y = it.y;
+      if (mode === 'left') x = minX;
+      else if (mode === 'center') x = (minX + maxX) / 2 - it.w / 2;
+      else if (mode === 'right') x = maxX - it.w;
+      else if (mode === 'top') y = minY;
+      else if (mode === 'middle') y = (minY + maxY) / 2 - it.h / 2;
+      else if (mode === 'bottom') y = maxY - it.h;
+      return { id: it.id, x: Math.round(x), y: Math.round(y) };
+    });
+  }
+  function distributePlan(items, axis) {
+    if (!items || items.length < 3) return [];
+    var horiz = axis !== 'y';
+    var sorted = items.slice().sort(function (a, b) {
+      return horiz ? (a.x - b.x || a.y - b.y) : (a.y - b.y || a.x - b.x);
+    });
+    var startOf = function (it) { return horiz ? it.x : it.y; };
+    var sizeOf = function (it) { return horiz ? it.w : it.h; };
+    var first = sorted[0], last = sorted[sorted.length - 1];
+    var span = (startOf(last) + sizeOf(last)) - startOf(first);
+    var total = sorted.reduce(function (sum, it) { return sum + sizeOf(it); }, 0);
+    var gap = (span - total) / (sorted.length - 1);
+    var cursor = startOf(first);
+    return sorted.map(function (it) {
+      var pos = cursor;
+      cursor += sizeOf(it) + gap;
+      return {
+        id: it.id,
+        x: Math.round(horiz ? pos : it.x),
+        y: Math.round(horiz ? it.y : pos)
+      };
+    });
+  }
+  function selectionItems(ids) {
+    var s = h3s();
+    if (!s) return [];
+    var byId = {};
+    (s.nodes || []).forEach(function (n) { if (n && n.id) byId[n.id] = n; });
+    return (ids || []).map(function (id) { return byId[id]; }).filter(Boolean)
+      .map(function (n) {
+        var b = boxOf(n);
+        return { id: n.id, node: n, x: Number(n.x) || 0, y: Number(n.y) || 0, w: b.w, h: b.h };
+      });
+  }
+  function applyPlan(items, plan) {
+    var byId = {};
+    items.forEach(function (it) { byId[it.id] = it.node; });
+    var touched = [];
+    plan.forEach(function (p) {
+      var n = byId[p.id];
+      if (!n) return;
+      if ((Number(n.x) || 0) !== p.x || (Number(n.y) || 0) !== p.y) touched.push(n);
+      place(n, p.x, p.y);
+    });
+    if (touched.length) paintAll(touched);
+    return touched.length;
+  }
+  var ALIGN_LABEL = {
+    left: '左对齐', center: '水平居中', right: '右对齐',
+    top: '顶对齐', middle: '垂直居中', bottom: '底对齐'
+  };
+  function alignSelection(ids, mode) {
+    var items = selectionItems(ids);
+    if (items.length < 2 || !ALIGN_LABEL[mode]) return 0;
+    var moved = applyPlan(items, alignPlan(items, mode));
+    toastOf(moved ? '已' + ALIGN_LABEL[mode] + ' ' + items.length + ' 个节点'
+      : '已经是' + ALIGN_LABEL[mode] + '了');
+    return moved;
+  }
+  function distributeSelection(ids, axis) {
+    var items = selectionItems(ids);
+    if (items.length < 3) {
+      toastOf('等距分布要选中至少 3 个节点', true);
+      return 0;
+    }
+    var moved = applyPlan(items, distributePlan(items, axis));
+    toastOf(moved ? '已' + (axis === 'y' ? '垂直' : '水平') + '等距分布 '
+      + items.length + ' 个节点' : '已经等距了');
+    return moved;
+  }
+
   function networkLayout() {
     var s = h3s();
     if (!s) { toastOf('画布还没准备好，稍后再试', true); return; }
@@ -1566,7 +1660,12 @@
       obs.observe(document.body, { childList: true });
     }
     window.__ltidy = {
-      version: '16',
+      version: '17',
+      /* UX 18：多选浮条 / 右键菜单的对齐与等距分布（plan 是纯函数，供单测） */
+      alignPlan: alignPlan,
+      distributePlan: distributePlan,
+      alignSelection: alignSelection,
+      distributeSelection: distributeSelection,
       keepLinksFlow: keepLinksFlow,
       FLOW_GAP: FLOW_GAP,
       compactCategory: compactCategory,

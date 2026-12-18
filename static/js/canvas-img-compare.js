@@ -10,22 +10,15 @@
  *   每帧校准（漂移 > 0.12s 才 seek，否则每次都 seek 会卡）。两路都 loop，短的
  *   那路按自己的时长取模对齐，时长不一致也不会各播各的。
  *
- * 入口（2026-11-22 定稿，用户：「对比是选中了两个节点或素材才出现，然后自动生成，
- *   视频还可以同步播放」）：
- *   ① 选中恰好 2 个「带最终媒体」的同类节点 → **直接生成对比**（msel:change 里自动
- *      open，不用再点一次）。画布上左边那个当主时钟，视频两路同步开播；
- *   ② 关掉之后，选中框下方留一个「滑动对比」胶囊，点它叫回来；右键这两个节点之一
- *      也有一条同样的入口。**只选一个不出现** —— 对比的前提就是「有两个东西可比」。
- *      菜单侧在 canvas-img-context.js，实现仍在这一份（对外 compare/pairOf/mediaOf）。
- *
- * 自动弹的三条刹车（不然会显得关不掉）：
- *   · 用户按 Esc 关掉的那一对，只要还选着就不再自动弹（dismissedKey）；
- *   · 选中集换了（哪怕又换回同一对）才重新允许；
- *   · #panel（全屏预览）开着时不抢屏。
- * 2026-11-24 追加第四条：Ctrl/⌘ 多选手势（msel:change 的 detail.multi）延迟 900ms 再弹，
- * 且任一 mousedown / 选中集再变就撤销。否则 Ctrl+点第二张图立刻被全屏浮层盖住，
- * 第三张点不到——用户看到的就是「Ctrl 多选没了」。停手看两图时仍会自动弹，
- * 保留 11-22 定的「选中两个同类就生成对比」。
+ * 入口（2026-12-18 改，UX 1：多选两图约 900ms 自动弹浮层挡操作，撤掉自动弹）：
+ *   ① 选中恰好 2 个「带最终媒体」的同类节点时，多选浮条（canvas-groups.js）
+ *      出现显式「对比」按钮，点了才 open；多选右键菜单里也有一条。
+ *      画布上左边那个当主时钟，视频两路同步开播；
+ *   ② 右键这两个节点之一也有一条同样的入口（canvas-img-context.js）。
+ *      **只选一个不出现** —— 对比的前提就是「有两个东西可比」。
+ *      实现仍在这一份（对外 open/compare/pairOf/mediaOf，浮条只调 open）。
+ *   选中集变化只做一件事：浮层开着但已经不是选中的那一对时收掉，
+ *   绝不因为选中就自己弹出来。
  *
  * 与基线 / 其它补丁的分工（关键）：
  *   · 媒体口径走 __ab.nodeFinalUrl（素材池最新一版 / 生成节点的成片），素材卡与
@@ -35,7 +28,7 @@
  *   · 选中集只读 window.__msel.selection()（msel:change 触发刷新），基线单选字段不碰；
  *   · 浮层自建 .cmp-mask 挂 body —— 不借上游 #lightbox（一开 dock 就被 hostOf 藏掉，
  *     见 canvas-node-dock.js 的自建预览先例）；
- *   · 按钮属性一律 data-c：分组浮条 onClick 在捕获阶段拦 [data-a]，同名会被它吃掉；
+ *   · 浮层按钮属性一律 data-c；浮条「对比」按钮在 canvas-groups.js 用 data-a；
  *   · 分割线拖动走 Pointer Events，监听挂在 document 上（不 setPointerCapture 到
  *     document：currentTarget 会变成 document、拿不到元素；直接全局 move/up 就够），
  *     不与画布拖拽 / 框选争事件（msel / groups 的 document 捕获 onDown 对 board
@@ -50,9 +43,8 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026.12.09.1';
+  var VERSION = '2026.12.18.1';
 
-  var bar = null;            /* 入口胶囊（选中框下方） */
   var mask = null;           /* 对比浮层（全屏） */
   var els = null;            /* 浮层内部引用 */
   var cur = null;            /* 当前对比对 [{id,url,name,kind,w,h}]，按画布 x 从左到右 */
@@ -61,9 +53,6 @@
   var dragging = false;
   var clock = 0;             /* 视频同步用的 rAF 句柄 */
   var pendingPlay = false;   /* 打开时就要求同步播放，等两路视频都拿到元数据再起播 */
-  var selKey = '';           /* 上一次见到的选中集（两个 id 拼串），用来识别「换了一对」 */
-  var dismissedKey = '';     /* 用户 Esc 关掉的那一对：还选着它就不再自动弹 */
-  var autoTimer = 0;         /* 多选手势的延迟自动开：后续点选/拖拽会撤销它 */
   var ctrlHeld = false;      /* Ctrl/⌘ 还按着：浮层点穿，别吞掉后续多选点击 */
 
   /* ------------------------------- 基础工具 ------------------------------- */
@@ -78,7 +67,6 @@
     for (var i = 0; i < list.length; i += 1) if (list[i] && list[i].id === id) return list[i];
     return null;
   }
-  function nodeEl(id) { return document.getElementById('n_' + id); }
   function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
   function esc(s) { return window.TingyinDOM.escNoQuote(s); }
   function toast(msg, isErr) {
@@ -184,88 +172,11 @@
     return [String(pairs[0].id), String(pairs[1].id)].sort().join('|');
   }
 
-  function cancelAuto() {
-    if (!autoTimer) return;
-    clearTimeout(autoTimer);
-    autoTimer = 0;
-  }
-
   /* Ctrl/⌘ 没松手时浮层只做背景：用户还在 Ctrl+点选 / 框选，
      点击必须穿过遮罩落到画布节点上（否则第 3 次点选就没了）。 */
   function setPassthrough(on) {
     if (!mask || !mask.classList) return;
     mask.classList.toggle('cmp-passthrough', !!on);
-  }
-
-  /* 选中两个同类媒体就直接生成对比，不用再点一次胶囊。
-     用户按 Esc 关掉后，只要还选着这一对就不再自动弹（否则每动一下画布
-     又被弹回来，等于关不掉）；换过一对（选中集变了）才重新允许。 */
-  function autoOpen(pair, key) {
-    if (!pair || !key || key === dismissedKey) return;
-    if (isOpen()) return;
-    var panel = document.getElementById('panel');
-    if (panel && !panel.hidden) return;      /* 全屏预览开着时不抢屏 */
-    open(pair);
-  }
-
-  /* 两个选中节点的屏幕包围盒（与 canvas-groups.js selRect 同款） */
-  function selRect() {
-    if (!window.__msel || typeof window.__msel.selection !== 'function') return null;
-    var left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, any = false;
-    window.__msel.selection().forEach(function (id) {
-      var el = nodeEl(id);
-      if (!el) return;
-      var r = el.getBoundingClientRect();
-      if (!r.width || !r.height) return;
-      any = true;
-      left = Math.min(left, r.left); top = Math.min(top, r.top);
-      right = Math.max(right, r.right); bottom = Math.max(bottom, r.bottom);
-    });
-    return any ? { left: left, top: top, right: right, bottom: bottom } : null;
-  }
-
-  /* ------------------------------- 入口胶囊 ------------------------------- */
-  function ensureBar() {
-    if (bar && bar.isConnected) return bar;
-    bar = document.createElement('div');
-    bar.className = 'cmp-bar';
-    bar.hidden = true;
-    bar.innerHTML = '<button type="button" data-c="compare" title="滑动对比：两层媒体叠放，拖分割线擦除查看">'
-      + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">'
-      + '<rect x="3" y="4.5" width="18" height="15" rx="2.4"/>'
-      + '<path d="M12 4.5v15"/><path d="M8.6 10.4 6.4 12l2.2 1.6"/><path d="M15.4 10.4 17.6 12l-2.2 1.6"/>'
-      + '</svg><b>滑动对比</b></button>';
-    document.body.appendChild(bar);
-    return bar;
-  }
-
-  function paintBar() {
-    var b = ensureBar();
-    var pair = mediaPair();
-    var panel = document.getElementById('panel');
-    var busyOverlay = !!(panel && !panel.hidden);
-    if (!pair || busyOverlay || isOpen()) {
-      if (!b.hidden) b.hidden = true;
-      return;
-    }
-    var btn = b.querySelector('[data-c="compare"]');
-    if (btn) {
-      btn.title = pair[0].kind === 'video'
-        ? '滑动对比：两段视频叠放同步播放，拖分割线擦除查看差异'
-        : '滑动对比：两张图叠放，拖分割线擦除查看';
-    }
-    var r = selRect();
-    if (!r) {
-      if (!b.hidden) b.hidden = true;
-      return;
-    }
-    b.hidden = false;
-    var bw = b.offsetWidth || 120;
-    var left = clamp(r.left + (r.right - r.left) / 2 - bw / 2, 8, Math.max(8, innerWidth - bw - 8));
-    var top = r.bottom + 10;
-    if (top + 44 > innerHeight - 8) top = Math.max(64, r.top - 46);
-    if (bar.style.left !== left + 'px') bar.style.left = left + 'px';
-    if (bar.style.top !== top + 'px') bar.style.top = top + 'px';
   }
 
   /* ------------------------------- 对比浮层 ------------------------------- */
@@ -574,21 +485,16 @@
     fitStage();                       /* 尺寸没回来前先按兜底比例摆好，不闪跳 */
     paintTime();
     maybeAutoPlay();                  /* 两路已经缓存过（同一对再打开）时元数据不会重发 */
-    paintBar();
   }
 
   function close() {
-    cancelAuto();                 /* 关掉时把还没弹的自动对比一并撤掉 */
     if (!mask) return;
-    /* 记下这一对：还选着它就别再自动弹（用户是主动关掉的） */
-    dismissedKey = keyOf(cur);
     pendingPlay = false;
     pauseBoth();
     mask.hidden = true;
     cur = null;
     swapped = false;
     dragging = false;
-    paintBar();
   }
 
   function setPct(clientX) {
@@ -624,15 +530,6 @@
       if (t === mask) { close(); }       /* 只有点到遮罩空白才关，点舞台不关 */
       return;
     }
-    /* 入口胶囊 */
-    var btn = t.closest('.cmp-bar [data-c="compare"]');
-    if (btn) {
-      e.preventDefault();
-      e.stopPropagation();
-      var pair = mediaPair();
-      if (!pair) { toast('选中里没有两张同类的媒体（都是图 / 都是视频）', true); return; }
-      open(pair);
-    }
   }
 
   function onLineDown(e) {
@@ -656,11 +553,9 @@
     var k = e.key;
     if (k === 'Control' || k === 'Meta') {
       ctrlHeld = true;
-      cancelAuto();               /* 又开始多选手势：还没弹的对比撤销 */
       setPassthrough(true);
       return;
     }
-    if ((k === 'Escape' || k === 'Esc') && autoTimer) cancelAuto();
     if (!isOpen()) return;
     if (k === 'Escape' || k === 'Esc') {
       /* 只关浮层，不让 msel 的 Esc 顺手把选中集清空 —— 关掉还能再点开看，
@@ -713,31 +608,13 @@
     }
   }
 
-  /* 选中集变化：两个同类就自动开对比；换了一对才允许再自动开。
-     Ctrl/⌘ 多选手势延后一点：让用户来得及点第三张 / 起手拖批量，
-     期间任何 mousedown 或新的选中集变化都撤销，避免浮层抢走画布。
-     paintBar 顺带把胶囊的显隐与位置跟上（撤销后还可手动点它对比）。 */
-  function onSelChange(e) {
+  /* 选中集变化（UX 1）：**不自动弹**——对比只由多选浮条「对比」按钮 /
+     右键菜单显式打开。这里只收尾：浮层开着但选中已经不是那一对时关掉，
+     否则屏幕上留着一对「已经没选中」的图。 */
+  function onSelChange() {
+    if (!isOpen()) return;
     var pair = mediaPair();
-    var key = keyOf(pair);
-    if (key !== selKey) {          /* 选中集真的变了（不是 autoOpen 自己引起的刷新） */
-      selKey = key;
-      dismissedKey = '';
-    }
-    /* 选中集换了、已经不是浮层里那一对：收掉，否则屏幕上留着一对「已经没选中」的图 */
-    if (isOpen() && (!pair || keyOf(cur) !== key)) close();
-    paintBar();
-    cancelAuto();
-    if (!pair || !key || key === dismissedKey || isOpen()) return;
-    var panel = document.getElementById('panel');
-    if (panel && !panel.hidden) return;
-    var multi = !!(e && e.detail && e.detail.multi);
-    if (!multi) { autoOpen(pair, key); return; }
-    autoTimer = setTimeout(function () {
-      autoTimer = 0;
-      var now = mediaPair();
-      autoOpen(now, keyOf(now));
-    }, 900);
+    if (!pair || keyOf(cur) !== keyOf(pair)) close();
   }
 
   function onKeyUp(e) {
@@ -746,10 +623,8 @@
     setPassthrough(false);        /* 松手才恢复实体浮层，这时多选已经结束 */
   }
 
-  function onWinMove() { if (!isOpen()) paintBar(); }
   function onResize() {
     if (isOpen()) { fitStage(); paintLayer(); }
-    else paintBar();
   }
 
   /* ------------------------------- 启动 ------------------------------- */
@@ -766,16 +641,10 @@
     if (window.__cmp2) return;
     injectCss();
     document.addEventListener('click', onClick, true);
-    /* 延迟期间又有鼠标动作 = 用户还在多选/拖拽，撤销自动对比，别抢画布 */
-    document.addEventListener('mousedown', function (e) {
-      if (e.button === 0) cancelAuto();
-    }, true);
     /* Esc / 方向键挂在 window 捕获阶段：msel 的 Esc（清空选中）挂在 document 捕获，
        同元素同阶段按注册顺序，这里必须抢在它前面，否则关浮层会顺手清掉选中集。 */
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
-    window.addEventListener('mousemove', onWinMove, true);
-    window.addEventListener('wheel', onWinMove, { capture: true, passive: true });
     window.addEventListener('resize', onResize);
     window.addEventListener('msel:change', onSelChange);
     /* line 的事件绑在浮层容器上（委托）：ensureMask 重建也不丢 */
@@ -783,8 +652,6 @@
     document.addEventListener('pointermove', onLineMove, true);
     document.addEventListener('pointerup', onLineUp, true);
     document.addEventListener('pointercancel', onLineUp, true);
-
-    paintBar();
 
     window.__cmp2 = {
       version: VERSION,

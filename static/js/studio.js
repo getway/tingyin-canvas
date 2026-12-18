@@ -9,7 +9,8 @@
                 ['board', '分镜'], ['generate', '生成'], ['qc', '质检/合成']];
   var STATUS = { empty: '未开始', draft: '草稿', running: '运行中', done: '完成',
                  failed: '失败', stale: '待复核', confirmed: '已确认' };
-  var state = { projects: [], project: null, stage: 'lock', mode: 'image' };
+  var state = { projects: [], project: null, stage: 'lock', mode: 'image',
+                skills: [], skillFilter: 'all', skillQuery: '', skillOpen: {} };
   var $ = function (id) { return document.getElementById(id); };
 
   function errText(e) {
@@ -27,17 +28,22 @@
     }
   }
 
+  var KIND_LABEL = { idea: '想法', novel: '小说', script: '剧本' };
   function renderProjects() {
     if (!state.projects.length) {
-      $('projectList').innerHTML = '<div class="st-empty">还没有项目。点右上角「新建项目」，' +
-        '填一个想法就能开始。</div>';
+      $('projectList').innerHTML = '<div class="st-proj-empty">还没有项目。' +
+        '填一个想法，就能走完整条流水线。<br>' +
+        '<button type="button" class="btn" id="btnEmptyNew">新建第一个项目</button></div>';
+      $('btnEmptyNew').addEventListener('click', function () { createProject(); });
       return;
     }
     $('projectList').innerHTML = state.projects.map(function (p) {
       var on = state.project && state.project.id === p.id ? ' on' : '';
       return '<button type="button" class="st-proj' + on + '" data-proj="' + esc(p.id) + '">' +
-        esc(p.title) + '<small>' + esc(p.source_kind) + ' · 立项锁' +
-        (p.locks_confirmed ? '已确认' : '未确认') + '</small></button>';
+        '<b>' + esc(p.title) + '</b><span class="st-proj-meta">' +
+        '<span class="st-badge gold">' + esc(KIND_LABEL[p.source_kind] || p.source_kind) + '</span>' +
+        '<span class="st-badge' + (p.locks_confirmed ? ' done' : '') + '">立项锁' +
+        (p.locks_confirmed ? '已确认' : '未确认') + '</span></span></button>';
     }).join('');
     Array.prototype.forEach.call(document.querySelectorAll('[data-proj]'), function (b) {
       b.addEventListener('click', function () { openProject(b.dataset.proj); });
@@ -50,6 +56,8 @@
     state.missing = d.missing_locks || [];
     renderProjects();
     renderDetail();
+    $('projectDetail').hidden = false;
+    $('projectDetail').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function setAgentContext() {
@@ -65,13 +73,14 @@
     var p = state.project;
     if (!p) return;
     setAgentContext();
-    var stages = STAGES.map(function (s) {
+    var stages = STAGES.map(function (s, i) {
       var row = (p.stages || {})[s[0]] || {};
       return '<button type="button" class="st-stage' + (state.stage === s[0] ? ' on' : '') +
-        '" data-stage="' + s[0] + '">' + s[1] +
+        '" data-stage="' + s[0] + '"><span class="num">' + (i + 1) + '</span>' + s[1] +
         '<span class="st">' + esc(STATUS[row.status] || row.status || '') + '</span></button>';
     }).join('');
     $('projectDetail').innerHTML =
+      '<p class="st-eyebrow">项目流水线</p>' +
       '<div class="st-card"><h3>' + esc(p.title) + '</h3>' +
       '<div class="st-hint">素材（' + esc(p.source_kind) + '）与画布同一项目：同步后资产/分镜' +
       '变成画布节点，画布精修完可回读状态。</div>' +
@@ -152,7 +161,7 @@
       '<button class="btn" id="btnLockConfirm">' +
       (l.confirmed ? '已确认（重新确认）' : '确认立项锁，开始生成') + '</button></div>' +
       '<div class="st-err" id="stageErr"></div>' +
-      '<h3 style="margin-top:16px">题材/对标助手</h3>' +
+      '<h3 style="margin-top:28px">题材/对标助手</h3>' +
       '<div class="st-hint">填想法或对标作品名，AI 给题材定位/受众/卖点/风险，' +
       '写入上方锁草稿（不自动确认，仍要你点确认）。</div>' +
       '<div class="st-grid"><label>想法<input id="tpIdea" placeholder="留空用项目素材"></label>' +
@@ -197,7 +206,8 @@
       ' <small>' + esc(STATUS[row.status] || '') + '</small></h3>' +
       (row.error ? '<div class="st-err">' + esc(row.error) + '</div>' : '') +
       '<textarea id="stageContent" rows="10" placeholder="阶段产物（可直接改，改完保存）">' +
-      esc(row.content || '') + '</textarea>' + items +
+      esc(row.content || '') + '</textarea>' +
+      (items ? '<div class="st-items">' + items + '</div>' : '') +
       (state.stage === 'generate' || state.stage === 'asset'
         ? '<div class="st-actions"><button class="btn" id="btnBatch">' +
           (state.stage === 'asset' ? '批量生图（未生成的）' : '批量生成全部镜头') +
@@ -209,14 +219,7 @@
       '<div class="st-actions">' +
       (runnable ? '<button class="btn" id="btnRun">运行本阶段（AI）</button>' : '') +
       '<button class="btn ghost" id="btnSaveStage">保存修改</button></div>' +
-      '<div class="st-err" id="stageErr"></div>' +
-      '<h3 style="margin-top:16px">题材/对标助手</h3>' +
-      '<div class="st-hint">填想法或对标作品名，AI 给题材定位/受众/卖点/风险，' +
-      '写入上方锁草稿（不自动确认，仍要你点确认）。</div>' +
-      '<div class="st-grid"><label>想法<input id="tpIdea" placeholder="留空用项目素材"></label>' +
-      '<label>对标作品<input id="tpBench" placeholder="如：某爆款短剧名"></label></div>' +
-      '<div class="st-actions"><button class="btn ghost" id="btnTopic">生成题材建议</button></div>' +
-      '<div id="topicOut" class="st-hint"></div></div>';
+      '<div class="st-err" id="stageErr"></div></div>';
   }
 
   function renderStage() {
@@ -385,18 +388,78 @@
     } catch (e) { panel.textContent = errText(e); }
   }
 
+  var SKILL_CATS = [['all', '全部'], ['topic', '立项'], ['lock', '风格锁'],
+                    ['script', '剧本'], ['asset', '资产'], ['board', '分镜'],
+                    ['generate', '生成'], ['qc', '质检'], ['genre', '类型包']];
+  var SKILL_STAGE_LABEL = { topic: '立项', lock: '风格锁', script: '剧本',
+    asset: '资产', board: '分镜', generate: '生成', qc: '质检', genre: '类型包' };
+
   async function loadSkills() {
     var d = await api('/api/studio/skills');
-    $('skillsList').innerHTML = (d.skills || []).map(function (s) {
-      return '<div class="st-skill"><b>' + esc(s.name) + '</b> <small>' + esc(s.id) +
-        ' · 阶段 ' + esc(s.stage) + (s.customized ? ' · 已自定义' : '') + '</small>' +
-        '<div class="st-hint">' + esc(s.desc) + '</div>' +
-        '<textarea rows="5" id="sk-' + esc(s.id) + '">' + esc(s.template) + '</textarea>' +
-        '<div class="st-actions"><label><input type="checkbox" id="sk-on-' + esc(s.id) + '"' +
-        (s.enabled ? ' checked' : '') + '> 启用</label>' +
-        '<button class="btn ghost" data-sk-save="' + esc(s.id) + '">保存</button>' +
-        '<button class="btn ghost" data-sk-reset="' + esc(s.id) + '">恢复默认</button></div></div>';
+    state.skills = d.skills || [];
+    renderSkillFilters();
+    renderSkills();
+    renderSkillPicker();
+  }
+
+  function renderSkillFilters() {
+    var box = $('skillFilters');
+    if (!box) return;
+    box.innerHTML = SKILL_CATS.filter(function (c) {
+      return c[0] === 'all' || state.skills.some(function (s) { return s.stage === c[0]; });
+    }).map(function (c) {
+      return '<button type="button" data-skill-cat="' + c[0] + '"' +
+        (state.skillFilter === c[0] ? ' class="on"' : '') + '>' + c[1] + '</button>';
     }).join('');
+    Array.prototype.forEach.call(box.querySelectorAll('[data-skill-cat]'), function (b) {
+      b.addEventListener('click', function () {
+        state.skillFilter = b.dataset.skillCat;
+        renderSkillFilters(); renderSkills();
+      });
+    });
+  }
+
+  function renderSkills() {
+    var q = state.skillQuery.trim().toLowerCase();
+    var list = state.skills.filter(function (s) {
+      if (state.skillFilter !== 'all' && s.stage !== state.skillFilter) return false;
+      return !q || (s.name + s.desc + s.id).toLowerCase().indexOf(q) >= 0;
+    });
+    if (!list.length) {
+      $('skillsList').innerHTML = '<div class="st-empty">没有匹配的 Skill，换个分类或关键词。</div>';
+      return;
+    }
+    $('skillsList').innerHTML = list.map(function (s) {
+      var open = !!state.skillOpen[s.id];
+      return '<article class="st-skill' + (s.enabled ? '' : ' off') + '">' +
+        '<div class="st-skill-top"><b>' + esc(s.name) + '</b>' +
+        '<span class="st-badge gold">' +
+        esc(SKILL_STAGE_LABEL[s.stage] || s.stage) + '</span></div>' +
+        '<p class="st-skill-desc">' + esc(s.desc) + '</p>' +
+        '<div class="st-skill-meta">' + esc(s.id) + ' · 阶段 ' +
+        esc(SKILL_STAGE_LABEL[s.stage] || s.stage) + '</div>' +
+        '<div class="st-skill-tags">' +
+        '<span class="st-badge' + (s.enabled ? ' done' : '') + '">' +
+        (s.enabled ? '已启用' : '已停用') + '</span>' +
+        (s.customized ? '<span class="st-badge gold">已自定义</span>'
+                      : '<span class="st-badge">官方默认</span>') + '</div>' +
+        '<button type="button" class="st-skill-toggle" data-sk-toggle="' + esc(s.id) + '">' +
+        (open ? '收起模板 ↑' : '编辑模板 ↓') + '</button>' +
+        (open
+          ? '<div class="st-skill-edit"><textarea rows="6" id="sk-' + esc(s.id) + '">' +
+            esc(s.template) + '</textarea>' +
+            '<div class="st-actions"><label><input type="checkbox" id="sk-on-' + esc(s.id) + '"' +
+            (s.enabled ? ' checked' : '') + '> 启用</label>' +
+            '<button class="btn ghost" data-sk-save="' + esc(s.id) + '">保存</button>' +
+            '<button class="btn ghost" data-sk-reset="' + esc(s.id) + '">恢复默认</button></div></div>'
+          : '') + '</article>';
+    }).join('');
+    Array.prototype.forEach.call(document.querySelectorAll('[data-sk-toggle]'), function (b) {
+      b.addEventListener('click', function () {
+        state.skillOpen[b.dataset.skToggle] = !state.skillOpen[b.dataset.skToggle];
+        renderSkills();
+      });
+    });
     Array.prototype.forEach.call(document.querySelectorAll('[data-sk-save]'), function (b) {
       b.addEventListener('click', async function () {
         var id = b.dataset.skSave;
@@ -416,31 +479,77 @@
     });
   }
 
+  function renderSkillPicker() {
+    var pop = $('pbSkillPop');
+    if (!pop) return;
+    pop.innerHTML = state.skills.filter(function (s) { return s.enabled; })
+      .map(function (s) {
+        return '<button type="button" data-pick-skill="' + esc(s.id) + '"><b>' +
+          esc(s.name) + '</b><small>' + esc(s.desc) + '</small></button>';
+      }).join('') || '<div class="st-empty">暂无可用 Skill</div>';
+    Array.prototype.forEach.call(pop.querySelectorAll('[data-pick-skill]'), function (b) {
+      b.addEventListener('click', function () {
+        var s = state.skills.filter(function (x) { return x.id === b.dataset.pickSkill; })[0];
+        if (!s) return;
+        $('pbText').value = '【' + s.name + '】' + s.desc + '：';
+        $('pbSkillBtn').textContent = '✦ ' + s.name;
+        pop.hidden = true;
+        $('pbSkillBtn').setAttribute('aria-expanded', 'false');
+        syncSend();
+        $('pbText').focus();
+      });
+    });
+  }
+
+  function syncSend() {
+    $('pbSubmit').classList.toggle('ready', !!$('pbText').value.trim());
+  }
+
+  async function createProject(kindPreset) {
+    var title = prompt('项目名', '未命名项目');
+    if (title === null) return;
+    var kind = kindPreset ||
+      prompt('素材类型：idea 想法 / novel 小说 / script 剧本', 'idea');
+    var text = prompt(kind === 'novel' ? '粘贴小说片段' : '粘贴想法 / 小说片段 / 剧本原文', '');
+    if (text === null) return;
+    var d = await api('/api/studio/projects', 'POST',
+      { title: title, source_kind: kind || 'idea', source_text: text });
+    await loadProjects();
+    openProject(d.project.id);
+  }
+
   function init() {
     var embed = /[?&]embed=1/.test(location.search);
     if (embed) {  // 设置弹窗 iframe：只露 Skills 配置（一份实现，R20）
-      document.querySelector('.st-layout').hidden = true;
-      $('promptBox').hidden = true;
+      document.body.classList.add('st-embed');
       $('skillsPanel').hidden = false;
       loadSkills();
+      bindSkillSearch();
       return;
     }
     $('btnSkills').addEventListener('click', function () {
-      var panel = $('skillsPanel');
-      panel.hidden = !panel.hidden;
-      if (!panel.hidden) loadSkills();
+      $('skillsPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-    $('btnNew').addEventListener('click', async function () {
-      var title = prompt('项目名', '未命名项目');
-      if (title === null) return;
-      var kind = prompt('素材类型：idea 想法 / novel 小说 / script 剧本', 'idea');
-      var text = prompt('粘贴想法 / 小说片段 / 剧本原文', '');
-      if (text === null) return;
-      var d = await api('/api/studio/projects', 'POST',
-        { title: title, source_kind: kind || 'idea', source_text: text });
-      await loadProjects();
-      openProject(d.project.id);
+    $('btnNew').addEventListener('click', function () { createProject(); });
+    $('btnQuickNew').addEventListener('click', function () { createProject(); });
+    $('btnQuickNovel').addEventListener('click', function () { createProject('novel'); });
+    $('btnQuickSkills').addEventListener('click', function () {
+      $('skillsPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
+    bindSkillSearch();
+    $('pbSkillBtn').addEventListener('click', function () {
+      var pop = $('pbSkillPop');
+      pop.hidden = !pop.hidden;
+      this.setAttribute('aria-expanded', String(!pop.hidden));
+    });
+    document.addEventListener('click', function (e) {
+      var pop = $('pbSkillPop');
+      if (pop && !pop.hidden && !e.target.closest('.st-skillpick')) {
+        pop.hidden = true;
+        $('pbSkillBtn').setAttribute('aria-expanded', 'false');
+      }
+    });
+    $('pbText').addEventListener('input', syncSend);
     Array.prototype.forEach.call(document.querySelectorAll('.st-modes button'), function (b) {
       b.addEventListener('click', function () {
         state.mode = b.dataset.mode;
@@ -463,12 +572,22 @@
           ((d.task && (d.task.id || d.task.task_id)) || '已入队') + '，到任务记录看进度。';
       } catch (e) { $('pbMsg').textContent = errText(e); }
     });
+    loadSkills();
     loadProjects().then(function () {
       var q = new URLSearchParams(location.search);
       if (q.get('project')) {
         if (q.get('stage')) state.stage = q.get('stage');
         openProject(q.get('project'));
       }
+    });
+  }
+
+  function bindSkillSearch() {
+    var input = $('skillSearch');
+    if (!input) return;
+    input.addEventListener('input', function () {
+      state.skillQuery = input.value;
+      renderSkills();
     });
   }
 

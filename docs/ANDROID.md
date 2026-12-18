@@ -56,8 +56,9 @@ npm run android:dev     # 连真机/模拟器调试
   `desktop/scripts/android_overlay.py` + `desktop/android-overlay/` 在 init 后打上。
 - Rust 入口 `lib.rs::run_mobile`（`#[cfg(mobile)]`）：不拉起本机后端，
   单实例/自动更新插件只在桌面编译，Windows 桌面构建不受影响。
-- 图标：`python desktop/scripts/make_android_icons.py` 由 `static/images/logo.png`
-  生成各密度 mipmap 到 overlay。
+- 图标 PNG 不入库：`android_overlay.py` 在 init 时由 `static/images/logo.png`
+  现场生成各密度 mipmap（需 Pillow，CI 已装）；也可手动跑
+  `python desktop/scripts/make_android_icons.py` 预生成。
 
 ### release 签名
 

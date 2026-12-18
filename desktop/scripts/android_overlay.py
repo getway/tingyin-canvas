@@ -11,7 +11,8 @@ CI 与本地都在 init 后跑一次本脚本。
    权限只留 INTERNET（相机/相册本批不加：上传走 WebView 文件选择器，
    系统相册选择不需要 App 自己持有权限）。
 2. 拷 network_security_config.xml 到 res/xml/。
-3. 若 desktop/android-overlay/res 下有 mipmap 图标（make_android_icons.py 生成），一并覆盖。
+3. mipmap 图标：overlay 里有就覆盖；没有则由 static/images/logo.png 现场生成
+   （图标 PNG 不入库，CI/本地 init 时生成；无 Pillow 时保留 Tauri 默认图标）。
 
 用法：python desktop/scripts/android_overlay.py [--gen <gen/android 目录>]
 默认 gen 目录为 desktop/src-tauri/gen/android。
@@ -64,6 +65,26 @@ def patch_manifest(path: pathlib.Path) -> None:
         print(f"[overlay] {path} 无变化（已打过）")
 
 
+def ensure_icons() -> None:
+    """overlay 缺 mipmap 图标时由 logo.png 生成（PNG 不入库）。"""
+    sizes = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+    if all((OVERLAY / f"res/mipmap-{d}/ic_launcher.png").exists() for d in sizes):
+        return
+    try:
+        from PIL import Image
+    except ImportError:
+        print("[overlay] 无 Pillow，跳过图标生成，保留 Tauri 默认图标")
+        return
+    src = Image.open(ROOT / "static/images/logo.png").convert("RGBA")
+    for density, size in sizes.items():
+        out_dir = OVERLAY / f"res/mipmap-{density}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        icon = src.resize((size, size), Image.LANCZOS)
+        for name in ("ic_launcher.png", "ic_launcher_round.png"):
+            icon.save(out_dir / name)
+    print("[overlay] 已由 logo.png 生成 mipmap 图标")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--gen", default=str(ROOT / "desktop/src-tauri/gen/android"))
@@ -76,6 +97,7 @@ def main() -> int:
     patch_manifest(manifest)
 
     res_dst = gen / "app/src/main/res"
+    ensure_icons()
     copied = 0
     for src in (OVERLAY / "res").rglob("*"):
         if src.is_file():

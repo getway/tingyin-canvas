@@ -123,3 +123,6 @@ desktop.ini
 
 # 8. 本机覆盖
 .gitignore.local
+
+# 安卓/PWA 图标由 logo.png 生成，不入库
+desktop/android-overlay/res/mipmap-*/

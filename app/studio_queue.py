@@ -4,6 +4,11 @@
 队列状态持久化在项目 queue 里，并发上限可配（默认 1）；提交走 gen_api.submit、
 查状态走 tasks.get，薄封装可注入假实现供单测驱动状态机。硬门与一期一致：
 立项锁未确认一律拒绝入队；无渠道时任务如实记 failed，不假装排队。
+
+推进防重复（2026-12-22）：per-project 锁串行化 _advance，提交前先把 job
+从 waiting 原子 claim 成 claiming 并落盘，提交成功才转 running；崩溃后
+残留 claiming 不自动重提（无法确认是否已入队），记 failed 等用户核对重试。
+队列接口只 kick 后台推进并短等，慢提交不阻塞接口。
 """
 from __future__ import annotations
 
@@ -14,7 +19,7 @@ import time
 import uuid
 from typing import Any
 
-from . import studio_gates, studio_run, studio_skills, studio_store
+from . import studio_gates, studio_run, studio_seam, studio_skills, studio_store
 from . import agent_providers as providers
 from .studio_run import (_collect, _fill_board_prompts, _pick_agent,
                          genre_rules, locks_text, style_text)
@@ -25,7 +30,17 @@ from .studio_store import StudioError
 # 并发上限可配（默认 1）；worker 线程推进，GET 队列时也顺手推进一次（双保险）。
 # 提交/查状态走可注入的薄封装，单测用假实现驱动状态机，不碰真渠道。
 QUEUE_KINDS = ("asset", "shot")
-_JOB_ACTIVE = ("waiting", "running")
+_JOB_ACTIVE = ("waiting", "claiming", "running")
+# 接口短等后台推进的上限：快推进同步可见，慢提交转后台不阻塞接口
+_ADVANCE_GRACE_S = 0.5
+_PROJECT_LOCKS: dict[str, threading.Lock] = {}
+_PROJECT_LOCKS_GUARD = threading.Lock()
+_ADVANCING: set[str] = set()
+
+
+def _project_lock(project_id: str) -> threading.Lock:
+    with _PROJECT_LOCKS_GUARD:
+        return _PROJECT_LOCKS.setdefault(str(project_id), threading.Lock())
 
 _RETRYABLE = ("connection refused", "connection reset", "connection aborted",
               "timed out", "timeout", "temporarily", "502", "503", "504",
@@ -179,8 +194,8 @@ def _shot_payload(project: dict[str, Any], item: dict[str, Any]) -> dict[str, An
     payload, _meta = _shot_payload_meta(project, item)
     return payload
 
-def _shot_payload_meta(project: dict[str, Any],
-                       item: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _shot_payload_meta(project: dict[str, Any], item: dict[str, Any],
+                       force_ref: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     if not item.get("prompt"):
         _fill_board_prompts(project, [item])
     locks = project.get("locks") or {}
@@ -205,7 +220,9 @@ def _shot_payload_meta(project: dict[str, Any],
     if model in ("h3", "seedance"):
         payload["model_id"] = "builtin/h3-full-single"
     meta = {"ref_names": [r["name"] for r in refs],
-            "ref_missing": missing}
+            "ref_missing": missing, "ref_cap": SHOT_REF_CAP}
+    # 尾帧衔接：有上段产物时挂 anchor/尾帧参考（首段与非尾帧模式无操作）
+    studio_seam.apply_seam(project, item, payload, meta, force_ref=force_ref)
     return payload, meta
 
 def enqueue(project_id: str, kind: str, item_ids: list[str] | None = None,
@@ -214,7 +231,12 @@ def enqueue(project_id: str, kind: str, item_ids: list[str] | None = None,
     if kind not in QUEUE_KINDS:
         raise StudioError(f"没有这个队列类型：{kind}")
     project = studio_store.get_project(project_id)
-    studio_store.require_runnable(project, "generate")
+    if kind == "asset":
+        # 资产生图真正前置只有立项锁+资产条目，不要求先完成分镜
+        # （流水线顺序是资产图→分镜引用，旧口径把顺序倒过来了）
+        studio_store.require_locks_confirmed(project)
+    else:
+        studio_store.require_runnable(project, "generate")
     stage = "asset" if kind == "asset" else "board"
     items = ((project.get("stages") or {}).get(stage) or {}).get("items") or []
     if not items:
@@ -236,6 +258,9 @@ def enqueue(project_id: str, kind: str, item_ids: list[str] | None = None,
         if not targets:
             raise StudioError("全部条目都已有产物；要重生请逐条点「重生」")
     if kind == "shot":
+        # 按段序入队：尾帧衔接依赖上段先生成，队列顺序即段序
+        order = {i.get("id"): int(i.get("no") or 0) for i in items}
+        targets.sort(key=lambda i: order.get(i, 0))
         # 生成硬门：质检前置 + 出镜资产四视图齐全，不过不许烧 GPU
         target_nos = {i.get("no") for i in items if i.get("id") in targets}
         board_issues = [i for i in studio_gates.board_issues(project, items)
@@ -280,6 +305,7 @@ def enqueue(project_id: str, kind: str, item_ids: list[str] | None = None,
                     "id": uuid.uuid4().hex[:10], "kind": kind,
                     "item_id": item_id, "view": view,
                     "status": "waiting", "task_id": "", "error": "",
+                    "claim_id": "", "claimed_at": 0,
                     "created_at": int(time.time() * 1000), "updated_at": 0})
                 if item is not None and view:
                     item.setdefault("views", {}).setdefault(
@@ -331,8 +357,13 @@ def _reap(project: dict[str, Any], queue: dict[str, Any]) -> bool:
                             studio_gates.missing_views(item) else "running")
                         item["gen_error"] = ""
                     else:
+                        old_url = str(item.get("output_url") or "")
                         item["output_url"] = url
                         item.update(gen_status="done", gen_error="")
+                        if job.get("seam"):
+                            item["seam_used"] = job["seam"]
+                        # 抽尾帧供下一段衔接；重跑换产物则下游标 stale
+                        studio_seam.on_shot_done(project, item, old_url)
             else:
                 job.update(status="failed", error="任务成功但没有产物链接")
         elif str(task.get("status") or "") in ("failed", "cancelled"):
@@ -341,7 +372,8 @@ def _reap(project: dict[str, Any], queue: dict[str, Any]) -> bool:
             # 连接类瞬时失败自动重排队（最多 2 次），不让用户逐条点重试；
             # 业务失败（参数/模型）如实记 failed。
             if attempts < 2 and any(k in error.lower() for k in _RETRYABLE):
-                job.update(status="waiting", task_id="", attempts=attempts + 1,
+                job.update(status="waiting", task_id="", claim_id="",
+                           claimed_at=0, attempts=attempts + 1,
                            error=f"连接失败自动重试 {attempts + 1}/2：{error}"[:500])
                 if item is not None:
                     item.update(gen_status="waiting", gen_error=job["error"])
@@ -354,10 +386,51 @@ def _reap(project: dict[str, Any], queue: dict[str, Any]) -> bool:
         changed = True
     return changed
 
-def _release(project: dict[str, Any], queue: dict[str, Any]) -> bool:
-    """按并发上限放行等待任务（提交失败如实记 failed）。"""
-    running = sum(1 for j in queue["jobs"] if j["status"] == "running")
+
+def _submit_shot(project: dict[str, Any],
+                 item: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """提交分镜：anchor 模板提交被拒时回落尾帧参考图重试一次。
+
+    连接类错误已在 _submit_gen 内重试，不在这里回落（怕重复入队）；
+    只有模板/节点类硬错误才换尾帧参考模式，原因记进 meta。"""
+    payload, meta = _shot_payload_meta(project, item)
+    try:
+        return _submit_gen(payload), meta
+    except Exception as exc:
+        seam = meta.get("seam") or {}
+        if seam.get("mode") != "anchor" or any(
+                k in str(exc).lower() for k in _RETRYABLE):
+            raise
+        payload2, meta2 = _shot_payload_meta(project, item, force_ref=True)
+        meta2["seam_fallback"] = f"anchor 提交失败回落尾帧参考：{exc}"[:300]
+        return _submit_gen(payload2), meta2
+
+def _recover_claims(project: dict[str, Any], queue: dict[str, Any]) -> bool:
+    """残留 claiming 恢复：上次推进在提交途中崩溃/重启，是否已入队无从确认。
+
+    不自动重提（防重复烧 GPU），记 failed 并指路核对后手动重试；
+    正常推进中 claim 由同一把 per-project 锁护住，不会被这里误伤。"""
+    changed = False
+    for job in queue["jobs"]:
+        if job["status"] != "claiming":
+            continue
+        job.update(status="failed", claim_id="", claimed_at=0,
+                   error="提交被中断（服务重启或推进异常），无法确认是否已进入"
+                         "生成队列；请先核对 ComfyUI/渠道队列，确认没有在跑"
+                         "再点重试，避免重复生成")
+        item = _item_of(project, job["kind"], job["item_id"])
+        if item is not None:
+            item.update(gen_status="failed", gen_error=job["error"])
+        changed = True
+    return changed
+
+def _claim(project: dict[str, Any],
+           queue: dict[str, Any]) -> tuple[list[str], bool]:
+    """按并发上限 claim 等待任务：waiting→claiming，调用方落盘后才提交。"""
+    running = sum(1 for j in queue["jobs"]
+                  if j["status"] in ("running", "claiming"))
     limit = max(1, min(8, int(queue.get("concurrency") or 1)))
+    claimed: list[str] = []
     changed = False
     for job in queue["jobs"]:
         if running >= limit:
@@ -369,38 +442,113 @@ def _release(project: dict[str, Any], queue: dict[str, Any]) -> bool:
             job.update(status="failed", error="条目已被删除")
             changed = True
             continue
-        if job["kind"] == "asset":
-            payload = _asset_payload(project, item, job.get("view") or "")
-        else:
-            payload, meta = _shot_payload_meta(project, item)
-            job["ref_names"] = meta["ref_names"]
-            job["ref_missing"] = meta["ref_missing"]
-        try:
-            task = _submit_gen(payload)
-        except Exception as exc:  # 无渠道/模型停用等如实记失败，不假装排队
-            job.update(status="failed", error=f"生成提交失败：{exc}"[:500])
-            item.update(gen_status="failed", gen_error=job["error"])
-            changed = True
-            continue
-        job.update(status="running",
-                   task_id=str(task.get("id") or task.get("task_id") or ""),
-                   error="")
-        item.update(task_id=job["task_id"], gen_status="running")
+        if job["kind"] == "shot":
+            dep, why = studio_seam.dependency(project, item, queue["jobs"])
+            if dep == "wait":  # 等上段尾帧，不占并发、不阻塞无关段
+                if job.get("wait_reason") != why:
+                    job["wait_reason"] = why
+                    changed = True
+                continue
+            if dep == "blocked":
+                job.update(status="failed", error=why[:500])
+                item.update(gen_status="failed", gen_error=job["error"])
+                changed = True
+                continue
+            job.pop("wait_reason", None)
+        job.update(status="claiming", claim_id=uuid.uuid4().hex[:12],
+                   claimed_at=int(time.time() * 1000), error="")
+        item.update(gen_status="claiming", gen_error="")
+        claimed.append(job["id"])
         running += 1
         changed = True
-    return changed
+    return claimed, changed
+
+def _persist_snapshot(project_id: str, project: dict[str, Any]) -> None:
+    for job in _queue_of(project)["jobs"]:
+        job["updated_at"] = int(time.time() * 1000)
+    studio_store.mutate(project_id, lambda p: p.update(
+        queue=project["queue"], stages=project["stages"]))
+
+def _submit_claimed(project_id: str, project: dict[str, Any],
+                    job_id: str) -> None:
+    """提交一个已 claim 的 job，结果 targeted 落盘（不覆盖并发编辑）。
+
+    成功 claiming→running，失败 claiming→failed 并释放 claim 可重试；
+    落盘时 claim_id 对不上（已被恢复/改动）则不覆盖。"""
+    queue = _queue_of(project)
+    job = next((j for j in queue["jobs"] if j["id"] == job_id), None)
+    if job is None or job["status"] != "claiming":
+        return
+    claim_id = job.get("claim_id") or ""
+    item = _item_of(project, job["kind"], job["item_id"])
+    meta: dict[str, Any] = {}
+    try:
+        if item is None:
+            raise RuntimeError("条目已被删除")
+        if job["kind"] == "asset":
+            task = _submit_gen(_asset_payload(project, item,
+                                              job.get("view") or ""))
+        else:
+            task, meta = _submit_shot(project, item)
+    except Exception as exc:  # 无渠道/模型停用等如实记失败，不假装排队
+        outcome = {"status": "failed",
+                   "error": f"生成提交失败：{exc}"[:500]}
+    else:
+        outcome = {"status": "running", "error": "",
+                   "task_id": str(task.get("id") or task.get("task_id") or "")}
+        if meta:
+            outcome["ref_names"] = meta["ref_names"]
+            outcome["ref_missing"] = meta["ref_missing"]
+            if meta.get("seam"):
+                outcome["seam"] = meta["seam"]
+
+    def apply(p: dict[str, Any]) -> None:
+        fresh = next((j for j in _queue_of(p)["jobs"]
+                      if j["id"] == job_id), None)
+        if fresh is None or fresh["status"] != "claiming" or \
+                (fresh.get("claim_id") or "") != claim_id:
+            return
+        fresh.update(outcome, claim_id="", claimed_at=0,
+                     updated_at=int(time.time() * 1000))
+        fresh_item = _item_of(p, fresh["kind"], fresh["item_id"])
+        if fresh_item is not None:
+            if outcome["status"] == "running":
+                fresh_item.update(task_id=outcome["task_id"],
+                                  gen_status="running", gen_error="")
+            else:
+                fresh_item.update(gen_status="failed",
+                                  gen_error=outcome["error"])
+    studio_store.mutate(project_id, apply)
+    # 同步内存快照，后续 claim 轮次的并发计数与依赖判断用最新状态
+    job.update(outcome, claim_id="", claimed_at=0)
+    if item is not None:
+        item.update(gen_status=outcome["status"],
+                    gen_error=outcome["error"])
+        if outcome["status"] == "running":
+            item["task_id"] = outcome["task_id"]
 
 def _advance(project_id: str) -> None:
-    """推进一格：回收已结束任务、按并发上限放行等待任务、全完时通知。"""
+    """推进一格（per-project 锁串行）：回收、claim 落盘、提交、全完通知。"""
+    with _project_lock(project_id):
+        _advance_locked(project_id)
+
+def _advance_locked(project_id: str) -> None:
     project = studio_store.get_project(project_id)
     queue = _queue_of(project)
-    reaped, released = _reap(project, queue), _release(project, queue)
-    if reaped or released:
-        for job in queue["jobs"]:
-            job["updated_at"] = int(time.time() * 1000)
-        snapshot = project
-        studio_store.mutate(project_id, lambda p: p.update(
-            queue=snapshot["queue"], stages=snapshot["stages"]))
+    changed = _recover_claims(project, queue)
+    changed = _reap(project, queue) or changed
+    while True:
+        claimed, claim_changed = _claim(project, queue)
+        if changed or claim_changed:
+            _persist_snapshot(project_id, project)  # claim 先落盘再提交
+            changed = False
+        if not claimed:
+            break
+        for job_id in claimed:
+            _submit_claimed(project_id, project, job_id)
+        # 提交失败释放了名额则继续 claim 下一条；全 running 时下轮 claimed 空退出
+    project = studio_store.get_project(project_id)
+    queue = _queue_of(project)
     jobs = queue["jobs"]
     if jobs and not queue.get("notified") and \
             all(j["status"] in ("done", "failed") for j in jobs):
@@ -408,6 +556,26 @@ def _advance(project_id: str) -> None:
         studio_store.mutate(project_id,
                             lambda p: _queue_of(p).update(notified=True))
         _notify_done(project, done, len(jobs) - done)
+
+def _kick_advance(project_id: str) -> threading.Thread | None:
+    """后台推进（同项目只跑一个）；已在推进则返回 None，接口不排队等。"""
+    with _PROJECT_LOCKS_GUARD:
+        if project_id in _ADVANCING:
+            return None
+        _ADVANCING.add(project_id)
+
+    def run() -> None:
+        try:
+            _advance(project_id)
+        except Exception:
+            pass  # 后台推进失败下轮 poll/worker 再试，状态已落盘不丢
+        finally:
+            with _PROJECT_LOCKS_GUARD:
+                _ADVANCING.discard(project_id)
+    thread = threading.Thread(target=run, daemon=True,
+                              name=f"studio-advance-{project_id[:8]}")
+    thread.start()
+    return thread
 
 def _notify_done(project: dict[str, Any], done: int, failed: int) -> None:
     """全部完成通知：复用仙宫云通知渠道（未启用渠道时静默，前端 toast 兜底）。"""
@@ -445,10 +613,7 @@ def _worker_loop() -> None:
                 if any(j["status"] in _JOB_ACTIVE
                        for j in _queue_of(project)["jobs"]):
                     active = True
-                    try:
-                        _advance(row["id"])
-                    except Exception:
-                        pass
+                    _kick_advance(row["id"])  # 后台推进，慢提交不堵其它项目
             if not active:
                 return
             time.sleep(2)
@@ -457,14 +622,18 @@ def _worker_loop() -> None:
             _WORKER_ON = False
 
 def queue_status(project_id: str) -> dict[str, Any]:
-    _advance(project_id)
+    """队列状态：kick 后台推进并短等，快推进同步可见、慢提交不阻塞接口。"""
+    thread = _kick_advance(project_id)
+    if thread is not None:
+        thread.join(timeout=_ADVANCE_GRACE_S)
     project = studio_store.get_project(project_id)
     queue = _queue_of(project)
     counts = {s: sum(1 for j in queue["jobs"] if j["status"] == s)
-              for s in ("waiting", "running", "done", "failed")}
+              for s in ("waiting", "claiming", "running", "done", "failed")}
     total = len(queue["jobs"])
     finished = counts["done"] + counts["failed"]
     progress = round(finished * 100 / total) if total else 100
+    studio_seam.annotate(project)
     return {"queue": queue, "counts": counts, "progress": progress,
             "project": project}
 
@@ -538,9 +707,12 @@ def compose_list(project_id: str) -> dict[str, Any]:
                       "action": item.get("action") or "",
                       "dialogue": item.get("dialogue") or "",
                       "duration_s": dur, "output_url": url,
-                      "missing": not url})
+                      "missing": not url,
+                      "seam": studio_seam.seam_state(project, item)})
+    warnings = studio_seam.seam_warnings(project)
     return {"title": project.get("title") or "", "clips": clips,
             "total_duration_s": round(total, 1), "missing": missing,
+            "seam_warnings": warnings,
             "ready": bool(clips) and missing == 0}
 
 def compose_export(project_id: str, fmt: str = "text") -> dict[str, Any]:
@@ -551,6 +723,7 @@ def compose_export(project_id: str, fmt: str = "text") -> dict[str, Any]:
                 "content": _json.dumps(data, ensure_ascii=False, indent=1)}
     lines = [f"《{data['title']}》合成清单",
              f"总时长 {data['total_duration_s']}s · 缺失 {data['missing']} 段", ""]
+    lines += [f"接缝检查：{w}" for w in data.get("seam_warnings") or []]
     for clip in data["clips"]:
         lines.append(
             f"镜{clip['no']}（{clip['duration_s']}s）{clip['action']}"

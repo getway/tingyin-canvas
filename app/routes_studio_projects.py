@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import studio_queue, studio_run, studio_skills, studio_store
+from . import studio_queue, studio_run, studio_seam, studio_skills, studio_store
 from .studio_store import StudioError
 
 router = APIRouter(tags=["studio"])
@@ -39,7 +39,8 @@ def get_project(project_id: str):
         project = studio_store.get_project(project_id)
     except StudioError as exc:
         raise _err(exc) from exc
-    return {"project": project, "missing_locks": studio_store.missing_locks(project)}
+    return {"project": studio_seam.annotate(project),
+            "missing_locks": studio_store.missing_locks(project)}
 
 
 @router.put("/api/studio/projects/{project_id}")

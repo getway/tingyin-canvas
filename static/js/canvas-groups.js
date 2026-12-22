@@ -483,6 +483,16 @@
       g.nodeIds = (g.nodeIds || []).filter(function (id) { return order.indexOf(id) < 0; });
     });
     for (var i = gs.length - 1; i >= 0; i -= 1) if (!gs[i].nodeIds.length) gs.splice(i, 1);
+    /* 手动把长视频节点重新编组 = 撤销之前的解组意愿，自动建组恢复 */
+    var s0 = st();
+    if (s0 && s0.canvas && s0.canvas.settings
+      && s0.canvas.settings.studioGroupDismissed) {
+      order.forEach(function (id) {
+        var n = nodeById(id);
+        var pid = n && n.studioRef && n.studioRef.project_id;
+        if (pid) delete s0.canvas.settings.studioGroupDismissed[pid];
+      });
+    }
     gs.push({
       id: uid(), name: name, color: nextColor(),
       nodeIds: order, ts: Date.now()
@@ -494,6 +504,16 @@
 
   function removeGroup(g) {
     if (!g) return;
+    /* 导演台长视频自动组被手动解掉 = 用户不要这个组：记 dismissed，
+       同步/排版的自动建组不许又把它建回来。 */
+    if (g.studioProjectId) {
+      var s = st();
+      if (s && s.canvas) {
+        var set = s.canvas.settings || (s.canvas.settings = {});
+        var dis = set.studioGroupDismissed || (set.studioGroupDismissed = {});
+        dis[g.studioProjectId] = true;
+      }
+    }
     var gs = groups();
     var i = gs.indexOf(g);
     if (i < 0) return;

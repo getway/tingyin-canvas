@@ -234,10 +234,21 @@
       '<div id="topicOut" class="st-hint"></div></div>';
   }
 
-  var GEN_LABEL = { waiting: '等待中', running: '生成中', done: '已生成', failed: '失败' };
+  var GEN_LABEL = { waiting: '等待中', claiming: '提交中', running: '生成中', done: '已生成', failed: '失败' };
   function genBadge(i) {
     return i.gen_status ? '<span class="st-badge ' + esc(i.gen_status) + '">' +
       esc(GEN_LABEL[i.gen_status] || i.gen_status) + '</span>' : '';
+  }
+  var SEAM_CLASS = { mounted: 'done', ready: 'gold', waiting: 'waiting',
+                     stale: 'failed' };
+  function seamBadge(i) {
+    var st = i.seam_state || {};
+    if (!st.label || st.state === 'none') return '';
+    var thumb = st.tail_frame_url
+      ? ' <img class="st-thumb" src="' + esc(st.tail_frame_url) +
+        '" alt="上段尾帧" title="上段尾帧">' : '';
+    return ' <span class="st-badge ' + (SEAM_CLASS[st.state] || '') + '">' +
+      esc(st.label) + '</span>' + thumb;
   }
 
   function stageBody(p) {
@@ -278,7 +289,7 @@
           ' ' + esc(i.camera || '') + ' · ' + esc(i.action || '') +
           (i.blocking ? '<br><small>站位：' + esc(i.blocking) + '</small>' : '') +
           (i.seam ? '<br><small>段缝：' + esc(i.seam) + '</small>' : '') +
-          (i.dialogue ? ' 台词：' + esc(i.dialogue) : '') + genBadge(i) +
+          (i.dialogue ? ' 台词：' + esc(i.dialogue) : '') + genBadge(i) + seamBadge(i) +
           '（' + esc(i.duration_s) + 's）<br><small>' + esc(i.prompt || '') + '</small>' +
           (state.stage === 'generate'
             ? ' <button class="btn ghost" data-shot="' + esc(i.id) + '">提交生成</button>' +
@@ -421,13 +432,14 @@
         return '<div>' + (j.kind === 'asset' ? '资产' : '镜头') +
           (j.view ? '·' + esc(j.view) : '') + ' ' +
           esc(GEN_LABEL[j.status] || j.status) +
+          (j.wait_reason ? ' <small>' + esc(j.wait_reason) + '</small>' : '') +
           (j.error ? ' <span class="st-err">' + esc(j.error) + '</span>' : '') +
           (j.status === 'failed'
             ? ' <button class="btn ghost" data-retry="' + esc(j.id) + '">重试</button>' : '') +
           '</div>';
       }).join('');
       panel.innerHTML = '<b>生成队列 ' + (d.progress != null ? d.progress : 0) +
-        '%</b> 等待 ' + (c.waiting || 0) + ' · 生成中 ' +
+        '%</b> 等待 ' + ((c.waiting || 0) + (c.claiming || 0)) + ' · 生成中 ' +
         (c.running || 0) + ' · 完成 ' + (c.done || 0) + ' · 失败 ' + (c.failed || 0) + jobs;
       Array.prototype.forEach.call(panel.querySelectorAll('[data-retry]'), function (b) {
         b.addEventListener('click', async function () {
@@ -437,7 +449,7 @@
         });
       });
       clearTimeout(queueTimer);
-      if ((c.waiting || 0) + (c.running || 0) > 0) {
+      if ((c.waiting || 0) + (c.claiming || 0) + (c.running || 0) > 0) {
         queueTimer = setTimeout(function () { openProject(p.id); }, 4000);
       } else if ((c.done || 0) + (c.failed || 0) > 0 && !panel.dataset.notified) {
         panel.dataset.notified = '1';
@@ -454,8 +466,12 @@
       panel.innerHTML = '<b>合成清单</b> 总时长 ' + esc(d.total_duration_s) + 's · 缺失 ' +
         esc(d.missing) + ' 段' + (p.compose_url
           ? ' · <a href="' + esc(p.compose_url) + '">已合成成片</a>' : '') +
+        (d.seam_warnings || []).map(function (w) {
+          return '<div class="st-err">接缝检查：' + esc(w) + '</div>';
+        }).join('') +
         (d.clips || []).map(function (c) {
           return '<div>镜' + esc(c.no) + '（' + esc(c.duration_s) + 's）' + esc(c.action) +
+            (c.seam && c.seam.label ? ' <small>' + esc(c.seam.label) + '</small>' : '') +
             (c.missing ? ' <span class="missing">[缺失]</span>'
                        : ' <a href="' + esc(c.output_url) + '">片段</a>') + '</div>';
         }).join('') +

@@ -439,6 +439,187 @@
     panelObserver.observe(panel, { childList: true, subtree: true });
   }
 
+  /* ------------------------------------------------------------ 创建对话框
+   * 2026-12-22 用户：创建长视频节点时增加提示词输入 + 是否 AI 辅助
+   * （可选开关）；没配置 AI 时给快速配置入口，配完能回到创建流程。
+   * 入口：双击新建菜单注入「长视频」一项（基线入口 2026-12-13 隐藏，
+   * 这里在补丁层加回，不动基线）。AI 开 = 扩写整片提示词 + 拆逐段
+   * 提示词存节点 segmentPrompts；关 = 原样使用。未配置不阻断手动创建。 */
+  var createDlg = null, createAt = null, aiState = null, aiPoll = null;
+
+  function worldAt(clientX, clientY) {
+    var st = stateOf();
+    var world = document.getElementById('world');
+    var s = (st && st.view && st.view.s) || 1;
+    var left = 0, top = 0;
+    if (world) { var r = world.getBoundingClientRect(); left = r.left; top = r.top; }
+    return { x: (clientX - left) / s, y: (clientY - top) / s };
+  }
+
+  function refreshAiState() {
+    return window.TingyinAPI.getNoStore('/api/longform/ai-status')
+      .then(function (d) { aiState = d || { configured: false }; })
+      .catch(function () { aiState = { configured: false }; })
+      .then(function () { paintAiRow(); return aiState; });
+  }
+
+  function paintAiRow() {
+    if (!createDlg) return;
+    var toggle = createDlg.querySelector('#lfAiToggle');
+    var note = createDlg.querySelector('#lfAiNote');
+    var quick = createDlg.querySelector('#lfAiQuick');
+    var createBtn = createDlg.querySelector('#lfCreateBtn');
+    if (!toggle || !note) return;
+    var ok = !!(aiState && aiState.configured);
+    toggle.disabled = !ok;
+    if (!ok) toggle.checked = false;
+    if (quick) quick.hidden = ok;
+    note.textContent = ok
+      ? '已配置：' + (aiState.agent_name || 'AI 助手') + ' · ' + (aiState.model || '')
+      : '还没有配置 AI 助手，AI 辅助暂不可用；可先快速配置，或关掉开关手动创建。';
+    note.className = 'lf-ai-note' + (ok ? ' lf-ok' : '');
+    if (createBtn && !createBtn.disabled) {
+      createBtn.textContent = toggle.checked ? 'AI 扩写并创建' : '创建长视频节点';
+    }
+  }
+
+  function closeCreateDialog() {
+    if (aiPoll) { clearInterval(aiPoll); aiPoll = null; }
+    if (createDlg) { createDlg.remove(); createDlg = null; }
+  }
+
+  function openCreateDialog(at) {
+    closeCreateDialog();
+    createAt = at || (h3() && h3().boardCenter ? h3().boardCenter() : { x: 0, y: 0 });
+    var dp = recipeCache && String(recipeCache.default_prompt || '').trim();
+    createDlg = document.createElement('div');
+    createDlg.className = 'lf-create-mask';
+    createDlg.innerHTML =
+      '<div class="lf-create-card" role="dialog" aria-label="创建长视频节点">' +
+      '<div class="lf-create-head"><b>创建长视频节点</b>' +
+      '<button type="button" class="lf-btn" data-lf-create="close">关闭</button></div>' +
+      '<label class="lf-create-label">提示词</label>' +
+      '<textarea id="lfCreatePrompt" rows="5" placeholder="一句话说清这条长视频：人物、场景、发生什么、什么风格…">'
+      + esc(dp || '') + '</textarea>' +
+      '<div class="lf-ai-row">' +
+      '<label class="lf-ai-switch"><input type="checkbox" id="lfAiToggle"> AI 辅助扩写 / 拆分段</label>' +
+      '<label class="lf-ai-segs">段数 <input type="number" id="lfAiSegs" value="6" min="1" max="24"></label>' +
+      '<button type="button" class="lf-btn" id="lfAiQuick" data-lf-create="quick" hidden>快速配置 AI</button>' +
+      '</div>' +
+      '<div class="lf-ai-note" id="lfAiNote">正在检查 AI 配置…</div>' +
+      '<div class="lf-create-err" id="lfCreateErr" hidden></div>' +
+      '<div class="lf-create-foot">' +
+      '<button type="button" class="lf-btn" data-lf-create="close">取消</button>' +
+      '<button type="button" class="lf-btn lf-create-go" id="lfCreateBtn" data-lf-create="create">创建长视频节点</button>' +
+      '</div></div>';
+    document.body.appendChild(createDlg);
+    var promptEl = createDlg.querySelector('#lfCreatePrompt');
+    if (promptEl) { promptEl.focus(); promptEl.select(); }
+    refreshAiState().then(function () {
+      var t = createDlg && createDlg.querySelector('#lfAiToggle');
+      if (t && aiState && aiState.configured) { t.checked = true; paintAiRow(); }
+    });
+    /* 快速配置在设置弹窗里完成（盖在对话框上层）：轮询配置状态，
+       配完自动启用开关，对话框与已输入提示词原样保留。 */
+    aiPoll = setInterval(function () {
+      if (!createDlg) { clearInterval(aiPoll); aiPoll = null; return; }
+      if (!(aiState && aiState.configured)) refreshAiState();
+    }, 1500);
+  }
+  lf.openCreateDialog = openCreateDialog;
+  lf.closeCreateDialog = closeCreateDialog;
+  lf.aiState = function () { return aiState; };
+
+  function createFromDialog() {
+    if (!createDlg) return;
+    var promptEl = createDlg.querySelector('#lfCreatePrompt');
+    var toggle = createDlg.querySelector('#lfAiToggle');
+    var segsEl = createDlg.querySelector('#lfAiSegs');
+    var errEl = createDlg.querySelector('#lfCreateErr');
+    var btn = createDlg.querySelector('#lfCreateBtn');
+    var prompt = promptEl ? promptEl.value.trim() : '';
+    var useAi = !!(toggle && toggle.checked && aiState && aiState.configured);
+    var finish = function (finalPrompt, segmentPrompts) {
+      var x = h3();
+      if (!x || !x.addLongformNodeAt) { toast('长视频组件未加载', true); return; }
+      var n = x.addLongformNodeAt(createAt.x, createAt.y);
+      if (n) {
+        n.prompt = finalPrompt;
+        n.aiAssist = useAi;
+        n.segmentPrompts = segmentPrompts || [];
+        saveSoon();
+        if (x.render) x.render();
+      }
+      closeCreateDialog();
+      toast(useAi ? '已创建长视频节点（AI 已扩写拆段）' : '已创建长视频节点');
+    };
+    if (!useAi) { finish(prompt, []); return; }
+    if (!prompt) {
+      errEl.hidden = false;
+      errEl.textContent = '先写一句提示词，AI 才能帮你扩写拆段；或关掉 AI 辅助直接创建。';
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'AI 扩写中…';
+    errEl.hidden = true;
+    api('/api/longform/prompt-assist', {
+      prompt: prompt, segments: Number(segsEl && segsEl.value) || 6
+    }).then(function (d) {
+      finish(String(d.prompt || prompt), d.segment_prompts || []);
+    }).catch(function (e) {
+      btn.disabled = false;
+      paintAiRow();
+      errEl.hidden = false;
+      errEl.textContent = 'AI 扩写失败：' + e.message + '（可重试，或关掉 AI 辅助手动创建）';
+      refreshAiState();
+    });
+  }
+
+  document.addEventListener('click', function (ev) {
+    var btn = ev.target.closest ? ev.target.closest('[data-lf-create]') : null;
+    if (!btn) return;
+    var act = btn.getAttribute('data-lf-create');
+    if (act === 'close') closeCreateDialog();
+    else if (act === 'create') createFromDialog();
+    else if (act === 'quick') {
+      /* 跳设置 → AI 助手快速配置；对话框留在下层，配完回来继续 */
+      if (window.__settingsModal && window.__settingsModal.open) {
+        window.__settingsModal.open('pipelines');
+      } else {
+        toast('设置弹窗未加载，请到 设置 → AI 助手 配置', true);
+      }
+    }
+  });
+  document.addEventListener('change', function (ev) {
+    if (ev.target && ev.target.id === 'lfAiToggle') paintAiRow();
+  });
+
+  /* 双击新建菜单注入「长视频」入口（基线菜单无此项，补丁层追加） */
+  function watchCreateMenu() {
+    var paint = function () {
+      var menu = document.querySelector('.h3-createmenu');
+      if (!menu || menu.querySelector('[data-lf-menu]')) return;
+      var btn = document.createElement('button');
+      btn.setAttribute('data-lf-menu', '1');
+      btn.innerHTML = '<span>长视频</span>';
+      btn.addEventListener('click', function () {
+        var r = menu.getBoundingClientRect();
+        var at = worldAt(r.left, r.top);
+        menu.hidden = true;
+        openCreateDialog(at);
+      });
+      var videoBtn = menu.querySelector('[data-new="video"]');
+      if (videoBtn && videoBtn.nextSibling) {
+        menu.insertBefore(btn, videoBtn.nextSibling);
+      } else {
+        menu.appendChild(btn);
+      }
+    };
+    new MutationObserver(paint).observe(document.body,
+      { childList: true, subtree: true });
+    paint();
+  }
+
   /* ------------------------------------------------------------ 事件代理 */
 
   document.addEventListener('click', function (ev) {
@@ -479,7 +660,28 @@
       '.lf-refslot{display:flex;align-items:center;gap:6px;background:var(--panel-2,rgba(255,255,255,.05));' +
       'border:1px solid var(--line,rgba(255,255,255,.1));border-radius:8px;padding:4px 8px 4px 4px}' +
       '.lf-refslot img{width:44px;height:44px;object-fit:cover;border-radius:6px;display:block}' +
-      '.lf-slot-tag{font-size:10.5px;opacity:.75;line-height:1.3}';
+      '.lf-slot-tag{font-size:10.5px;opacity:.75;line-height:1.3}' +
+      /* 创建对话框（z 低于设置弹窗 260：快速配置盖上来，配完回来） */
+      '.lf-create-mask{position:fixed;inset:0;z-index:240;background:rgba(8,8,10,.55);' +
+      'display:flex;align-items:center;justify-content:center;backdrop-filter:blur(3px)}' +
+      '.lf-create-card{width:min(560px,94vw);background:#17181d;border:1px solid rgba(120,120,130,.35);' +
+      'border-radius:14px;padding:18px;color:#e6e6ea;font:13px/1.5 system-ui,sans-serif;' +
+      'box-shadow:0 24px 60px rgba(0,0,0,.6)}' +
+      '.lf-create-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}' +
+      '.lf-create-head b{font-size:15px}' +
+      '.lf-create-label{display:block;font-size:12px;opacity:.75;margin-bottom:6px}' +
+      '.lf-create-card textarea{width:100%;box-sizing:border-box;background:rgba(255,255,255,.05);' +
+      'border:1px solid rgba(255,255,255,.14);border-radius:10px;color:inherit;padding:10px;' +
+      'font:inherit;resize:vertical}' +
+      '.lf-ai-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:12px 0 6px}' +
+      '.lf-ai-switch{display:flex;align-items:center;gap:6px;cursor:pointer}' +
+      '.lf-ai-switch input{width:16px;height:16px;accent-color:#6f9dff}' +
+      '.lf-ai-segs input{width:52px;background:rgba(255,255,255,.05);color:inherit;' +
+      'border:1px solid rgba(255,255,255,.14);border-radius:6px;padding:2px 6px}' +
+      '.lf-ai-note{font-size:12px;opacity:.7}' +
+      '.lf-create-err{font-size:12px;color:#ff9c8c;margin-top:8px}' +
+      '.lf-create-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}' +
+      '.lf-create-go{border-color:#6f9dff;color:#6f9dff}';
     document.head.appendChild(css);
   }
 
@@ -488,6 +690,7 @@
   function boot() {
     injectCss();
     watchPanel();
+    watchCreateMenu();
     /* 基线 render 是内部轮换的，这里用节流观察 nodeLayer 变化来补卡片叠加层 */
     var layer = document.getElementById('nodeLayer');
     if (layer && !layer.dataset.lfWatch) {

@@ -33,6 +33,11 @@ function boot(state) {
     place: (n, x, y) => { n.x = x; n.y = y; },
     paintAll: () => {},
     fitAllLike: () => {},
+    /* 长视频分组依赖（2026-12-22）：本探针节点无 studioRef，恒空 */
+    studioPid: () => '',
+    studioStageRank: () => 2,
+    studioOrder: () => 999,
+    ensureStudioGroups: () => 0,
     toastOf: (m) => { ctx.__toast = m; }
   });
   vm.runInContext(

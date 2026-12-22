@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import longform
+from . import longform, longform_prompt
 
 router = APIRouter()
 
@@ -52,6 +52,23 @@ def get_job(job_id: str):
     except longform.LongformError as exc:
         raise _err(exc, 404) from exc
     return {"job": longform.job_summary(job)}
+
+
+@router.get("/api/longform/ai-status")
+def ai_status():
+    """创建长视频对话框查 AI 配置：未配置时前端给快速配置入口。"""
+    return longform_prompt.ai_status()
+
+
+@router.post("/api/longform/prompt-assist")
+def prompt_assist(payload: dict = Body(default={})):
+    """AI 辅助扩写/拆段（可选开关开时才调）：未配置明确 400，不假成功。"""
+    try:
+        return longform_prompt.assist_prompt(
+            str(payload.get("prompt") or ""),
+            payload.get("segments") or 6)
+    except longform_prompt.PromptAssistError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/api/longform/recipe")

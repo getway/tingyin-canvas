@@ -116,6 +116,10 @@
     var label = String(n.title || n.name || '');
     var hash = label.match(/#\s*(\d{1,3})(?!\d)/);
     if (hash) return Number(hash[1]);
+    /* 导演台分镜标题就是「镜N」（studio_run 同步），旧节点 studioRef 没带
+       order 时靠它认段序，别让整排分镜都落到 999 按数组顺序混排。 */
+    var shot = label.match(/镜\s*(\d{1,3})(?!\d)/);
+    if (shot) return Number(shot[1]);
     var explicit = Number(n.clipIndex != null ? n.clipIndex : n.shotIndex);
     if (isFinite(explicit) && explicit > 0) return explicit;
     var id = String(n.id || '');
@@ -127,20 +131,123 @@
     return isFinite(start) && start > 0 ? start : 999;
   }
 
-  /* 分镜按集分组（基线 groupedShots 口径）：无集节点沉到最后，集内按镜头序 */
+  /* —— 导演台长视频分组（2026-12-22 用户「默认给长视频分节点分组，避免
+     排序到其他长视频节点下」）——
+     节点身份只认 studioRef.project_id（同步时写入，含 order 段序与
+     project_title）；排版的每条路都先按项目分块/分段，组内按段序，
+     不许两个长视频的段节点在同一列/同一网格里交替或串行。无 studioRef
+     的旧节点保持原行为。 */
+  function studioPid(n) {
+    var ref = n && n.studioRef;
+    return (ref && ref.project_id) ? String(ref.project_id) : '';
+  }
+  function studioOrder(n) {
+    var ref = (n && n.studioRef) || {};
+    var v = Number(ref.order);
+    if (isFinite(v) && v >= 0) return v;
+    v = Number(ref.no);
+    if (isFinite(v) && v > 0) return v - 1;
+    var c = clipIdx(n);
+    return c >= 999 ? 999 : c - 1;
+  }
+  function studioStageRank(n) {
+    var stage = String(((n && n.studioRef) || {}).stage || '');
+    return stage === 'asset' ? 0 : (stage === 'board' ? 1 : 2);
+  }
+  /* 项目次序按当前锚点（左上角）排：重排后还是原来那一路，不跳序 */
+  function studioProjects(s) {
+    var map = new Map();
+    (s.nodes || []).forEach(function (n) {
+      var pid = n && studioPid(n);
+      if (!pid || n.hidden) return;
+      if (!map.has(pid)) {
+        map.set(pid, {
+          pid: pid, nodes: [], assets: [], board: [], other: [],
+          title: String((n.studioRef || {}).project_title || ''),
+          minX: Infinity, minY: Infinity
+        });
+      }
+      var p = map.get(pid);
+      p.nodes.push(n);
+      if (!p.title) p.title = String((n.studioRef || {}).project_title || '');
+      var rank = studioStageRank(n);
+      (rank === 0 ? p.assets : (rank === 1 ? p.board : p.other)).push(n);
+      p.minX = Math.min(p.minX, Number(n.x) || 0);
+      p.minY = Math.min(p.minY, Number(n.y) || 0);
+    });
+    var byOrder = function (a, b) {
+      return studioOrder(a) - studioOrder(b)
+        || (Number(a.y) || 0) - (Number(b.y) || 0)
+        || String(a.id).localeCompare(String(b.id));
+    };
+    var out = Array.from(map.values());
+    out.forEach(function (p) {
+      p.assets.sort(byOrder); p.board.sort(byOrder); p.other.sort(byOrder);
+    });
+    out.sort(function (a, b) {
+      return a.minY - b.minY || a.minX - b.minX
+        || String(a.pid).localeCompare(String(b.pid));
+    });
+    out.forEach(function (p, i) { p.rank = i; });
+    return out;
+  }
+  function studioRankMap(s) {
+    var rank = {};
+    studioProjects(s).forEach(function (p) { rank[p.pid] = p.rank; });
+    return rank;
+  }
+  /* 任意节点清单按「项目块连续」排序：同项目挨在一起、组内段序；
+     无项目节点保持相对顺序排在项目块之后（旧画布行为不变）。 */
+  function sortStudioContiguous(list, rank) {
+    return (list || []).map(function (n, i) { return { n: n, i: i }; })
+      .sort(function (a, b) {
+        var pa = studioPid(a.n), pb = studioPid(b.n);
+        var ra = pa ? (rank[pa] != null ? rank[pa] : 500) : 900;
+        var rb = pb ? (rank[pb] != null ? rank[pb] : 500) : 900;
+        if (ra !== rb) return ra - rb;
+        if (pa && pa === pb) {
+          return studioStageRank(a.n) - studioStageRank(b.n)
+            || studioOrder(a.n) - studioOrder(b.n) || a.i - b.i;
+        }
+        return a.i - b.i;
+      }).map(function (x) { return x.n; });
+  }
+  /* 一列/一层内把同项目节点收成连续段（网络排版列内、区域桶内用）：
+     段与段的先后按各段首个节点原来的位置，段内保持原相对序。 */
+  function partitionStudio(list) {
+    var segs = [], byPid = {};
+    (list || []).forEach(function (n) {
+      var pid = studioPid(n) || ('\0' + n.id);
+      if (!byPid[pid]) { byPid[pid] = []; segs.push(byPid[pid]); }
+      byPid[pid].push(n);
+    });
+    var out = [];
+    segs.forEach(function (seg) { seg.forEach(function (n) { out.push(n); }); });
+    return out;
+  }
+
+  /* 分镜按集+长视频项目分组：两个长视频各成一块网格，段序在块内排，
+     不再共用一张网格把乙的段排到甲的段下面。无项目分镜保持旧口径。 */
   function shotGroups(s) {
+    var rank = studioRankMap(s);
     var map = new Map();
     s.nodes.forEach(function (n) {
       if (!n || n.type !== 'minimax') return;
-      var ep = episodeRank(n);
-      if (!map.has(ep)) map.set(ep, []);
-      map.get(ep).push(n);
+      var ep = episodeRank(n), pid = studioPid(n);
+      var key = ep + '|' + pid;
+      if (!map.has(key)) map.set(key, [ep, [], pid]);
+      map.get(key)[1].push(n);
     });
-    return Array.from(map.entries()).sort(function (a, b) { return a[0] - b[0]; })
-      .map(function (pair) {
-        pair[1].sort(function (a, b) { return clipIdx(a) - clipIdx(b); });
-        return pair;
+    return Array.from(map.values()).sort(function (a, b) {
+      var ra = a[2] ? (rank[a[2]] != null ? rank[a[2]] : 500) : 900;
+      var rb = b[2] ? (rank[b[2]] != null ? rank[b[2]] : 500) : 900;
+      return ra - rb || a[0] - b[0];
+    }).map(function (pair) {
+      pair[1].sort(function (a, b) {
+        return studioOrder(a) - studioOrder(b) || clipIdx(a) - clipIdx(b);
       });
+      return pair;
+    });
   }
 
   function episodeTitleOf(s, ep) {
@@ -207,12 +314,15 @@
     var chars = imgs.filter(function (n) { return catOf(n) === 'character'; });
     var rest = imgs.filter(function (n) { return scenes.indexOf(n) < 0 && chars.indexOf(n) < 0; });
     var hasRoles = scenes.length > 0 || chars.length > 0;
+    /* 长视频资产在各自分类列里也要按项目成段连续，不与另一个长视频交替 */
+    var rank = studioRankMap(s);
+    var contig = function (list) { return sortStudioContiguous(list, rank); };
     return {
-      scenes: scenes,
-      chars: chars,
-      audio: assets.filter(function (n) { return kindOf(n) === 'audio'; }),
-      props: hasRoles ? rest.filter(function (n) { return catOf(n) !== 'other'; }) : [],
-      loose: hasRoles ? rest.filter(function (n) { return catOf(n) === 'other'; }) : rest
+      scenes: contig(scenes),
+      chars: contig(chars),
+      audio: contig(assets.filter(function (n) { return kindOf(n) === 'audio'; })),
+      props: contig(hasRoles ? rest.filter(function (n) { return catOf(n) !== 'other'; }) : []),
+      loose: contig(hasRoles ? rest.filter(function (n) { return catOf(n) === 'other'; }) : rest)
     };
   }
 
@@ -261,8 +371,9 @@
         touched.push(title);
         cursorY += 110 + 18;
       }
-      var box = packRows(kept(list), shotX, cursorY, 5, G, true);
-      cursorY += box.h + 56;
+      var box = packRows(kept(list), shotX, cursorY, pair[2] ? 4 : 5, G, true);
+      /* 长视频块之间留大空档，组框包得住、读得出是两条长视频 */
+      cursorY += box.h + (pair[2] ? 110 : 56);
     });
 
     var pxv = 0;
@@ -451,7 +562,18 @@
       var k = degAll[n.id] ? String(col[n.id] || 0) : 'iso';
       (groups[k] = groups[k] || []).push(n);
     });
+    var rank = studioRankMap(s);
     var byName = function (a, b) {
+      /* 长视频先按项目成段、段内段序，再按名称聚拢（同名素材挨着） */
+      var pa = studioPid(a), pb = studioPid(b);
+      var ra = pa ? (rank[pa] != null ? rank[pa] : 500) : 900;
+      var rb = pb ? (rank[pb] != null ? rank[pb] : 500) : 900;
+      if (ra !== rb) return ra - rb;
+      if (pa && pa === pb) {
+        var d = studioStageRank(a) - studioStageRank(b)
+          || studioOrder(a) - studioOrder(b);
+        if (d) return d;
+      }
       var na = nameOf(a), nb = nameOf(b);
       if (na !== nb) return na < nb ? -1 : 1;
       return clipIdx(a) - clipIdx(b);
@@ -463,6 +585,9 @@
     var out = orderLayers(layers, (s.connections || []).map(function (c) {
       return [c.from, c.to];
     }));
+    /* 交叉优化会把两个长视频的段在同一列里交替排开——收尾按项目收成
+       连续段（段内保持优化后的相对序），分组优先于少几对交叉。 */
+    out = out.map(function (layer) { return partitionStudio(layer); });
     /* 用户 2026-11-12「空节点排在最左侧，不要混进里面」：无连线的孤立列排最前。
        它们没有边，不参与交叉计算，放哪都不影响线。 */
     if (groups.iso && groups.iso.length) out.unshift(groups.iso.sort(byName));
@@ -563,6 +688,165 @@
   }
 
   function heightOf(n) { return boxOf(n).h; }
+
+  /* —— 长视频分块落位（模板排版收尾）——
+     分类/分镜网格/逐镜检查是按类型摆的，长视频资产与分镜会被拆到不同
+     区域、两个项目的段还会共用一张网格。收尾把每个长视频收成自己一
+     块：资产一列在左、分镜按段序网格在右，块与块纵向大空档分开；
+     整摞避开非长视频节点（压上就落到它们下方），不搬别人的卡。
+     只出坐标的 plan 与落位分开，探针可单测。 */
+  var STUDIO_GAP = 140, STUDIO_COLS = 4;
+  function studioBlockPlan(s) {
+    var projects = studioProjects(s);
+    if (!projects.length) return { at: [], blocks: [] };
+    var G = 18, blocks = [], at = [];
+    var originX = Math.min.apply(null, projects.map(function (p) { return p.minX; }));
+    var originY = Math.min.apply(null, projects.map(function (p) { return p.minY; }));
+    var cursorY = 0, totalW = 0;
+    projects.forEach(function (p) {
+      var local = [], assetBox = packCols(p.assets, 0, 0, 99, G, false);
+      var boardX = p.assets.length ? assetBox.w + 96 : 0;
+      var cols = Math.max(1, Math.min(STUDIO_COLS, p.board.length || 1));
+      var boardBox = packRows(p.board, 0, 0, cols, G, false);
+      var otherY = Math.max(assetBox.h, boardBox.h) + (p.other.length ? G : 0);
+      var otherBox = packRows(p.other, 0, 0, cols, G, false);
+      var w = Math.max(assetBox.w, boardX + boardBox.w, otherBox.w);
+      var h = Math.max(assetBox.h, boardBox.h,
+        p.other.length ? otherY + otherBox.h : 0);
+      /* 先量后摆：packCols/packRows 只读模式量尺寸，落位坐标自己算，
+         避免量一遍摆一遍时读到刚改过的坐标。 */
+      var y = 0;
+      p.assets.forEach(function (n) {
+        local.push({ n: n, x: 0, y: y }); y += boxOf(n).h + G;
+      });
+      var colW = [], rows = [], i;
+      for (i = 0; i < p.board.length; i += cols) rows.push(p.board.slice(i, i + cols));
+      rows.forEach(function (row) {
+        row.forEach(function (n, k) {
+          colW[k] = Math.max(colW[k] || 0, boxOf(n).w);
+        });
+      });
+      var by = 0;
+      rows.forEach(function (row) {
+        var bx = boardX, rowH = 0;
+        row.forEach(function (n, k) {
+          local.push({ n: n, x: bx, y: by });
+          bx += colW[k] + G;
+          rowH = Math.max(rowH, boxOf(n).h);
+        });
+        by += rowH + G;
+      });
+      var ox = 0;
+      p.other.forEach(function (n) {
+        local.push({ n: n, x: ox, y: otherY });
+        ox += boxOf(n).w + G;
+      });
+      blocks.push({ pid: p.pid, title: p.title, x: 0, y: cursorY, w: w, h: h });
+      local.forEach(function (it) {
+        at.push({ n: it.n, x: it.x, y: cursorY + it.y });
+      });
+      totalW = Math.max(totalW, w);
+      cursorY += h + STUDIO_GAP;
+    });
+    var totalH = cursorY - STUDIO_GAP;
+    /* 整摞与非长视频节点撞了就落到它们下方（模板刚摆好的别家卡不动） */
+    var others = (s.nodes || []).filter(function (n) {
+      return n && !n.hidden && !studioPid(n);
+    });
+    var hits = others.some(function (n) {
+      var b = boxOf(n), nx = Number(n.x) || 0, ny = Number(n.y) || 0;
+      return originX < nx + b.w + 24 && nx < originX + totalW + 24
+        && originY < ny + b.h + 24 && ny < originY + totalH + 24;
+    });
+    if (hits && others.length) {
+      originY = Math.max.apply(null, others.map(function (n) {
+        return (Number(n.y) || 0) + boxOf(n).h;
+      })) + STUDIO_GAP;
+    }
+    at.forEach(function (it) { it.x += originX; it.y += originY; });
+    blocks.forEach(function (b) { b.x += originX; b.y += originY; });
+    return { at: at, blocks: blocks };
+  }
+
+  /* 自动建组：与后端 studio_canvas_layout.ensure_group 同一口径——
+     确定性组 id、只认领无组节点、手动解组（dismissed）后不重建。
+     老画布同步时没建组的，排版/打开画布时补上，位置一像素不动。 */
+  var STUDIO_COLORS = ['#6f8dff', '#39b98a', '#e79a3c', '#b483ff', '#ef6b8a', '#3fb6d8'];
+  function studioGroupId(pid) {
+    return 'grp_studio_' + String(pid).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  }
+  function ensureStudioGroups(s) {
+    if (!s || !s.canvas) return 0;
+    var projects = studioProjects(s);
+    if (!projects.length) return 0;
+    var set = s.canvas.settings || (s.canvas.settings = {});
+    var dismissed = set.studioGroupDismissed || {};
+    var groups = Array.isArray(set.canvasGroups)
+      ? set.canvasGroups : (set.canvasGroups = []);
+    var changed = 0;
+    projects.forEach(function (p) {
+      if (dismissed[p.pid]) return;
+      var gid = studioGroupId(p.pid);
+      var mine = groups.find(function (g) {
+        return g && (g.id === gid || g.studioProjectId === p.pid);
+      }) || null;
+      var elsewhere = {};
+      groups.forEach(function (g) {
+        if (g && g !== mine) {
+          (g.nodeIds || []).forEach(function (id) { elsewhere[id] = 1; });
+        }
+      });
+      var live = {};
+      (s.nodes || []).forEach(function (n) { if (n && n.id) live[n.id] = 1; });
+      var keep = mine ? (mine.nodeIds || []).filter(function (id) {
+        return live[id];
+      }) : [];
+      p.nodes.forEach(function (n) {
+        if (keep.indexOf(n.id) < 0 && !elsewhere[n.id]) keep.push(n.id);
+      });
+      if (!keep.length) return;
+      var name = (p.title || '长视频') + ' · 长视频';
+      if (!mine) {
+        var used = {};
+        groups.forEach(function (g) { if (g) used[g.color] = 1; });
+        var color = STUDIO_COLORS.find(function (c) { return !used[c]; })
+          || STUDIO_COLORS[groups.length % STUDIO_COLORS.length];
+        groups.push({
+          id: gid, name: name, color: color, nodeIds: keep,
+          studioProjectId: p.pid, ts: Date.now()
+        });
+        changed += 1;
+      } else if (mine.id !== gid || mine.studioProjectId !== p.pid
+        || (mine.nodeIds || []).join() !== keep.join()) {
+        mine.id = gid;
+        mine.studioProjectId = p.pid;
+        mine.nodeIds = keep;
+        if (!mine.name) mine.name = name;
+        changed += 1;
+      }
+    });
+    if (changed) {
+      try { window.__grp && window.__grp.sync && window.__grp.sync(); } catch (e) { }
+      try { window.__h3 && window.__h3.scheduleSave && window.__h3.scheduleSave(); } catch (e) { }
+    }
+    return changed;
+  }
+
+  function layoutStudioBlocks() {
+    var s = h3s();
+    if (!s) return [];
+    var plan = studioBlockPlan(s);
+    if (!plan.at.length) return [];
+    var touched = [];
+    plan.at.forEach(function (it) {
+      if ((Number(it.n.x) || 0) !== Math.round(it.x)
+        || (Number(it.n.y) || 0) !== Math.round(it.y)) touched.push(it.n);
+      place(it.n, Math.round(it.x), Math.round(it.y));
+    });
+    ensureStudioGroups(s);
+    if (touched.length) paintAll(touched);
+    return touched;
+  }
 
   /* —— 多选对齐 / 等距分布（UX 18）——
      纯函数 plan 只吃 [{id,x,y,w,h}] 出 [{id,x,y}]，可单测；落位走既有
@@ -711,6 +995,7 @@
     });
     paintAll(touched);
     fitAllLike(s);
+    ensureStudioGroups(s);
     toastOf('已按连线关系排成网络');
   }
 
@@ -757,6 +1042,19 @@
       (downs[c.from] = downs[c.from] || []).push(c.to);
       edges.push([c.from, c.to]);
     });
+    /* 同一长视频的节点先并成一个连通块：没连线的段节点（资产没挂上、
+       单独同步的段）也归自己项目，不许散成单卡被打包到别的长视频下。 */
+    var byPid = {};
+    nodes.forEach(function (n) {
+      var pid = studioPid(n);
+      if (!pid) return;
+      if (byPid[pid]) {
+        (adj[byPid[pid]] = adj[byPid[pid]] || []).push(n.id);
+        (adj[n.id] = adj[n.id] || []).push(byPid[pid]);
+      } else {
+        byPid[pid] = n.id;
+      }
+    });
     var seen = {}, groups = [];
     nodes.forEach(function (n) {
       if (seen[n.id]) return;
@@ -776,6 +1074,19 @@
     groups.forEach(function (g) {
       g.depth = depthsOf(g.members, ups);
       g.layers = arrayOrder(g);
+      /* 长视频块内层内按段序：交叉优化排出的顺序让位给段序可读性 */
+      var pid = studioPid(g.members[0]);
+      g.studioPid = (pid && g.members.every(function (n) {
+        return studioPid(n) === pid;
+      })) ? pid : '';
+      if (g.studioPid) {
+        g.layers.forEach(function (L) {
+          L.sort(function (a, b) {
+            return studioStageRank(a) - studioStageRank(b)
+              || studioOrder(a) - studioOrder(b);
+          });
+        });
+      }
       g.members = [];
       g.layers.forEach(function (L) {
         L.forEach(function (n) { g.members.push(n); });
@@ -1071,7 +1382,11 @@
       arrayPlan([groups[i]], cols.xs, trial);
       var h = 0;
       for (k in trial) h = Math.max(h, trial[k]);
-      if (cur.length && h > ARR.blockH) {
+      /* 长视频组独占一块：不与别的组同列上下拼（那正是「排到其他
+         长视频节点下」），也不让别的组拼进它的块里。 */
+      var ownBlock = groups[i].studioPid
+        || cur.some(function (g) { return g.studioPid; });
+      if (cur.length && (h > ARR.blockH || ownBlock)) {
         blocks.push(cur);
         cur = [];
         cursor = {};
@@ -1104,6 +1419,7 @@
     s.canvas.settings = Object.assign({}, s.canvas.settings || {}, { layout: 'array' });
     paintAll(touched);
     fitAllLike(s);
+    ensureStudioGroups(s);
     toastOf('已按原图-派生排成阵列 · ' + blocks.length + ' 块 / ' + touched.length + ' 张');
     /* 门禁要验「块内列等距、块间距固定」，把用过的列位带出去（只读，不改行为） */
     return { blocks: blocks, cols: usedCols, at: at, spot: spot };
@@ -1174,6 +1490,11 @@
       map.loose.push(n);
       used[n.id] = 1;
     });
+    /* 区域格内同样按长视频成段：视频格里两条长视频的段不交替 */
+    var rank = studioRankMap(s);
+    Object.keys(map).forEach(function (k) {
+      map[k] = sortStudioContiguous(map[k], rank);
+    });
     return map;
   }
 
@@ -1230,6 +1551,7 @@
     s.canvas.settings = Object.assign({}, s.canvas.settings || {}, { layout: 'zones' });
     paintAll(touched);
     fitAllLike(s);
+    ensureStudioGroups(s);
     toastOf('已按你的分区习惯重排');
   }
 
@@ -1445,6 +1767,27 @@
       return c && byId[c.from] && byId[c.to] && c.from !== c.to;
     });
     if (!links.length) return [];
+    /* 长视频块包围盒：校正落点不许塞进别的长视频块里（哪怕那块里
+       正好有空位），非长视频节点也不许落进任何长视频组框范围。 */
+    var studioBox = {};
+    studioProjects(s).forEach(function (p) {
+      var x1 = -Infinity, y1 = -Infinity;
+      p.nodes.forEach(function (n) {
+        var b = boxOf(n);
+        x1 = Math.max(x1, (Number(n.x) || 0) + b.w);
+        y1 = Math.max(y1, (Number(n.y) || 0) + b.h);
+      });
+      studioBox[p.pid] = { x: p.minX, y: p.minY, x1: x1, y1: y1 };
+    });
+    var inOtherStudio = function (node, x, y, w, h) {
+      var pid = studioPid(node);
+      return Object.keys(studioBox).some(function (k) {
+        if (k === pid) return false;
+        var bb = studioBox[k];
+        return x < bb.x1 + 24 && bb.x < x + w + 24
+          && y < bb.y1 + 24 && bb.y < y + h + 24;
+      });
+    };
     var touched = [];
     /* 上游按 y 排：同一条链上「父先子后」，一趟就能把三层链收敛掉；
        再来两趟兜住同 x 的并排链。 */
@@ -1464,7 +1807,7 @@
           var x = need + col * (w + FLOW_GAP);
           for (var row = 0; row < 12; row++) {
             var y = y0 + row * (h + 18);
-            var hit = nodes.some(function (o) {
+            var hit = inOtherStudio(b, x, y, w, h) || nodes.some(function (o) {
               if (!o || o.hidden || o.id === b.id) return false;
               var ob = boxOf(o);
               var ox = Number(o.x || 0), oy = Number(o.y || 0);
@@ -1496,6 +1839,9 @@
     if (mt && mt.tidyAllDerived) {
       try { mt.tidyAllDerived({ silent: !ask }); } catch (e) { }
     }
+    /* 长视频收尾分块：模板按类型摆完后，每个项目收成自己一块并建组，
+       段节点不留在别的长视频网格/列里。无长视频节点时零动作。 */
+    try { layoutStudioBlocks(); } catch (e) { }
     /* 模板只管分镜落位；收尾把跨画布的连线两端收回同一侧 */
     try { keepLinksFlow(); } catch (e) { }
     if (ask) offerKeepOrRevert();
@@ -1646,6 +1992,20 @@
     /* 分区清单在 UI spec 里（/api/canvas/resources/ui）；先催一次加载，
        用户点开面板时就能直接读到。 */
     try { window.__h3 && window.__h3.loadUiSpec && window.__h3.loadUiSpec(); } catch (e) { }
+    /* 老画布长视频节点默认补建组（只建组、不动坐标，手动解组过的不重建）：
+       画布数据异步载入，轮询到有 studioRef 节点就补一次。 */
+    var tries = 0;
+    var bootTimer = setInterval(function () {
+      tries += 1;
+      var s = h3s();
+      var has = s && (s.nodes || []).some(function (n) { return studioPid(n); });
+      if (has) {
+        clearInterval(bootTimer);
+        try { ensureStudioGroups(s); } catch (e) { }
+      } else if (tries > 25) {
+        clearInterval(bootTimer);
+      }
+    }, 800);
     var el = document.querySelector('.h3-ctx');
     if (el) {
       watch(el);
@@ -1678,6 +2038,12 @@
       depthsOf: depthsOf,
       arrayPlan: arrayPlan,
       zoneLayout: zoneLayout,
+      studioProjects: studioProjects,
+      studioBlockPlan: studioBlockPlan,
+      layoutStudioBlocks: layoutStudioBlocks,
+      ensureStudioGroups: ensureStudioGroups,
+      shotGroups: shotGroups,
+      netColumns: netColumns,
       openZoneEditor: openZoneEditor,
       offerKeepOrRevert: offerKeepOrRevert,
       currentLayoutKey: currentLayoutKey,

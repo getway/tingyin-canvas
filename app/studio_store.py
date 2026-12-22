@@ -277,14 +277,19 @@ def stage_finished(project_id: str, stage: str, content: str = "",
     return _mutate(project_id, apply)
 
 
-def require_runnable(project: dict[str, Any], stage: str) -> None:
-    """阶段执行前置判据：锁未确认一律拦（生成前确认硬门）。"""
-    if stage not in STAGES or stage == "lock":
-        raise StudioError(f"这个阶段不能自动执行：{stage}")
+def require_locks_confirmed(project: dict[str, Any]) -> None:
+    """只查立项锁硬门（资产生图等真正前置只有锁+条目的入口用）。"""
     if not (project.get("locks") or {}).get("confirmed"):
         missing = missing_locks(project)
         raise StudioError("先确认立项锁再生成"
                           + ("，还缺：" + "、".join(missing) if missing else ""))
+
+
+def require_runnable(project: dict[str, Any], stage: str) -> None:
+    """阶段执行前置判据：锁未确认一律拦（生成前确认硬门）。"""
+    if stage not in STAGES or stage == "lock":
+        raise StudioError(f"这个阶段不能自动执行：{stage}")
+    require_locks_confirmed(project)
     upstream = {"script": None, "asset": "script", "board": "script",
                 "generate": "board", "qc": "board"}[stage]
     if upstream:

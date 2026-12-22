@@ -3128,4 +3128,8 @@ compose；画布顶栏返回入口判据 `/api/studio/by-canvas/<id>`。
 模板规则出处与许可见 NOTICE，只吸收结构不抄原文、不带第三方脚本（R6）。
 执行层硬门在 `app/studio_gates.py`：角色四视图未齐不许进分镜生成、
 分镜结构化校验/质检前置打回重写、锁非法值报错、题材助手冲突以锁为准。
-用例：`tests/test_studio.py`、`tests/test_studio_phase2.py`、`tests/test_studio_gates.py`。
+长视频节点默认按项目分组分块（同步落位/排版模板都不许把段节点排到
+其他长视频下，手动解组不重建；`app/studio_canvas_layout.py`）。
+创建长视频节点可填提示词 + 可选 AI 辅助扩写拆段，未配置给快速配置入口。
+用例：`tests/test_studio.py`、`tests/test_studio_phase2.py`、`tests/test_studio_gates.py`、
+`tests/test_studio_longvideo_grouping.py`、`tests/probe_longvideo_grouping.js`。

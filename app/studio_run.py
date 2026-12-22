@@ -13,8 +13,8 @@ import time
 import uuid
 from typing import Any
 
-from . import (agent_store, canvas_store, studio_gates, studio_skills,
-               studio_store)
+from . import (agent_store, canvas_store, studio_canvas_layout,
+               studio_gates, studio_skills, studio_store)
 from .agent_protocol import plain_text
 from . import agent_providers as providers
 from .studio_store import StudioError
@@ -277,17 +277,21 @@ def sync_to_canvas(project_id: str) -> dict[str, Any]:
             by_ref[(ref.get("stage"), ref.get("item_id"))] = node
     assets = ((project.get("stages") or {}).get("asset") or {}).get("items") or []
     board = ((project.get("stages") or {}).get("board") or {}).get("items") or []
+    # 长视频默认分项目成块落位（studio_canvas_layout）：新项目整块在已有
+    # 内容下方，不与别的长视频同列交替；已有节点不挪（尊重手动布局）。
+    origin = studio_canvas_layout.block_origin(nodes, project_id)
     asset_node: dict[str, str] = {}
     for idx, item in enumerate(assets):
         node = by_ref.get(("asset", item["id"]))
         prompt = item.get("prompt") or item.get("desc") or item.get("name") or ""
         if node is None:
+            x, y = studio_canvas_layout.asset_position(nodes, origin, idx)
             node = {"id": uuid.uuid4().hex[:12], "type": "image", "nodeKind": "gen",
-                    "x": 80, "y": 80 + idx * 300, "w": 332, "h": 260,
-                    "title": f"{item.get('kind')} · {item.get('name')}",
-                    "studioRef": {"project_id": project_id, "stage": "asset",
-                                  "item_id": item["id"]}}
+                    "x": x, "y": y, "w": 332, "h": 260,
+                    "title": f"{item.get('kind')} · {item.get('name')}"}
             nodes.append(node)
+        node["studioRef"] = studio_canvas_layout.make_ref(
+            project, "asset", item, idx)
         node["prompt"] = prompt
         if item.get("image_url"):
             node["images"] = [{"url": item["image_url"]}]
@@ -299,15 +303,16 @@ def sync_to_canvas(project_id: str) -> dict[str, Any]:
         node = by_ref.get(("board", item["id"]))
         if node is None:
             seg_id = uuid.uuid4().hex[:10]
+            x, y = studio_canvas_layout.board_position(nodes, origin, idx)
             node = {"id": uuid.uuid4().hex[:12], "type": "minimax", "nodeKind": "gen",
-                    "x": 560, "y": 80 + idx * 320, "w": 380, "h": 280,
+                    "x": x, "y": y, "w": 380, "h": 280,
                     "title": f"镜{item.get('no')}",
                     "segments": [{"id": seg_id, "prompt": item.get("prompt") or "",
                                   "refs": []}],
-                    "selectedSegmentId": seg_id, "materials": [],
-                    "studioRef": {"project_id": project_id, "stage": "board",
-                                  "item_id": item["id"]}}
+                    "selectedSegmentId": seg_id, "materials": []}
             nodes.append(node)
+        node["studioRef"] = studio_canvas_layout.make_ref(
+            project, "board", item, idx)
         if node.get("segments"):
             node["segments"][0]["prompt"] = item.get("prompt") or ""
         item["node_id"] = node["id"]
@@ -316,6 +321,10 @@ def sync_to_canvas(project_id: str) -> dict[str, Any]:
             if src and (src, node["id"]) not in have:
                 conns.append({"id": uuid.uuid4().hex[:10], "from": src, "to": node["id"]})
                 have.add((src, node["id"]))
+    # 默认给长视频分节点分组：本项目资产+分镜进自己的组（手动解组后不重建）
+    member_ids = [str(it.get("node_id")) for it in assets + board
+                  if it.get("node_id")]
+    group = studio_canvas_layout.ensure_group(canvas, project, member_ids)
     canvas_store.save_canvas(canvas)
     # 同步只回填 node_id，不改阶段状态：空项目同步完仍是未开始，
     # 不许把分镜标完成、资产标草稿（QA P1-4）
@@ -325,7 +334,9 @@ def sync_to_canvas(project_id: str) -> dict[str, Any]:
     _save_board_items(project_id, board,
                       status=str((stages.get("board") or {}).get("status") or ""))
     return {"canvas_id": canvas_id, "asset_nodes": len(assets),
-            "board_nodes": len(board), "url": f"/h3?id={canvas_id}"}
+            "board_nodes": len(board), "url": f"/h3?id={canvas_id}",
+            "group_id": (group or {}).get("id", ""),
+            "group_name": (group or {}).get("name", "")}
 
 
 def _save_items(project_id: str, stage: str, items: list,

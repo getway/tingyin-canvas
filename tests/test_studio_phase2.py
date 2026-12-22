@@ -92,8 +92,9 @@ class QueueTests(Phase2Base):
     def test_asset_enqueue_concurrency1_and_backfill(self):
         out = studio_queue.enqueue(self.pid, "asset", concurrency=1)
         # 角色四视图+场景两视图=6 条；并发 1 只放行第一条
-        self.assertEqual(out["counts"], {"waiting": 5, "running": 1,
-                                         "done": 0, "failed": 0})
+        self.assertEqual(out["counts"], {"waiting": 5, "claiming": 0,
+                                         "running": 1, "done": 0,
+                                         "failed": 0})
         payload = self.submitted[0][1]
         self.assertEqual(payload["model_id"], "builtin/qwen21-turbo-t2i")
         self.assertIn("韩系电影感", payload["prompt"])  # 风格锁进提示词

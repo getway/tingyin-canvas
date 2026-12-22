@@ -29,7 +29,10 @@ function boot(state) {
     h3s: () => state,
     boxOf: (n) => ({ w: Number(n.w) || 332, h: Number(n.h) || 244 }),
     place: (n, x, y) => { n.x = x; n.y = y; },
-    paintAll: () => {}
+    paintAll: () => {},
+    /* 长视频分组依赖（2026-12-22）：本探针节点无 studioRef */
+    studioProjects: () => [],
+    studioPid: () => ''
   });
   vm.runInContext(block + '\nthis.api = { FLOW_GAP, keepLinksFlow };', ctx);
   return ctx.api;

@@ -81,8 +81,8 @@
         "unit": "秒",
         "options": [5, 10, 15],
         "min": 1,
-        "max": 30,
-        "note": "标准档 5 / 10 / 15 秒，可自定义 1–30 秒；工作流按帧表达时由后端换算成 total_frames / fps。"
+        "max": 15,
+        "note": "标准档 5 / 10 / 15 秒，可自定义 1–15 秒（H3 单段设计上限）；更长请分段续接或用 Continuum 分块。工作流按帧表达时由后端换算成 total_frames / fps。"
       },
       "batch_size": {
         "type": "integer",

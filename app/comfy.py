@@ -1561,6 +1561,8 @@ channel_plugins.bind_info_cache_clear(lambda: clear_info_cache())
 node_meta.bind_info_source(lambda: cached_info())
 workflow_slots.bind_object_info(lambda: object_info())
 comfy_shell.bind({
-    "current_target": lambda: current_target(), "options_in": lambda *a: options_in(*a),
+    "current_target": lambda: current_target(),
+    "target_scope": lambda t: target_scope(t),
+    "options_in": lambda *a: options_in(*a),
     "file_options": lambda: file_options(), "object_info": lambda: object_info(),
     "cached_info": lambda: cached_info(), "model_exts": lambda: MODEL_EXTS, "comfy_error": lambda: ComfyError})

@@ -3537,9 +3537,15 @@
       + `placeholder="${esc(keyHint)}"></label>`
       + `<div class="ag-key-row"><span>Key 只存服务端，列表只显示后四位。</span>`
       + `<button class="ag-mini" data-cfg="clearkey">清除已保存的 Key</button></div>`
-      + '<details class="ag-advanced"><summary>高级：模型名</summary><div class="ag-adv-body">'
+      + '<details class="ag-advanced"><summary>高级：模型名 / 温度</summary><div class="ag-adv-body">'
       + `<label>模型（逗号分隔，第一个为默认）<input name="models" `
       + `value="${esc((d.models || []).join(', '))}"></label>`
+      + `<label>温度 temperature（留空 = 不发送，只接受默认温度的模型填空）`
+      + `<input name="temperature" type="number" min="0" max="2" step="0.1" `
+      + `value="${d.temperature == null ? '' : esc(d.temperature)}" placeholder="0.7"></label>`
+      + `<label>最大输出 max_tokens（留空 / 0 = 按模型默认）`
+      + `<input name="max_tokens" type="number" min="0" max="32000" step="1" `
+      + `value="${d.max_tokens ? esc(d.max_tokens) : ''}" placeholder="自动"></label>`
       + '</div></details>';
   }
 
@@ -3727,10 +3733,14 @@
          与后端 agent_store._clamp(..., 0.0, 2.0, 0.7) 同口径。旧表单没有
          温度输入框时 val 恒为空——以前每次保存都把已存温度打回 0.7。 */
       temperature: (() => {
+        /* 有输入框且留空 = 不发送（null）；没输入框（CLI 表单）才回落草稿现值 */
+        if (!q('temperature')) {
+          const cur = state.draft && state.draft.temperature;
+          return cur == null ? null : Number(cur);
+        }
         const raw = val('temperature');
-        if (raw !== '' && Number.isFinite(Number(raw))) return Number(raw);
-        const cur = state.draft && Number(state.draft.temperature);
-        return Number.isFinite(cur) ? cur : 0.7;
+        if (raw === '') return null;
+        return Number.isFinite(Number(raw)) ? Number(raw) : 0.7;
       })(),
       // 留空 / 0 = 自动：后端不发 max_tokens，按模型默认上限输出
       max_tokens: Number(val('max_tokens')) > 0 ? Number(val('max_tokens')) : 0,

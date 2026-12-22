@@ -193,11 +193,16 @@ async def test_agent_draft(payload: dict = Body(default={})):
     的对话），也不写 tested_at——保存后的真实测试才算数。
     """
     model = str(payload.get("model") or "")
+    # 温度/max_tokens 与保存后聊天同口径：草稿测绿、保存后因温度被拒
+    # 就是测试与聊天不同形状的老病（sanitize 做三态收敛：留空=不发送）
+    clean = agent_store.sanitize(payload)
     agent = {
         "id": "draft", "type": str(payload.get("type") or "openai-http"),
         "base_url": str(payload.get("base_url") or ""),
         "models": [model] if model else [],
         "_key": str(payload.get("api_key") or ""),
+        "temperature": clean.get("temperature"),
+        "max_tokens": clean.get("max_tokens") or 0,
     }
     result = await providers.test(agent, model)
     ok = bool(result.get("ok"))

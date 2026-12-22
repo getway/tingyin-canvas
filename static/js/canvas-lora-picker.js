@@ -22,7 +22,8 @@
      没有扩散模型权重，挂上去只会让整条链多一个没人用的节点。 */
   var LORA_TYPES = ['image', 'minimax', 'video', 'custom'];
 
-  var options = null;      // /api/lora/options 的结果缓存
+  var options = null;      // /api/lora/options 的结果缓存（按渠道）
+  var optionsChannel = null;
   var loading = null;
   var loadFailed = '';
   var mountedKey = '';     // popover 本次注入对应的签名（节点 + 已选值）
@@ -158,11 +159,21 @@
     return extra;
   }
 
-  function loadOptions() {
-    if (options) return Promise.resolve(options);
-    if (loading) return loading;
-    loading = fetch('/api/lora/options').then(function (res) { return res.json(); })
+  /* 清单跟随渠道：节点钉了渠道就问那条渠道的机器（远程渠道有自己的 LoRA 库），
+     没钉就跟随全局默认。以前不带渠道、后端回落本机地址，远程用户选择器恒空。 */
+  function channelOf(node) {
+    return String((node && node.channelId) || '').trim();
+  }
+
+  function loadOptions(node) {
+    var channel = channelOf(node);
+    if (options && optionsChannel === channel) return Promise.resolve(options);
+    if (loading && optionsChannel === channel) return loading;
+    optionsChannel = channel;
+    var url = '/api/lora/options' + (channel ? '?channel=' + encodeURIComponent(channel) : '');
+    loading = fetch(url).then(function (res) { return res.json(); })
       .then(function (data) {
+        if (optionsChannel !== channel) return options;
         options = data && data.items ? data : { groups: [], items: [], total: 0 };
         loadFailed = '';
         return options;
@@ -219,7 +230,10 @@
     if (loadFailed) return '<div class="h3-lora-note">' + esc(loadFailed) + '</div>';
     if (!options) return '<div class="h3-lora-note">正在读 LoRA 清单…</div>';
     if (!options.total) {
-      return '<div class="h3-lora-note">本机一个 LoRA 都没有：到「设置 → ComfyUI」配 LoRA 目录</div>';
+      var remote = options.comfy && options.comfy.remote;
+      return '<div class="h3-lora-note">' + (remote
+        ? '当前渠道的机器上一个 LoRA 都没有（或连不上）：确认远程 ComfyUI 在线且 models/loras 里有文件'
+        : '本机一个 LoRA 都没有：到「设置 → ComfyUI」配 LoRA 目录') + '</div>';
     }
     return '';
   }
@@ -252,6 +266,7 @@
 
   /* 「现在跑的是哪套权重」。换模型 = 换一套权重，旧 LoRA 不属于新模板：留着它会 */
   function html(node) {
+    loadOptions(node);
     var rows = lorasOf(node);
     return builtinHtml(node) +
       '<div class="h3-pop-sec" data-lora-block>' +
@@ -364,7 +379,7 @@
      不能整块重画（用户可能正在调强度）。 */
   function paintOptions(host) {
     if (!host) return;
-    if (options) {
+    if (options && optionsChannel === channelOf(host.__loraNode)) {
       Array.prototype.forEach.call(host.querySelectorAll('[data-lora-name]'), function (sel) {
         var picked = sel.value;
         sel.innerHTML = optionHtml(picked);
@@ -373,7 +388,7 @@
       if (note && options.total) note.remove();
       return;
     }
-    loadOptions().then(function () {
+    loadOptions(host.__loraNode).then(function () {
       if (!host.isConnected) return;
       Array.prototype.forEach.call(host.querySelectorAll('[data-lora-name]'), function (sel) {
         var picked = sel.value;
@@ -436,7 +451,7 @@
     if (!canLora(node)) return;
     if (guardModelChange(node)) { mountedKey = ''; }
     if (mountedKey === keyOf(node) && el.querySelector('[data-lora-block]')) return;
-    loadOptions();
+    loadOptions(node);
     injectPopover(node);
   }
 

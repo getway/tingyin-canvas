@@ -380,12 +380,15 @@ def c09_crud():
 
     status, data = api("PUT", f"/api/canvases/{cid}", {
         "title": "改名",
-        "nodes": [{"id": "n1", "type": "prompt", "x": 0, "y": 0}],
-        "connections": [{"id": "c1", "from": "n1", "to": "n1"}],
+        "nodes": [{"id": "n1", "type": "prompt", "x": 0, "y": 0},
+                  {"id": "n2", "type": "prompt", "x": 200, "y": 0}],
+        # 自连/环路/悬空现在 PUT 直接 400（2026-12-22 全功能测试修复 6），
+        # 这里用一条合法连线验 CRUD 本身
+        "connections": [{"id": "c1", "from": "n1", "to": "n2"}],
         "base_updated_at": got["updated_at"],
     })
     assert status == 200, f"{status} {data}"
-    assert data["canvas"]["title"] == "改名" and len(data["canvas"]["nodes"]) == 1
+    assert data["canvas"]["title"] == "改名" and len(data["canvas"]["nodes"]) == 2
 
 
 @case
@@ -18572,8 +18575,10 @@ def c282_agent_mode_sections_are_mutually_exclusive():
         assert ("$('%s').hidden = kind !== %s" % (sec, mode)) in form, \
             "agPaintForm 没有把 %s 按接法切成互斥" % sec
 
-    assert "$('smAgTest').hidden = kind === AG_MODE_WEB || (kind !== AG_MODE_CLI && !d.id)" in js, \
-        "「测试连接」只藏给网页版；本机 CLI 新建时也要能测（走 test-draft）"
+    # 2026-12-22 全功能测试修复 5：OpenAI 新建未保存也能测（test-draft 带温度），
+    # 所以「测试连接」只对网页版隐藏，其余接法新建/已存都露
+    assert "$('smAgTest').hidden = kind === AG_MODE_WEB" in js, \
+        "「测试连接」只藏给网页版；CLI 与 OpenAI 新建时都要能测（走 test-draft）"
     # 选中那张接法卡片自带「当前」，别让人从字段显隐反推选了哪个
     assert "sm-ag-tag.cur" in css and "sm-ag-tag cur" in js, \
         "接入方式缺少「当前」标记"

@@ -1734,7 +1734,7 @@
         '</div>');
     }
     var note = (loraOptions && !loraOptions.total)
-      ? '<div class="param-hint">本机一个 LoRA 都没有：到「设置 → ComfyUI」配 LoRA 目录</div>' : '';
+      ? '<div class="param-hint">' + ((loraOptions.comfy && loraOptions.comfy.remote) ? '当前渠道的机器上一个 LoRA 都没有（或连不上）' : '本机一个 LoRA 都没有：到「设置 → ComfyUI」配 LoRA 目录') + '</div>' : '';
     /* 标题不用目录里的 label（有的模板写的就是裸变量名 lora），也别只写「LoRA」：
        模板自带的那条权重强度（c_lora_strength）就在附近，两个「LoRA」挨着分不清
        哪个是模板预置、哪个是这次追加的。 */

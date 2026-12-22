@@ -230,6 +230,12 @@ def _as_entries(decls: list, layer: str) -> dict:
             if not VAR_ID_RE.match(name):
                 raise SpecError("bad_var", f"标准变量命名不合规：{name}")
             defn = dict(table[name])
+            # 模板可覆盖展示与范围：Continuum 的 duration_seconds 落点是 chunks
+            # （分块数 1–16，每块 5 秒），不是秒——不覆盖就会被标准表 max 15
+            # 误拦，且目录广告成分块数、提交按秒校验，语义对不上。
+            for field in ("label", "min", "max", "step", "note"):
+                if decl.get(field) is not None:
+                    defn[field] = decl[field]
             # 标准量的语义/单位是全局的，但「落到哪种 loader」可以因模板而异：
             # Qwen2.1 Turbo 的移除/扩图用 LoadImageGoohai 从 alpha 直接取蒙版，
             # 模板自带的那张图既是底图又是蒙版源，必须复用同一个 loader。
@@ -418,6 +424,11 @@ def _unchanged(workflow: Any, entry: dict, defn: dict, value: Any) -> bool:
     if isinstance(raw, bool) or isinstance(value, bool):
         return raw is value
     return str(raw).strip() == str(value).strip()
+
+
+def unchanged_value(workflow: Any, entry: dict, defn: dict, value: Any) -> bool:
+    """公开口：提交同步校验与 _resolve_vars 共用同一条「模板原值放行」规则。"""
+    return _unchanged(workflow, entry, defn, value)
 
 
 def _resolve_vars(spec: dict, incoming: dict, report: dict,

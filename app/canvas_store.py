@@ -29,7 +29,7 @@ from typing import Any, Iterable
 
 from fastapi import HTTPException
 
-from . import canvas_index, config
+from . import canvas_graph, canvas_index, config
 
 log = logging.getLogger("storyboard.canvas")
 
@@ -636,6 +636,11 @@ def save_nodes(canvas_id: str, payload: dict) -> dict:
         canvas["logs"] = payload["logs"][-500:]
     if isinstance(payload.get("settings"), dict):
         canvas["settings"] = payload["settings"]
+    # 图结构非法（环路/悬空/自连/重复连线 id）拒绝落盘，不靠前端打开清理
+    try:
+        canvas_graph.validate(canvas.get("nodes"), canvas.get("connections"))
+    except canvas_graph.GraphError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     save_canvas(canvas)
     return canvas
 
@@ -679,6 +684,10 @@ def append_connection(canvas_id: str, conn: dict) -> dict:
             return canvas          # 幂等：重复点回填不该长出两条平行线
     conn = dict(conn)
     conn.setdefault("id", f"c_{uuid.uuid4().hex[:10]}")
+    try:
+        canvas_graph.validate(nodes, conns + [conn])
+    except canvas_graph.GraphError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     conns.append(conn)
     save_canvas(canvas)
     return canvas
@@ -740,6 +749,10 @@ def normalize_import_payload(payload) -> dict:
 
 def import_canvas(payload: dict) -> dict:
     canvas = dict(normalize_import_payload(payload))
+    try:
+        canvas_graph.validate(canvas.get("nodes"), canvas.get("connections"))
+    except canvas_graph.GraphError as exc:
+        raise HTTPException(status_code=400, detail=f"导入画布图结构非法：{exc}") from exc
     canvas["id"] = uuid.uuid4().hex
     canvas.setdefault("title", "导入的画布")
     canvas["title"] = str(canvas["title"])[:80]

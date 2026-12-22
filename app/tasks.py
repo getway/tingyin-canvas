@@ -688,6 +688,8 @@ def _slim_request(request: dict) -> dict:
         # resolution 已被换成 width/height、output_route 更是只存在于顶层 request，
         # 没有这份原始值，画布就只知道像素、不知道用户选的是「9:16 + 1K」。
         "ui_options": request.get("ui_options") or {},
+        # 挂了哪些 LoRA 要能审计：以前 request 不回显，跑完查不到挂了什么
+        "loras": request.get("loras") or [],
         "output_route": request.get("output_route") or "",
         # 静音出片（workflows._strip_output_audio 消费）：留档才能重放出一样的无声片
         "mute_audio": request.get("mute_audio") or False,

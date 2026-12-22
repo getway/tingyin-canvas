@@ -149,6 +149,10 @@
       (on ? '<button class="btn ghost ch-vram-btn" type="button" data-act="vram" data-node="' +
         esc(n.key) + '">释放显存</button>' +
         '<span class="ch-vram" data-vram="' + esc(n.key) + '"></span>' : '') +
+      /* 删除 = 地址与 Token 一并清掉、释放名额；停用只是不派单。
+         以前没有删除入口，旧云实例累计配满后新地址加不进来且无解。 */
+      '<button class="btn ghost ch-node-del" type="button" data-act="node-del" data-node="' +
+        esc(n.key) + '" data-url="' + esc(n.url || '') + '">删除</button>' +
       '</div>';
   }
 
@@ -288,7 +292,12 @@
       stat('nodes', (d.nodes || []).length);
       stat('default', d.default_name || '—');
       var cnt = q('.ch-count');
-      if (cnt) cnt.textContent = rows.length + ' ' + (opts.countUnit || '个');
+      var usage = d.endpoint_usage || {};
+      if (cnt) {
+        cnt.textContent = rows.length + ' ' + (opts.countUnit || '个') +
+          (usage.max ? ' · 执行端名额 ' + (usage.enabled || 0) + '/' + usage.max +
+            (usage.enabled >= usage.max ? '（已满：停用或删除一台再加）' : '') : '');
+      }
       var list = q('.ch-list');
       if (list) {
         list.innerHTML = (rows.length
@@ -562,6 +571,19 @@
           toast(rep && rep.enabled === false
             ? '已停用：不再派单、不再传素材'
             : '已启用：回到派单与上传里');
+        } else if (act === 'node-del') {
+          var dkey = btn.getAttribute('data-node') || '';
+          var durl = btn.getAttribute('data-url') || dkey;
+          var yes = window.siteConfirm
+            ? await window.siteConfirm({ title: '删除执行端', danger: true,
+                message: '删除执行端「' + durl + '」？\n\n地址与 Token 会一并清掉，' +
+                  '名额随即释放；挂着它的渠道会摘掉这个节点。只是暂时不用就点「停用」。' })
+            : window.confirm('删除执行端「' + durl + '」？地址与 Token 会一并清掉。');
+          if (!yes) return;
+          btn.disabled = true;
+          await api('/api/exec-channels/nodes/' + encodeURIComponent(dkey), 'DELETE');
+          await refresh();
+          toast('执行端已删除，名额已释放');
         } else if (act === 'edit') {
           var c = (state.data.channels || []).filter(function (x) { return x.id === cid; })[0];
           if (!c) return;
@@ -569,8 +591,11 @@
           state.retry = false;
           render();
         } else if (act === 'del') {
-          await api('/api/exec-channels/' + encodeURIComponent(cid), 'DELETE');
-          await refresh(); toast('执行端已删除；引用它的应用会回落到全局默认');
+          var delOut = await api('/api/exec-channels/' + encodeURIComponent(cid), 'DELETE');
+          await refresh();
+          var freed = (delOut && delOut.removed_endpoints || []).length;
+          toast('渠道已删除' + (freed ? '，其独占的 ' + freed + ' 台执行端一并清掉、名额已释放' : '') +
+            '；引用它的应用会回落到全局默认');
         }
       } catch (e) { toast('操作失败：' + e.message, true); }
     });

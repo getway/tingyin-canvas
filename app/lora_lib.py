@@ -39,7 +39,7 @@ MAX_DEPTH = 3
 _TTL = 60.0
 
 _LOCK = threading.RLock()
-_CACHE: dict[str, Any] = {"key": None, "ts": 0.0, "data": None}
+_CACHE: dict[str, Any] = {"entries": {}}  # key -> (ts, data)，按渠道/机器分开缓存
 
 
 def path() -> Path:
@@ -136,29 +136,71 @@ def save(dirs: Iterable[str]) -> dict:
 
 def invalidate() -> None:
     with _LOCK:
-        _CACHE["key"] = None
-        _CACHE["data"] = None
+        _CACHE["entries"] = {}
 
 
 # ------------------------------------------------------------------ 与 ComfyUI 对齐
 
-def _enum_names() -> list[str]:
-    """ComfyUI 认的 lora 文件名。拿不到（离线 / 没装）就是空表，调用方按「未知」处理。"""
+def _targets_for(channel: str = "") -> list[dict]:
+    """这次清单该问哪几台机器：线程绑定（任务执行中）> 指定渠道 > 全局默认/自动调度。
+
+    以前枚举走 comfy.object_info() 无绑定回落插件设置里的本机地址：执行端切到
+    远程渠道后清单仍问本机，远程明明有 88 个 LoRA、选择器却为空
+    （2026-12-22 全功能测试反馈 2）。现在按渠道展开到执行端逐台问。
+    指定了不存在的渠道直接报错，不静默回落本机冒充那台机器的清单。
+    """
     try:
-        info = comfy_shell.COMFY.object_info()
-    except Exception as exc:  # noqa: BLE001 - 离线是常态，不该让清单接口 500
-        diag.note("lora_lib._enum_names", exc)
-        return []
+        bound = comfy_shell.COMFY.current_target()
+    except Exception:  # noqa: BLE001 - comfy 没加载时按未绑定处理
+        bound = None
+    if isinstance(bound, dict) and bound.get("base"):
+        return [bound]
+    from . import channels, exec_pool
+    cid = str(channel or "").strip()
+    if cid and cid not in ("auto", "any"):
+        reg = channels.load()
+        if not any(c.get("id") == cid for c in reg.get("channels") or []):
+            raise ValueError(f"渠道不存在：{cid}（LoRA 清单按渠道枚举，不回落本机）")
+    keys = channels.expand(cid)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for key in keys:
+        pid, _, eid = str(key).partition(":")
+        cfg = exec_pool.load(pid)
+        ep = next((e for e in cfg["endpoints"] if str(e.get("id")) == eid), None)
+        if ep is None:
+            continue
+        target = exec_pool.target_of(ep, cfg, pid)
+        base = str(target.get("base") or "")
+        if base and base not in seen:
+            seen.add(base)
+            out.append(target)
+    return out
+
+
+def _enum_names(targets: Optional[list[dict]] = None) -> list[str]:
+    """ComfyUI 认的 lora 文件名（可多台合并）。拿不到就是空表，调用方按「未知」处理。"""
     out: list[str] = []
-    for class_type in ("LoraLoader", "LoraLoaderModelOnly"):
-        node = info.get(class_type) or {}
-        for section in ("required", "optional"):
-            raw = ((node.get("input") or {}).get(section) or {}).get("lora_name")
-            values = raw[0] if isinstance(raw, list) and raw and isinstance(raw[0], list) else []
-            for item in values:
-                text = str(item or "")
-                if text and text not in out:
-                    out.append(text)
+    scopes: list[Optional[dict]] = list(targets) if targets else [None]
+    for target in scopes:
+        try:
+            if target is None:
+                info = comfy_shell.COMFY.object_info()
+            else:
+                with comfy_shell.COMFY.target_scope(target):
+                    info = comfy_shell.COMFY.object_info()
+        except Exception as exc:  # noqa: BLE001 - 离线是常态，不该让清单接口 500
+            diag.note("lora_lib._enum_names", exc)
+            continue
+        for class_type in ("LoraLoader", "LoraLoaderModelOnly"):
+            node = info.get(class_type) or {}
+            for section in ("required", "optional"):
+                raw = ((node.get("input") or {}).get(section) or {}).get("lora_name")
+                values = raw[0] if isinstance(raw, list) and raw and isinstance(raw[0], list) else []
+                for item in values:
+                    text = str(item or "")
+                    if text and text not in out:
+                        out.append(text)
     return out
 
 
@@ -252,16 +294,27 @@ def _align(rel: str, enum_index: dict[str, str], by_base: dict[str, list[str]]) 
 
 # ------------------------------------------------------------------ 清单
 
-def library(fresh: bool = False) -> dict:
-    """扫目录 + 对齐枚举，返回给界面/接口的完整清单（带 60 秒缓存）。"""
-    conf = configured()
-    dirs = [Path(item) for item in conf["dirs"]]
-    key = (tuple(sysenv.norm_key(item) for item in dirs),)
-    with _LOCK:
-        if not fresh and _CACHE["key"] == key and (time.time() - _CACHE["ts"]) < _TTL:
-            return json.loads(json.dumps(_CACHE["data"]))
+def library(fresh: bool = False, channel: str = "") -> dict:
+    """扫目录 + 对齐枚举，返回给界面/接口的完整清单（带 60 秒缓存）。
 
-    enum = _enum_names()
+    ``channel`` 指定按哪条渠道的执行端枚举（节点钉了渠道时前端传过来）；
+    不传就跟随全局默认/自动调度。目标全是远程机器时不扫本机目录——
+    本机文件在远程加载不了，列出来只会误导；清单只认远程枚举。
+    """
+    from .url_kinds import is_local_url
+    targets = _targets_for(channel)
+    bases = tuple(str(t.get("base") or "") for t in targets)
+    local = (not bases) or any(is_local_url(b) for b in bases)
+    conf = configured()
+    dirs = [Path(item) for item in conf["dirs"]] if local else []
+    key = (tuple(sysenv.norm_key(item) for item in dirs), bases,
+           str(channel or ""))
+    with _LOCK:
+        hit = _CACHE["entries"].get(key)
+        if not fresh and hit and (time.time() - hit[0]) < _TTL:
+            return json.loads(json.dumps(hit[1]))
+
+    enum = _enum_names(targets)
     enum_index = {item.lower(): item for item in reversed(enum)}
     by_base: dict[str, list[str]] = {}
     for item in enum:
@@ -324,19 +377,22 @@ def library(fresh: bool = False) -> dict:
         "items": items,
         "total": len(items),
         "loadable": sum(1 for row in items if row["loadable"]),
-        "comfy": {"online": bool(enum), "names": len(enum)},
+        # 渠道信息只在按渠道查询时附带：不带渠道的旧调用形状不变
+        "comfy": {"online": bool(enum), "names": len(enum),
+                  **({"bases": list(bases), "channel": str(channel),
+                      "remote": bool(bases) and not local} if channel else {})},
     }
     with _LOCK:
-        _CACHE["key"], _CACHE["ts"], _CACHE["data"] = key, time.time(), data
+        _CACHE["entries"][key] = (time.time(), data)
     return json.loads(json.dumps(data))
 
 
-def names() -> list[str]:
-    """ComfyUI 认的全部 lora 名（给注入层校验用）。"""
-    return [row["name"] for row in library()["items"] if row["loadable"]]
+def names(channel: str = "") -> list[str]:
+    """ComfyUI 认的全部 lora 名（给注入层校验用；任务线程里自动按绑定机器）。"""
+    return [row["name"] for row in library(channel=channel)["items"] if row["loadable"]]
 
 
-def resolve(value: str) -> str:
+def resolve(value: str, channel: str = "") -> str:
     """把一个用户填的值对齐成 ComfyUI 认的名字。
 
     认三种写法：枚举原名、文件名（唯一命中）、``目录\\文件名`` 但大小写/分隔符不同。
@@ -346,7 +402,7 @@ def resolve(value: str) -> str:
     text = str(value or "").strip()
     if not text:
         return ""
-    rows = library()["items"]
+    rows = library(channel=channel)["items"]
     norm = text.replace("/", "\\").lower()
     for row in rows:
         if str(row["name"]).lower() == norm and row["loadable"]:
@@ -357,15 +413,15 @@ def resolve(value: str) -> str:
     return hits[0] if len(hits) == 1 else ""
 
 
-def lookup(value: str) -> Optional[dict]:
+def lookup(value: str, channel: str = "") -> Optional[dict]:
     """按名字取一条清单记录（含 loadable / reason / 标签）。"""
     norm = str(value or "").strip().replace("/", "\\").lower()
     if not norm:
         return None
-    for row in library()["items"]:
+    for row in library(channel=channel)["items"]:
         if str(row["name"]).replace("/", "\\").lower() == norm:
             return row
     base = norm.rsplit("\\", 1)[-1]
-    hits = [row for row in library()["items"]
+    hits = [row for row in library(channel=channel)["items"]
             if str(row["name"]).replace("/", "\\").lower().rsplit("\\", 1)[-1] == base]
     return hits[0] if len(hits) == 1 else None

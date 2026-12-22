@@ -180,6 +180,7 @@
   var DIRTY_FIELDS = {
     general: ['netHost', 'netHostCustom', 'netPort', 'authSwitch', 'authUser', 'authPass'],
     pipelines: ['smAgName', 'smAgBase', 'smAgKey', 'smAgModels', 'smAgCliModel',
+      'smAgTemp', 'smAgMaxTokens',
       'smAgRead', 'smAgWrite', 'smAgDelete', 'smAgEnabled', 'smAgWcReuse']
   };
   var dirtyDraft = {};   // 字段 id -> { value } 或 { checked }
@@ -649,6 +650,11 @@
       + '          <p class="sm-ag-note" id="smAgFetchHint"></p>'
       + '          <div class="sm-ag-models" id="smAgModelBox" hidden></div>'
       + '        </div>'
+      + '        <label class="sm-ag-field"><span>温度 temperature</span>'
+      + '          <input id="smAgTemp" type="number" min="0" max="2" step="0.1" placeholder="0.7；留空 = 不发送（只接受默认温度的模型填空）"></label>'
+      + '        <label class="sm-ag-field"><span>最大输出 max_tokens</span>'
+      + '          <input id="smAgMaxTokens" type="number" min="0" max="32000" step="1" placeholder="留空 / 0 = 按模型默认上限"></label>'
+      + '        <p class="sm-ag-note">温度留空表示请求里不带 temperature，只接受默认温度或 temperature=1 的模型靠这个；测试与聊天用同一份设置。</p>'
       + '        <p class="sm-ag-note">这条路按 token 计费（需积分）；Key 只存服务端，不回传前端。</p>'
       + '      </div>'
       /* 本机 CLI：没有地址与 Key；模型可以留空（用 CLI 自己的默认档）。账号没开通
@@ -2929,6 +2935,9 @@
       if ($('smAgName')) $('smAgName').value = d.name || '';
       if ($('smAgBase')) $('smAgBase').value = String(d.base_url || '');
       if ($('smAgModels')) $('smAgModels').value = (d.models || []).join(', ');
+      /* 温度三态：null = 不发送（输入框留空）；没存过的新助手默认 0.7 */
+      if ($('smAgTemp')) $('smAgTemp').value = d.temperature == null ? (a ? '' : '0.7') : d.temperature;
+      if ($('smAgMaxTokens')) $('smAgMaxTokens').value = d.max_tokens ? d.max_tokens : '';
       /* 换助手就得把上一条的型号清单清掉，否则会勾到别人家的型号 */
       state.agCatalog = [];
       state.agShowAll = false;
@@ -2973,7 +2982,7 @@
        走不了 /{id}/test，也先不露；**本机 CLI 两态都露**（新建走 test-draft）：
        它最常见的失败是「没登录 / 型号不带额度」，而原因只有测一次才拿得到。 */
     if ($('smAgTest')) {
-      $('smAgTest').hidden = kind === AG_MODE_WEB || (kind !== AG_MODE_CLI && !d.id);
+      $('smAgTest').hidden = kind === AG_MODE_WEB;
     }
     if (kind === AG_MODE_CLI) {
       var box = $('smAgCliModel');
@@ -3170,6 +3179,11 @@
     payload.type = 'openai-http';
     payload.base_url = String(($('smAgBase') && $('smAgBase').value) || '').trim();
     payload.models = agModelTokens();
+    /* 温度留空 = null（不发送）；填了数字原样带（0 是合法值） */
+    var tempRaw = String(($('smAgTemp') && $('smAgTemp').value) || '').trim();
+    payload.temperature = tempRaw === '' ? null : Number(tempRaw);
+    var mtRaw = String(($('smAgMaxTokens') && $('smAgMaxTokens').value) || '').trim();
+    payload.max_tokens = mtRaw === '' ? 0 : Number(mtRaw);
     return payload;
   }
 
@@ -3309,6 +3323,9 @@
     if (!!p.capabilities.delete !== !!caps.delete) return true;
     if (String(p.provider_ref || '') !== String(a.provider_ref || '')) return true;
     if (String(p.model_ref || '') !== String(a.model_ref || '')) return true;
+    if ('temperature' in p && (p.temperature == null ? null : Number(p.temperature)) !==
+        (a.temperature == null ? null : Number(a.temperature))) return true;
+    if ('max_tokens' in p && Number(p.max_tokens || 0) !== Number(a.max_tokens || 0)) return true;
     if (String(p.site || '') !== String(a.site || '')) return true;
     if (String(p.account || '') !== String(a.account || '')) return true;
     return false;
@@ -3386,6 +3403,29 @@
       return testAgent((state.agDraft || {}).id || d.id, $('smAgTest'), model);
     }
     if (kind === AG_MODE_CLI) return testCliDraft();
+    return testOpenAiDraft();
+  }
+
+  /* 还没保存的 OpenAI 接口助手：走 test-draft 按表单当前值测（含温度/max_tokens，
+     与保存后聊天同口径），不用先保存才能知道 Key/温度对不对。 */
+  async function testOpenAiDraft() {
+    var payload = collectAgentForm();
+    var btn = $('smAgTest');
+    var prev = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
+    var model = (payload.models || [])[0] || '';
+    try {
+      var out = await api('/api/agents/test-draft', 'POST', {
+        type: 'openai-http', base_url: payload.base_url,
+        api_key: payload.api_key || '', model: model,
+        temperature: payload.temperature, max_tokens: payload.max_tokens
+      });
+      agMsg(agTestText(out, model, ''), !out.ok);
+    } catch (err) {
+      agMsg('测试失败（型号 ' + (model || '未指定型号') + '）：' + err.message, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prev; }
+    }
   }
 
   /* --------------------------------------------------- 「拉取模型」 */

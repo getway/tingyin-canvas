@@ -483,10 +483,16 @@ def listing(probe: bool = False) -> dict:
         data["any"] = _any_summary(nodes, status, reg)
     else:
         rows = _decorate(reg, every=every)
+    pool_cfg = exec_pool.load(DEFAULT_PID)
+    enabled_eps = sum(1 for ep in pool_cfg["endpoints"] if ep.get("enabled"))
     data.update({"channels": rows, "default": reg["default"],
                  "default_name": _default_label(reg),
                  "default_auto": not reg.get("default_explicit"),
                  "nodes": nodes, "unassigned": unassigned_nodes(reg, every),
+                 # 执行端名额已用/上限：配满时界面直接说清，不让用户撞报错才知道
+                 "endpoint_usage": {"enabled": enabled_eps,
+                                    "total": len(pool_cfg["endpoints"]),
+                                    "max": exec_pool.MAX_ENDPOINTS},
                  "total": len(rows),
                  "counts": {"comfyui": sum(1 for r in rows if r.get("protocol") == "comfyui"),
                             "external": sum(1 for r in rows if r.get("protocol") == "external"),
@@ -605,6 +611,23 @@ def _add_nodes(rows: Any, advanced: Any) -> list[str]:
         raise ChannelError(f"新增节点必须是数组，且最多 {MAX_NODES} 个")
     cfg = exec_pool.load(DEFAULT_PID)
     by_url = {ep["url"]: ep for ep in cfg["endpoints"]}
+    # 配满先说清再动手：不然 token 先落盘、save 才报错，留一堆孤儿密钥文件
+    fresh = set()
+    for r in rows:
+        if not isinstance(r, dict) or not str(r.get("url") or "").strip():
+            continue
+        try:
+            url = plugin_spec.normalize_base(str(r.get("url") or "").strip())
+        except plugin_spec.PluginError:
+            continue          # 地址不合法留给下面的正式校验报错
+        if url not in by_url:
+            fresh.add(url)
+    enabled_now = sum(1 for ep in cfg["endpoints"] if ep.get("enabled"))
+    if enabled_now + len(fresh) > exec_pool.MAX_ENDPOINTS:
+        raise ChannelError(
+            f"启用中的执行端已满（{enabled_now}/{exec_pool.MAX_ENDPOINTS}），"
+            "新地址加不进来。解法：在渠道页停用或删除一台用不上的执行端"
+            "（停用即释放名额），再添加新的")
     wanted: list[str] = []
     touched = False
     for index, row in enumerate(rows):
@@ -738,6 +761,26 @@ def _provider_item(pid: str, payload: dict, name: str, base: str) -> dict:
     return item
 
 
+def _check_channel_quota(reg: dict, source: str) -> None:
+    """渠道上限按来源分开计：外部/浏览器渠道是投影，不吃 ComfyUI 渠道的名额
+    （以前混算，实际配额 = 16 − 豆包 − 外部 API 数，与注释口径矛盾）。"""
+    used = sum(1 for c in reg["channels"] if c.get("source") == source)
+    if used >= MAX_CHANNELS:
+        label = "外部 API 渠道" if source == "external" else "ComfyUI 渠道"
+        raise ChannelError(f"{label}最多 {MAX_CHANNELS} 个（已用 {used}/{MAX_CHANNELS}），"
+                           "先删除一条不用的再新建")
+
+
+def _cap_nodes(keys: list[str]) -> list[str]:
+    """单渠道挂节点上限：第 9 个显式报错，不再静默截断（保存成功却没挂上）。"""
+    deduped = list(dict.fromkeys(keys))
+    if len(deduped) > MAX_NODES:
+        raise ChannelError(
+            f"一个渠道最多挂 {MAX_NODES} 个节点，这次给了 {len(deduped)} 个，"
+            f"多出的 {len(deduped) - MAX_NODES} 个没有保存；请去掉几个再保存")
+    return deduped
+
+
 def _create_external(payload: dict) -> dict:
     from . import external_api
     name = _clean_name(payload.get("name") or payload.get("label"))
@@ -745,8 +788,7 @@ def _create_external(payload: dict) -> dict:
     if not base.startswith(("http://", "https://")):
         raise ChannelError("API 根地址必须是 http(s) 地址")
     reg = load()
-    if len(reg["channels"]) >= MAX_CHANNELS:
-        raise ChannelError(f"渠道最多 {MAX_CHANNELS} 个")
+    _check_channel_quota(reg, "external")
     pid = str(payload.get("provider") or "").strip().lower()
     if not pid:
         pid = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24] \
@@ -832,8 +874,7 @@ def create(payload: dict) -> dict:
     if proto and proto not in PROTOCOMS:
         raise ChannelError("渠道类型只能是 comfyui / external")
     reg = load()
-    if len(reg["channels"]) >= MAX_CHANNELS:
-        raise ChannelError(f"渠道最多 {MAX_CHANNELS} 个")
+    _check_channel_quota(reg, "comfyui")
     name = str(payload.get("name") or "").strip()
     picked = payload.get("nodes")
     keys = [str(k) for k in picked if isinstance(k, str)] \
@@ -843,7 +884,7 @@ def create(payload: dict) -> dict:
     if bad:
         raise ChannelError(f"节点不存在或已停用：{bad[0]}")
     keys += _add_nodes(payload.get("new_nodes"), payload.get("advanced"))
-    keys = list(dict.fromkeys(keys))[:MAX_NODES]
+    keys = _cap_nodes(keys)
     if not keys:
         raise ChannelError("渠道至少要有一个节点（填一个 ComfyUI 地址）")
     _ensure_pools(keys)
@@ -886,11 +927,11 @@ def update(cid: str, payload: dict) -> dict:
         bad = [k for k in keys if k not in valid]
         if bad:
             raise ChannelError(f"节点不存在或已停用：{bad[0]}")
-        hit["nodes"] = list(dict.fromkeys(keys))[:MAX_NODES]
+        hit["nodes"] = _cap_nodes(keys)
     extra = _add_nodes(payload.get("new_nodes"), payload.get("advanced")) \
         if "new_nodes" in payload else []
     if extra:
-        hit["nodes"] = list(dict.fromkeys(hit["nodes"] + extra))[:MAX_NODES]
+        hit["nodes"] = _cap_nodes(hit["nodes"] + extra)
     # 已挂节点改 Token：留空＝不动，绝不因为用户没填就把旧口令清掉
     _set_node_tokens(payload.get("node_tokens"))
     if hit["nodes"]:
@@ -943,6 +984,22 @@ def delete(cid: str) -> dict:
         return _delete_external(hit)
     if hit.get("source") == "browser":
         raise ChannelError("豆包渠道是内置的浏览器渠道，不能删除；不用就在画布上换别的模型")
+    # 同步清槽：只被这个渠道引用的执行端一并从池里删除（仙宫云销毁走的就是这条，
+    # 以前只删渠道、端点留在池里吃名额，累计 8 个后新地址加不进来）。
+    # 还被别的渠道引用的、以及本机回环地址（兜底执行端）不动。
+    others = {k for c in reg["channels"] if c["id"] != cid
+              for k in (c.get("nodes") or [])}
+    urls = {n["key"]: n["url"] for n in all_nodes()}
+    removed_eps = []
+    for key in hit.get("nodes") or []:
+        if key in others or is_local_url(urls.get(key) or ""):
+            continue
+        pid, _, eid = str(key).partition(":")
+        try:
+            exec_pool.delete_endpoint(pid, eid)
+            removed_eps.append(key)
+        except exec_pool.ExecPoolError as exc:
+            diag.note("channels.delete.endpoint", exc)
     reg["channels"] = [c for c in reg["channels"] if c["id"] != cid]
     if reg["default"] == cid:
         reg["default"] = LOCAL_ID
@@ -950,7 +1007,36 @@ def delete(cid: str) -> dict:
     _write(reg)
     # 不删应用数据：引用了它的应用下一次 resolve 自动回落全局默认（R2）。
     return {"ok": True, "removed": cid, "default": reg["default"],
+            "removed_endpoints": removed_eps,
             "channels": _decorate(reg)}
+
+
+def delete_node(key: str) -> dict:
+    """删除单个执行端：从执行池移除并摘掉所有渠道对它的引用，释放名额。
+
+    与停用的区别：停用只是不派单（地址还在、名额已释放但清单保留），
+    删除是把这台机器的地址与 Token 一并清掉，用完的云实例走这条。
+    池里最后一台不许删（exec_pool 拦），免得删完没有执行端可用。
+    """
+    pid, _, eid = str(key or "").strip().partition(":")
+    if not pid or not eid:
+        raise ChannelError("执行端格式应为 <插件 id>:<端点 id>")
+    try:
+        out = exec_pool.delete_endpoint(pid, eid)
+    except exec_pool.ExecPoolError as exc:
+        raise ChannelError(str(exc)) from exc
+    reg = load()
+    touched = False
+    for ch in reg["channels"]:
+        if key in (ch.get("nodes") or []):
+            ch["nodes"] = [k for k in ch["nodes"] if k != key]
+            touched = True
+    if touched:
+        _write(reg)
+    return {"ok": True, "removed": key, "url": out.get("url") or "",
+            "endpoint_usage": {"enabled": (out.get("usage") or {}).get("endpoints_enabled"),
+                               "total": (out.get("usage") or {}).get("endpoints_total"),
+                               "max": exec_pool.MAX_ENDPOINTS}}
 
 
 def set_node_enabled(key: str, enabled: bool) -> dict:
@@ -973,6 +1059,12 @@ def set_node_enabled(key: str, enabled: bool) -> dict:
     if row is None:
         raise ChannelError(f"执行端不存在：{key}")
     want = bool(enabled)
+    if want and not row.get("enabled", True):
+        enabled_now = sum(1 for ep in cfg["endpoints"] if ep.get("enabled"))
+        if enabled_now >= exec_pool.MAX_ENDPOINTS:
+            raise ChannelError(
+                f"启用中的执行端已满（{enabled_now}/{exec_pool.MAX_ENDPOINTS}），"
+                "先停用或删除一台再启用这台")
     if not want:
         if is_local_url(str(row.get("url") or "")):
             raise ChannelError("本机 ComfyUI 是兜底执行端，不能停用；"

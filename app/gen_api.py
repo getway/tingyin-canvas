@@ -20,7 +20,8 @@ from typing import Any, Optional
 
 from . import (anchor_overlap, comfy, config, diag, gen_catalog, gen_resolutions,
                gen_semantic, h3_engine, http_guard, lora_inject, model_protocol,
-               param_std, param_studio, prompt_refs, provider_store, tasks, workflow_spec)
+               param_std, param_studio, prompt_refs, provider_store, tasks,
+               vsr_guard, workflow_spec)
 from .h3_engine import refs as h3_refs
 from .h3_engine import seed as h3_seed
 
@@ -197,7 +198,7 @@ def _prune_unknown_params(row: dict, entries: Optional[dict]) -> None:
     unknown = [str(key) for key in params
                if str(key) not in ("resolution", PARAM_ROUTE)
                and not str(key).isdigit() and "." not in str(key)
-               and str(key) not in entries]
+               and not workflow_spec.has_public_entry(entries, str(key))]
     for key in unknown:
         params.pop(key, None)
     if unknown:
@@ -553,13 +554,24 @@ def _restore_missing_contract_params(row: dict, entries: Optional[dict]) -> None
             continue
         if str(name).isdigit() or "." in str(name):
             continue  # 节点补丁写法，不走契约变量表
-        if str(name) not in entries:
+        entry = workflow_spec.entry_of_public(entries, str(name))
+        if entry is None:
             continue  # 契约真没有：交给 prune 那条路，这里不臆造
-        # 从契约拿默认值/标签，拿不到就退通用声明
-        decl = dict(entries.get(str(name)) or {})
+        # 从契约拿默认值/标签/类型（多落点取 #0 代表条目）：类型不能一律 number，
+        # aspect_ratio/prompt 标成数字会让前端渲染错控件（P2 参数类型错位）
+        decl = dict(entry.get("def") or {})
         label = decl.get("label") or str(name)
-        params[str(name)] = {"label": label, "type": "number",
-                             "default": decl.get("default", 0)}
+        kind = str(decl.get("type") or "text")
+        restored: dict[str, Any] = {
+            "label": label,
+            "type": {"int": "number", "float": "number", "number": "number",
+                     "enum": "select", "bool": "boolean"}.get(kind, "text"),
+            "default": decl.get("default", entry.get("default")),
+        }
+        for field in ("min", "max", "step", "options", "hint", "note"):
+            if decl.get(field) is not None:
+                restored[field] = decl[field]
+        params[str(name)] = restored
         added.append(str(name))
     if added:
         diag.note("gen_catalog.params_lag", ValueError("契约已声明但目录未同步"),
@@ -604,7 +616,7 @@ def _attach_template_values(row: dict, entries: Optional[dict]) -> None:
     for name, decl in params.items():
         if not isinstance(decl, dict) or decl.get("default_overridden"):
             continue
-        entry = entries.get(name) or {}
+        entry = workflow_spec.entry_of_public(entries, name) or {}
         key = (str(entry.get("node") or ""), str(entry.get("input") or ""))
         if key[0] and key[1] and key in values:
             decl["template"] = values[key]
@@ -851,6 +863,83 @@ def _loras_of(payload: dict, model: dict) -> list[dict]:
     return out
 
 
+DURATION_REMEDY = ("H3 单段最长 15 秒（模型设计上限，不是界面限制）；"
+                   "更长的片子请分段生成后用接续/锚点续接，或用 Continuum 模板按分块数跑长段")
+
+
+def _is_template_value(workflow: str, entry: dict, defn: dict, value: Any) -> bool:
+    try:
+        body = json.loads(workflow_spec.path_of(workflow).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - 读不到模板就按非法处理，不放行
+        return False
+    return workflow_spec.unchanged_value(body, entry, defn, value)
+
+
+def _validate_sync(model: dict, entries: Optional[dict], variables: dict,
+                   node_patch: Optional[dict] = None,
+                   prompt_given: bool = False, workflow: str = "") -> None:
+    """提交时同步校验参数，非法直接 400 不入队。
+
+    以前超限/非法值（duration 20、megapixels 10、seed -2、空提示词）一律
+    200 queued，用户等任务异步失败才知道（2026-12-22 全功能测试反馈 1/P1-3）。
+    校验口径两层：契约 entry 的类型/范围/枚举 + 目录 params 声明的 min/max
+    （megapixels 的模板上限 4.2 只写在目录里，标准变量表是 16）。
+    """
+    if entries:
+        for name, value in variables.items():
+            entry = workflow_spec.entry_of_public(entries, str(name))
+            if entry is None or value in (None, ""):
+                continue
+            defn = dict(entry.get("def") or {})
+            defn["id"] = str(name)
+            try:
+                workflow_spec.coerce(defn, value)
+            except workflow_spec.SpecError as exc:
+                # 模板原值放行（与 _resolve_vars 同口径）：遗留枚举值原样递回
+                # 不是用户新输入，拒掉等于让模板自己跑不起来
+                if workflow and _is_template_value(workflow, entry, defn, value):
+                    continue
+                msg = str(exc)
+                if str(name) == "duration_seconds":
+                    msg = f"{msg}。{DURATION_REMEDY}"
+                raise GenError(msg) from exc
+        if "prompt" in entries:
+            value = variables.get("prompt")
+            if (value is not None and not str(value).strip()) or \
+                    (value is None and prompt_given):
+                raise GenError("提示词不能为空：填一句画面描述再提交")
+    # 目录声明层：只查数值范围，seed 的 -1 是随机哨兵不算越界
+    decls = model.get("params") if isinstance(model.get("params"), dict) else {}
+    for name, value in variables.items():
+        decl = decls.get(str(name))
+        if not isinstance(decl, dict) or isinstance(value, bool):
+            continue
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            continue
+        if str(name) == "seed" and num == -1:
+            continue
+        lo, hi = decl.get("min"), decl.get("max")
+        label = str(decl.get("label") or name)
+        if isinstance(lo, (int, float)) and num < lo:
+            raise GenError(f"{label}（{name}）不能小于 {lo:g}，收到 {num:g}")
+        if isinstance(hi, (int, float)) and num > hi:
+            msg = f"{label}（{name}）不能大于 {hi:g}，收到 {num:g}"
+            if str(name) == "duration_seconds":
+                msg = f"{msg}。{DURATION_REMEDY}"
+            raise GenError(msg)
+    for key, value in (node_patch or {}).items():
+        leaf = str(key).split(".")[-1]
+        if leaf in ("seed", "noise_seed"):
+            try:
+                num = float(value)
+            except (TypeError, ValueError):
+                raise GenError(f"种子（{key}）必须是数字，收到 {value!r}")
+            if num < -1:
+                raise GenError(f"种子（{key}）不能小于 -1（-1 = 随机），收到 {num:g}")
+
+
 def _local_request(model: dict, payload: dict) -> dict:
     """本地通用工作流：公共参数名走 vars，节点号走 params，素材走 refs。
 
@@ -881,8 +970,9 @@ def _local_request(model: dict, payload: dict) -> dict:
             if name.isdigit() or "." in name:
                 node_patch[name] = value
                 continue
-            if name not in entries:
-                raise GenError(f"{_label(model)} 不支持参数 {name}；可用：{', '.join(sorted(entries))}")
+            if not workflow_spec.has_public_entry(entries, name):
+                raise GenError(f"{_label(model)} 不支持参数 {name}；"
+                               f"可用：{', '.join(workflow_spec.public_entries(entries))}")
             variables[name] = value
         prompt = str(payload.get("prompt") or "").strip()
         if prompt:
@@ -906,6 +996,13 @@ def _local_request(model: dict, payload: dict) -> dict:
     style = str(model.get("prompt_ref_style") or "")
     if style and isinstance(variables.get("prompt"), str) and variables["prompt"]:
         variables["prompt"] = prompt_refs.to_style(variables["prompt"], style)
+    # 同步校验在种子随机化之前：seed=-2 这类非法值不能被随机化洗白
+    _validate_sync(model, entries, variables, node_patch,
+                   prompt_given="prompt" in payload, workflow=workflow)
+    try:
+        vsr_guard.check(variables)
+    except vsr_guard.VsrTooBig as exc:
+        raise GenError(str(exc)) from exc
     _resolve_seeds(variables, node_patch, entries=entries, workflow=workflow)
     loras = _loras_of(payload, model)
     return {
@@ -1124,8 +1221,19 @@ def submit(payload: Optional[dict] = None) -> dict:
         # 所以必须先绑上节点钉的那台：不绑就走 current_target()（默认本机 8188），
         # 云端渠道上点「口播锚点接续」会变成「往本机传音频」，本机没开 ComfyUI 时
         # 直接 500（2026-11-28 仙云宫实测：h3-lipsync-anchor 500 就是这个）。
-        targets = _app_exec.target_of_keys(legacy["exec_targets"])
+        # 旧契约同样同步校验：画布提交的 vars 超限/空提示词直接 400，不入队等异步失败
         legacy_workflow = str(payload.get("workflow_json") or "")
+        legacy_entries = _spec_entries(legacy_workflow) if legacy_workflow else None
+        legacy_vars = payload.get("vars") if isinstance(payload.get("vars"), dict) else {}
+        legacy_patch = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+        _validate_sync({}, legacy_entries, dict(legacy_vars), legacy_patch,
+                       prompt_given="prompt" in payload or "prompt" in legacy_vars,
+                       workflow=legacy_workflow)
+        try:
+            vsr_guard.check(dict(legacy_vars))
+        except vsr_guard.VsrTooBig as exc:
+            raise GenError(str(exc)) from exc
+        targets = _app_exec.target_of_keys(legacy["exec_targets"])
         try:
             with comfy.target_scope(targets[0] if targets else None):
                 legacy = anchor_overlap.compensate(legacy_workflow, legacy)

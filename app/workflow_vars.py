@@ -308,7 +308,9 @@ def scale_value(scale: dict, value: Any) -> Any:
     if kind == "frames_17k5":
         fps = float(scale.get("fps") or 24)
         lo = int(scale.get("min_frames") or 73)
-        hi = int(scale.get("max_frames") or 345)
+        # 15 秒 × 24fps = 360 帧，向上对齐 17k+5 网格 = 362；旧上限 345 会把
+        # 15 秒静默裁成 14.38 秒，与 UI/契约的 15 秒口径对不上
+        hi = int(scale.get("max_frames") or 362)
         frames = max(lo, int(round(float(value) * fps)))
         frames += (5 - frames % 17) % 17
         while frames > hi:
@@ -318,6 +320,12 @@ def scale_value(scale: dict, value: Any) -> Any:
         return max(1, int(round(float(value) * float(scale.get("fps") or 24))))
     if kind == "percent":
         return max(0.0, min(1.0, float(value) / 100.0))
+    if kind == "sr2_factor":
+        # 图像 SR2 新节点包的倍数枚举是 x1/x2/x4，对外仍用纯数字档
+        mapped = {"1": "x1", "2": "x2", "4": "x4"}.get(str(value))
+        if mapped is None:
+            raise SpecError("bad_value", f"放大倍数只能取 1/2/4，收到 {value!r}")
+        return mapped
     if kind in ("vsr_target", "vsr_scale"):
         # 视频超分的「放大倍数」一参双落点。两张表都必须与节点校验的枚举逐字一致，
         # 差一个字符就 bad_enum；查表 miss（比如对外层拦不住的 8 倍）要显式报错，

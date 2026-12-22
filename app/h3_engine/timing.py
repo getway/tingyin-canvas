@@ -24,7 +24,10 @@ def validate(seconds) -> float:
     except (TypeError, ValueError) as exc:
         raise ValueError(f"时长必须是数字：{seconds!r}") from exc
     if not (MIN_SECONDS <= value <= MAX_SECONDS):
-        raise ValueError(f"单段时长要在 {MIN_SECONDS}-{MAX_SECONDS} 秒之间，收到 {value:g}")
+        raise ValueError(
+            f"单段时长要在 {MIN_SECONDS}-{MAX_SECONDS} 秒之间，收到 {value:g}。"
+            "这是 H3 引擎单段的设计上限（画布模板单段最长 15 秒）；"
+            "更长的片子请分段生成后用接续/锚点续接，或用 Continuum 模板按分块数跑长段")
     return value
 
 

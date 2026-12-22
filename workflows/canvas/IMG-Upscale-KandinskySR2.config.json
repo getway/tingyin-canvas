@@ -30,16 +30,16 @@
   },
   "locked": [
     {
-      "node": "10",
-      "input": "model_name",
+      "node": "2",
+      "input": "model",
       "value": "model-kandinsky-sr2-1.safetensors",
-      "reason": "超分权重走占位符映射（换模型改 SIMPLE_MODEL_MAP）；界面上不再暴露第二组权重"
+      "reason": "超分权重走占位符映射（换模型改 SIMPLE_MODEL_MAP）；新节点包单节点直连权重，不再有单独的 Loader/VAE 节点"
     },
     {
       "node": "2",
-      "input": "tile_batch_size",
-      "value": 1,
-      "reason": "低显存档一次只喂一块 1024² tile，是默认能跑起来的档位；并行块数更吃显存，不做成旋钮"
+      "input": "memory_mode",
+      "value": "low_vram",
+      "reason": "低显存档分块流式加载 DiT，是 16GB 卡默认能跑起来的档位；full_gpu 更吃显存，不做成旋钮"
     }
   ],
   "standard": [
@@ -80,7 +80,10 @@
         "4": "4 倍"
       },
       "reason": "放大倍数是相对原图的倍数，标准变量里的画幅与像素说的是输出尺寸，两者不是一回事，只能在这一层表达",
-      "source": "user"
+      "source": "user",
+      "scale": {
+        "kind": "sr2_factor"
+      }
     },
     {
       "id": "c_creativity",

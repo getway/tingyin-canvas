@@ -2,9 +2,9 @@
 """ship 模板占位符覆盖的已知缺口快照 + krea2 声明一致性（离线、秒级）。
 
 背景（2026-12-18 实机，仙宫云 v2 镜像）：ship=true 的 krea2 两模板有
-11 个占位符不在随包默认表、upscale-kandinsky-sr2 缺 VAE 占位符，另有
+11 个占位符不在随包默认表，另有
 两条既有映射指向镜像里不存在的文件。用户已明确：模型映射在本地、晚点
-再搞，本批不动 `model_map.default.json`。所以这里不写「必须全覆盖」
+再搞，本批不动 `model_map.default.json`。（2026-12-22 SR2 模板按新节点包重做后不再需要 VAE 占位符，该缺口已消除，快照同步移除。）所以这里不写「必须全覆盖」
 的断言（那会当场变红、逼人去改默认表），而是把缺口钉成快照：
 
 - 缺口变多（新模板漏配）→ 红，说明又漏了；
@@ -53,9 +53,6 @@ KNOWN_MISSING = {
         "model-krea2-vae-ema.safetensors",
         "model-krea2-vae-qwenimage.safetensors",
         "model-seedvr2-unet.safetensors",
-    ],
-    "builtin/upscale-kandinsky-sr2": [
-        "model-kandinsky-sr2-vae.safetensors",
     ],
 }
 

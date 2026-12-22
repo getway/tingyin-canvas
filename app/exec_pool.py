@@ -38,7 +38,8 @@ from . import config, diag, exec_live, node_secrets, plugin_spec, proxy_env
 # （plugin_spec）装包时就要校验同一份契约，而本模块反过来要读插件目录与内置声明。
 # 名字照旧从这里导出，老调用方一行不用改。
 from .exec_contract import (DEAD_PENALTY, DEFAULT_POLICY, DEFAULT_TIMEOUTS,  # noqa: F401
-                            MAX_CONCURRENCY, MAX_ENDPOINTS, MAX_WORKERS, MODES, POLICIES,
+                            MAX_CONCURRENCY, MAX_ENDPOINTS, MAX_ENDPOINTS_TOTAL,
+                            MAX_WORKERS, MODES, POLICIES,
                             TIMEOUT_BOUNDS, VERSION, ExecPoolError, normalize)
 
 
@@ -145,10 +146,42 @@ def reset(pid: str) -> dict:
 
 def public(pid: str, cfg: Optional[dict] = None) -> dict:
     cfg = cfg or load(pid)
+    enabled = sum(1 for ep in cfg["endpoints"] if ep.get("enabled"))
     return {**cfg, "pid": pid, "policies": list(POLICIES), "modes": list(MODES),
-            "limits": {"endpoints": MAX_ENDPOINTS, "concurrency": MAX_CONCURRENCY,
-                       "workers": MAX_WORKERS},
+            "limits": {"endpoints": MAX_ENDPOINTS, "endpoints_total": MAX_ENDPOINTS_TOTAL,
+                       "concurrency": MAX_CONCURRENCY, "workers": MAX_WORKERS},
+            # 已用/上限摆出来：配满时界面要能说清「8/8，停用或删除一台再加」
+            "usage": {"endpoints_enabled": enabled,
+                      "endpoints_total": len(cfg["endpoints"]),
+                      "endpoints_max": MAX_ENDPOINTS},
             "defaults": DEFAULT_TIMEOUTS}
+
+
+def delete_endpoint(pid: str, endpoint_id: str) -> dict:
+    """从执行池里删掉一台执行端，释放名额（连同它的 token 密钥文件）。
+
+    以前只有停用、没有删除：仙宫云每次开机注册新 URL 吃一槽，销毁只删渠道，
+    累计 8 个地址后新地址再也加不进来且界面内无解（2026-12-22 P0）。
+    最后一台不许删——删完就没有执行端可用，先加一台新的再删旧的。
+    渠道引用清理由 channels.delete_node 一并做，这里只动池子本身。
+    """
+    cfg = load(pid)
+    rows = cfg["endpoints"]
+    hit = next((ep for ep in rows if str(ep.get("id")) == str(endpoint_id)), None)
+    if hit is None:
+        raise ExecPoolError(f"执行端不存在：{pid}:{endpoint_id}")
+    if len(rows) <= 1:
+        raise ExecPoolError("这是池里最后一台执行端，删掉就没有机器可用了；"
+                            "先添加一台新的，再删除这台")
+    cfg["endpoints"] = [ep for ep in rows if ep is not hit]
+    saved = save(pid, cfg)
+    if hit.get("token_file"):
+        try:
+            node_secrets.remove(str(hit["token_file"]))
+        except Exception as exc:  # noqa: BLE001 - 密钥文件删不掉不该让删除失败
+            diag.note("exec_pool.delete_endpoint.secret", exc)
+    return {"ok": True, "pid": pid, "removed": f"{pid}:{endpoint_id}",
+            "url": hit.get("url") or "", "usage": saved.get("usage") or {}}
 
 
 def target_of(endpoint: dict, cfg: dict, pid: str = "") -> dict:

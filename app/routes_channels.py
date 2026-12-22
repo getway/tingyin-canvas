@@ -73,6 +73,19 @@ def toggle_node(key: str, payload: dict = Body(default={})):
         _bad(exc)
 
 
+@router.delete("/api/exec-channels/nodes/{key:path}")
+def delete_node(key: str):
+    """删除单个执行端（释放名额）：池里移除 + 摘掉渠道引用 + 清 Token。
+
+    停用只是不派单；用完的云实例地址要靠这条清掉，否则累计配满后
+    新地址加不进来（2026-12-22 全功能测试 P0）。
+    """
+    try:
+        return channels.delete_node(key)
+    except ERRORS as exc:
+        _bad(exc)
+
+
 @router.post("/api/exec-channels/{cid}/default")
 def default_channel(cid: str):
     """设为全局默认：所有「跟随全局」的应用立即跟着变。"""

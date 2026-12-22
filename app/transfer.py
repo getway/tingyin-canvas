@@ -42,7 +42,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from fastapi import HTTPException
 
-from . import canvas_store, config, media, node_spec, transfer_libtv
+from . import canvas_graph, canvas_store, config, media, node_spec, transfer_libtv
 
 MANIFEST_NAME = "manifest.json"
 PACKAGE_FORMAT = "storyboard-package"
@@ -409,6 +409,11 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
             skipped_canvases.append(label)
             return
         canvas = dict(canvas)
+        try:
+            canvas_graph.validate(canvas.get("nodes"), canvas.get("connections"))
+        except canvas_graph.GraphError as exc:
+            skipped_canvases.append(f"{label}（图结构非法：{exc}）")
+            return
         canvas["id"] = uuid.uuid4().hex
         canvas["created_at"] = canvas_store.now_ms()
         canvas.pop("deleted_at", None)

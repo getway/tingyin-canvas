@@ -15,7 +15,11 @@ from . import config, node_secrets
 from .plugin_base import ENV_RE, PluginError, normalize_base
 
 VERSION = 1
+# 名额只算**启用中**的执行端：停用一台就释放一个名额（2026-12-22 全功能测试 P0：
+# 以前停用不释放、又没有删除入口，累计 8 个旧地址后新地址永远加不进来）。
+# 总数另设宽松上限防配置无限膨胀，停用的旧地址靠「删除执行端」清掉。
 MAX_ENDPOINTS = 8
+MAX_ENDPOINTS_TOTAL = 32
 MAX_CONCURRENCY = 32
 MAX_WORKERS = 64
 POLICIES = ("least_queue", "round_robin", "weighted", "first_available")
@@ -62,8 +66,12 @@ def _endpoints(raw: Any) -> list[dict]:
     rows = raw.get("endpoints")
     if rows is None:
         rows = []
-    if not isinstance(rows, list) or len(rows) > MAX_ENDPOINTS:
-        raise ExecPoolError(f"endpoints 必须是数组，且最多 {MAX_ENDPOINTS} 个执行端")
+    if not isinstance(rows, list):
+        raise ExecPoolError("endpoints 必须是数组（执行端清单）")
+    if len(rows) > MAX_ENDPOINTS_TOTAL:
+        raise ExecPoolError(
+            f"执行端清单最多保留 {MAX_ENDPOINTS_TOTAL} 台（含停用的），现在有 {len(rows)} 台；"
+            "先在渠道页删除用不上的旧执行端，再添加新的")
     seen, endpoints = set(), []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -105,6 +113,12 @@ def _endpoints(raw: Any) -> list[dict]:
             "auth_type": auth_type,
             "auth_user": auth_user if auth_type == "basic" else "",
         })
+    enabled = sum(1 for ep in endpoints if ep["enabled"])
+    if enabled > MAX_ENDPOINTS:
+        raise ExecPoolError(
+            f"启用中的执行端已满（{enabled}/{MAX_ENDPOINTS}），新地址加不进来。"
+            "解法：在渠道页停用或删除一台用不上的执行端（停用即释放名额，"
+            "删除会连同它的地址一起清掉），再添加新的")
     return endpoints
 
 

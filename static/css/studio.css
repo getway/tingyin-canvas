@@ -319,3 +319,19 @@ body.st-embed .st-skills{padding-top:28px}
 .st-view-missing{border:1px dashed rgba(233,169,78,.6);border-radius:12px;
   padding:18px 10px;color:#e9a94e}
 .st-view .st-thumb{width:96px;aspect-ratio:3/4;margin-bottom:0}
+
+/* 同步目标画布选择弹窗（双项目同画布入口） */
+.st-sync-mask{position:fixed;inset:0;z-index:90;display:grid;place-items:center;
+  padding:18px;background:rgba(0,0,0,.55)}
+.st-sync-card{width:min(560px,100%);max-height:86vh;overflow:auto;padding:24px;
+  border-radius:20px;background:var(--st-card);border:1px solid var(--st-line2);
+  color:var(--st-text)}
+.st-sync-card h3{margin:0 0 8px;font-size:19px}
+.st-sync-list{display:flex;flex-direction:column;gap:10px;margin-top:16px}
+.st-sync-opt{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;
+  border-radius:16px;background:var(--st-card2);border:1px solid var(--st-line);
+  cursor:pointer}
+.st-sync-opt:has(input:checked){border-color:rgba(233,169,78,.65)}
+.st-sync-opt input{width:20px;height:20px;margin-top:2px;accent-color:var(--st-gold)}
+.st-sync-opt b{display:block;font-size:15px}
+.st-sync-opt small{display:block;margin-top:2px;color:var(--st-text2);line-height:1.6}

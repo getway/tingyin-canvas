@@ -251,9 +251,17 @@ class Pool:
                 if allowed is None or ep["id"] in allowed]
         if not rows:
             return None
-        remote = self._probe() if self.cfg["load_policy"] == "least_queue" else {}
+        # 探活不只服务 least_queue：round_robin / weighted / first_available
+        # 以前不探，离线端照样轮到（「随机可用派给离线本机」就是这条）。
+        # 探到了就把离线端剔出候选；一台都探不到不派（None），由
+        # acquire_for 明确报错，不许回落默认本机地址赌一把。
+        # probe_remote 关着 = 用户明确不要探活，维持老行为（不知道 ≠ 全死）。
+        remote = self._probe()
         if exec_live.none_alive(remote, rows):
             return None
+        if remote:
+            rows = [ep for ep in rows
+                    if remote.get(ep["id"], 0) < DEAD_PENALTY]
         with self.lock:
             policy = self.cfg["load_policy"]
             if policy == "round_robin":
@@ -363,10 +371,39 @@ def acquire_for(request: dict, cancel: Optional[Callable[[], bool]] = None) -> O
             # 就别再退回去挑别的池 —— 那等于让任务跑到用户没选的那家。
             pool, allowed = min(
                 candidates, key=lambda it: (it[0].stats()["running"], it[0].pid))
-            return pool.acquire(cancel, allowed)
+            lease = pool.acquire(cancel, allowed)
+            if lease is None:
+                _raise_if_dead(pool, cancel, sorted(allowed))
+            return lease
     pid = str(req.get("root_plugin") or "")
     pool = pool_for(pid)
-    return pool.acquire(cancel) if pool else None
+    if not pool:
+        return None
+    lease = pool.acquire(cancel)
+    if lease is None:
+        _raise_if_dead(pool, cancel, [])
+    return lease
+
+
+def _raise_if_dead(pool: Pool, cancel: Optional[Callable[[], bool]],
+                   allowed: list[str]) -> None:
+    """池子在、却一台都派不出去时明确报错，不许静默回落默认本机地址。
+
+    以前这里返回 None，tasks._run 就不绑 target 按插件默认地址（本机
+    127.0.0.1:8188）提交：全局默认明明是远程、候选里也有远程，任务却
+    打到离线本机报 Connection refused（2026-12-22 全流程 P1）。
+    两种合法的 None 不拦：用户取消了；mode=serial（「只用默认执行端」，
+    本来就靠回落默认地址）。没配池（pool_for 返回 None）也不走这里。
+    """
+    if cancel and cancel():
+        return
+    if pool.cfg.get("mode") != "thread":
+        return
+    scope = "、".join(allowed) if allowed else "池里全部启用端点"
+    raise ExecPoolError(
+        f"候选执行端都连不上（{scope}），这次没有派单："
+        "确认渠道里那台 ComfyUI 在线（远程渠道先在渠道页点测试），"
+        "或把节点/全局默认渠道改到在线的那台再生成")
 
 
 def release(lease: Lease, failed: bool = False) -> None:

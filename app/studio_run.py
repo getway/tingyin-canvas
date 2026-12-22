@@ -256,18 +256,17 @@ def _save_board_items(project_id: str, items: list,
     _save_items(project_id, "board", items, status=status)
 
 
-def sync_to_canvas(project_id: str) -> dict[str, Any]:
-    """资产/分镜同步为画布节点（studioRef 映射，重复同步更新不复制）。"""
+def sync_to_canvas(project_id: str, target_canvas_id: str = "",
+                   create_new: bool = False) -> dict[str, Any]:
+    """资产/分镜同步为画布节点（studioRef 映射，重复同步更新不复制）。
+
+    目标三选一：target_canvas_id 已有画布（双项目同画布）/ create_new
+    新建 / 都不给走当前绑定。选后改绑，旧画布节点保留。
+    """
     project = studio_store.get_project(project_id)
-    canvas_id = str(project.get("canvas_id") or "")
-    if canvas_id:
-        try:
-            canvas = canvas_store.load_canvas(canvas_id)
-        except Exception:
-            canvas_id = ""
-    if not canvas_id:
-        canvas = canvas_store.new_canvas(title=f"{project['title']} · 创作台")
-        canvas_id = canvas["id"]
+    canvas, canvas_id = studio_canvas_layout.resolve_target_canvas(
+        project, target_canvas_id, create_new)
+    if str(project.get("canvas_id") or "") != canvas_id:
         studio_store.update_project(project_id, {"canvas_id": canvas_id})
     nodes = canvas.setdefault("nodes", [])
     by_ref = {}
@@ -333,7 +332,8 @@ def sync_to_canvas(project_id: str) -> dict[str, Any]:
                 status=str((stages.get("asset") or {}).get("status") or ""))
     _save_board_items(project_id, board,
                       status=str((stages.get("board") or {}).get("status") or ""))
-    return {"canvas_id": canvas_id, "asset_nodes": len(assets),
+    return {"canvas_id": canvas_id, "canvas_title": str(canvas.get("title") or ""),
+            "asset_nodes": len(assets),
             "board_nodes": len(board), "url": f"/h3?id={canvas_id}",
             "group_id": (group or {}).get("id", ""),
             "group_name": (group or {}).get("name", "")}

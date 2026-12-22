@@ -843,7 +843,8 @@ def _loras_of(payload: dict, model: dict) -> list[dict]:
     if isinstance(raw, list):
         for item in raw:
             if isinstance(item, dict):
-                name = str(item.get("name") or item.get("lora") or "").strip()
+                name = str(item.get("name") or item.get("lora")
+                           or item.get("lora_name") or "").strip()
                 strength = item.get("strength")
             else:
                 name, strength = str(item or "").strip(), None
@@ -852,6 +853,15 @@ def _loras_of(payload: dict, model: dict) -> list[dict]:
             row: dict = {"name": name}
             if strength not in (None, ""):
                 row["strength"] = strength
+            # 模板自带 LoRA 的强度行带 node（只调已有节点、不追加新权重），
+            # clip_strength 是双强度模板的 clip 侧。窄接口归一时丢掉这两键，
+            # 执行层就会把「调自带强度」误当「再挂一条」追加/同名跳过，
+            # 用户改的强度静默不生效（与 lora_inject.collect 同口径保留）。
+            if isinstance(item, dict):
+                if str(item.get("node") or "").strip():
+                    row["node"] = str(item["node"]).strip()
+                if item.get("clip_strength") not in (None, ""):
+                    row["clip_strength"] = item["clip_strength"]
             out.append(row)
     if not out:
         params = payload.get("params")
@@ -875,9 +885,46 @@ def _is_template_value(workflow: str, entry: dict, defn: dict, value: Any) -> bo
     return workflow_spec.unchanged_value(body, entry, defn, value)
 
 
+def _prompt_values(entries: dict, variables: dict,
+                   node_patch: Optional[dict],
+                   prompt_text: Optional[str]) -> tuple[list, bool]:
+    """这次提交的提示词候选值 + 「到底给没给过提示词」。
+
+    提示词在不同提交形状里住在不同字段，校验必须全认，只认一处就会误杀
+    （2026-12-22 全流程 P0：视频/音频点生成报「提示词不能为空」）：
+
+    * 窄接口 ``/api/gen/tasks``：顶层 ``prompt`` → ``vars.prompt``；
+    * 画布旧契约 ``/api/canvas-comfy-tasks``：compose 把提示词写进节点补丁
+      ``params[<节点号>][<输入名>]``（落点由契约 prompt entry 声明，如
+      ``138.value`` / 音频 ``4.target_text``），顶层 ``prompt`` 与
+      ``filled.prompt`` 是同一份的回执，``vars`` 里通常没有 prompt。
+    """
+    values: list = []
+    given = prompt_text is not None
+    if prompt_text is not None:
+        values.append(prompt_text)
+    if "prompt" in variables:
+        given = True
+        values.append(variables.get("prompt"))
+    entry = entries.get("prompt") if isinstance(entries, dict) else None
+    if isinstance(entry, dict) and isinstance(node_patch, dict):
+        node, field = str(entry.get("node") or ""), str(entry.get("input") or "")
+        if node and field:
+            bucket = node_patch.get(node)
+            if isinstance(bucket, dict) and field in bucket:
+                given = True
+                values.append(bucket[field])
+            dotted = f"{node}.{field}"
+            if dotted in node_patch:
+                given = True
+                values.append(node_patch[dotted])
+    return values, given
+
+
 def _validate_sync(model: dict, entries: Optional[dict], variables: dict,
                    node_patch: Optional[dict] = None,
-                   prompt_given: bool = False, workflow: str = "") -> None:
+                   prompt_given: bool = False, workflow: str = "",
+                   prompt_text: Optional[str] = None) -> None:
     """提交时同步校验参数，非法直接 400 不入队。
 
     以前超限/非法值（duration 20、megapixels 10、seed -2、空提示词）一律
@@ -904,9 +951,13 @@ def _validate_sync(model: dict, entries: Optional[dict], variables: dict,
                     msg = f"{msg}。{DURATION_REMEDY}"
                 raise GenError(msg) from exc
         if "prompt" in entries:
-            value = variables.get("prompt")
-            if (value is not None and not str(value).strip()) or \
-                    (value is None and prompt_given):
+            # 任一通道带了真提示词就放行（旧契约的提示词在 params 节点补丁 /
+            # 顶层 prompt，不在 vars.prompt）；所有通道都空、且确实给过
+            # 提示词字段，才拦。没给过（应用式一键运行吃模板原值）不拦。
+            values, given = _prompt_values(entries, variables, node_patch,
+                                           prompt_text)
+            if (given or prompt_given) and not any(
+                    str(value or "").strip() for value in values):
                 raise GenError("提示词不能为空：填一句画面描述再提交")
     # 目录声明层：只查数值范围，seed 的 -1 是随机哨兵不算越界
     decls = model.get("params") if isinstance(model.get("params"), dict) else {}
@@ -998,7 +1049,9 @@ def _local_request(model: dict, payload: dict) -> dict:
         variables["prompt"] = prompt_refs.to_style(variables["prompt"], style)
     # 同步校验在种子随机化之前：seed=-2 这类非法值不能被随机化洗白
     _validate_sync(model, entries, variables, node_patch,
-                   prompt_given="prompt" in payload, workflow=workflow)
+                   prompt_given="prompt" in payload, workflow=workflow,
+                   prompt_text=(str(payload.get("prompt") or "")
+                                if "prompt" in payload else None))
     try:
         vsr_guard.check(variables)
     except vsr_guard.VsrTooBig as exc:
@@ -1226,9 +1279,19 @@ def submit(payload: Optional[dict] = None) -> dict:
         legacy_entries = _spec_entries(legacy_workflow) if legacy_workflow else None
         legacy_vars = payload.get("vars") if isinstance(payload.get("vars"), dict) else {}
         legacy_patch = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+        # 旧契约提示词不在 vars.prompt：compose 写进 params 节点补丁，
+        # 顶层 prompt / filled.prompt 是回执。三处任一有真值都算给了
+        # （_validate_sync 按契约落点再核 params 那一份）。
+        filled = payload.get("filled") if isinstance(payload.get("filled"), dict) else {}
+        legacy_prompt = next(
+            (str(value) for value in (payload.get("prompt"), filled.get("prompt"))
+             if value not in (None, "")), None)
+        if legacy_prompt is None and ("prompt" in payload or "prompt" in filled):
+            legacy_prompt = ""
         _validate_sync({}, legacy_entries, dict(legacy_vars), legacy_patch,
-                       prompt_given="prompt" in payload or "prompt" in legacy_vars,
-                       workflow=legacy_workflow)
+                       prompt_given="prompt" in payload or "prompt" in legacy_vars
+                       or "prompt" in filled,
+                       workflow=legacy_workflow, prompt_text=legacy_prompt)
         try:
             vsr_guard.check(dict(legacy_vars))
         except vsr_guard.VsrTooBig as exc:

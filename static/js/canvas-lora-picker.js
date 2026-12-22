@@ -86,8 +86,11 @@
       if (!item) return;
       var name = String(item.name || item.lora || '');
       if (!name) return;
-      out.push({ name: name, strength: Number(item.strength || 0.8),
-                 node: String(item.node || '') });
+      /* 提交形状与后端契约一致：{name, strength}，模板自带行才多带 node。
+         空 node 不落键，免得后端把普通追加行误认成「调自带强度」。 */
+      var row = { name: name, strength: Number(item.strength || 0.8) };
+      if (item.node) row.node = String(item.node);
+      out.push(row);
     });
     if (!out.length && node.loraName) {
       out.push({ name: String(node.loraName), strength: Number(node.loraStrength || 0.8) });

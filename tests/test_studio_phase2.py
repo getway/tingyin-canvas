@@ -196,6 +196,27 @@ class ComposeTests(Phase2Base):
         studio_store.update_project(self.pid, {"canvas_id": "c9"})
         self.assertEqual(studio_store.find_by_canvas("c9")["id"], self.pid)
 
+    def test_canvas_topbar_always_has_studio_entry(self):
+        """2026-12-22 全流程 P1：普通画布无导演台/创作台入口。
+
+        顶栏 chip 常显：普通画布「创作台」→/studio，同步画布升级为
+        「返回创作台 · 项目」；移动端靠 canvas-touch 收纳进「更多」。
+        """
+        root = Path(__file__).resolve().parents[1]
+        js = (root / "static" / "js" / "canvas-studio-return.js").read_text(
+            encoding="utf-8", errors="replace")
+        # 合并口径：无项目 paint([]) 通用入口，多项目菜单（journey-studio）
+        self.assertIn("paint([])", js)
+        self.assertIn("window.location.href = '/studio';", js)
+        self.assertIn("'创作台'", js)
+        self.assertIn("个项目 ▾", js)
+        self.assertIn("'返回创作台 · '", js)
+        self.assertNotIn("普通画布：不显示", js)
+        touch = (root / "static" / "js" / "canvas-touch.js").read_text(
+            encoding="utf-8", errors="replace")
+        self.assertIn("'#studioReturnBtn'", touch,
+                      "移动顶栏收纳清单要含创作台 chip")
+
 
 class ShotRefMountTests(Phase2Base):
     """分镜生成真挂载出镜资产参考图（人物一致性）。"""

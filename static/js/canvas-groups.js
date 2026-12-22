@@ -490,6 +490,10 @@
       order.forEach(function (id) {
         var n = nodeById(id);
         var pid = n && n.studioRef && n.studioRef.project_id;
+        if (!pid && n && String(n.type) === 'longform') pid = 'manual:' + n.id;
+        if (!pid && n && n.longformRef && n.longformRef.node_id) {
+          pid = 'manual:' + n.longformRef.node_id;
+        }
         if (pid) delete s0.canvas.settings.studioGroupDismissed[pid];
       });
     }

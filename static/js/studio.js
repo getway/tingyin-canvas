@@ -121,6 +121,81 @@
       '。请围绕当前阶段协助：改剧本/资产/分镜、解释设定、给提示词建议。';
   }
 
+  /* 同步目标选择：当前绑定 / 新建 / 已有画布（双项目同画布选已有那张，
+   * 整块排在已有内容下方单独成组，重复同步更新不复制）。 */
+  async function openSyncDialog(p) {
+    var old = $('syncCanvasDialog');
+    if (old) old.remove();
+    var canvases = [], listErr = '';
+    try {
+      var d = await api('/api/canvases?kind=h3');
+      canvases = d.canvases || [];
+    } catch (e) { listErr = errText(e); }
+    var bound = canvases.filter(function (c) { return c.id === p.canvas_id; })[0];
+    function opt(value, title, sub, checked) {
+      return '<label class="st-sync-opt"><input type="radio" name="syncTarget" value="' +
+        esc(value) + '"' + (checked ? ' checked' : '') + '><span><b>' + esc(title) +
+        '</b><small>' + esc(sub) + '</small></span></label>';
+    }
+    var opts = '';
+    if (p.canvas_id) {
+      opts += opt(p.canvas_id,
+        '当前绑定画布《' + ((bound && bound.title) || '创作台画布') + '》',
+        '重复同步更新已有节点，不复制', true);
+    }
+    opts += opt('__new__', '新建画布',
+      '新建一张《' + p.title + ' · 创作台》并改绑到它', !p.canvas_id);
+    canvases.forEach(function (c) {
+      if (c.id === p.canvas_id) return;
+      opts += opt(c.id, '已有画布《' + (c.title || '画布') + '》',
+        (c.node_count || 0) + ' 个节点 · 本项目整块排在已有内容下方、单独成组', false);
+    });
+    var wrap = document.createElement('div');
+    wrap.id = 'syncCanvasDialog';
+    wrap.className = 'st-sync-mask';
+    wrap.innerHTML = '<div class="st-sync-card" role="dialog" aria-modal="true" ' +
+      'aria-label="选择同步目标画布"><h3>同步到哪张画布？</h3>' +
+      '<div class="st-hint">选已有画布可把多个项目放同一张画布：每个项目整块' +
+      '排布、单独成组，不与别的项目混排；重复同步只更新已有节点。' +
+      '同步后本项目改绑到所选画布，旧画布上的节点保留。</div>' +
+      (listErr ? '<div class="st-err">画布列表没读到：' + esc(listErr) +
+        '（仍可同步到当前绑定或新建）</div>' : '') +
+      '<div class="st-sync-list" id="syncTargetList">' + opts + '</div>' +
+      '<div class="st-err" id="syncErr"></div>' +
+      '<div class="st-actions"><button class="btn" id="btnSyncConfirm">同步到所选画布</button>' +
+      '<button class="btn ghost" id="btnSyncCancel">取消</button></div></div>';
+    /* 挂进 .st-main：--st-* 变量与 .btn 样式都只在该作用域内 */
+    (document.querySelector('.st-main') || document.body).appendChild(wrap);
+    function close() {
+      wrap.remove();
+      document.removeEventListener('keydown', onKey);
+    }
+    function onKey(e) { if (e.key === 'Escape') close(); }
+    document.addEventListener('keydown', onKey);
+    wrap.addEventListener('click', function (e) { if (e.target === wrap) close(); });
+    $('btnSyncCancel').addEventListener('click', close);
+    $('btnSyncConfirm').addEventListener('click', async function () {
+      var sel = wrap.querySelector('input[name="syncTarget"]:checked');
+      if (!sel) return;
+      var payload = sel.value === '__new__' ? { create_new: true }
+        : { target_canvas_id: sel.value };
+      var btn = $('btnSyncConfirm');
+      btn.disabled = true;
+      try {
+        var r = await api('/api/studio/projects/' + p.id + '/sync-canvas',
+                          'POST', payload);
+        state.runError = '';
+        close();
+        toast('已同步到《' + (r.canvas_title || '画布') + '》：资产 ' +
+              r.asset_nodes + ' 个、分镜 ' + r.board_nodes + ' 个节点');
+        refreshProject(p.id);
+      } catch (e) {
+        btn.disabled = false;
+        $('syncErr').textContent = errText(e);
+      }
+    });
+  }
+
   function renderDetail() {
     var p = state.project;
     if (!p) return;
@@ -162,14 +237,7 @@
     $('btnAuto').addEventListener('click', function () {
       runCall('/api/studio/projects/' + p.id + '/auto');
     });
-    $('btnSync').addEventListener('click', async function () {
-      try {
-        var d = await api('/api/studio/projects/' + p.id + '/sync-canvas', 'POST', {});
-        state.runError = '';
-        toast('已同步：资产 ' + d.asset_nodes + ' 个、分镜 ' + d.board_nodes + ' 个节点');
-        refreshProject(p.id);
-      } catch (e) { showRunError(e); }
-    });
+    $('btnSync').addEventListener('click', function () { openSyncDialog(p); });
     var rb = $('btnReadback');
     if (rb) rb.addEventListener('click', async function () {
       try {

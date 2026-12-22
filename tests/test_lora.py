@@ -622,6 +622,26 @@ class CanvasDockLoraTests(unittest.TestCase):
         self.assertIn("var loraOn = !!(window.__loraPicker &&", menu)
         self.assertIn("window.__loraPicker.canLora(node) && loraAllowed(node));", menu)
 
+    def test_dock_card_binds_lora_and_submit_carries_it(self):
+        """2026-12-22 全流程 P1：dock「参数」卡里选了 LoRA 却不进提交体。
+
+        根因是 dock 调 bindParamsBox 只给容器+节点、没传 loraOn，绑定
+        只认显式参数，于是选择器从未绑定、node.loras 恒空。锁两条：
+        ① loraOn 未传时按 DOM 里的 LoRA 块派生绑定；
+        ② legacy 提交体缺 loras 时按 snapshot 节点补齐 {name,strength}。
+        """
+        menu = self._menu()
+        self.assertIn("if (loraOn === undefined)", menu)
+        self.assertIn("box.querySelector('[data-lora-block]')", menu)
+        self.assertIn("function injectNodeLoras(input, init)", menu)
+        self.assertIn("body.loras = loras;", menu)
+        picker = (ROOT / "static" / "js" / "canvas-lora-picker.js").read_text(
+            encoding="utf-8", errors="replace")
+        # 提交形状 {name, strength}，只有模板自带行才多带 node
+        self.assertIn("var row = { name: name, strength: Number(item.strength || 0.8) };",
+                      picker)
+        self.assertIn("if (item.node) row.node = String(item.node);", picker)
+
     def test_gate_reuses_cmm_judgement(self):
         menu = self._menu()
         # 判定不重写：loraAllowed 只在 canvas-model-menu 定义一次（provider

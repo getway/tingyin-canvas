@@ -304,13 +304,22 @@ def mutate(project_id: str, fn) -> dict[str, Any]:
     return _mutate(project_id, fn)
 
 
-def find_by_canvas(canvas_id: str) -> dict[str, Any] | None:
-    """画布 → 创作台项目（顶栏「返回创作台」判据；普通画布返回 None）。"""
+def find_all_by_canvas(canvas_id: str) -> list[dict[str, Any]]:
+    """画布 → 全部创作台项目（双项目同画布时返回入口要能逐个选）。
+
+    按项目创建时间排序，顺序稳定；普通画布返回空列表。
+    """
     cid = str(canvas_id or "").strip()
     if not cid:
-        return None
-    for project in _load().values():
-        if isinstance(project, dict) and not project.get("deleted_at") \
-                and str(project.get("canvas_id") or "") == cid:
-            return {"id": project["id"], "title": project.get("title") or ""}
-    return None
+        return []
+    rows = [p for p in _load().values()
+            if isinstance(p, dict) and not p.get("deleted_at")
+            and str(p.get("canvas_id") or "") == cid]
+    rows.sort(key=lambda p: (int(p.get("created_at") or 0), str(p.get("id"))))
+    return [{"id": p["id"], "title": p.get("title") or ""} for p in rows]
+
+
+def find_by_canvas(canvas_id: str) -> dict[str, Any] | None:
+    """画布 → 第一个创作台项目（兼容旧调用；多项目用 find_all_by_canvas）。"""
+    rows = find_all_by_canvas(canvas_id)
+    return rows[0] if rows else None

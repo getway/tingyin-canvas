@@ -118,4 +118,67 @@ groups = state.canvas.settings.canvasGroups;
 assert.ok(!groups.some((g) => g.studioProjectId === 'A'),
   '手动解组后不许自动重建');
 
+/* 手动长视频（2026-12-22 全流程 P1）：创建即默认建组、两条不混排、
+   增量段只进自己组、手动解组不重建——与导演台同步同一套口径 */
+function manualState() {
+  return {
+    nodes: [
+      { id: 'lf_one', type: 'longform', name: '', x: 80, y: 80, w: 430, h: 266,
+        prompt: '长视频一：少女清晨在山间小路上奔跑' },
+      { id: 'lf_two', type: 'longform', name: '', x: 80, y: 500, w: 430, h: 266,
+        prompt: '长视频二：夜晚海边灯塔与渔船' },
+      { id: 'seg_b', type: 'minimax', title: '镜2', x: 900, y: 80, w: 380, h: 280,
+        longformRef: { node_id: 'lf_one', order: 1 } },
+      { id: 'seg_a', type: 'minimax', title: '镜1', x: 560, y: 80, w: 380, h: 280,
+        longformRef: { node_id: 'lf_one', order: 0 } },
+      { id: 'loose2', type: 'prompt', title: '散节点', x: 0, y: 2000, w: 300, h: 134 },
+    ],
+    connections: [], canvas: { settings: {} },
+  };
+}
+const mState = manualState();
+const mApi = boot(mState);
+mApi.ensureStudioGroups(mState);
+let mGroups = mState.canvas.settings.canvasGroups;
+assert.strictEqual(mGroups.length, 2, '两条手动长视频各建一组');
+const gOne = mGroups.find((g) => g.longformNodeId === 'lf_one');
+const gTwo = mGroups.find((g) => g.longformNodeId === 'lf_two');
+assert.ok(gOne && gTwo, '手动组带 longformNodeId');
+assert.strictEqual(gOne.id, 'grp_longform_lf_one');
+assert.ok(gOne.name.endsWith('· 长视频'), '组名与导演台同口径: ' + gOne.name);
+assert.strictEqual(gOne.nodeIds.slice().sort().join(','),
+  'lf_one,seg_a,seg_b', '段节点进自己组');
+assert.strictEqual(gTwo.nodeIds.join(','), 'lf_two', '另一条长视频不混入');
+/* 整块排布：两块纵向分开，段序左→右 */
+const mPlan = mApi.studioBlockPlan(mState);
+assert.strictEqual(mPlan.blocks.length, 2);
+assert.ok(mPlan.blocks[1].y >= mPlan.blocks[0].y + mPlan.blocks[0].h,
+  '手动长视频整块排布不混排');
+const mPos = {};
+mPlan.at.forEach((it) => { mPos[it.n.id] = it; });
+assert.ok(mPos.seg_b.x > mPos.seg_a.x, '段序左→右');
+assert.ok(mPos.lf_two.y >= mPlan.blocks[0].y + mPlan.blocks[0].h,
+  '第二条长视频不在第一块里');
+/* 增量段：新段只进自己组，不抢已在别组的节点 */
+mState.nodes.push({ id: 'seg_c', type: 'minimax', title: '镜3',
+  x: 1240, y: 80, w: 380, h: 280,
+  longformRef: { node_id: 'lf_one', order: 2 } });
+mApi.ensureStudioGroups(mState);
+mGroups = mState.canvas.settings.canvasGroups;
+assert.strictEqual(mGroups.length, 2, '增量段不新建组');
+assert.ok(mGroups.find((g) => g.longformNodeId === 'lf_one')
+  .nodeIds.includes('seg_c'), '增量段进自己组');
+assert.ok(!mGroups.find((g) => g.longformNodeId === 'lf_two')
+  .nodeIds.includes('seg_c'), '增量段不进别组');
+/* 手动解组：dismissed 后不重建，另一条不受影响 */
+mState.canvas.settings.canvasGroups = mGroups.filter(
+  (g) => g.longformNodeId !== 'lf_one');
+mState.canvas.settings.studioGroupDismissed = { 'manual:lf_one': true };
+mApi.ensureStudioGroups(mState);
+mGroups = mState.canvas.settings.canvasGroups;
+assert.ok(!mGroups.some((g) => g.longformNodeId === 'lf_one'),
+  '手动解组后不许自动重建手动组');
+assert.ok(mGroups.some((g) => g.longformNodeId === 'lf_two'),
+  '另一条长视频组保留');
+
 console.log('probe_longvideo_grouping: OK');

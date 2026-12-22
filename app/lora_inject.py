@@ -70,9 +70,14 @@ def collect(node: Optional[dict], payload: Optional[dict] = None) -> list[dict]:
     out: list[dict] = []
     if isinstance(raw, list):
         for item in raw:
+            if isinstance(item, str):
+                # 裸字符串行 = 只给名字、强度吃默认。旧契约直达执行层时
+                # 不经 gen_api._loras_of 归一，这里不认就等于静默丢掉。
+                item = {"name": item}
             if not isinstance(item, dict):
                 continue
-            name = str(item.get("name") or item.get("lora") or "").strip()
+            name = str(item.get("name") or item.get("lora")
+                       or item.get("lora_name") or "").strip()
             if not name:
                 continue
             # node = 模板自带的 LoRA 节点号：这种行不追加权重，只调那条已有节点的

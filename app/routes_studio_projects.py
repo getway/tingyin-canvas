@@ -103,9 +103,14 @@ def submit_shot(project_id: str, item_id: str):
 
 
 @router.post("/api/studio/projects/{project_id}/sync-canvas")
-def sync_canvas(project_id: str):
+def sync_canvas(project_id: str, payload: dict = Body(default={})):
+    """同步到画布：payload 可带 target_canvas_id（已有画布）或
+    create_new=true（新建）；都不带走当前绑定/自动新建旧口径。"""
     try:
-        return studio_run.sync_to_canvas(project_id)
+        return studio_run.sync_to_canvas(
+            project_id,
+            target_canvas_id=str(payload.get("target_canvas_id") or ""),
+            create_new=bool(payload.get("create_new")))
     except StudioError as exc:
         raise _err(exc) from exc
 
@@ -239,11 +244,17 @@ def adapt(payload: dict = Body(default={})):
 
 @router.get("/api/studio/by-canvas/{canvas_id}")
 def by_canvas(canvas_id: str):
-    """画布顶栏「返回创作台」判据：普通画布 404，顶栏不显示入口。"""
-    row = studio_store.find_by_canvas(canvas_id)
-    if row is None:
+    """画布顶栏「返回创作台」判据：普通画布 404，顶栏不显示入口。
+
+    双项目同画布时 projects 列全部项目（顶栏出选择菜单）；
+    project/url 保留首个项目，兼容旧前端。
+    """
+    rows = studio_store.find_all_by_canvas(canvas_id)
+    if not rows:
         raise HTTPException(status_code=404, detail="这张画布不属于创作台项目")
-    return {"project": row, "url": f"/studio?project={row['id']}"}
+    projects = [dict(r, url=f"/studio?project={r['id']}") for r in rows]
+    return {"project": projects[0], "projects": projects,
+            "url": projects[0]["url"]}
 
 
 @router.post("/api/studio/projects/{project_id}/queue")

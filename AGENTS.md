@@ -1289,7 +1289,10 @@ E 盘两个资源包）的子目录一律摊平到各个 `kind` 目录顶层；�
 
 **13.1.3 「随机可用」这一档。** `channelId = 'any'` = 池里谁闲用谁，与「跟随全局」（钉在全局默认）是两回事。
 值不是 `'auto'`（后者语义是「跟随全局」，混用会让两者变成同一个值）。解析不用特判：`channels.expand('any')`
-返回全部启用端点，执行池按 `least_queue` 挑，掉线的由 `DEAD_PENALTY` 垫底。`listing(probe=1)` 另返一份 `any`
+返回全部启用端点，执行池挑机前先探活（所有策略，不只 `least_queue`），离线端剔出候选；
+候选全离线明确报错不派单，**不许回落默认本机地址**（`exec_pool._raise_if_dead`；`mode=serial`
+与没配池除外）。`auto`/空 = 跟随全局（显式默认只走那条、没表态全池自动调度），窄接口
+`resolve_run('any')` 与旧契约 `channel_keys('any')` 同口径。`listing(probe=1)` 另返一份 `any`
 （含 `pick` 落点、`pick_key`、`available[{url,label,concurrency,has_token}]`），右栏必须写出端点配置本体。
 **厂商是第一层**：顶部三档 ComfyUI / 外部 API / 本机浏览器，**下面三档共用一张「胶囊 + 双列模型卡」网格**
 （2026-12-11 用户收口：左列渠道 / 右列模型的两栏退休，「统一在一起选择，选择完显示渠道和具体模型」）。
@@ -3124,12 +3127,15 @@ skills 注册表在 `app/studio_skills.py`，用户覆盖存 `data/studio-skills
 二期：生成队列在 `app/studio_queue.py`（资产回填/分镜批量共用，并发可配、
 失败重试、全完通知走仙宫云渠道）；题材助手写锁草稿不确认；类型包
 `genre_pack` 选中后规则进提示词、停用不生效；合成清单+一键合成接 canvas
-compose；画布顶栏返回入口判据 `/api/studio/by-canvas/<id>`。
+compose；画布顶栏常显「创作台」入口跳 `/studio`，同步画布按
+`/api/studio/by-canvas/<id>` 升级为「返回创作台 · 项目」（移动端收进「更多」）。
 模板规则出处与许可见 NOTICE，只吸收结构不抄原文、不带第三方脚本（R6）。
 执行层硬门在 `app/studio_gates.py`：角色四视图未齐不许进分镜生成、
 分镜结构化校验/质检前置打回重写、锁非法值报错、题材助手冲突以锁为准。
 长视频节点默认按项目分组分块（同步落位/排版模板都不许把段节点排到
-其他长视频下，手动解组不重建；`app/studio_canvas_layout.py`）。
+其他长视频下，手动解组不重建；`app/studio_canvas_layout.py`）；手动创建的
+长视频节点同口径默认建组（pid `manual:<节点id>`、组 `grp_longform_*`，
+段节点带 `longformRef.node_id/order` 只进自己组，解组 dismissed 不重建）。
 创建长视频节点可填提示词 + 可选 AI 辅助扩写拆段，未配置给快速配置入口。
 用例：`tests/test_studio.py`、`tests/test_studio_phase2.py`、`tests/test_studio_gates.py`、
 `tests/test_studio_longvideo_grouping.py`、`tests/probe_longvideo_grouping.js`。

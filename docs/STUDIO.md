@@ -90,10 +90,18 @@ asset_ids,prompt,task_id,output_url,node_id}`），正文 `content` 保留模型
   时对话框可填提示词并可选 AI 辅助扩写/拆段（`app/longform_prompt.py`），
   未配置 AI 给快速配置入口（设置 → AI 助手），不阻断手动创建。
 - **回读**：按 `studioRef` 扫画布节点，把节点产物 URL / 任务状态回写条目。
+- **同步目标可选**（2026-12-22）：「同步到画布」先弹目标选择——当前
+  绑定画布 / 新建画布 / 已有画布列表（`POST .../sync-canvas` 带
+  `target_canvas_id` 或 `create_new`，都不带走旧口径）。选已有画布
+  即双项目同画布：本项目整块排在已有内容下方、单独成组，重复同步
+  幂等更新；同步后项目改绑到所选画布，旧画布节点保留。目标画布
+  不存在回 404，不静默新建。
 - **互跳**：创作台「在画布打开」→ `/h3?id=<canvas_id>&node=<node_id>`；
   画布顶栏「返回创作台」chip（`canvas-studio-return.js`，判据
   `GET /api/studio/by-canvas/<id>`，普通画布 404 不显示）→
-  `/studio?project=<id>`，创作台按深链打开项目。
+  `/studio?project=<id>`，创作台按深链打开项目。双项目同画布时
+  接口 `projects` 列全部项目，chip 点开菜单逐个选，当前选中节点
+  所属项目标「当前选中节点」排前面。
 
 ## 5. Skills 注册表（后台可配置）
 

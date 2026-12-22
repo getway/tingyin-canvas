@@ -1764,6 +1764,14 @@
       box.addEventListener('change', onParamInput);
       box.addEventListener('click', onParamClick);
     }
+    /* 调用方没传 loraOn（dock 合并卡只给容器+节点）时按 DOM 里有没有
+       LoRA 块派生：paramsBlock 画出这块时已经过 canLora+loraAllowed
+       判定。以前这里只认显式参数，dock 卡里的 LoRA 选择器从未绑定——
+       选了只改 select 的显示值，node.loras 一直是空，提交体自然没有
+       loras（2026-12-22 全流程 P1）。 */
+    if (loraOn === undefined) {
+      loraOn = !!(box.querySelector && box.querySelector('[data-lora-block]'));
+    }
     if (loraOn && window.__loraPicker) {
       window.__loraPicker.bind(box, node);
       window.__loraPicker.paint(box);
@@ -3104,10 +3112,37 @@
     return Object.assign({}, init, { body: JSON.stringify(body) });
   }
 
+  /* legacy 提交兜底：节点上选了 LoRA、组装体却没带 loras 时按 snapshot
+     节点补齐（{name, strength[, node]}，与后端 lora_inject.collect 同
+     形状）。正常链 compose 已把 node.loras 收进 body.loras，这里只补
+     缺口（内嵌工作流/自定义组装等没收的路），已有 loras 一字不动；
+     挂不了 LoRA 的模型（豆包/厂商）不带，避免后端整单 400。 */
+  function injectNodeLoras(input, init) {
+    if (!init || typeof init.body !== 'string') return init;
+    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (String(url).split('?')[0] !== LEGACY) return init;
+    var method = String(init.method || 'GET').toUpperCase();
+    if (method !== 'POST') return init;
+    var body;
+    try { body = JSON.parse(init.body); } catch (err) { return init; }
+    if (!body || typeof body !== 'object') return init;
+    if (Array.isArray(body.loras) && body.loras.length) return init;
+    var nodeId = ((body.snapshot || {}).node_id) || '';
+    var node = nodeId ? nodeById(nodeId) : null;
+    if (!node || !window.__loraPicker || !window.__loraPicker.lorasOf) return init;
+    if (window.__loraPicker.canLora && !window.__loraPicker.canLora(node)) return init;
+    if (!loraAllowed(node)) return init;
+    var loras = window.__loraPicker.lorasOf(node);
+    if (!loras.length) return init;
+    body.loras = loras;
+    return Object.assign({}, init, { body: JSON.stringify(body) });
+  }
+
   var original = window.fetch;
   if (typeof original === 'function') {
     window.fetch = function patchedFetch(input, init) {
       init = injectTemplateParams(input, init);
+      init = injectNodeLoras(input, init);
       var rw = rewrite(input, init);
       if (rw && rw.blocked) {
         /* 提交前校验没过：不发任何后端请求。返回一个 ok:false 的 Response，
@@ -3128,7 +3163,9 @@
       }
       var ctx = state.lastRewrite || {};
       var self = this;
-      var args = arguments;
+      /* 降级重发要用注入后的 init（模板参数/LoRA 都在里面），
+         回退原始 arguments 会把注入丢掉 */
+      var args = [input, init];
       return original.call(this, rw.url, Object.assign({}, init, { body: rw.body }))
         .then(function (res) {
           if (res && res.ok) { rememberTask(res, ctx); return res; }

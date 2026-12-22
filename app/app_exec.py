@@ -393,9 +393,17 @@ def resolve_run(model: dict, channel_id: str = "", node_key: str = "") -> list[s
     cid = str(channel_id or "").strip()
     node = str(node_key or "").strip()
     if not cid or cid == AUTO:
+        # 跟随全局：resolve → targets_of → channels.expand("")，
+        # 显式全局默认（远程）只走那条，没表态才全池自动调度。
         return _pin(resolve(model), node)
     if _external_model(str((model or {}).get("id") or "")) is not None:
         return []
+    if cid == channels.ANY:
+        # 随机可用不是渠道，find() 查不到：以前落进「无效渠道回落应用
+        # 配置」，窄接口与旧契约 channel_keys('any') 口径分叉。
+        # 与 expand('any') 同口径：全池启用端点为候选，调度剔离线。
+        return _pin([k for k in channels.expand(cid) if k in valid_keys()],
+                    node)
     try:
         reg = channels.load()
         hit = channels.find(reg, cid)
@@ -504,6 +512,8 @@ def channel_keys(channel_id: str = "", node_key: str = "") -> list[str]:
     """
     cid = str(channel_id or "").strip()
     node = str(node_key or "").strip()
+    if cid == AUTO:
+        cid = ""          # auto = 跟随全局，与空值同一条路（见 expand）
     if cid:
         keys = [k for k in channels.expand(cid)]
         _note_fallback(cid, keys)

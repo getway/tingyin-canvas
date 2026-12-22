@@ -49,6 +49,34 @@
 
   function isLongform(n) { return !!n && String(n.type) === 'longform'; }
   lf.isLongform = isLongform;
+
+  /* 手动长视频默认建组（与导演台同步同口径：确定性组 id、组名
+     「<标题> · 长视频」、只认领无组节点、手动解组 dismissed 后不
+     重建）：实现只在 canvas-layout-tidy 的 ensureStudioGroups 一份，
+     这里只在「长视频/段节点集合变了」时喊它一次——创建、粘贴、
+     增量段（longformRef 指回本节点）出现都走这条，段只进自己组。 */
+  var groupSig = '';
+  function ensureGroups() {
+    var st = stateOf();
+    if (!st || !Array.isArray(st.nodes)) return;
+    var ids = [];
+    st.nodes.forEach(function (n) {
+      if (isLongform(n)) {
+        ids.push(n.id + ':' + String(n.name || n.prompt || '').slice(0, 24));
+      }
+      else if (n && n.longformRef && n.longformRef.node_id) {
+        ids.push(n.id + '>' + n.longformRef.node_id);
+      }
+    });
+    var sig = ids.join(',');
+    if (sig === groupSig || !ids.length) return;
+    if (!window.__ltidy || !window.__ltidy.ensureStudioGroups) return;
+    groupSig = sig;
+    try {
+      window.__ltidy.ensureStudioGroups(st);
+    } catch (e) { groupSig = ''; /* 排版/打开时还会补建 */ }
+  }
+  lf.ensureGroups = ensureGroups;
   /* 轮询/冒烟探针共用：把服务端 job 快照回填到节点（segments/成片池/状态） */
   lf.applyJob = applyJob;
 
@@ -105,6 +133,7 @@
     if (lf.off) return;
     var st = stateOf();
     if (!st || !Array.isArray(st.nodes)) return;
+    ensureGroups();
     st.nodes.forEach(function (n) {
       if (!isLongform(n)) return;
       /* 新建节点预填提示词：配方已缓存且节点还是空词时补底稿（幂等，只写空） */
@@ -547,6 +576,8 @@
         n.prompt = finalPrompt;
         n.aiAssist = useAi;
         n.segmentPrompts = segmentPrompts || [];
+        /* 默认建组：组名按提示词标题，整块排布/不混排走排版同一套 */
+        ensureGroups();
         saveSoon();
         if (x.render) x.render();
       }

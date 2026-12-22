@@ -16,6 +16,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import canvas_store
+from .studio_store import StudioError
+
 GROUP_COLORS = ["#6f8dff", "#39b98a", "#e79a3c", "#b483ff", "#ef6b8a", "#3fb6d8"]
 ASSET_W, ASSET_H, ASSET_DY = 332, 260, 300
 BOARD_W, BOARD_H = 380, 280
@@ -155,3 +158,32 @@ def ensure_group(canvas: dict, project: dict, member_ids: list) -> dict | None:
         if not mine.get("color"):
             mine["color"] = GROUP_COLORS[0]
     return mine
+
+
+def resolve_target_canvas(project: dict, target_canvas_id: str = "",
+                          create_new: bool = False) -> tuple[dict, str]:
+    """同步目标画布三选一（导演台同步弹窗）：已有画布 / 新建 / 当前绑定。
+
+    选已有即双项目同画布（整块排在已有内容下方、单独成组，见上）；
+    目标不存在回 404，不静默新建。改绑由调用方落项目记录。
+    """
+    target = str(target_canvas_id or "").strip()
+    if create_new and target:
+        raise StudioError("目标画布只能选一个：新建和已有画布不能同时选")
+    canvas_id = str(project.get("canvas_id") or "")
+    canvas = None
+    if target:
+        try:
+            canvas = canvas_store.load_canvas(target)
+        except Exception:
+            raise StudioError("目标画布不存在或已删除，请重新选择", 404)
+        canvas_id = target
+    elif not create_new and canvas_id:
+        try:
+            canvas = canvas_store.load_canvas(canvas_id)
+        except Exception:
+            canvas_id = ""
+    if canvas is None:
+        canvas = canvas_store.new_canvas(title=f"{project['title']} · 创作台")
+        canvas_id = canvas["id"]
+    return canvas, canvas_id

@@ -515,8 +515,13 @@ def expand(cid: str = "") -> list[str]:
     reg = load()
     wanted = str(cid or "").strip()
     if wanted == ANY:
-        # 随机可用：不认渠道，池里所有启用端点都是候选（调度再按负载挑）
+        # 随机可用：不认渠道，池里所有启用端点都是候选（调度再按在线/负载挑）
         return sorted(available_keys())
+    if wanted == AUTO:
+        # auto = 跟随全局默认，与空值同一口径。以前 auto 落进下面的
+        # find(默认) 分支：没显式设默认时默认是 ch-local，于是「跟随全局」
+        # 被钉死离线本机，全局/池里配的远程永远轮不到。
+        wanted = ""
     if not wanted and not reg.get("default_explicit"):
         return sorted(available_keys())
     ch = find(reg, wanted) or find(reg, reg["default"]) \

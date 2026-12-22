@@ -131,18 +131,33 @@
     return isFinite(start) && start > 0 ? start : 999;
   }
 
-  /* —— 导演台长视频分组（2026-12-22 用户「默认给长视频分节点分组，避免
+  /* —— 长视频分组（2026-12-22 用户「默认给长视频分节点分组，避免
      排序到其他长视频节点下」）——
-     节点身份只认 studioRef.project_id（同步时写入，含 order 段序与
-     project_title）；排版的每条路都先按项目分块/分段，组内按段序，
-     不许两个长视频的段节点在同一列/同一网格里交替或串行。无 studioRef
-     的旧节点保持原行为。 */
+     身份两条同口径：导演台同步节点认 studioRef.project_id（同步时
+     写入，含 order 段序与 project_title）；手动创建的长视频节点
+     （type=longform）以自己为一路（pid=manual:<节点id>），它的段
+     节点带 longformRef.node_id 指回它、longformRef.order 记段序，
+     增量段只进自己这组。排版的每条路都先按路分块/分段，组内按
+     段序，不许两条长视频的段节点在同一列/同一网格里交替或串行。 */
   function studioPid(n) {
     var ref = n && n.studioRef;
-    return (ref && ref.project_id) ? String(ref.project_id) : '';
+    if (ref && ref.project_id) return String(ref.project_id);
+    if (n && String(n.type) === 'longform' && n.id) return 'manual:' + n.id;
+    var lf = n && n.longformRef;
+    if (lf && lf.node_id) return 'manual:' + lf.node_id;
+    return '';
+  }
+  function isManualPid(pid) { return String(pid || '').indexOf('manual:') === 0; }
+  /* 手动长视频的组名标题：节点名优先，没有就取提示词首段；
+     与导演台同口径拼「<标题> · 长视频」（ensureStudioGroups）。 */
+  function manualTitle(n) {
+    var t = String((n && (n.name || n.title)) || '').trim();
+    if (!t) t = String((n && n.prompt) || '').replace(/\s+/g, ' ').trim();
+    if (t.length > 20) t = t.slice(0, 20) + '…';
+    return t;
   }
   function studioOrder(n) {
-    var ref = (n && n.studioRef) || {};
+    var ref = (n && (n.studioRef || n.longformRef)) || {};
     var v = Number(ref.order);
     if (isFinite(v) && v >= 0) return v;
     v = Number(ref.no);
@@ -151,8 +166,12 @@
     return c >= 999 ? 999 : c - 1;
   }
   function studioStageRank(n) {
-    var stage = String(((n && n.studioRef) || {}).stage || '');
-    return stage === 'asset' ? 0 : (stage === 'board' ? 1 : 2);
+    /* 手动长视频本体当资产列的锚点，段节点进分镜网格 */
+    if (n && String(n.type) === 'longform') return 0;
+    var stage = String(((n && (n.studioRef || n.longformRef)) || {}).stage || '');
+    if (stage === 'asset') return 0;
+    if (stage === 'board') return 1;
+    return (n && n.longformRef && n.type === 'minimax') ? 1 : 2;
   }
   /* 项目次序按当前锚点（左上角）排：重排后还是原来那一路，不跳序 */
   function studioProjects(s) {
@@ -170,6 +189,10 @@
       var p = map.get(pid);
       p.nodes.push(n);
       if (!p.title) p.title = String((n.studioRef || {}).project_title || '');
+      /* 手动路的标题认长视频本体（段节点先被扫到时别拿段名当组名） */
+      if (String(n.type) === 'longform' && manualTitle(n)) {
+        p.title = manualTitle(n);
+      }
       var rank = studioStageRank(n);
       (rank === 0 ? p.assets : (rank === 1 ? p.board : p.other)).push(n);
       p.minX = Math.min(p.minX, Number(n.x) || 0);
@@ -773,6 +796,11 @@
      老画布同步时没建组的，排版/打开画布时补上，位置一像素不动。 */
   var STUDIO_COLORS = ['#6f8dff', '#39b98a', '#e79a3c', '#b483ff', '#ef6b8a', '#3fb6d8'];
   function studioGroupId(pid) {
+    /* 手动长视频组与导演台组分开命名空间，id 仍确定性（重复建组认同一组） */
+    if (isManualPid(pid)) {
+      return 'grp_longform_' + String(pid).slice(7)
+        .replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    }
     return 'grp_studio_' + String(pid).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
   }
   function ensureStudioGroups(s) {
@@ -805,23 +833,28 @@
         if (keep.indexOf(n.id) < 0 && !elsewhere[n.id]) keep.push(n.id);
       });
       if (!keep.length) return;
-      var name = (p.title || '长视频') + ' · 长视频';
+      var name = p.title ? p.title + ' · 长视频' : '长视频';
       if (!mine) {
         var used = {};
         groups.forEach(function (g) { if (g) used[g.color] = 1; });
         var color = STUDIO_COLORS.find(function (c) { return !used[c]; })
           || STUDIO_COLORS[groups.length % STUDIO_COLORS.length];
-        groups.push({
+        var grp = {
           id: gid, name: name, color: color, nodeIds: keep,
           studioProjectId: p.pid, ts: Date.now()
-        });
+        };
+        if (isManualPid(p.pid)) grp.longformNodeId = String(p.pid).slice(7);
+        groups.push(grp);
         changed += 1;
       } else if (mine.id !== gid || mine.studioProjectId !== p.pid
-        || (mine.nodeIds || []).join() !== keep.join()) {
+        || (mine.nodeIds || []).join() !== keep.join()
+        || (!mine.name || mine.name === '长视频') && name !== '长视频') {
         mine.id = gid;
         mine.studioProjectId = p.pid;
+        if (isManualPid(p.pid)) mine.longformNodeId = String(p.pid).slice(7);
         mine.nodeIds = keep;
-        if (!mine.name) mine.name = name;
+        /* 用户改过的组名不覆盖；只有空名/占位名才补标题 */
+        if (!mine.name || mine.name === '长视频') mine.name = name;
         changed += 1;
       }
     });

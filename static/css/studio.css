@@ -112,6 +112,7 @@ select.st-tool-pill{appearance:none;-webkit-appearance:none}
 .st-hint{color:var(--st-text2);font-size:13.5px;line-height:1.75}
 .st-sec-head .st-hint{margin:10px 0 0;max-width:760px}
 .st-empty{color:var(--st-text2);padding:28px;line-height:1.8;font-size:14.5px}
+.st-empty .btn{margin-top:14px}
 .st-err{color:var(--st-danger);margin-top:10px;white-space:pre-wrap;font-size:13.5px;line-height:1.7}
 .st-err:empty{margin:0}
 
@@ -151,13 +152,23 @@ select.st-tool-pill{appearance:none;-webkit-appearance:none}
 }
 .st-card h3{margin:0 0 12px;font-size:19px;color:var(--st-text)}
 .st-card h3 small{font-size:13px;color:var(--st-gold2);font-weight:500;margin-left:8px}
+.st-stages-wrap{position:relative}
+.st-stages-wrap::after{
+  content:"›";position:absolute;right:0;top:50%;transform:translateY(-50%);
+  width:44px;height:64px;display:grid;place-items:center;pointer-events:none;
+  font-size:22px;color:var(--st-gold2);opacity:0;transition:opacity .15s;
+  background:linear-gradient(90deg,transparent,var(--st-bg) 70%);
+}
+.st-stages-wrap.has-overflow:not(.at-end)::after{opacity:1}
 .st-stages{
   display:flex;align-items:flex-start;gap:0;margin:26px 0;overflow-x:auto;
   padding:6px 2px 10px;scrollbar-width:none;
+  scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;
 }
 .st-stages::-webkit-scrollbar{display:none}
 .st-stage{
   position:relative;flex:1;min-width:104px;min-height:44px;padding:0 6px;
+  scroll-snap-align:start;
   display:flex;flex-direction:column;align-items:center;gap:8px;color:var(--st-text2);
   font-size:14px;font-weight:500;
 }
@@ -263,7 +274,31 @@ body.st-embed .st-skills{padding-top:28px}
 
 /* 移动端 */
 @media (max-width:820px){
-  .st-content{padding:0 16px 56px}
+  /* 内容底部留出悬浮钮+底栏的高度，最后一张卡能滚出遮挡区 */
+  .st-content{padding:0 16px calc(150px + env(safe-area-inset-bottom))}
+  /* 底栏（全局 mobile 层把侧栏转底栏）：本页作用域内放宽每项、
+     溢出时右缘渐隐+箭头提示还有更多（设置等入口在屏外，QA P1-3）。
+     选择器带 body.st-page 压过运行时后注入的 mobile.css。 */
+  body.st-page .shell > .side{position:relative}
+  body.st-page .shell > .side::after{
+    content:"›";position:absolute;right:0;top:0;bottom:env(safe-area-inset-bottom);
+    width:36px;display:grid;place-items:center;pointer-events:none;
+    font-size:20px;color:var(--st-gold2);opacity:0;transition:opacity .15s;
+    background:linear-gradient(90deg,transparent,var(--st-bg) 75%);
+  }
+  body.st-page .shell > .side.has-overflow:not(.at-end)::after{opacity:1}
+  body.st-page .shell > .side .side-scroll{
+    scroll-snap-type:x proximity;padding-right:28px;
+  }
+  body.st-page .shell > .side .side-item{
+    flex:1 0 64px;scroll-snap-align:start;
+  }
+  /* 对话创作悬浮钮收成小圆钮，不再压住立项锁卡标题（QA P1-3） */
+  body.st-page .ga-launch{
+    width:48px;height:48px;min-height:48px;padding:0;justify-content:center;
+    bottom:calc(70px + env(safe-area-inset-bottom));
+  }
+  body.st-page .ga-launch::after{content:none}
   .st-hero{padding:36px 0 4px}
   .st-hero-title{font-size:34px}
   .st-hero-sub{font-size:14.5px;margin-bottom:26px}

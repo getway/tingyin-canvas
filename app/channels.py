@@ -112,6 +112,8 @@ def all_nodes() -> list[dict]:
                         "url": ep["url"], "concurrency": ep["concurrency"],
                         "enabled": bool(ep.get("enabled", True)),
                         "has_token": bool(ep.get("token_env") or ep.get("token_file")),
+                        "auth_type": str(ep.get("auth_type") or "bearer"),
+                        "auth_user": str(ep.get("auth_user") or ""),
                         "plugin": cfg.get("pid") or pid})
     return out
 
@@ -617,10 +619,14 @@ def _add_nodes(rows: Any, advanced: Any) -> list[str]:
         wanted.append(url)
         if url in by_url:
             token = str(row.get("token") or "").strip()
+            ep = by_url[url]
             if token:
-                ep = by_url[url]
                 ep["token_file"] = _endpoint_token(row, DEFAULT_PID, ep["id"])
                 ep["token_env"] = ""      # 直接填的口令赢过变量名，避免两处打架
+                touched = True
+            if "auth_type" in row or "auth_user" in row:
+                ep["auth_type"] = str(row.get("auth_type") or "bearer")
+                ep["auth_user"] = str(row.get("auth_user") or "")
                 touched = True
             continue
         eid = "ep-" + uuid.uuid5(uuid.NAMESPACE_URL, url).hex[:10]
@@ -631,6 +637,8 @@ def _add_nodes(rows: Any, advanced: Any) -> list[str]:
             "concurrency": row.get("concurrency", 1),
             "token_env": str(row.get("token_env") or ""),
             "token_file": _endpoint_token(row, DEFAULT_PID, eid),
+            "auth_type": str(row.get("auth_type") or "bearer"),
+            "auth_user": str(row.get("auth_user") or ""),
         })
         touched = True
     if touched:
@@ -663,21 +671,27 @@ def _set_node_tokens(rows: Any) -> list[str]:
             continue
         key = str(item.get("key") or "").strip()
         token = str(item.get("token") or "").strip()
-        if not key or not token or ":" not in key:
+        if not key or ":" not in key:
+            continue
+        if not token and "auth_type" not in item and "auth_user" not in item:
             continue
         pid, _, eid = key.partition(":")
-        by_pid.setdefault(pid, []).append((eid, token))
+        by_pid.setdefault(pid, []).append((eid, token, item))
     changed: list[str] = []
     for pid, pairs in by_pid.items():
         cfg = exec_pool.load(pid)
         index = {ep["id"]: ep for ep in cfg["endpoints"]}
         touched = False
-        for eid, token in pairs:
+        for eid, token, item in pairs:
             ep = index.get(eid)
             if not ep:
                 continue
-            ep["token_file"] = _endpoint_token({"token": token}, pid, eid)
-            ep["token_env"] = ""
+            if token:
+                ep["token_file"] = _endpoint_token({"token": token}, pid, eid)
+                ep["token_env"] = ""
+            if "auth_type" in item or "auth_user" in item:
+                ep["auth_type"] = str(item.get("auth_type") or "bearer")
+                ep["auth_user"] = str(item.get("auth_user") or "")
             touched = True
         if not touched:
             continue
@@ -972,7 +986,8 @@ def set_node_enabled(key: str, enabled: bool) -> dict:
     return {"ok": True, "key": key, "enabled": want}
 
 
-def test_url(url: str, protocol: str = "comfyui", token: str = "") -> dict:
+def test_url(url: str, protocol: str = "comfyui", token: str = "",
+             auth_type: str = "bearer", auth_user: str = "") -> dict:
     """保存前就能验：ComfyUI 打 /system_stats，外部 API 只验根地址可达。
 
     外部 API 不做鉴权探测（各家的鉴权错误码不一致），401/403/404 都算「地址通了」。
@@ -1001,10 +1016,17 @@ def test_url(url: str, protocol: str = "comfyui", token: str = "") -> dict:
             ok, detail = False, str(exc)[:160]
         return {"ok": ok, "url": base, "detail": detail,
                 "elapsed_ms": int((time.time() - started) * 1000)}
+    headers = None
+    if key and str(auth_type or "bearer").strip().lower() == "basic":
+        import base64
+        raw = f"{str(auth_user or '').strip()}:{key}".encode()
+        headers = {"Authorization": "Basic " + base64.b64encode(raw).decode()}
+    elif key:
+        headers = {"Authorization": "Bearer " + key}
     try:
         with httpx.Client(base_url=base, timeout=3.0,
                           **proxy_env.httpx_kwargs(base),
-                          headers={"Authorization": "Bearer " + key} if key else None) as client:
+                          headers=headers) as client:
             res = client.get("/system_stats")
             code = res.status_code
             if code == 200:

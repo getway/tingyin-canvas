@@ -87,6 +87,13 @@ def _endpoints(raw: Any) -> list[dict]:
         key_file = str(row.get("token_file") or "").strip()
         if key_file and not node_secrets.NAME_RE.fullmatch(key_file):
             raise ExecPoolError("执行端 token_file 只能是 node_secrets 里的密钥文件名")
+        auth_type = str(row.get("auth_type") or "bearer").strip().lower()
+        if auth_type not in ("bearer", "basic"):
+            raise ExecPoolError("执行端 auth_type 只能是 bearer / basic")
+        auth_user = str(row.get("auth_user") or "").strip()
+        if auth_type == "basic" and (not auth_user or ":" in auth_user
+                                     or len(auth_user) > 64):
+            raise ExecPoolError("Basic 认证要填用户名（不含冒号，最长 64 位）")
         endpoints.append({
             "id": eid, "url": url,
             "label": str(row.get("label") or url)[:60],
@@ -95,6 +102,8 @@ def _endpoints(raw: Any) -> list[dict]:
             "concurrency": _int(row.get("concurrency"), 1, MAX_CONCURRENCY, "concurrency", 1),
             "token_env": env,
             "token_file": key_file,
+            "auth_type": auth_type,
+            "auth_user": auth_user if auth_type == "basic" else "",
         })
     return endpoints
 

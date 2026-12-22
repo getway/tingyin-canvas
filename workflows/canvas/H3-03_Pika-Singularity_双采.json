@@ -1,0 +1,583 @@
+{
+ "115": {
+  "class_type": "ResolutionSelector",
+  "inputs": {
+   "aspect_ratio": "16:9 (Widescreen)",
+   "megapixels": 0.4,
+   "multiple": 32
+  },
+  "_meta": {
+   "title": "一采分辨率（比例 / 兆像素，低清快速）"
+  }
+ },
+ "132": {
+  "class_type": "PrimitiveFloat",
+  "inputs": {
+   "value": 5.0
+  },
+  "_meta": {
+   "title": "时长（秒）"
+  }
+ },
+ "138": {
+  "class_type": "PrimitiveStringMultiline",
+  "inputs": {
+   "value": "（在画布视频卡片里填写这一段的分镜提示词）"
+  },
+  "_meta": {
+   "title": "提示词"
+  }
+ },
+ "1250": {
+  "class_type": "ComfyMathExpression",
+  "inputs": {
+   "values.a": [
+    "132",
+    0
+   ],
+   "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17"
+  },
+  "_meta": {
+   "title": "秒 → 帧网格 17k+5"
+  }
+ },
+ "129": {
+  "class_type": "RandomNoise",
+  "inputs": {
+   "noise_seed": 763741900,
+   "control": "fixed"
+  },
+  "_meta": {
+   "title": "随机种子"
+  }
+ },
+ "127": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "model-h3-singularity-v2.safetensors",
+   "weight_dtype": "default"
+  },
+  "_meta": {
+   "title": "底模 Singularity V2 ref2va（占位符，映射见模板说明）"
+  }
+ },
+ "145": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "model": [
+    "127",
+    0
+   ],
+   "lora_name": "model-pika-h3-flex-turbo-4step.safetensors",
+   "strength_model": 1.0
+  },
+  "_meta": {
+   "title": "一采 LoRA Pika Flex Turbo 4步 ref2va (1.0)"
+  }
+ },
+ "156": {
+  "class_type": "ModelAttentionBackend",
+  "inputs": {
+   "model": [
+    "145",
+    0
+   ],
+   "attention": "comfy kitchen attention"
+  },
+  "_meta": {
+   "title": "注意力后端 comfy kitchen"
+  }
+ },
+ "165": {
+  "class_type": "BlockSparseAttention",
+  "inputs": {
+   "model": [
+    "156",
+    0
+   ],
+   "selection": "sol-attn",
+   "selection.tau": 1.3,
+   "start_percent": 0.2,
+   "end_percent": 1.0,
+   "dense_blocks": "",
+   "min_tokens": 12288,
+   "extra_tokens": 256,
+   "sink_conditioning": "exact_kv_and_rows",
+   "verbose": true
+  },
+  "_meta": {
+   "title": "BlockSparse sol-attn"
+  }
+ },
+ "232": {
+  "class_type": "CLIPLoader",
+  "inputs": {
+   "clip_name": "model-weights-10.safetensors",
+   "type": "minimax",
+   "device": "default"
+  },
+  "_meta": {
+   "title": "文本编码器 qwen3vl-32b int8"
+  }
+ },
+ "234": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "model-vae-2.safetensors"
+  },
+  "_meta": {
+   "title": "视频 VAE fp16"
+  }
+ },
+ "235": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "model-vae-1.safetensors"
+  },
+  "_meta": {
+   "title": "音频 VAE fp32"
+  }
+ },
+ "201": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example_ref_image_1.png"
+  },
+  "_meta": {
+   "title": "参考图 1（Picture 1）"
+  }
+ },
+ "202": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example_ref_image_2.png"
+  },
+  "_meta": {
+   "title": "参考图 2（Picture 2）"
+  }
+ },
+ "203": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example_ref_image_3.png"
+  },
+  "_meta": {
+   "title": "参考图 3（Picture 3）"
+  }
+ },
+ "204": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example_ref_image_4.png"
+  },
+  "_meta": {
+   "title": "参考图 4（Picture 4）"
+  }
+ },
+ "205": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example_ref_image_5.png"
+  },
+  "_meta": {
+   "title": "参考图 5（Picture 5）"
+  }
+ },
+ "136": {
+  "class_type": "MiniMaxH3ReferenceToVideo",
+  "inputs": {
+   "clip": [
+    "232",
+    0
+   ],
+   "vae": [
+    "234",
+    0
+   ],
+   "audio_vae": [
+    "235",
+    0
+   ],
+   "prompt": [
+    "138",
+    0
+   ],
+   "width": [
+    "115",
+    0
+   ],
+   "height": [
+    "115",
+    1
+   ],
+   "length": [
+    "1250",
+    1
+   ],
+   "ref_image_size": "match",
+   "ref_images.ref_image_0": [
+    "201",
+    0
+   ],
+   "ref_images.ref_image_1": [
+    "202",
+    0
+   ],
+   "ref_images.ref_image_2": [
+    "203",
+    0
+   ],
+   "ref_images.ref_image_3": [
+    "204",
+    0
+   ],
+   "ref_images.ref_image_4": [
+    "205",
+    0
+   ],
+   "ref_images.ref_image_5": [
+    "206",
+    0
+   ],
+   "ref_images.ref_image_6": [
+    "207",
+    0
+   ],
+   "ref_images.ref_image_7": [
+    "208",
+    0
+   ],
+   "ref_images.ref_image_8": [
+    "209",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "H3 多参生视频（ref2va）"
+  }
+ },
+ "123": {
+  "class_type": "KSamplerSelect",
+  "inputs": {
+   "sampler_name": "er_sde"
+  },
+  "_meta": {
+   "title": "采样器 er_sde"
+  }
+ },
+ "147": {
+  "class_type": "ManualSigmas",
+  "inputs": {
+   "sigmas": "1, .95, .878, .75, .55, .38, .2, .08, 0"
+  },
+  "_meta": {
+   "title": "sigmas 阶梯（8步，双采切 4+4）"
+  }
+ },
+ "126": {
+  "class_type": "BasicGuider",
+  "inputs": {
+   "model": [
+    "165",
+    0
+   ],
+   "conditioning": [
+    "136",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "Guider"
+  }
+ },
+ "125": {
+  "class_type": "SamplerCustomAdvanced",
+  "inputs": {
+   "noise": [
+    "129",
+    0
+   ],
+   "guider": [
+    "126",
+    0
+   ],
+   "sampler": [
+    "123",
+    0
+   ],
+   "sigmas": [
+    "320",
+    0
+   ],
+   "latent_image": [
+    "136",
+    1
+   ]
+  },
+  "_meta": {
+   "title": "一采（低清+Pika 运动，4步）"
+  }
+ },
+ "122": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "324",
+    0
+   ],
+   "vae": [
+    "234",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "视频解码"
+  }
+ },
+ "121": {
+  "class_type": "VAEDecodeAudio",
+  "inputs": {
+   "samples": [
+    "324",
+    0
+   ],
+   "vae": [
+    "235",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "音频解码"
+  }
+ },
+ "148": {
+  "class_type": "CreateVideo",
+  "inputs": {
+   "images": [
+    "122",
+    0
+   ],
+   "fps": 24.0,
+   "audio": [
+    "121",
+    0
+   ],
+   "codec": "h264"
+  },
+  "_meta": {
+   "title": "合成输出"
+  }
+ },
+ "150": {
+  "class_type": "SaveVideo",
+  "inputs": {
+   "video": [
+    "148",
+    0
+   ],
+   "filename_prefix": "H3/pika-singularity-dual",
+   "format": "mp4",
+   "codec": "auto"
+  },
+  "_meta": {
+   "title": "保存视频"
+  }
+ },
+ "310": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "model": [
+    "127",
+    0
+   ],
+   "lora_name": "model-h3-lms-detail.safetensors",
+   "strength_model": 0.5
+  },
+  "_meta": {
+   "title": "二采 LoRA LMS detail (0.5)"
+  }
+ },
+ "311": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "model": [
+    "310",
+    0
+   ],
+   "lora_name": "model-h3-realism-people.safetensors",
+   "strength_model": 1.0
+  },
+  "_meta": {
+   "title": "二采 LoRA people-realism (1.0，提示词加 r34l1sm)"
+  }
+ },
+ "312": {
+  "class_type": "ModelAttentionBackend",
+  "inputs": {
+   "model": [
+    "311",
+    0
+   ],
+   "attention": "comfy kitchen attention"
+  },
+  "_meta": {
+   "title": "二采注意力后端"
+  }
+ },
+ "313": {
+  "class_type": "BlockSparseAttention",
+  "inputs": {
+   "model": [
+    "312",
+    0
+   ],
+   "selection": "sol-attn",
+   "selection.tau": 1.3,
+   "start_percent": 0.2,
+   "end_percent": 1.0,
+   "dense_blocks": "",
+   "min_tokens": 12288,
+   "extra_tokens": 256,
+   "sink_conditioning": "exact_kv_and_rows",
+   "verbose": true
+  },
+  "_meta": {
+   "title": "二采 BlockSparse sol-attn"
+  }
+ },
+ "314": {
+  "class_type": "BasicGuider",
+  "inputs": {
+   "model": [
+    "313",
+    0
+   ],
+   "conditioning": [
+    "136",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "二采 Guider"
+  }
+ },
+ "320": {
+  "class_type": "SplitSigmas",
+  "inputs": {
+   "sigmas": [
+    "147",
+    0
+   ],
+   "step": 4
+  },
+  "_meta": {
+   "title": "双采切分（前4步一采 / 后4步二采）"
+  }
+ },
+ "321": {
+  "class_type": "LTXVSeparateAVLatent",
+  "inputs": {
+   "latent": [
+    "125",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "分离音视频 latent"
+  }
+ },
+ "322": {
+  "class_type": "LatentUpscaleBy",
+  "inputs": {
+   "samples": [
+    "321",
+    0
+   ],
+   "upscale_method": "bicubic",
+   "scale_by": 1.3
+  },
+  "_meta": {
+   "title": "视频 latent 放大（双采倍率）"
+  }
+ },
+ "323": {
+  "class_type": "LTXVConcatAVLatent",
+  "inputs": {
+   "video_latent": [
+    "322",
+    0
+   ],
+   "audio_latent": [
+    "321",
+    1
+   ]
+  },
+  "_meta": {
+   "title": "合并音视频 latent"
+  }
+ },
+ "324": {
+  "class_type": "SamplerCustomAdvanced",
+  "inputs": {
+   "noise": [
+    "129",
+    0
+   ],
+   "guider": [
+    "314",
+    0
+   ],
+   "sampler": [
+    "123",
+    0
+   ],
+   "sigmas": [
+    "320",
+    1
+   ],
+   "latent_image": [
+    "323",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "二采精修（放大+re-noise+LMS/realism，4步）"
+  }
+ },
+ "206": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example_ref_image_6.png"
+  },
+  "_meta": {
+   "title": "参考图 6（Picture 6）"
+  }
+ },
+ "207": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example_ref_image_7.png"
+  },
+  "_meta": {
+   "title": "参考图 7（Picture 7）"
+  }
+ },
+ "208": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example_ref_image_8.png"
+  },
+  "_meta": {
+   "title": "参考图 8（Picture 8）"
+  }
+ },
+ "209": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example_ref_image_9.png"
+  },
+  "_meta": {
+   "title": "参考图 9（Picture 9）"
+  }
+ }
+}

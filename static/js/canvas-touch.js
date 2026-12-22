@@ -34,6 +34,9 @@
  *     长按触发后抑制随后的 click（菜单项在手指底下，抬手不该误点）；
  *     浏览器补发的兼容鼠标事件按坐标 + 时间窗吃掉，避免双份处理。
  *
+ * 同文件还管两件移动布局（QA 2026-12-22 P1，样式在配套 CSS §4）：
+ * ≤820 顶栏溢出项移进「更多」菜单、首开取景不低于 45%。
+ *
  * 不接管的区域（原生触摸照旧）：表单控件 / 可编辑区、音频控件、
  * 播放条（基线 pointerdown 自己接）、小地图（自带 pointer 导航）、
  * 空画布卡片按钮（要触发文件选择器，合成 click 不可信）、以及
@@ -312,6 +315,7 @@
 
   /* ---------- Pointer Events 入口 ---------- */
   function onDown(e) {
+    cancelInitialFrame(); // 用户先动手，初始取景不再抢镜头
     if (e.pointerType === 'mouse') return; // 桌面路径原样放行
     var b = boardEl();
     if (!b || !b.contains(e.target) || foreign(e.target)) return;
@@ -453,6 +457,156 @@
     fireDouble(t.kind, t.nodeId, e.clientX, e.clientY, false);
   }
 
+  /* ---------- 移动顶栏收纳（QA 2026-12-22 P1）----------
+   * ≤820 顶栏只留 返回/标题/适配/更多/任务/设置，其余原按钮整颗
+   * 移进「更多」菜单（不克隆：事件、徽标计数、弹层锚点都还是原
+   * 节点那一份）；原位留注释占位，变宽按占位移回，桌面零影响。
+   * 晚挂载的补丁按钮靠 center/right 的 childList 观察补收。 */
+  var OVERFLOW = ['[data-act="tidy"]', '#execSrcBtn', '#studioReturnBtn',
+    '#xgyStatusBtn', '#btnGuide', '[data-act="save"]', '.h3-zoom',
+    '#agentOpenBtn', '.h3-hub-slot', '#btnNomarkStock', '#msgBellWrap'];
+  var overflowMoved = [];   // [{el, ph}]
+  var overflowBusy = false;
+
+  function ensureOverflowLabel(el) {
+    if (el.classList.contains('h3-zoom')) return; // 缩放组自带百分比
+    var btn = el.tagName === 'BUTTON' ? el : el.querySelector('button');
+    if (!btn || btn.querySelector('.ct-overflow-label')) return;
+    if (btn.textContent.trim() && el.id !== 'msgBellWrap') return;
+    var text = btn.getAttribute('aria-label') || btn.title || '';
+    if (!text) return;
+    var span = document.createElement('span');
+    span.className = 'ct-overflow-label';
+    span.textContent = text.split('（')[0];
+    btn.appendChild(span);
+  }
+
+  function syncTopbarOverflow() {
+    var menu = document.getElementById('moreMenu');
+    if (!menu || overflowBusy) return;
+    overflowBusy = true;
+    try {
+      if (window.matchMedia('(max-width: 820px)').matches) {
+        var divider = menu.querySelector('.ct-overflow-divider');
+        OVERFLOW.forEach(function (sel) {
+          var el = document.querySelector('.h3-top ' + sel);
+          if (!el || el.closest('#moreMenu') || !el.parentNode) return;
+          if (!divider) {
+            divider = document.createElement('div');
+            divider.className = 'ct-overflow-divider';
+            menu.insertBefore(divider, menu.firstChild);
+          }
+          var ph = document.createComment('ct-overflow');
+          el.parentNode.insertBefore(ph, el);
+          ensureOverflowLabel(el);
+          el.classList.add('ct-overflow');
+          menu.insertBefore(el, divider);
+          overflowMoved.push({ el: el, ph: ph });
+        });
+      } else {
+        overflowMoved.splice(0).forEach(function (m) {
+          m.el.classList.remove('ct-overflow');
+          if (m.ph.parentNode) {
+            /* 云端状态 chip 会被自己的 paint() 摘掉重建，脱离文档的
+               旧节点不许移回顶栏复活，只清占位 */
+            if (m.el.isConnected) m.ph.parentNode.insertBefore(m.el, m.ph);
+            m.ph.remove();
+          }
+        });
+        var div = menu.querySelector('.ct-overflow-divider');
+        if (div) div.remove();
+        menu.classList.remove('open');
+      }
+    } finally {
+      overflowBusy = false;
+    }
+  }
+
+  function bootTopbarOverflow() {
+    var menu = document.getElementById('moreMenu');
+    if (!menu) return;
+    syncTopbarOverflow();
+    ['.h3-top-center', '.h3-top-right'].forEach(function (sel) {
+      var host = document.querySelector(sel);
+      if (host && typeof MutationObserver !== 'undefined') {
+        new MutationObserver(syncTopbarOverflow)
+          .observe(host, { childList: true });
+      }
+    });
+    var mq = window.matchMedia('(max-width: 820px)');
+    if (mq.addEventListener) mq.addEventListener('change', syncTopbarOverflow);
+    /* 点收纳项后关菜单（等它自己的 handler 先量完锚点 rect）；
+       缩放组例外，连点放大不该每下重开菜单。capture 阶段听：
+       执行源/帮助/铃铛的 handler 都 stopPropagation，冒泡收不到 */
+    menu.addEventListener('click', function (e) {
+      /* 不认 .ct-overflow 类：执行源 paintChip 会重写 className 把它抹掉 */
+      if (e.target.closest('button') &&
+          !e.target.closest('.h3-zoom')) {
+        setTimeout(function () { menu.classList.remove('open'); }, 0);
+      }
+    }, true);
+  }
+
+  /* ---------- 移动初始取景下限（QA 2026-12-22 P1）----------
+   * 基线 fitView 的 FIT_PAD=90 在 334px 宽的板面上只剩 154px，
+   * 4 节点画布首开就缩到 13%，标题不可读。移动端首开若适配结果
+   * 低于 45%，改以枢纽节点（连线最多，无连线取坐标中位数）居中
+   * 按 45% 取景；只做一次、用户先动手就取消，手动「适配视图」/
+   * 捏合/滚轮的范围一律不动，桌面不进这条路。 */
+  var FRAME_MIN_S = 0.45;
+  var frameDone = false;
+  var frameTimer = 0;
+
+  function frameAnchor(s) {
+    var deg = {};
+    (s.connections || []).forEach(function (c) {
+      deg[c.from] = (deg[c.from] || 0) + 1;
+      deg[c.to] = (deg[c.to] || 0) + 1;
+    });
+    var hub = null, best = 0;
+    s.nodes.forEach(function (n) {
+      if ((deg[n.id] || 0) > best) { best = deg[n.id]; hub = n; }
+    });
+    var list = hub ? [hub] : s.nodes;
+    var cx = list.map(function (n) { return n.x + (n.w || 300) / 2; })
+      .sort(function (a, b) { return a - b; });
+    var cy = list.map(function (n) { return n.y + (n.h || 240) / 2; })
+      .sort(function (a, b) { return a - b; });
+    var mid = Math.floor(cx.length / 2);
+    return { x: cx[mid], y: cy[mid] };
+  }
+
+  function initialFrame() {
+    if (frameDone) return;
+    if (!window.matchMedia('(max-width: 820px)').matches) {
+      frameDone = true;
+      clearInterval(frameTimer);
+      return;
+    }
+    var s = state();
+    if (!s || !s.nodes || !s.nodes.length || !s.view) return;
+    /* 节点与 fitView 在基线 boot 的同一同步块里落位，轮询看到
+       节点时初始适配已经算完，这里只抬下限、不抢时序 */
+    frameDone = true;
+    clearInterval(frameTimer);
+    if (s.view.s >= FRAME_MIN_S) return;
+    var b = boardEl() && boardEl().getBoundingClientRect();
+    if (!b || !b.width || !b.height) return;
+    var a = frameAnchor(s);
+    s.view = {
+      x: b.width / 2 - a.x * FRAME_MIN_S,
+      y: b.height / 2 - a.y * FRAME_MIN_S,
+      s: FRAME_MIN_S
+    };
+    var h = app();
+    if (h && h.applyView) h.applyView();
+  }
+
+  function cancelInitialFrame() {
+    frameDone = true;
+    clearInterval(frameTimer);
+  }
+
   function boot() {
     var b = boardEl();
     if (!b || b.__ctBound) return;
@@ -471,9 +625,17 @@
     });
     ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'contextmenu']
       .forEach(function (t) { document.addEventListener(t, onCompat, true); });
+    bootTopbarOverflow();
+    frameTimer = setInterval(initialFrame, 120);
+    setTimeout(cancelInitialFrame, 15000);
+    b.addEventListener('wheel', cancelInitialFrame, { passive: true });
     /* 排障 / 自动化验收钩子 */
     window.__ctouch = {
-      version: '2026.12.18.1',
+      version: '2026.12.22.1',
+      overflow: function () { return overflowMoved.length; },
+      frame: function () {
+        return { done: frameDone, minS: FRAME_MIN_S };
+      },
       active: function () {
         return {
           pointers: pointers.size,

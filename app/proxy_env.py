@@ -63,8 +63,15 @@ def httpx_kwargs(url: str, environ: Optional[Mapping] = None) -> dict:
     代理 → 把解析出的代理地址（含认证）原样传过去。
     """
     proxy = proxy_for(url, environ)
-    return {"trust_env": False,
-            "proxy": urllib.parse.urlunsplit(proxy) if proxy else None}
+    out = {"trust_env": False,
+           "proxy": urllib.parse.urlunsplit(proxy) if proxy else None}
+    # 企业/沙箱代理做 TLS 拦截时 CA 在 SSL_CERT_FILE 里，httpx 默认只认
+    # certifi 不读这个变量，会报自签证书链；显式把 CA 包传进去。
+    env = os.environ if environ is None else environ
+    ca = str(env.get("SSL_CERT_FILE") or "").strip()
+    if ca and os.path.isfile(ca):
+        out["verify"] = ca
+    return out
 
 
 def _no_proxy_match(host: str, port: Optional[int], environ: Mapping) -> bool:

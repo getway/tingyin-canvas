@@ -87,6 +87,14 @@ class MobileCssTests(unittest.TestCase):
         self.assertIn('html:not([data-embed="1"]) .shell', self.css)
         self.assertIn("flex-direction: column", self.css)
         self.assertIn("#appNav { display: contents; }", self.css)
+        # .side-scroll 本身就是 #appNav 的页面（studio 等）：contents 会
+        # 把底栏唯一的横滚容器摊没，溢出项屏外且滚不到（QA 残留 P1）。
+        # 恢复规则必须在 contents 之后且特异性更高（多一个类）。
+        restore = ".shell > .side .side-scroll#appNav { display: flex; }"
+        self.assertIn(restore, self.css)
+        self.assertGreater(self.css.index(restore),
+                           self.css.index("#appNav { display: contents; }"))
+        self.assertIn("overflow-x: auto", self.css)
         # 设置弹窗全屏 + 分类横滚（R20：只覆盖类名，不改实现）
         self.assertIn("body .smodal-win", self.css)
         self.assertIn("body .smodal-nav-list", self.css)

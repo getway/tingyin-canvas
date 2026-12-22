@@ -19,6 +19,7 @@ ComfyUI 执行端进程**（每个 URL 一台），主服务本身只用一个�
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -157,9 +158,16 @@ def target_of(endpoint: dict, cfg: dict, pid: str = "") -> dict:
     （node_secrets 里的 0600 密钥文件，用户在渠道页直接粘贴的那种）。
     """
     key = node_secrets.resolve(endpoint)
+    headers = {}
+    if key and str(endpoint.get("auth_type") or "bearer") == "basic":
+        # Basic：用户名在端点配置，密码复用 token 密钥文件（0600），不落明文
+        raw = f"{endpoint.get('auth_user') or ''}:{key}".encode()
+        headers = {"Authorization": "Basic " + base64.b64encode(raw).decode()}
+    elif key:
+        headers = {"Authorization": "Bearer " + key}
     return {"pid": pid, "endpoint_id": endpoint.get("id") or "",
             "base": endpoint["url"],
-            "headers": {"Authorization": "Bearer " + key} if key else {},
+            "headers": headers,
             "timeout": float(cfg["timeouts"]["request"]),
             # 四档超时跟着这一次选中结果走：提交 / 轮询 / 间隔 / 下载各用各的
             "timeouts": dict(cfg["timeouts"])}

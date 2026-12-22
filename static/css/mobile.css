@@ -76,8 +76,10 @@
    * 转：容器改竖排，主区在上（order:1），侧栏沉底（order:2）横排。
    * 导航项是 app-nav.js 渲染的 .side-item（图标 + span 文字 + em 徽标），
    * 资产页另有四个本页 tab 也是 .side-item，同一套规则一起进底栏；
-   * #appNav 用 display:contents 把导航项摊进同一行，param-panel 页
-   * .side-scroll 本身就是 #appNav，两种结构都成立。
+   * #appNav 用 display:contents 把导航项摊进同一行；但多数页
+   * .side-scroll 本身就是 #appNav，此时 contents 会把唯一的横滚
+   * 容器也摊没（scrollWidth/clientWidth 恒 0、溢出项屏外且滚不到，
+   * 2026-12-22 QA 残留 P1），必须把这种结构单独恢复成 flex 容器。
    * 9~12 项在 390px 下排不下：底栏横向可滚（隐藏滚动条），
    * 每项至少 54px 宽、图标在上文字在下，不挤成一团。
    * 嵌入模式（设置弹窗 iframe）侧栏已被 app-nav.js 摘掉，
@@ -106,6 +108,10 @@
   }
   .shell > .side .side-scroll::-webkit-scrollbar { display: none; }
   .shell > .side #appNav { display: contents; }
+  /* 特异性须压过上一条（多一个类）：.side-scroll 即 #appNav 时它就是
+     底栏的横滚容器本体，display:flex + 上面 .side-scroll 的
+     overflow-x:auto 才是真滚动区，溢出提示也量得到 scrollWidth */
+  .shell > .side .side-scroll#appNav { display: flex; }
   .shell > .side .side-item {
     position: relative; flex: 1 0 54px; width: auto; height: auto;
     min-height: 48px; flex-direction: column; justify-content: center;

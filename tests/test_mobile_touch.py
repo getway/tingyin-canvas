@@ -116,6 +116,30 @@ class MobileTouchStaticTests(unittest.TestCase):
         self.assertIn("body .h3-ctx-item {", css)
         self.assertIn("min-height: 46px", css)
 
+    def test_mobile_topbar_overflow_and_initial_frame(self):
+        # QA 2026-12-22 P1：390/375 顶栏右半截屏外、首开 13% 不可读、
+        # 小地图 132×156 占近半屏、左栏 logo 被裁
+        js = read(JS)
+        css = read(CSS)
+        # 溢出项整颗移进「更多」菜单、占位注释保证变宽移回原位
+        self.assertIn("syncTopbarOverflow", js)
+        self.assertIn("document.createComment('ct-overflow')", js)
+        self.assertIn("matchMedia('(max-width: 820px)')", js)
+        for sel in ('[data-act="tidy"]', "#execSrcBtn", ".h3-zoom",
+                    "#msgBellWrap"):
+            self.assertIn(sel, js)
+        # 初始取景下限只抬首开、用户先动手取消，不改手动适配范围
+        self.assertIn("FRAME_MIN_S = 0.45", js)
+        self.assertIn("cancelInitialFrame", js)
+        # 左栏 48px 竖排、顶栏不横滚不裁菜单、小地图收敛且收起态不被盖
+        self.assertIn("--h3-side-w: 48px !important", css)
+        self.assertIn("flex-direction: column !important", css)
+        self.assertIn("overflow: visible", css)
+        self.assertNotIn("overflow-x: auto; overflow-y: hidden", css)
+        self.assertIn("#board .h3-mm:not(.is-collapsed)", css)
+        self.assertIn("width: 124px", css)
+        self.assertIn("height: 64px", css)
+
 
 if __name__ == "__main__":
     unittest.main()

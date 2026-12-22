@@ -128,11 +128,27 @@
     font-size: 14px;
     padding: 10px 14px;
   }
-  /* 小地图缩到左下角一小块，不再占中央画布 */
-  #board .h3-mm {
-    left: 10px;
-    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-    width: 132px;
+  /* 小地图收敛到左下角一小块（QA 2026-12-22：132×156 占屏宽近半）：
+     宽 124、高约 92，适应/定位按钮与收起键留全；收起态不许被这条
+     宽度盖掉（:not(.is-collapsed)，否则收起的小地图还是 124 宽）。 */
+  #board .h3-mm:not(.is-collapsed) {
+    left: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    width: 124px;
+  }
+  #board .h3-mm-head {
+    height: 28px;
+    padding: 0 2px 0 6px;
+  }
+  #board .h3-mm-body {
+    height: 64px;
+    padding: 0 5px 5px;
+  }
+  #board .h3-mm-toggle {
+    min-width: 28px;
+    min-height: 28px;
+    width: 28px;
+    height: 28px;
   }
   /* 小地图窄了就藏标题，适应/定位按钮与收起键留全 */
   #board .h3-mm-title {
@@ -213,13 +229,18 @@
   }
 }
 
-/* ---- 4. 移动布局收纳（集成补丁）：侧栏展开态 side-drop 默认 300px，
- * 390px 屏上把画布挤到只剩 90px。≤820 一律收成 56px 图标条
- * （与 ux-global 640px 口径一致并提前到平板），中央画布优先；
- * 顶栏紧凑两行内，次要文字标签隐藏、保留图标与主操作。 */
+/* ---- 4. 移动布局收纳（QA 2026-12-22 P1）：侧栏展开态 side-drop
+ * 默认 300px，390px 屏上把画布挤到只剩 90px；顶栏全部功能一字排开
+ * 约 1010px，旧版靠单行横滚藏右半截（无提示、更多菜单还被
+ * overflow-y:hidden 裁掉）。现在 ≤820：
+ *   · 左栏收成 48px 图标条，logo / 下拉三角 / 系统状态竖排居中
+ *     （旧版横排挤在 56px 里，logo 被裁到 x=-18、三角在栏外）；
+ *   · 顶栏只留 返回 / 标题 / 适配 / 更多 / 任务 / 设置 一行放下，
+ *     其余由 canvas-touch.js 把原按钮移进「更多」菜单（.ct-overflow，
+ *     事件与弹层锚点原样保留），变宽再移回原位，桌面零影响。 */
 @media (max-width: 820px) {
   #h3app, #h3app.side-drop, #h3app.side-drop.sdm-assets {
-    --h3-side-w: 56px !important;
+    --h3-side-w: 48px !important;
   }
   #h3app .h3-side-name,
   #h3app .h3-nav span,
@@ -227,24 +248,127 @@
   #h3app .h3-side-filter,
   #h3app .h3-side-nodes,
   #h3app .h3-side-clips,
-  #h3app .sdm-panel { display: none; }
-  #h3app .h3-nav { justify-content: center; padding: 0; }
-  #h3app .h3-side-top { justify-content: center; padding: 2px 0 11px; }
-  #h3app .h3-side { padding: 10px 7px; }
-  .h3-top { padding: 6px 8px; row-gap: 4px; }
-  .h3-top .h3-chip { min-height: 36px; padding-left: 9px; padding-right: 9px; }
-}
-@media (max-width: 820px) {
-  /* 图标条里藏掉展开态的文字块，只留导航图标 */
+  #h3app .sdm-panel,
+  /* 图标条里藏掉展开态的文字块，只留 logo 与下拉三角 */
   #h3app .sdm-head, #h3app .sdm-foot, #h3app .ab-panel.sdm-asset-dock,
-  #h3app .h3-side-foot span { display: none; }
-  /* 顶栏单行横滚，不再三行堆叠吃掉 237px 高 */
+  #h3app .h3-side-foot span { display: none !important; }
+  #h3app .h3-nav { justify-content: center; padding: 0; }
+  #h3app .h3-side { padding: 10px 4px; }
+  /* side-dropdown 的样式是运行时注入、排在本文件之后，同权重会赢，
+     这几条用 !important 钉住竖排（与上面 --h3-side-w 同一口径） */
+  #h3app .h3-side-top {
+    flex-direction: column !important;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px !important;
+    padding: 2px 0 10px !important;
+  }
+  #h3app .h3-sys-dots { margin: 0 auto !important; }
+  #h3app .h3-side-caret { width: 28px; height: 24px; }
+
+  /* 顶栏单行放下，不横滚、不裁菜单 */
   .h3-top {
     display: flex; flex-wrap: nowrap; align-items: center;
-    overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
-    min-height: 52px;
+    gap: 6px; padding: 6px 8px; min-height: 52px;
+    overflow: visible;
   }
-  .h3-top::-webkit-scrollbar { display: none; }
-  .h3-top-left, .h3-top-center, .h3-top-right { flex: none; }
-  .h3-top-center { grid-column: auto; }
+  .h3-top-left { flex: 1 1 auto; min-width: 0; gap: 6px; }
+  .h3-title-wrap { min-width: 0; flex: 1 1 auto; }
+  .h3-title { width: 100%; min-width: 0; }
+  .h3-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 副标题只留同步状态，节点数在小地图/画布里都看得到 */
+  .h3-sub #canvasMeta, .h3-sub .h3-dot { display: none; }
+  .h3-top-center, .h3-top-right { flex: none; gap: 4px; }
+  .h3-top-center { grid-column: auto; padding: 2px 4px; }
+  .h3-top .h3-chip { min-height: 38px; padding-left: 9px; padding-right: 9px; }
+  .h3-top .h3-icon-btn { min-width: 38px; min-height: 38px; }
+  /* 设置留图标（文字在引导/无障碍名里），任务留图标+计数 */
+  .h3-top .h3-chip#topToolsBtn { width: 38px; padding: 0; justify-content: center; }
+  .h3-top .h3-chip#topToolsBtn > span { display: none; }
+  .h3-top #h3ActPill { min-height: 38px; padding: 0 9px; }
+  .h3-top #h3ActPill > span { display: none; }
+
+  /* 「更多」菜单贴右展开、限高可滚；溢出项在菜单里是整行大按钮，
+     原按钮的文字标签在这里放回来（顶栏纯图标规则不许带进菜单） */
+  /* 菜单锚到顶栏本身（.h3-more 改 static，containing block 上移
+     到 position:relative 的 .h3-top），右对齐不随标题长短漂移 */
+  .h3-top .h3-more { position: static; }
+  .h3-top .h3-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 8px;
+    left: auto;
+    width: min(264px, calc(100vw - 16px));
+    min-width: 0;
+    max-height: calc(100dvh - 76px);
+    overflow-y: auto;
+    transform: translateY(-4px);
+  }
+  .h3-top .h3-menu.open { transform: translateY(0); }
+  .h3-top .h3-menu button { min-height: 44px; font-size: 14px; }
+  .h3-top .h3-menu .ct-overflow {
+    width: 100%;
+    min-height: 44px;
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    justify-content: flex-start;
+    gap: 8px;
+    font-size: 14px;
+    color: var(--h3-text-2);
+  }
+  .h3-top .h3-menu .ct-overflow > span,
+  .h3-top .h3-menu .ct-overflow .h3-hub-help-text { display: inline; }
+  .h3-top .h3-menu #execSrcBtn {
+    min-height: 44px;
+    margin: 0;
+    border-radius: 8px;
+    gap: 8px;
+    font-size: 14px;
+    color: var(--h3-text-2);
+  }
+  /* 执行源 chip 在 ≤920 被自己的样式收成纯图标，进菜单要放回整行
+     + 渠道名（权重压过 canvas-exec-source.css 的同名规则） */
+  .h3-top .h3-menu .ct-overflow.xes-chip,
+  .h3-top .h3-menu #execSrcBtn {
+    width: 100%;
+    padding: 8px 10px;
+    justify-content: flex-start;
+  }
+  .h3-top .h3-menu #execSrcBtn > .xes-chip-txt {
+    display: inline;
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* 包裹层（帮助联系 / 通知铃铛）整行，里面的按钮撑满 */
+  .h3-top .h3-menu .ct-overflow.h3-hub-slot,
+  .h3-top .h3-menu .ct-overflow.msg-wrap { display: block; padding: 0; }
+  .h3-top .h3-menu .ct-overflow.h3-hub-slot > button,
+  .h3-top .h3-menu .ct-overflow.msg-wrap > button {
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    justify-content: flex-start;
+    gap: 8px;
+    font-size: 14px;
+  }
+  /* 缩放组在菜单里是一行：缩小 / 百分比 / 放大 / 密度 */
+  .h3-top .h3-menu .ct-overflow.h3-zoom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border: 0;
+    background: transparent;
+  }
+  .h3-top .h3-menu .ct-overflow-divider {
+    height: 1px;
+    margin: 5px 4px;
+    background: var(--h3-line, rgba(255, 255, 255, .12));
+  }
 }
+/* 收纳项补的文字标签只在菜单里露面，移回顶栏（桌面）自动藏起 */
+.ct-overflow-label { display: none; }
+.h3-menu .ct-overflow-label { display: inline; }

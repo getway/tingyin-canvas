@@ -36,7 +36,9 @@ def test_channel(payload: dict = Body(default={})):
         return channels.test_url(
             str(payload.get("url") or payload.get("base") or ""),
             str(payload.get("protocol") or "comfyui"),
-            str(payload.get("token") or ""))
+            str(payload.get("token") or ""),
+            str(payload.get("auth_type") or "bearer"),
+            str(payload.get("auth_user") or ""))
     except ERRORS as exc:
         _bad(exc)
 

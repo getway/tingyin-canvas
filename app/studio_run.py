@@ -251,11 +251,9 @@ def submit_shot(project_id: str, item_id: str) -> dict[str, Any]:
     return studio_queue.enqueue(project_id, "shot", [item_id])
 
 
-def _save_board_items(project_id: str, items: list) -> None:
-    project = studio_store.get_project(project_id)
-    content = ((project.get("stages") or {}).get("board") or {}).get("content") or ""
-    studio_store.set_stage(project_id, "board",
-                           {"content": content, "items": items, "status": "done"})
+def _save_board_items(project_id: str, items: list,
+                      status: str = "") -> None:
+    _save_items(project_id, "board", items, status=status)
 
 
 def sync_to_canvas(project_id: str) -> dict[str, Any]:
@@ -319,19 +317,29 @@ def sync_to_canvas(project_id: str) -> dict[str, Any]:
                 conns.append({"id": uuid.uuid4().hex[:10], "from": src, "to": node["id"]})
                 have.add((src, node["id"]))
     canvas_store.save_canvas(canvas)
-    _save_items(project_id, "asset", assets)
-    _save_board_items(project_id, board)
+    # 同步只回填 node_id，不改阶段状态：空项目同步完仍是未开始，
+    # 不许把分镜标完成、资产标草稿（QA P1-4）
+    stages = project.get("stages") or {}
+    _save_items(project_id, "asset", assets,
+                status=str((stages.get("asset") or {}).get("status") or ""))
+    _save_board_items(project_id, board,
+                      status=str((stages.get("board") or {}).get("status") or ""))
     return {"canvas_id": canvas_id, "asset_nodes": len(assets),
             "board_nodes": len(board), "url": f"/h3?id={canvas_id}"}
 
 
-def _save_items(project_id: str, stage: str, items: list) -> None:
+def _save_items(project_id: str, stage: str, items: list,
+                status: str = "") -> None:
+    """内部回填条目（同步/回读）：原样保留阶段状态，空产物落 empty。"""
     project = studio_store.get_project(project_id)
     row = (project.get("stages") or {}).get(stage) or {}
+    keep = status or str(row.get("status") or "")
+    if keep not in ("done", "draft", "stale", "empty"):
+        keep = "draft" if (items or str(row.get("content") or "").strip()) \
+            else "empty"
     studio_store.set_stage(project_id, stage,
                            {"content": row.get("content") or "", "items": items,
-                            "status": row.get("status") if row.get("status") in
-                            ("done", "draft") else "draft"})
+                            "status": keep}, mark_stale=False)
 
 
 def readback_canvas(project_id: str) -> dict[str, Any]:

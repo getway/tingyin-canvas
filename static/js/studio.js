@@ -10,11 +10,49 @@
   var STATUS = { empty: '未开始', draft: '草稿', running: '运行中', done: '完成',
                  failed: '失败', stale: '待复核', confirmed: '已确认' };
   var state = { projects: [], project: null, stage: 'lock', mode: 'image',
-                skills: [], skillFilter: 'all', skillQuery: '', skillOpen: {} };
+                skills: [], skillFilter: 'all', skillQuery: '', skillOpen: {},
+                runError: '' };
   var $ = function (id) { return document.getElementById(id); };
 
   function errText(e) {
     return (e && (e.detail || e.message)) || String(e || '出错了');
+  }
+
+  // 横滚条（阶段条/移动底栏）溢出时给右缘渐隐+箭头提示，滚到底自动收起；
+  // 当前项先滚进可视区，免得后两阶段/设置入口屏外无提示（QA P1-3）
+  function bindScrollHint(bar, wrap, active) {
+    if (!bar || !wrap) return;
+    var center = function () {
+      if (active && bar.scrollWidth > bar.clientWidth) {
+        // offsetLeft 相对共同的 offsetParent（.side / 阶段条 wrap），
+        // 减掉 bar 自身偏移才是项在滚动内容里的位置
+        bar.scrollLeft = Math.max(0, active.offsetLeft - bar.offsetLeft -
+          (bar.clientWidth - active.offsetWidth) / 2);
+      }
+    };
+    var sync = function () {
+      var overflow = bar.scrollWidth > bar.clientWidth + 4;
+      wrap.classList.toggle('has-overflow', overflow);
+      wrap.classList.toggle('at-end',
+        bar.scrollLeft + bar.clientWidth >= bar.scrollWidth - 4);
+    };
+    var ro = null;
+    var refresh = function () {
+      if (!bar.isConnected) { if (ro) ro.disconnect(); return; }
+      center();
+      sync();
+    };
+    bar.addEventListener('scroll', sync, { passive: true });
+    // mobile.css 是运行时注入的：绑定时量到的可能是注入前的桌面布局
+    // （底栏还没变横滚），只量一次溢出提示永远不亮。容器尺寸一变
+    // （注入生效 / 旋转 / 改窗）就重量并把当前项滚回可视区。
+    if (window.ResizeObserver) {
+      ro = new ResizeObserver(refresh);
+      ro.observe(bar);
+    } else {
+      window.addEventListener('resize', refresh);
+    }
+    refresh();
   }
 
   async function loadProjects() {
@@ -50,14 +88,28 @@
     });
   }
 
-  async function openProject(id) {
+  function showRunError(e) {
+    // 错误存 state 而不是只写 DOM：刷新项目会重渲染详情，
+    // 只写 DOM 的错误会被抹掉，用户点完毫无反应（QA P1-1）
+    state.runError = errText(e);
+    var el = $('detailErr');
+    if (el) el.textContent = state.runError;
+  }
+
+  async function refreshProject(id) {
     var d = await api('/api/studio/projects/' + id);
     state.project = d.project;
     state.missing = d.missing_locks || [];
     renderProjects();
+    $('projectDetail').hidden = false;  // 先展开，滚动提示才能量到宽度
     renderDetail();
-    $('projectDetail').hidden = false;
-    $('projectDetail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  async function openProject(id) {
+    try {
+      await refreshProject(id);
+      $('projectDetail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) { toast(errText(e)); }
   }
 
   function setAgentContext() {
@@ -90,13 +142,18 @@
       '<button class="btn ghost" id="btnSync">同步到画布</button>' +
       (p.canvas_id ? '<a class="btn ghost" href="/h3?id=' + esc(p.canvas_id) +
         '">在画布打开</a><button class="btn ghost" id="btnReadback">回读画布状态</button>' : '') +
-      '</div><div class="st-err" id="detailErr"></div></div>' +
-      '<div class="st-stages">' + stages + '</div><div id="stageBody"></div>';
+      '</div><div class="st-err" id="detailErr">' + esc(state.runError) +
+      '</div></div>' +
+      '<div class="st-stages-wrap" id="stageBarWrap">' +
+      '<div class="st-stages" id="stageBar">' + stages +
+      '</div></div><div id="stageBody"></div>';
     Array.prototype.forEach.call(document.querySelectorAll('[data-stage]'), function (b) {
       b.addEventListener('click', function () {
-        state.stage = b.dataset.stage; renderDetail();
+        state.stage = b.dataset.stage; state.runError = ''; renderDetail();
       });
     });
+    bindScrollHint($('stageBar'), $('stageBarWrap'),
+                   document.querySelector('.st-stage.on'));
     $('btnSaveSrc').addEventListener('click', async function () {
       await api('/api/studio/projects/' + p.id, 'PUT',
                 { source_text: $('srcText').value });
@@ -108,30 +165,36 @@
     $('btnSync').addEventListener('click', async function () {
       try {
         var d = await api('/api/studio/projects/' + p.id + '/sync-canvas', 'POST', {});
+        state.runError = '';
         toast('已同步：资产 ' + d.asset_nodes + ' 个、分镜 ' + d.board_nodes + ' 个节点');
-        openProject(p.id);
-      } catch (e) { $('detailErr').textContent = errText(e); }
+        refreshProject(p.id);
+      } catch (e) { showRunError(e); }
     });
     var rb = $('btnReadback');
     if (rb) rb.addEventListener('click', async function () {
       try {
         var d = await api('/api/studio/projects/' + p.id + '/readback', 'POST', {});
+        state.runError = '';
         toast('回读完成：匹配 ' + d.matched + ' 个节点，更新 ' + d.updated + ' 项');
-        openProject(p.id);
-      } catch (e) { $('detailErr').textContent = errText(e); }
+        refreshProject(p.id);
+      } catch (e) { showRunError(e); }
     });
     renderStage();
   }
 
   async function runCall(path) {
+    state.runError = '';
     try {
       var d = await api(path, 'POST', {});
       state.project = d.project || state.project;
       renderDetail();
     } catch (e) {
-      var el = $('detailErr') || $('stageErr');
-      if (el) el.textContent = errText(e);
-      if (state.project) openProject(state.project.id);
+      showRunError(e);
+      // 刷新最新状态（阶段可能已标失败），错误靠 state.runError
+      // 在重渲染后继续展示，不被抹掉（QA P1-1）
+      if (state.project) {
+        try { await refreshProject(state.project.id); } catch (e2) { /* 保留原错误 */ }
+      }
     }
   }
 
@@ -300,10 +363,16 @@
       runCall('/api/studio/projects/' + p.id + '/stages/' + state.stage + '/run');
     });
     $('btnSaveStage').addEventListener('click', async function () {
+      var content = $('stageContent').value;
+      var items = ((p.stages || {})[state.stage] || {}).items || [];
+      // 清空保存不标完成、不放行下游（QA P1-4）；服务端同口径兜底
+      var status = (content.trim() || items.length) ? 'done' : 'empty';
       try {
         var d = await api('/api/studio/projects/' + p.id + '/stages/' + state.stage,
-                          'PUT', { content: $('stageContent').value, status: 'done' });
-        state.project = d.project; toast('已保存'); renderDetail();
+                          'PUT', { content: content, status: status });
+        state.project = d.project;
+        toast(status === 'done' ? '已保存' : '已清空保存（未标完成）');
+        renderDetail();
       } catch (e) { $('stageErr').textContent = errText(e); }
     });
     Array.prototype.forEach.call(document.querySelectorAll('[data-asset-gen]'), function (b) {
@@ -423,11 +492,24 @@
     asset: '资产', board: '分镜', generate: '生成', qc: '质检', genre: '类型包' };
 
   async function loadSkills() {
-    var d = await api('/api/studio/skills');
-    state.skills = d.skills || [];
-    renderSkillFilters();
-    renderSkills();
-    renderSkillPicker();
+    try {
+      var d = await api('/api/studio/skills');
+      state.skills = d.skills || [];
+      renderSkillFilters();
+      renderSkills();
+      renderSkillPicker();
+    } catch (e) {
+      // 接口失败给失败态+重试，不许永久「读取中…」+ pageerror（QA P1-2）
+      var list = $('skillsList');
+      if (list) {
+        list.innerHTML = '<div class="st-empty">Skills 读取失败：' +
+          esc(errText(e)) + '<br>' +
+          '<button type="button" class="btn ghost" id="btnSkillsRetry">重试</button></div>';
+        $('btnSkillsRetry').addEventListener('click', loadSkills);
+      }
+      var pop = $('pbSkillPop');
+      if (pop) pop.innerHTML = '<div class="st-empty">Skills 读取失败，稍后重试</div>';
+    }
   }
 
   function renderSkillFilters() {
@@ -491,18 +573,22 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-sk-save]'), function (b) {
       b.addEventListener('click', async function () {
         var id = b.dataset.skSave;
-        var d2 = await api('/api/studio/skills/' + id, 'PUT',
-          { template: $('sk-' + id).value, enabled: $('sk-on-' + id).checked });
-        toast(d2.unknown_variables && d2.unknown_variables.length
-          ? '已保存，注意未知变量：' + d2.unknown_variables.join(',')
-          : 'skill 已保存');
-        loadSkills();
+        try {
+          var d2 = await api('/api/studio/skills/' + id, 'PUT',
+            { template: $('sk-' + id).value, enabled: $('sk-on-' + id).checked });
+          toast(d2.unknown_variables && d2.unknown_variables.length
+            ? '已保存，注意未知变量：' + d2.unknown_variables.join(',')
+            : 'skill 已保存');
+          loadSkills();
+        } catch (e) { toast(errText(e)); }
       });
     });
     Array.prototype.forEach.call(document.querySelectorAll('[data-sk-reset]'), function (b) {
       b.addEventListener('click', async function () {
-        await api('/api/studio/skills/' + b.dataset.skReset + '/reset', 'POST', {});
-        loadSkills();
+        try {
+          await api('/api/studio/skills/' + b.dataset.skReset + '/reset', 'POST', {});
+          loadSkills();
+        } catch (e) { toast(errText(e)); }
       });
     });
   }
@@ -531,6 +617,22 @@
 
   function syncSend() {
     $('pbSubmit').classList.toggle('ready', !!$('pbText').value.trim());
+  }
+
+  // 三模式各自只露默认模板真收的控件：音频克隆没有比例/时长，
+  // 参考素材框在音频模式就是必填的参考音频入口（QA P0）
+  function syncMode() {
+    var audio = state.mode === 'audio';
+    $('pbAspect').style.display = audio ? 'none' : '';
+    $('pbDuration').style.display = state.mode === 'video' ? '' : 'none';
+    $('pbRefs').placeholder = audio
+      ? '参考音频 URL（必填，音色克隆用这一条念台词）'
+      : '参考图 URL（可选，逗号分隔）';
+    $('pbText').placeholder = audio
+      ? '要念的台词……例如：雨停了，我们回家吧。'
+      : state.mode === 'video'
+        ? '描述动作与镜头……例如：少女撑伞回头，镜头缓缓推近，霓虹倒映在积水里'
+        : '描述画面……例如：雨夜天台，少女撑伞回头，霓虹倒映在积水里';
   }
 
   async function createProject(kindPreset) {
@@ -583,23 +685,45 @@
         state.mode = b.dataset.mode;
         Array.prototype.forEach.call(document.querySelectorAll('.st-modes button'),
           function (x) { x.classList.toggle('on', x === b); });
-        $('pbDuration').style.display = state.mode === 'image' ? 'none' : '';
+        syncMode();
       });
     });
-    $('pbDuration').style.display = 'none';
+    syncMode();
     $('pbSubmit').addEventListener('click', async function () {
-      var refs = $('pbRefs').value.split(/[,，]/).map(function (s) { return s.trim(); })
-        .filter(Boolean).map(function (url) { return { url: url }; });
+      var urls = $('pbRefs').value.split(/[,，]/).map(function (s) { return s.trim(); })
+        .filter(Boolean);
+      // 参数名对齐默认模板契约（QA P0）：图 aspect_ratio，
+      // 视频再加 duration_seconds，音频克隆只收参考音（refs.audios）
+      var params = {}, refs = {};
+      if (state.mode === 'audio') {
+        if (!urls.length) {
+          $('pbMsg').textContent = '音频模式是音色克隆：先填参考音频 URL（必填），' +
+            '它会用这条音色念你写的台词。';
+          $('pbRefs').focus();
+          return;
+        }
+        refs = { audios: [urls[0]] };
+      } else {
+        params.aspect_ratio = $('pbAspect').value;
+        if (state.mode === 'video') {
+          params.duration_seconds = Number($('pbDuration').value);
+        }
+        if (urls.length) refs = { images: urls };
+      }
       $('pbMsg').textContent = '提交中…';
       try {
         var d = await api('/api/studio/prompt-box/submit', 'POST', {
           mode: state.mode, prompt: $('pbText').value, refs: refs,
-          params: { aspect: $('pbAspect').value,
-                    duration: Number($('pbDuration').value) } });
+          params: params });
         $('pbMsg').textContent = '已提交（' + d.mode + '），任务 ' +
           ((d.task && (d.task.id || d.task.task_id)) || '已入队') + '，到任务记录看进度。';
       } catch (e) { $('pbMsg').textContent = errText(e); }
     });
+    // 移动底栏（侧栏转底栏）溢出提示：只在本页挂，不动全局 mobile 层
+    var sideScroll = document.querySelector('.shell > .side .side-scroll');
+    var side = document.querySelector('.shell > .side');
+    bindScrollHint(sideScroll, side,
+                   document.querySelector('.shell > .side .side-item.on'));
     loadSkills();
     loadProjects().then(function () {
       var q = new URLSearchParams(location.search);

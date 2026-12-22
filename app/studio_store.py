@@ -217,8 +217,19 @@ def _mark_stale(project: dict[str, Any], after_stage: str) -> None:
             seen = True
 
 
-def set_stage(project_id: str, stage: str, patch: dict[str, Any]) -> dict[str, Any]:
-    """手动编辑阶段产物（每步可单独修改）；改上游标下游 stale。"""
+def stage_has_output(row: dict[str, Any]) -> bool:
+    """阶段有没有真实产物（正文或条目）；状态虚报的判据只有这一处。"""
+    return bool(str(row.get("content") or "").strip()) or bool(row.get("items"))
+
+
+def set_stage(project_id: str, stage: str, patch: dict[str, Any],
+              mark_stale: bool = True) -> dict[str, Any]:
+    """手动编辑阶段产物（每步可单独修改）；改上游标下游 stale。
+
+    空产物不许标完成：内容清空保存只能落 empty，下游门不放行（QA P1-4）。
+    同步/回读这类只回填 node_id/产物 URL 的内部保存传 mark_stale=False，
+    不把下游误标待复核，也不借机改阶段状态。
+    """
     if stage not in STAGES:
         raise StudioError(f"没有这个阶段：{stage}", 404)
 
@@ -228,13 +239,17 @@ def set_stage(project_id: str, stage: str, patch: dict[str, Any]) -> dict[str, A
             row["content"] = str(patch["content"] or "")[:400_000]
         if isinstance(patch.get("items"), list):
             row["items"] = patch["items"][:500]
-        if patch.get("status") in ("draft", "done", "empty"):
+        if patch.get("status") in ("draft", "done", "empty", "stale"):
             row["status"] = patch["status"]
         elif row["status"] in ("empty", "failed", "stale"):
             row["status"] = "draft"
+        if stage != "lock" and not stage_has_output(row) \
+                and row["status"] in ("done", "draft"):
+            row["status"] = "empty"
         row["error"] = ""
         row["updated_at"] = _now()
-        _mark_stale(p, stage)
+        if mark_stale:
+            _mark_stale(p, stage)
     return _mutate(project_id, apply)
 
 
@@ -274,8 +289,8 @@ def require_runnable(project: dict[str, Any], stage: str) -> None:
                 "generate": "board", "qc": "board"}[stage]
     if upstream:
         row = (project.get("stages") or {}).get(upstream) or {}
-        if row.get("status") not in ("done", "stale", "confirmed") \
-                and not row.get("content") and not row.get("items"):
+        # 只认真实产物，不认状态字样：空内容标了 done 也不放行（QA P1-4）
+        if not stage_has_output(row):
             raise StudioError(f"先完成「{STAGE_LABELS[upstream]}」阶段")
 
 

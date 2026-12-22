@@ -65,8 +65,9 @@
   function newRowHtml(r) {
     return '<div class="ch-node-row" data-row>' +
       '<input class="ch-node-url" placeholder="' + esc(PH_URL) + '" value="' + esc(r.url || '') + '">' +
+      '<input class="ch-node-user" placeholder="用户名（Basic，可选）" value="' + esc(r.auth_user || '') + '">' +
       '<input class="ch-node-token" type="password" autocomplete="new-password"' +
-        ' placeholder="Token（可选）" value="' + esc(r.token || '') + '">' +
+        ' placeholder="Token / Basic 密码（可选）" value="' + esc(r.token || '') + '">' +
       '<button class="btn ghost ch-test" type="button" data-act="test">测试</button>' +
       '<button class="btn ghost" type="button" data-act="del-row">移除</button>' +
       '</div>';
@@ -77,8 +78,9 @@
         '" data-url="' + esc(r.url) + '">' +
       '<div class="ch-node-main"><b>' + esc(hostOf(r.url)) + '</b>' +
         '<small>' + esc(r.url) + '</small></div>' +
+      '<input class="ch-node-user" placeholder="用户名（Basic，可选）" value="' + esc(r.auth_user || '') + '">' +
       '<input class="ch-node-token" type="password" autocomplete="new-password"' +
-        ' placeholder="Token（留空＝不改）" value="">' +
+        ' placeholder="Token / Basic 密码（留空＝不改）" value="">' +
       '<button class="btn ghost ch-test" type="button" data-act="test">测试</button>' +
       '<button class="btn ghost" type="button" data-act="del-row">移除</button>' +
       '</div>';
@@ -324,7 +326,8 @@
         return {
           key: row.getAttribute('data-key') || '',
           url: input ? normalizeUrl(input.value) : (row.getAttribute('data-url') || ''),
-          token: rowValue(row, '.ch-node-token').trim()
+          token: rowValue(row, '.ch-node-token').trim(),
+          auth_user: rowValue(row, '.ch-node-user').trim()
         };
       });
       f.advanced = {
@@ -342,13 +345,13 @@
         protocol: 'comfyui', name: f.name.trim(),
         nodes: f.rows.filter(function (r) { return r.key; }).map(function (r) { return r.key; }),
         new_nodes: f.rows.filter(function (r) { return !r.key && r.url; })
-          .map(function (r) { return { url: r.url, token: r.token }; }),
+          .map(function (r) { return { url: r.url, token: r.token, auth_type: r.auth_user ? 'basic' : 'bearer', auth_user: r.auth_user || '' }; }),
         advanced: { load_policy: f.advanced.load_policy,
                     concurrency: f.advanced.concurrency,
                     timeouts: { request: f.advanced.timeouts.request } }
       };
-      var tokens = f.rows.filter(function (r) { return r.key && r.token; })
-        .map(function (r) { return { key: r.key, token: r.token }; });
+      var tokens = f.rows.filter(function (r) { return r.key && (r.token || r.auth_user); })
+        .map(function (r) { return { key: r.key, token: r.token, auth_type: r.auth_user ? 'basic' : 'bearer', auth_user: r.auth_user || '' }; });
       if (tokens.length) body.node_tokens = tokens;
       if (f.mode === 'create') body.set_default = f.set_default;
       return body;
@@ -360,7 +363,7 @@
       for (var i = 0; i < rows.length; i++) {
         try {
           var out = await api('/api/exec-channels/test', 'POST',
-            { url: rows[i].url, protocol: 'comfyui', token: rows[i].token || '' });
+            { url: rows[i].url, protocol: 'comfyui', token: rows[i].token || '', auth_type: rows[i].auth_user ? 'basic' : 'bearer', auth_user: rows[i].auth_user || '' });
           if (!out.ok) bad.push(rows[i].url + ' · ' + out.detail);
         } catch (e) { bad.push(rows[i].url + ' · ' + e.message); }
       }
@@ -407,7 +410,7 @@
       var g = blankForm('comfyui');
       g.mode = 'edit'; g.cid = c.id; g.name = c.name;
       g.rows = (c.live_nodes || []).map(function (n) {
-        return { key: n.key, url: n.url, token: '' };
+        return { key: n.key, url: n.url, token: '', auth_user: n.auth_user || '' };
       });
       return g;
     }
@@ -522,10 +525,11 @@
           var addr = line.getAttribute('data-url') || normalizeUrl(rowValue(line, '.ch-node-url'));
           if (!addr) { toast('先填地址再测试', true); return; }
           var token = rowValue(line, '.ch-node-token').trim();
+          var authUser = rowValue(line, '.ch-node-user').trim();
           var prev = btn.textContent;
           btn.textContent = '测试中…';
           var out = await api('/api/exec-channels/test', 'POST',
-            { url: addr, protocol: 'comfyui', token: token });
+            { url: addr, protocol: 'comfyui', token: token, auth_type: authUser ? 'basic' : 'bearer', auth_user: authUser });
           btn.textContent = out.ok ? '连接成功' : '连不上';
           btn.className = 'btn ghost ch-test ' + (out.ok ? 'good' : 'bad');
           toast(out.url + ' · ' + out.detail + '（' + out.elapsed_ms + 'ms）', !out.ok);

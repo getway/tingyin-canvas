@@ -141,25 +141,87 @@ def reset_skill(skill_id: str):
         raise HTTPException(status_code=404, detail="没有这个 skill") from exc
 
 
-@router.post("/api/studio/prompt-box/submit")
-def prompt_box(payload: dict = Body(default={})):
-    """一个提示词框：图/视频/音频模式 → 现有 gen 管线，参数胶囊透传。"""
-    from . import gen_api
+PROMPT_BOX_DEFAULTS = {"image": "builtin/qwen21-turbo-t2i",
+                       "video": "builtin/h3-full-single",
+                       "audio": "builtin/audio-voiceclone-qwen3"}
+# 三个默认模板各自认的参数名（契约 standard 变量）：图只有画幅，
+# 视频画幅+时长，音频克隆只有参考音槽（refs.audios），比例/时长都不收。
+PROMPT_BOX_PARAMS = {"image": ("aspect_ratio",),
+                     "video": ("aspect_ratio", "duration_seconds"),
+                     "audio": ()}
+# 旧前端发过的别名 → 契约名；只在默认模板时翻译，自选模型原样透传
+PROMPT_BOX_ALIASES = {"aspect": "aspect_ratio", "duration": "duration_seconds"}
+
+
+def _prompt_box_refs(mode: str, refs) -> dict:
+    """参考素材归一成 gen 管线的分桶形态 {images|audios: [url]}。
+
+    前端旧形态是 [{url}] 数组，管线只认 dict 分桶，数组会被静默丢掉。
+    """
+    if isinstance(refs, dict):
+        out = {}
+        for bucket in ("images", "videos", "audios"):
+            rows = [str(r.get("url") if isinstance(r, dict) else r or "").strip()
+                    for r in refs.get(bucket) or []]
+            rows = [r for r in rows if r]
+            if rows:
+                out[bucket] = rows
+        if refs.get("source_audio"):
+            out["audios"] = [str(refs["source_audio"]).strip()]
+        return out
+    urls = [str(r.get("url") if isinstance(r, dict) else r or "").strip()
+            for r in refs or []]
+    urls = [u for u in urls if u]
+    if not urls:
+        return {}
+    return {"audios" if mode == "audio" else "images": urls}
+
+
+def prompt_box_body(payload: dict) -> dict:
+    """首页大输入框 → gen 提交体。参数名对齐模板契约（QA P0）。
+
+    音频默认模板是音色克隆，source_audio 必填且没有无参考可跑的
+    音频模板，所以音频模式必须给参考音频，缺了在这里说清，不让
+    用户撞模板的「不支持参数/缺少必填」。
+    """
     mode = str(payload.get("mode") or "image")
     prompt = str(payload.get("prompt") or "").strip()
     if not prompt:
-        raise HTTPException(status_code=400, detail="先写一句提示词")
-    defaults = {"image": "builtin/qwen21-turbo-t2i",
-                "video": "builtin/h3-full-single",
-                "audio": "builtin/audio-voiceclone-qwen3"}
-    if mode not in defaults:
-        raise HTTPException(status_code=400, detail=f"没有这个模式：{mode}")
-    body = {"model_id": str(payload.get("model_id") or defaults[mode]),
-            "prompt": prompt,
-            "params": payload.get("params") or {},
-            "refs": payload.get("refs") or []}
+        raise StudioError("先写一句提示词")
+    if mode not in PROMPT_BOX_DEFAULTS:
+        raise StudioError(f"没有这个模式：{mode}")
+    explicit = str(payload.get("model_id") or "").strip()
+    params = dict(payload.get("params") or {})
+    if not explicit:
+        for old, new in PROMPT_BOX_ALIASES.items():
+            if old in params and new not in params:
+                params[new] = params.pop(old)
+            else:
+                params.pop(old, None)
+        params = {k: v for k, v in params.items()
+                  if k in PROMPT_BOX_PARAMS[mode] and v not in (None, "")}
+    refs = _prompt_box_refs(mode, payload.get("refs"))
+    if mode == "audio" and not explicit and not refs.get("audios"):
+        raise StudioError("音频模式是音色克隆：先填参考音频 URL（必填），"
+                          "它会用这条音色念你写的台词")
+    body = {"model_id": explicit or PROMPT_BOX_DEFAULTS[mode],
+            "prompt": prompt, "params": params}
+    if refs:
+        body["refs"] = refs
+    return body
+
+
+@router.post("/api/studio/prompt-box/submit")
+def prompt_box(payload: dict = Body(default={})):
+    """一个提示词框：图/视频/音频模式 → 现有 gen 管线。"""
+    from . import gen_api
     try:
-        return {"task": gen_api.submit(body), "mode": mode}
+        body = prompt_box_body(payload)
+    except StudioError as exc:
+        raise _err(exc) from exc
+    try:
+        return {"task": gen_api.submit(body),
+                "mode": str(payload.get("mode") or "image")}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"生成提交失败：{exc}") from exc
 

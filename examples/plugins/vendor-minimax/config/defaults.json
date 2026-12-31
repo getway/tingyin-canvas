@@ -1,0 +1,32 @@
+{
+ "base": "https://api.minimaxi.com",
+ "sites": [
+  {
+   "id": "cn",
+   "label": "国内站",
+   "base": "https://api.minimaxi.com"
+  },
+  {
+   "id": "intl",
+   "label": "全球站",
+   "base": "https://api.minimax.io"
+  }
+ ],
+ "timeout": 60,
+ "note": "出厂配置：不含任何 Key。用户填的 Key 存在连接记录里，按凭据引用存，不落这个文件。双站 Key 不互通，选站要与 Key 同站。",
+ "model_count": 3,
+ "models": {
+  "MiniMax-Hailuo-2.3": {
+   "capability": "video",
+   "protocol": "minimax-hailuo-v1"
+  },
+  "MiniMax-Hailuo-02": {
+   "capability": "video",
+   "protocol": "minimax-hailuo-v1"
+  },
+  "MiniMax-H3": {
+   "capability": "video",
+   "protocol": "minimax-h3-v2"
+  }
+ }
+}

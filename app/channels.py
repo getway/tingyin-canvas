@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import urlsplit
 
-from . import config, diag, domains, edition, exec_pool, node_secrets, plugin_spec
+from . import config, diag, domains, exec_pool, ext, node_secrets, plugin_spec, proxy_env
 # 「是不是本机地址」下沉到叶子模块（app/url_kinds.py）：workflow_models 也要它，
 # 而它不能 import 本模块。名字照旧从这里导出，老调用方不用改。
 from .url_kinds import is_local_url  # noqa: F401 - 对外沿用
@@ -35,13 +35,6 @@ from .url_kinds import is_local_url  # noqa: F401 - 对外沿用
 VERSION = 2
 DEFAULT_PID = "builtin.comfyui"
 LOCAL_ID = "ch-local"
-BROWSER_ID = "ch-doubao"
-# 浏览器渠道这一行**没有节点**，可用性看「账号登没登」，状态与入口由它自己的
-# 后端提供。渠道行只写这两个地址，前端照字段去拉 / 去跳，不认「豆包」这个名字——
-# 以后再加一家浏览器渠道，给得出同样的 status（connected + accounts[].ready）
-# 就能直接接进应用页和画布，不用在四处补 if。
-BROWSER_STATUS_API = "/api/doubao/status"
-BROWSER_MANAGE_URL = "/doubao"
 AUTO = "auto"
 # 「随机可用」的通道值（见 app_exec.ANY）：不属于任何渠道，展开就是**全部启用端点**，
 # 提交时交给执行池按负载挑。别和 AUTO 混用 —— 那边是「跟随全局默认渠道」。
@@ -112,6 +105,8 @@ def all_nodes() -> list[dict]:
                         "url": ep["url"], "concurrency": ep["concurrency"],
                         "enabled": bool(ep.get("enabled", True)),
                         "has_token": bool(ep.get("token_env") or ep.get("token_file")),
+                        "auth_type": str(ep.get("auth_type") or "bearer"),
+                        "auth_user": str(ep.get("auth_user") or ""),
                         "plugin": cfg.get("pid") or pid})
     return out
 
@@ -225,57 +220,8 @@ def external_rows(used: Optional[set[str]] = None) -> list[dict]:
 
 
 def browser_rows(used: Optional[set[str]] = None) -> list[dict]:
-    """浏览器渠道（豆包）投影成渠道行：只读视图，写回仍走豆包那份连接状态。
-
-    为什么也做成「渠道」：用户的执行来源只有渠道这一层心智。豆包跑在用户自己
-    电脑上已登录的浏览器里，本质和「另一台机器上的 ComfyUI」一样是执行来源；
-    单独开一页会多出第二个入口，模型菜单里也没法标「这条走谁」。
-
-    和外部 API 渠道的区别：它没有节点、没有 Key，可用性看浏览器里账号登没登；
-    所以行的 ``protocol`` 是 ``browser``，``configured`` 恒为真（连不上由状态行说）。
-
-    开源包里没有这一套（``app/doubao/`` 构建期就剔掉了），此时**返回空清单**。
-
-    为什么不返回一行「锁定」占位：渠道清单的每一个消费者（画布执行源、节点
-    vendor 页签、模型菜单、应用执行渠道）都把 `enabled` 当可用性用，占位行要么
-    被它们全过滤掉（等于没有），要么得逐处加 `locked` 判断（四处分支换一行灰字）。
-    「这一版没有」这件事已经在入口上说清楚了：``/doubao`` 由路由改渲染
-    `internal.html`，设置页「本机浏览器」栏嵌的是同一页，见 `app/edition.py`。
-    """
-    if BROWSER_ID in set(used or ()) or not edition.available("doubao"):
-        return []
-    try:
-        from .doubao import catalog as doubao_catalog
-        rows = doubao_catalog.rows()
-    except Exception as exc:  # noqa: BLE001 - 豆包包坏不该让渠道页 500
-        diag.note("channels.doubao", exc)
-        return []
-    if not rows or BROWSER_ID in set(used or ()):
-        return []
-    models = []
-    for row in rows:
-        cap = "video" if row.get("kind") == "video-generic" else "image"
-        models.append({"id": str(row["id"]), "label": str(row["label"]),
-                       "capability": cap, "capability_label": domains.label_of(cap),
-                       "enabled": True})
-    # 名字只写「豆包」：卡片上紧跟着就有个「本机浏览器」标签，标题里再括一遍
-    # 是同一句话说两次；而在模型菜单、应用列表里，「豆包」本身已经足够认。
-    # status 是轻量摘要（connected / ready / accounts）：清单接口被画布 2.5s 轮询，
-    # 拿不了会探端口的完整状态；账号明细仍走 status_api。
-    try:
-        from .doubao import runtime as doubao_runtime
-        status = doubao_runtime.brief()
-    except Exception as exc:  # noqa: BLE001 - 豆包包坏了不该让渠道清单 500
-        diag.note("channels.doubao.status", exc)
-        status = {}
-    return [{"id": BROWSER_ID, "name": "豆包", "protocol": "browser",
-             "source": "browser", "nodes": [], "builtin": False, "enabled": True,
-             "note": "用本机浏览器里已登录的豆包账号出片；连接状态看这一行",
-             "provider": "doubao", "configured": True,
-             # 界面拿这两个字段去显示状态、给入口（应用页 / 画布弹层同一套）
-             "status": status,
-             "status_api": BROWSER_STATUS_API, "manage_url": BROWSER_MANAGE_URL,
-             "models": models, "model_count": len(models)}]
+    """扩展声明的渠道行（如本机浏览器渠道）：完全由 `app/ext` 注册表提供。"""
+    return ext.registry.channel_rows(used)
 
 
 def load() -> dict:
@@ -481,10 +427,16 @@ def listing(probe: bool = False) -> dict:
         data["any"] = _any_summary(nodes, status, reg)
     else:
         rows = _decorate(reg, every=every)
+    pool_cfg = exec_pool.load(DEFAULT_PID)
+    enabled_eps = sum(1 for ep in pool_cfg["endpoints"] if ep.get("enabled"))
     data.update({"channels": rows, "default": reg["default"],
                  "default_name": _default_label(reg),
                  "default_auto": not reg.get("default_explicit"),
                  "nodes": nodes, "unassigned": unassigned_nodes(reg, every),
+                 # 执行端名额已用/上限：配满时界面直接说清，不让用户撞报错才知道
+                 "endpoint_usage": {"enabled": enabled_eps,
+                                    "total": len(pool_cfg["endpoints"]),
+                                    "max": exec_pool.MAX_ENDPOINTS},
                  "total": len(rows),
                  "counts": {"comfyui": sum(1 for r in rows if r.get("protocol") == "comfyui"),
                             "external": sum(1 for r in rows if r.get("protocol") == "external"),
@@ -507,8 +459,13 @@ def expand(cid: str = "") -> list[str]:
     reg = load()
     wanted = str(cid or "").strip()
     if wanted == ANY:
-        # 随机可用：不认渠道，池里所有启用端点都是候选（调度再按负载挑）
+        # 随机可用：不认渠道，池里所有启用端点都是候选（调度再按在线/负载挑）
         return sorted(available_keys())
+    if wanted == AUTO:
+        # auto = 跟随全局默认，与空值同一口径。以前 auto 落进下面的
+        # find(默认) 分支：没显式设默认时默认是 ch-local，于是「跟随全局」
+        # 被钉死离线本机，全局/池里配的远程永远轮不到。
+        wanted = ""
     if not wanted and not reg.get("default_explicit"):
         return sorted(available_keys())
     ch = find(reg, wanted) or find(reg, reg["default"]) \
@@ -590,7 +547,58 @@ def _endpoint_token(row: dict, pid: str, endpoint_id: str) -> str:
         raise ChannelError(str(exc)) from exc
 
 
-def _add_nodes(rows: Any, advanced: Any) -> list[str]:
+def _orphan_keys(cfg: dict, reg: Optional[dict],
+                 keep: Iterable[str]) -> list[str]:
+    """没挂任何渠道、没被本次请求选中、非本机兜底的端点 key（可回收）。"""
+    refs = {str(k) for c in (reg or {}).get("channels") or []
+            for k in (c.get("nodes") or [])}
+    refs.update(str(k) for k in keep)
+    return [f"{DEFAULT_PID}:{ep.get('id')}" for ep in cfg.get("endpoints") or []
+            if f"{DEFAULT_PID}:{ep.get('id')}" not in refs
+            and not is_local_url(str(ep.get("url") or ""))]
+
+
+def _reclaim_slots(cfg: dict, reg: Optional[dict], keep: Iterable[str]) -> None:
+    """执行池超限时回收「没挂任何渠道」的旧端点腾位。
+
+    现场：云端临时实例每抢一次就是一个新 URL，旧实例随渠道更新/删除变成未挂节点
+    （节点仍停在池里占名额）。到第 9 次再保存，normalize 直接拒收，报出来还是一句
+    内部契约话「endpoints 必须是数组，且最多 8 个执行端」（2026-12-19 反馈）。
+    名额口径与 exec_contract 一致：启用中最多 MAX_ENDPOINTS 台、清单总数最多
+    MAX_ENDPOINTS_TOTAL 台（含停用）。回收只动既没挂渠道、也没被本次请求选中的
+    孤儿端点：启用超限先回收启用中的孤儿（停用的不占启用名额，回收了也腾不出），
+    总数超限再回收其余孤儿（先停用的、再最早的）；挂着的和本机兜底一律不动，
+    回收后仍超限才由调用方明确报错。
+    """
+    eps = cfg.get("endpoints") or []
+    over_total = len(eps) - exec_pool.MAX_ENDPOINTS_TOTAL
+    over_enabled = (sum(1 for ep in eps if ep.get("enabled", True))
+                    - exec_pool.MAX_ENDPOINTS)
+    if over_total <= 0 and over_enabled <= 0:
+        return
+    orphans = set(_orphan_keys(cfg, reg, keep))
+    drop: set[int] = set()
+    # 启用名额：只能靠回收启用中的孤儿腾出（最早的先走）
+    for i, ep in enumerate(eps):
+        if over_enabled <= 0:
+            break
+        if ep.get("enabled", True) and f"{DEFAULT_PID}:{ep.get('id')}" in orphans:
+            drop.add(i)
+            over_enabled -= 1
+    # 总数名额：其余孤儿先停用的、再最早的
+    order = sorted(range(len(eps)),
+                   key=lambda i: (bool(eps[i].get("enabled", True)), i))
+    for i in order:
+        if len(eps) - len(drop) <= exec_pool.MAX_ENDPOINTS_TOTAL:
+            break
+        if i not in drop and f"{DEFAULT_PID}:{eps[i].get('id')}" in orphans:
+            drop.add(i)
+    if drop:
+        cfg["endpoints"] = [ep for i, ep in enumerate(eps) if i not in drop]
+
+
+def _add_nodes(rows: Any, advanced: Any, reg: Optional[dict] = None,
+               keep: Iterable[str] = ()) -> list[str]:
     """把新 URL 追加到内置插件执行池；返回生成/复用的节点 key。
 
     一个请求内完成「加远端 + 启用并发池 + 建渠道」，应用页不用跳两次页面。
@@ -603,7 +611,30 @@ def _add_nodes(rows: Any, advanced: Any) -> list[str]:
         raise ChannelError(f"新增节点必须是数组，且最多 {MAX_NODES} 个")
     cfg = exec_pool.load(DEFAULT_PID)
     by_url = {ep["url"]: ep for ep in cfg["endpoints"]}
+    # 配满先说清再动手：不然 token 先落盘、save 才报错，留一堆孤儿密钥文件
+    fresh = set()
+    for r in rows:
+        if not isinstance(r, dict) or not str(r.get("url") or "").strip():
+            continue
+        try:
+            url = plugin_spec.normalize_base(str(r.get("url") or "").strip())
+        except plugin_spec.PluginError:
+            continue          # 地址不合法留给下面的正式校验报错
+        if url not in by_url:
+            fresh.add(url)
+    enabled_now = sum(1 for ep in cfg["endpoints"] if ep.get("enabled"))
+    # 可回收的启用孤儿不算占名额：保存时 _reclaim_slots 会先腾位（云端临时
+    # 实例换 URL 的常态）；腾不出才在这里明确报错，不让 token 先落盘留孤儿。
+    orphan_set = set(_orphan_keys(cfg, reg, keep))
+    reclaimable = sum(1 for ep in cfg["endpoints"] if ep.get("enabled")
+                      and f"{DEFAULT_PID}:{ep.get('id')}" in orphan_set)
+    if enabled_now - reclaimable + len(fresh) > exec_pool.MAX_ENDPOINTS:
+        raise ChannelError(
+            f"启用中的执行端已满（{enabled_now}/{exec_pool.MAX_ENDPOINTS}），"
+            "新地址加不进来。解法：在渠道页停用或删除一台用不上的执行端"
+            "（停用即释放名额），再添加新的")
     wanted: list[str] = []
+    added: list[str] = []          # 本次新建的端点 id：回收名额时它们不算「孤儿」
     touched = False
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -617,13 +648,18 @@ def _add_nodes(rows: Any, advanced: Any) -> list[str]:
         wanted.append(url)
         if url in by_url:
             token = str(row.get("token") or "").strip()
+            ep = by_url[url]
             if token:
-                ep = by_url[url]
                 ep["token_file"] = _endpoint_token(row, DEFAULT_PID, ep["id"])
                 ep["token_env"] = ""      # 直接填的口令赢过变量名，避免两处打架
                 touched = True
+            if "auth_type" in row or "auth_user" in row:
+                ep["auth_type"] = str(row.get("auth_type") or "bearer")
+                ep["auth_user"] = str(row.get("auth_user") or "")
+                touched = True
             continue
         eid = "ep-" + uuid.uuid5(uuid.NAMESPACE_URL, url).hex[:10]
+        added.append(f"{DEFAULT_PID}:{eid}")
         cfg["endpoints"].append({
             "url": url, "id": eid,
             "label": str(row.get("label") or _host_label(url))[:60],
@@ -631,9 +667,22 @@ def _add_nodes(rows: Any, advanced: Any) -> list[str]:
             "concurrency": row.get("concurrency", 1),
             "token_env": str(row.get("token_env") or ""),
             "token_file": _endpoint_token(row, DEFAULT_PID, eid),
+            "auth_type": str(row.get("auth_type") or "bearer"),
+            "auth_user": str(row.get("auth_user") or ""),
         })
         touched = True
     if touched:
+        if (len(cfg["endpoints"]) > exec_pool.MAX_ENDPOINTS_TOTAL
+                or sum(1 for ep in cfg["endpoints"] if ep.get("enabled"))
+                > exec_pool.MAX_ENDPOINTS):
+            _reclaim_slots(cfg, reg, list(keep) + added)
+            if (len(cfg["endpoints"]) > exec_pool.MAX_ENDPOINTS_TOTAL
+                    or sum(1 for ep in cfg["endpoints"] if ep.get("enabled"))
+                    > exec_pool.MAX_ENDPOINTS):
+                raise ChannelError(
+                    f"执行端已达上限（启用 {exec_pool.MAX_ENDPOINTS} 台 / "
+                    f"清单 {exec_pool.MAX_ENDPOINTS_TOTAL} 台），现有机器都挂在渠道里。"
+                    "先把不用的节点从渠道里移除（编辑渠道删掉那一台），再保存。")
         # 多 URL 必须启用执行池，否则调度器不会接管（旧行为是单 URL 串行）。
         cfg["enabled"] = True
         cfg["mode"] = "thread"
@@ -663,21 +712,27 @@ def _set_node_tokens(rows: Any) -> list[str]:
             continue
         key = str(item.get("key") or "").strip()
         token = str(item.get("token") or "").strip()
-        if not key or not token or ":" not in key:
+        if not key or ":" not in key:
+            continue
+        if not token and "auth_type" not in item and "auth_user" not in item:
             continue
         pid, _, eid = key.partition(":")
-        by_pid.setdefault(pid, []).append((eid, token))
+        by_pid.setdefault(pid, []).append((eid, token, item))
     changed: list[str] = []
     for pid, pairs in by_pid.items():
         cfg = exec_pool.load(pid)
         index = {ep["id"]: ep for ep in cfg["endpoints"]}
         touched = False
-        for eid, token in pairs:
+        for eid, token, item in pairs:
             ep = index.get(eid)
             if not ep:
                 continue
-            ep["token_file"] = _endpoint_token({"token": token}, pid, eid)
-            ep["token_env"] = ""
+            if token:
+                ep["token_file"] = _endpoint_token({"token": token}, pid, eid)
+                ep["token_env"] = ""
+            if "auth_type" in item or "auth_user" in item:
+                ep["auth_type"] = str(item.get("auth_type") or "bearer")
+                ep["auth_user"] = str(item.get("auth_user") or "")
             touched = True
         if not touched:
             continue
@@ -690,12 +745,27 @@ def _set_node_tokens(rows: Any) -> list[str]:
 
 
 def _ensure_pools(keys: Iterable[str]) -> None:
-    """渠道挂了多台节点就把对应执行池打开，否则调度器不会接管。"""
-    pids = {str(k).partition(":")[0] for k in keys if ":" in str(k)}
-    for pid in pids:
+    """渠道挂了节点就把对应执行池打开，否则调度器不会接管。
+
+    以前只在池里 >1 台时启用：渠道只挂一台远程（池里也只有它）时池子
+    一直关着，选机选对了也派不出去、回落本机默认地址。判据改成「挂的
+    节点里有非本机端点，或池里多台」——只挂本机默认端不启用，保持
+    干净安装的单机直连行为不变。
+    """
+    wanted: dict[str, set[str]] = {}
+    for key in keys:
+        pid, _, eid = str(key).partition(":")
+        if pid and eid:
+            wanted.setdefault(pid, set()).add(eid)
+    for pid, eids in wanted.items():
         try:
             cfg = exec_pool.load(pid)
-            if not cfg["enabled"] and len(cfg["endpoints"]) > 1:
+            if cfg["enabled"]:
+                continue
+            remote = any(str(ep.get("id")) in eids
+                         and not is_local_url(str(ep.get("url") or ""))
+                         for ep in cfg["endpoints"])
+            if remote or len(cfg["endpoints"]) > 1:
                 cfg["enabled"] = True
                 cfg["mode"] = "thread"
                 exec_pool.save(pid, cfg)
@@ -724,6 +794,26 @@ def _provider_item(pid: str, payload: dict, name: str, base: str) -> dict:
     return item
 
 
+def _check_channel_quota(reg: dict, source: str) -> None:
+    """渠道上限按来源分开计：外部/浏览器渠道是投影，不吃 ComfyUI 渠道的名额
+    （以前混算，实际配额 = 16 − 豆包 − 外部 API 数，与注释口径矛盾）。"""
+    used = sum(1 for c in reg["channels"] if c.get("source") == source)
+    if used >= MAX_CHANNELS:
+        label = "外部 API 渠道" if source == "external" else "ComfyUI 渠道"
+        raise ChannelError(f"{label}最多 {MAX_CHANNELS} 个（已用 {used}/{MAX_CHANNELS}），"
+                           "先删除一条不用的再新建")
+
+
+def _cap_nodes(keys: list[str]) -> list[str]:
+    """单渠道挂节点上限：第 9 个显式报错，不再静默截断（保存成功却没挂上）。"""
+    deduped = list(dict.fromkeys(keys))
+    if len(deduped) > MAX_NODES:
+        raise ChannelError(
+            f"一个渠道最多挂 {MAX_NODES} 个节点，这次给了 {len(deduped)} 个，"
+            f"多出的 {len(deduped) - MAX_NODES} 个没有保存；请去掉几个再保存")
+    return deduped
+
+
 def _create_external(payload: dict) -> dict:
     from . import external_api
     name = _clean_name(payload.get("name") or payload.get("label"))
@@ -731,8 +821,7 @@ def _create_external(payload: dict) -> dict:
     if not base.startswith(("http://", "https://")):
         raise ChannelError("API 根地址必须是 http(s) 地址")
     reg = load()
-    if len(reg["channels"]) >= MAX_CHANNELS:
-        raise ChannelError(f"渠道最多 {MAX_CHANNELS} 个")
+    _check_channel_quota(reg, "external")
     pid = str(payload.get("provider") or "").strip().lower()
     if not pid:
         pid = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24] \
@@ -755,6 +844,7 @@ def _create_external(payload: dict) -> dict:
         raise ChannelError("渠道保存后没能读回，检查运行数据目录权限")
     if payload.get("set_default"):
         after["default"] = hit["id"]
+        after["default_explicit"] = True   # 勾了「设为默认」就是表态，见 expand
         _write(after)
         after = load()
         hit = next((c for c in after["channels"] if c.get("provider") == pid), hit)
@@ -802,6 +892,7 @@ def _delete_external(hit: dict) -> dict:
     reg = load()
     if reg["default"] == hit["id"]:
         reg["default"] = LOCAL_ID
+        reg["default_explicit"] = False
         _write(reg)
     return {"ok": True, "removed": hit["id"], "default": reg["default"],
             "channels": _decorate(reg)}
@@ -816,8 +907,7 @@ def create(payload: dict) -> dict:
     if proto and proto not in PROTOCOMS:
         raise ChannelError("渠道类型只能是 comfyui / external")
     reg = load()
-    if len(reg["channels"]) >= MAX_CHANNELS:
-        raise ChannelError(f"渠道最多 {MAX_CHANNELS} 个")
+    _check_channel_quota(reg, "comfyui")
     name = str(payload.get("name") or "").strip()
     picked = payload.get("nodes")
     keys = [str(k) for k in picked if isinstance(k, str)] \
@@ -826,8 +916,8 @@ def create(payload: dict) -> dict:
     bad = [k for k in keys if k not in valid]
     if bad:
         raise ChannelError(f"节点不存在或已停用：{bad[0]}")
-    keys += _add_nodes(payload.get("new_nodes"), payload.get("advanced"))
-    keys = list(dict.fromkeys(keys))[:MAX_NODES]
+    keys += _add_nodes(payload.get("new_nodes"), payload.get("advanced"), reg, keys)
+    keys = _cap_nodes(keys)
     if not keys:
         raise ChannelError("渠道至少要有一个节点（填一个 ComfyUI 地址）")
     _ensure_pools(keys)
@@ -840,6 +930,9 @@ def create(payload: dict) -> dict:
     reg["channels"].append(row)
     if payload.get("set_default"):
         reg["default"] = cid
+        # 漏写这一行时 expand("") 当用户没表态、候选放全池：界面说默认是
+        # 这条渠道，生成却不跟随（2026-12-18 仙宫云实机）。
+        reg["default_explicit"] = True
     _write(reg)
     return {"ok": True, "channel": cid, "channels": _decorate(reg),
             "default": reg["default"], "nodes": keys}
@@ -867,11 +960,12 @@ def update(cid: str, payload: dict) -> dict:
         bad = [k for k in keys if k not in valid]
         if bad:
             raise ChannelError(f"节点不存在或已停用：{bad[0]}")
-        hit["nodes"] = list(dict.fromkeys(keys))[:MAX_NODES]
-    extra = _add_nodes(payload.get("new_nodes"), payload.get("advanced")) \
+        hit["nodes"] = _cap_nodes(keys)
+    extra = _add_nodes(payload.get("new_nodes"), payload.get("advanced"),
+                       reg, hit.get("nodes") or []) \
         if "new_nodes" in payload else []
     if extra:
-        hit["nodes"] = list(dict.fromkeys(hit["nodes"] + extra))[:MAX_NODES]
+        hit["nodes"] = _cap_nodes(hit["nodes"] + extra)
     # 已挂节点改 Token：留空＝不动，绝不因为用户没填就把旧口令清掉
     _set_node_tokens(payload.get("node_tokens"))
     if hit["nodes"]:
@@ -924,13 +1018,59 @@ def delete(cid: str) -> dict:
         return _delete_external(hit)
     if hit.get("source") == "browser":
         raise ChannelError("豆包渠道是内置的浏览器渠道，不能删除；不用就在画布上换别的模型")
+    # 同步清槽：只被这个渠道引用的执行端一并从池里删除（仙宫云销毁走的就是这条，
+    # 以前只删渠道、端点留在池里吃名额，累计 8 个后新地址加不进来）。
+    # 还被别的渠道引用的、以及本机回环地址（兜底执行端）不动。
+    others = {k for c in reg["channels"] if c["id"] != cid
+              for k in (c.get("nodes") or [])}
+    urls = {n["key"]: n["url"] for n in all_nodes()}
+    removed_eps = []
+    for key in hit.get("nodes") or []:
+        if key in others or is_local_url(urls.get(key) or ""):
+            continue
+        pid, _, eid = str(key).partition(":")
+        try:
+            exec_pool.delete_endpoint(pid, eid)
+            removed_eps.append(key)
+        except exec_pool.ExecPoolError as exc:
+            diag.note("channels.delete.endpoint", exc)
     reg["channels"] = [c for c in reg["channels"] if c["id"] != cid]
     if reg["default"] == cid:
         reg["default"] = LOCAL_ID
+        reg["default_explicit"] = False   # 默认被删 = 没表态，退回跟随配置
     _write(reg)
     # 不删应用数据：引用了它的应用下一次 resolve 自动回落全局默认（R2）。
     return {"ok": True, "removed": cid, "default": reg["default"],
+            "removed_endpoints": removed_eps,
             "channels": _decorate(reg)}
+
+
+def delete_node(key: str) -> dict:
+    """删除单个执行端：从执行池移除并摘掉所有渠道对它的引用，释放名额。
+
+    与停用的区别：停用只是不派单（地址还在、名额已释放但清单保留），
+    删除是把这台机器的地址与 Token 一并清掉，用完的云实例走这条。
+    池里最后一台不许删（exec_pool 拦），免得删完没有执行端可用。
+    """
+    pid, _, eid = str(key or "").strip().partition(":")
+    if not pid or not eid:
+        raise ChannelError("执行端格式应为 <插件 id>:<端点 id>")
+    try:
+        out = exec_pool.delete_endpoint(pid, eid)
+    except exec_pool.ExecPoolError as exc:
+        raise ChannelError(str(exc)) from exc
+    reg = load()
+    touched = False
+    for ch in reg["channels"]:
+        if key in (ch.get("nodes") or []):
+            ch["nodes"] = [k for k in ch["nodes"] if k != key]
+            touched = True
+    if touched:
+        _write(reg)
+    return {"ok": True, "removed": key, "url": out.get("url") or "",
+            "endpoint_usage": {"enabled": (out.get("usage") or {}).get("endpoints_enabled"),
+                               "total": (out.get("usage") or {}).get("endpoints_total"),
+                               "max": exec_pool.MAX_ENDPOINTS}}
 
 
 def set_node_enabled(key: str, enabled: bool) -> dict:
@@ -953,6 +1093,12 @@ def set_node_enabled(key: str, enabled: bool) -> dict:
     if row is None:
         raise ChannelError(f"执行端不存在：{key}")
     want = bool(enabled)
+    if want and not row.get("enabled", True):
+        enabled_now = sum(1 for ep in cfg["endpoints"] if ep.get("enabled"))
+        if enabled_now >= exec_pool.MAX_ENDPOINTS:
+            raise ChannelError(
+                f"启用中的执行端已满（{enabled_now}/{exec_pool.MAX_ENDPOINTS}），"
+                "先停用或删除一台再启用这台")
     if not want:
         if is_local_url(str(row.get("url") or "")):
             raise ChannelError("本机 ComfyUI 是兜底执行端，不能停用；"
@@ -966,7 +1112,8 @@ def set_node_enabled(key: str, enabled: bool) -> dict:
     return {"ok": True, "key": key, "enabled": want}
 
 
-def test_url(url: str, protocol: str = "comfyui", token: str = "") -> dict:
+def test_url(url: str, protocol: str = "comfyui", token: str = "",
+             auth_type: str = "bearer", auth_user: str = "") -> dict:
     """保存前就能验：ComfyUI 打 /system_stats，外部 API 只验根地址可达。
 
     外部 API 不做鉴权探测（各家的鉴权错误码不一致），401/403/404 都算「地址通了」。
@@ -981,7 +1128,7 @@ def test_url(url: str, protocol: str = "comfyui", token: str = "") -> dict:
     key = str(token or "").strip()
     if str(protocol or "").strip().lower() == "external":
         try:
-            with httpx.Client(timeout=4.0, trust_env=False,
+            with httpx.Client(timeout=4.0, **proxy_env.httpx_kwargs(base),
                               follow_redirects=True) as client:
                 res = client.get(base if base.endswith("/") else base + "/")
                 code = res.status_code
@@ -995,9 +1142,17 @@ def test_url(url: str, protocol: str = "comfyui", token: str = "") -> dict:
             ok, detail = False, str(exc)[:160]
         return {"ok": ok, "url": base, "detail": detail,
                 "elapsed_ms": int((time.time() - started) * 1000)}
+    headers = None
+    if key and str(auth_type or "bearer").strip().lower() == "basic":
+        import base64
+        raw = f"{str(auth_user or '').strip()}:{key}".encode()
+        headers = {"Authorization": "Basic " + base64.b64encode(raw).decode()}
+    elif key:
+        headers = {"Authorization": "Bearer " + key}
     try:
-        with httpx.Client(base_url=base, timeout=3.0, trust_env=False,
-                          headers={"Authorization": "Bearer " + key} if key else None) as client:
+        with httpx.Client(base_url=base, timeout=3.0,
+                          **proxy_env.httpx_kwargs(base),
+                          headers=headers) as client:
             res = client.get("/system_stats")
             code = res.status_code
             if code == 200:

@@ -111,7 +111,10 @@
     if (job.canvases) bits.push('画布 ' + job.canvases);
     if (job.assets) bits.push('素材 ' + job.assets);
     if (job.failed) bits.push('失败 ' + job.failed);
-    if (job.missing) bits.push('缺 ' + job.missing + ' 个素材');
+    if (job.missing) { var mu=(job.missing_urls||job.missing_refs||[])[0]||''; bits.push('缺 ' + job.missing + ' 个素材' + (mu ? '（' + String(mu).split('/').pop().split('?')[0] + '，其余正常，详情见导入导出记录）' : '')); }
+    if ((job.failed_assets||[]).length) bits.push('损坏跳过 ' + job.failed_assets.length + ' 个素材');
+    if ((job.conflicts||[]).length) bits.push('冲突处理 ' + job.conflicts.length + ' 个');
+    if ((job.warnings||[]).length) bits.push(job.warnings[0]);
     if (job.project) bits.push('→ 项目 ' + job.project);
     if (job.current) bits.push(job.current);
     if (job.status === 'cancelled' && job.imported) bits.push('已保留 ' + job.imported + ' 台画布');
@@ -156,13 +159,13 @@
     var html = '';
     /* 导出打完了要让用户能「再点一次下载」：自动下载只发生一次，
        浏览器拦掉、或用户点了隐藏，都得有第二个人肉入口 */
-    if (job.kind === 'export' && job.status === 'succeeded' && job.id) {
+    if (job.kind === 'export' && (job.status === 'succeeded' || job.status === 'partial') && job.id) {
       html += '<button class="btn" data-act="save">下载压缩包</button>';
     }
     if (job.can_cancel !== false && !TERMINAL[job.status]) {
       html += '<button class="btn ghost" data-act="cancel">取消</button>';
     }
-    if (opts.onHistory) html += '<button class="btn ghost" data-act="history">导入记录</button>';
+    if (opts.onHistory) html += '<button class="btn ghost" data-act="history">导入导出记录</button>';
     if (box.innerHTML !== html) box.innerHTML = html;
   }
 
@@ -257,9 +260,9 @@
   /* 导出收尾：成功就把包给浏览器（用户点的就是「导出」，不该再点一次），
      失败/取消留着卡片让人读原因。`opts.noAutoSave` 给「只想再看进度」的场景。 */
   function finishExport(job, opts) {
-    if (job.status === 'succeeded') {
+    if (job.status === 'succeeded' || job.status === 'partial') {
       if (!opts.noAutoSave) save(job);
-      say('导出完成：' + (job.canvases || 0) + ' 台画布'
+      say((job.status === 'partial' ? '导出部分完成（个别素材缺失/损坏已跳过）：' : '导出完成：') + (job.canvases || 0) + ' 台画布'
         + (job.assets ? '，' + job.assets + ' 个素材' : '')
         + (job.bytes ? '（' + bytes(job.bytes) + '）' : ''));
       hideTimer = setTimeout(hide, 10000);

@@ -1,0 +1,111 @@
+/* ui-widgets.css — 主页组件工作台，颜色全走主题 token */
+.ui-widget-wall{max-width:1600px;margin:26px auto 40px;padding:0 20px;width:100%;box-sizing:border-box}
+.ui-widget-wall-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.ui-widget-wall-head h2{margin:0;font-size:16px;font-weight:700;color:var(--ui-text,inherit)}
+.ui-widget-edit-btn{border:1px solid var(--ui-border,rgba(128,128,128,.3));background:var(--ui-surface,transparent);
+  color:var(--ui-text,inherit);border-radius:999px;padding:7px 16px;cursor:pointer;font-size:13px}
+.ui-widget-edit-btn:hover{border-color:var(--ui-accent,#7c6cff);color:var(--ui-accent,#7c6cff)}
+.ui-widget-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;align-items:start}
+.ui-widget{background:var(--ui-surface,rgba(128,128,128,.06));border:1px solid var(--ui-border,rgba(128,128,128,.18));
+  border-radius:var(--ui-radius,14px);padding:16px;box-shadow:var(--ui-shadow,none);min-width:0}
+.ui-widget-s{grid-column:span 1}.ui-widget-m{grid-column:span 1}
+.ui-widget-l{grid-column:span 2}.ui-widget-w{grid-column:span 4}
+@media(max-width:1100px){.ui-widget-grid{grid-template-columns:repeat(2,1fr)}
+  .ui-widget-w{grid-column:span 2}}
+@media(max-width:640px){.ui-widget-grid{grid-template-columns:1fr}
+  .ui-widget-l,.ui-widget-w{grid-column:span 1}}
+.ui-widget-head{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.ui-widget-head h3{margin:0;font-size:13px;font-weight:650;color:var(--ui-text,inherit);flex:1}
+.ui-widget-tools{display:none;gap:4px}
+.ui-widget-wall.editing .ui-widget-tools{display:flex}
+.ui-widget-wall.editing .ui-widget{outline:1.5px dashed var(--ui-accent,#7c6cff);outline-offset:-1.5px;cursor:grab}
+.ui-widget.dragging{opacity:.45}
+.ui-widget-tools button{border:1px solid var(--ui-border,rgba(128,128,128,.3));background:transparent;
+  color:var(--ui-text,inherit);border-radius:8px;width:26px;height:26px;cursor:pointer;font-size:12px}
+.ui-widget-tools button:hover{border-color:var(--ui-accent,#7c6cff);color:var(--ui-accent,#7c6cff)}
+.ui-widget-empty{color:var(--ui-muted,#888);font-size:13px;padding:12px 0}
+.ui-widget-none{grid-column:span 4;text-align:center;padding:32px 0}
+.ui-widget-frame{width:100%;height:220px;border:0;border-radius:10px}
+.ui-widget-picker{border:1px dashed var(--ui-border,rgba(128,128,128,.35));border-radius:var(--ui-radius,14px);
+  padding:14px 16px;margin-bottom:16px;background:var(--ui-surface,rgba(128,128,128,.05))}
+.ui-widget-picker-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;
+  color:var(--ui-text,inherit);font-size:13px}
+.ui-widget-picker-head span{color:var(--ui-muted,#888);font-size:12px;flex:1}
+.ui-widget-picker-head button{border:1px solid var(--ui-border,rgba(128,128,128,.3));background:transparent;
+  color:var(--ui-text,inherit);border-radius:999px;padding:5px 12px;cursor:pointer;font-size:12px}
+.ui-widget-picker-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+.ui-widget-pick{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:10px;cursor:pointer;
+  border:1px solid var(--ui-border,rgba(128,128,128,.18));color:var(--ui-text,inherit);font-size:13px}
+.ui-widget-pick small{color:var(--ui-muted,#888);font-size:11px}
+.ui-widget-pick input{accent-color:var(--ui-accent,#7c6cff)}
+
+/* 时钟 */
+.w-clock-face{text-align:center;padding:6px 0 2px}
+.w-clock-time{font-size:44px;font-weight:750;letter-spacing:1px;color:var(--ui-text,inherit);
+  font-variant-numeric:tabular-nums;line-height:1.1}
+.w-clock-sec{font-size:20px;color:var(--ui-accent,#7c6cff);margin-left:6px}
+.w-clock-date{color:var(--ui-muted,#888);font-size:12.5px;margin-top:4px}
+.w-analog{width:128px;height:128px}
+.w-dial{fill:none;stroke:var(--ui-border,rgba(128,128,128,.4));stroke-width:2}
+.w-hand{stroke:var(--ui-text,#333);stroke-linecap:round}
+.w-hand.h{stroke-width:5}.w-hand.m{stroke-width:3.5}
+.w-hand.s{stroke:var(--ui-accent,#7c6cff);stroke-width:1.6}
+.w-pin{fill:var(--ui-accent,#7c6cff)}
+.w-clock-bar,.w-pomo{display:flex;gap:6px;justify-content:center;margin-top:12px;flex-wrap:wrap}
+.w-clock-bar button,.w-pomo button,.w-hello-btn{border:1px solid var(--ui-border,rgba(128,128,128,.3));
+  background:transparent;color:var(--ui-text,inherit);border-radius:999px;padding:5px 14px;cursor:pointer;font-size:12.5px}
+.w-clock-bar button.on{background:var(--ui-accent,#7c6cff);border-color:transparent;color:#fff}
+
+/* 日历 */
+.w-cal-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;color:var(--ui-text,inherit)}
+.w-cal-head b{flex:1;text-align:center;font-size:14px}
+.w-cal-head button{border:1px solid var(--ui-border,rgba(128,128,128,.3));background:transparent;
+  color:var(--ui-text,inherit);border-radius:8px;min-width:28px;height:28px;cursor:pointer}
+.w-cal-week,.w-cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center}
+.w-cal-week span{font-size:11px;color:var(--ui-muted,#888);padding:3px 0}
+.w-cal-cell{font-size:13px;padding:6px 0;border-radius:8px;color:var(--ui-text,inherit)}
+.w-cal-cell.today{background:var(--ui-accent,#7c6cff);color:#fff;font-weight:700}
+
+/* 音乐 */
+.w-music-now{font-size:13.5px;color:var(--ui-text,inherit);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;margin-bottom:10px}
+.w-music-prog{width:100%;accent-color:var(--ui-accent,#7c6cff)}
+.w-music-bar{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+.w-music-bar button{border:1px solid var(--ui-border,rgba(128,128,128,.3));background:transparent;
+  color:var(--ui-text,inherit);border-radius:999px;width:36px;height:36px;cursor:pointer;font-size:14px}
+.w-music-play{background:var(--ui-accent,#7c6cff)!important;border-color:transparent!important;color:#fff!important}
+.w-music-time{font-size:12px;color:var(--ui-muted,#888);font-variant-numeric:tabular-nums}
+.w-music-vol{width:70px;accent-color:var(--ui-accent,#7c6cff)}
+.w-music-add{margin-left:auto;font-size:12.5px;color:var(--ui-accent,#7c6cff);cursor:pointer;
+  border:1px solid var(--ui-border,rgba(128,128,128,.3));border-radius:999px;padding:7px 14px}
+.w-music-list{display:flex;flex-direction:column;gap:2px;margin-top:10px;max-height:150px;overflow:auto}
+.w-music-list button{text-align:left;border:0;background:transparent;color:var(--ui-text,inherit);
+  padding:7px 10px;border-radius:8px;cursor:pointer;font-size:13px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.w-music-list button.on{background:var(--ui-surface,rgba(128,128,128,.12));color:var(--ui-accent,#7c6cff)}
+
+/* 便签 / 倒计时 / 示例 */
+.w-note{width:100%;min-height:110px;resize:vertical;box-sizing:border-box;border:0;background:transparent;
+  color:var(--ui-text,inherit);font:inherit;font-size:14px;line-height:1.7;outline:none}
+.w-count-main{font-size:15px;color:var(--ui-text,inherit);text-align:center;padding:14px 0}
+.w-count-main b{font-size:30px;color:var(--ui-accent,#7c6cff)}
+.w-count-form{display:flex;gap:8px}
+.w-count-form input{flex:1;min-width:0;border:1px solid var(--ui-border,rgba(128,128,128,.3));
+  background:transparent;color:var(--ui-text,inherit);border-radius:9px;padding:7px 10px;font-size:13px}
+.w-hello{font-size:13.5px;color:var(--ui-text,inherit);margin-bottom:12px;line-height:1.6}
+
+/* 谷歌式首页：组件墙无边框融入背景，操作 hover 才显 */
+html.ui-home-google .ui-widget-wall{max-width:880px;margin:22px auto 30px;padding:0 4px}
+html.ui-home-google .ui-widget-wall-head h2{font-size:14px;font-weight:600;color:var(--ui-muted,#9aa1b0)}
+/* 编辑入口常驻可见（P2-6）：触屏/键盘无 hover 也能发现，hover/聚焦/编辑中再提亮 */
+html.ui-home-google .ui-widget-edit-btn{border:0;background:transparent;opacity:.75;transition:opacity .15s}
+html.ui-home-google .ui-widget-wall:hover .ui-widget-edit-btn,html.ui-home-google .ui-widget-wall.editing .ui-widget-edit-btn,html.ui-home-google .ui-widget-edit-btn:focus-visible{opacity:1}
+html.ui-home-google .ui-widget{background:transparent;border:0;box-shadow:none;padding:10px 8px}
+html.ui-home-google .ui-widget-head h3{font-size:12px;font-weight:550;color:var(--ui-muted,#9aa1b0)}
+html.ui-home-google .ui-widget :is(.w-clock-bar button,.w-pomo button,.w-cal-head button,.w-music-bar button,.w-count-form input){border-color:transparent}
+html.ui-home-google .ui-widget :is(.w-clock-bar button,.w-pomo button):hover{border-color:var(--ui-border,rgba(128,128,128,.3))}
+html.ui-home-google .ui-widget-picker{border:0;background:transparent;padding-inline:4px}
+/* 组件默认全隐藏：空墙只留一行「我的工作台 + 自定义工作台」入口，不占版面 */
+.ui-widget-wall.is-empty:not(.editing) .ui-widget-grid{display:none}
+.ui-widget-wall.is-empty{margin-top:14px;margin-bottom:10px}
+.ui-widget-wall.is-empty .ui-widget-wall-head{margin-bottom:0}

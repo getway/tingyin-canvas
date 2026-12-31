@@ -27,15 +27,16 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Optional
 
-from . import (capability, config, diag, domains as domains_mod, ops as ops_def,
+from . import (agent_kinds, capability, config, diag, domains as domains_mod, ops as ops_def,
                provider_policies, provider_store)
 
 SPEC_NAME = "vendors.json"
-VALID_AUTH = ("header", "query", "none")
+VALID_AUTH = ("header", "query", "none", "jwt-aksk")
 PLUGIN_TTL = 3.0
 _CACHE: dict[str, Any] = {}
 _PLUGIN_CACHE: dict[str, Any] = {}
@@ -183,13 +184,16 @@ def declared_models(vendor_id: str) -> dict[str, dict]:
         return {}
     out: dict[str, dict] = {}
     vendor = get(want) or {}
+    preset_rows: list[dict] = []
     for item in vendor.get("models") or []:
         name = str(item.get("name") or "").strip()
         if not name:
             continue
         cap = str(item.get("capability") or "").strip().lower()
-        out[name.lower()] = {**item, "name": name,
-                             "kinds": [cap] if cap in ("image", "video", "audio", "text") else []}
+        row = {**item, "name": name,
+               "kinds": [cap] if cap in ("image", "video", "audio", "text") else []}
+        preset_rows.append(row)
+        out[name.lower()] = row
     try:
         from . import channel_plugins, plugin_spec
 
@@ -203,12 +207,40 @@ def declared_models(vendor_id: str) -> dict[str, dict]:
             vendors = {str(v.get("id") or "").lower() for v in manifest.get("vendor_presets") or []}
             if want not in vendors:
                 continue
+            # preset 型号名是上游真实名/展示名（A2A `A2A Img 2`、硅基
+            # `Qwen/Qwen3-8B`），vendor_models 的 id 尾段是本地 slug
+            # （`a2a-image-v1-2`）。只按 slug 索引时，向导/采纳按真实名查
+            # 永远查不到 ops/params（2026-12-23 P1-6 图型号动作全丢）。
+            # 别名规则：label 与 preset 名/标签对上，或 contract 在 preset
+            # 里唯一对应一条——对上就合并索引到真实名下（preset 的
+            # protocol/capability 与 vendor_model 的 ops/params 合并）。
+            by_label: dict[str, dict] = {}
+            by_contract: dict[str, list[dict]] = {}
+            for row in preset_rows:
+                for key in (row.get("name"), row.get("label")):
+                    if str(key or "").strip():
+                        by_label[str(key).strip().lower()] = row
+                proto = str(row.get("protocol") or "").strip()
+                if proto:
+                    by_contract.setdefault(proto, []).append(row)
             for item in manifest.get("vendor_models") or []:
                 mid = str(item.get("id") or "").strip()
                 if not mid:
                     continue
                 name = mid.split("/", 1)[-1]
                 out[name.lower()] = {**item, "name": name}
+                target = by_label.get(str(item.get("label") or "").strip().lower())
+                if target is None:
+                    cands = by_contract.get(str(item.get("contract") or "").strip()) or []
+                    target = cands[0] if len(cands) == 1 else None
+                if target is not None:
+                    real = str(target.get("name") or "")
+                    merged = {**target, **item, "name": real,
+                              "protocol": str(target.get("protocol")
+                                              or item.get("contract") or ""),
+                              "capability": str(target.get("capability") or ""),
+                              "kinds": target.get("kinds") or item.get("kinds") or []}
+                    out[real.lower()] = merged
     except Exception as exc:  # noqa: BLE001 - 插件层坏了不该让导入按钮打不开
         diag.note("vendor_catalog.declared_models", exc)
     return out
@@ -347,7 +379,7 @@ def _clean_protocols(raw: Any) -> dict[str, str]:
         return {}
     out: dict[str, str] = {}
     for key, value in list(raw.items())[:8]:
-        name = str(value or "").strip()[:40]
+        name = str(value or "").strip()[:80]
         if name:
             out[str(key or "*").strip().lower()[:24] or "*"] = name
     return out
@@ -391,7 +423,9 @@ def clean_vendor(raw: Any) -> tuple[Optional[dict], str]:
                        "capability": str(item.get("capability") or "").strip().lower(),
                        # 型号级协议：同一家既有 `/v1/videos` 又有 `/v1/video/generations`
                        # 时，光按能力分不开，型号自己带一层最准。空 = 按能力/策略走。
-                       "protocol": str(item.get("protocol") or "").strip()[:40]})
+                       # 上限 80 不是 40：契约名已有 42 字符的，截断后查不到契约
+                       # 会静默回落通用契约、参考图整段丢弃（candidates 同口径）。
+                       "protocol": str(item.get("protocol") or "").strip()[:80]})
     return {
         "id": vid,
         "label": str(raw.get("label") or vid).strip()[:60],
@@ -417,6 +451,12 @@ def clean_vendor(raw: Any) -> tuple[Optional[dict], str]:
         # 所以按能力声明，型号还能在 models[] 里单独再声明一层。都不写 = 跟策略默认。
         "protocols": _clean_protocols(raw.get("protocols")),
         "probe_path": _clean_probe_path(raw.get("probe")),
+        # 对话专用地址（可选）：媒体端点与对话端点不在同一层时用，如百炼
+        # 连接 base 是域名根（原生异步 /api/v1/...），助手对话要
+        # /compatible-mode/v1。空 = 与站点 base 相同。
+        "chat_base": (str(raw.get("chat_base") or "").strip().rstrip("/")[:300]
+                      if str(raw.get("chat_base") or "").strip().startswith(
+                          ("http://", "https://")) else ""),
     }, ""
 
 
@@ -450,26 +490,95 @@ def group_of(policy_id: str) -> str:
     return str((policy.get("menu") or {}).get("group") or "")
 
 
+_VERSION_RE = re.compile(r"(?<![0-9])(\d{1,2})(?:\.(\d{1,2}))?(?:\.(\d{1,2}))?(?![0-9bBkKmM])")
+# 垂类 / 扩展 / 尝鲜后缀：同代多模态里有通用基座（如 glm-5.3-flash）时优先选基座，
+# 避免把法务/医疗/预览/高价扩展档排到默认第一位。
+_NICHE_TOKENS = (
+    "-legal", "-medical", "-med", "-finance", "-edu", "-law", "-math",
+    "-code", "-coder", "-audio", "-tts", "-asr", "-embed", "-rerank",
+    "flashx", "-preview", "-exp", "-beta", "-deprecated",
+)
+
+
+def _version_key(name: str) -> tuple[int, int, int]:
+    """从型号名里提主/次/修订版本号（跳过 72b / 128k / 日期串）。"""
+    m = _VERSION_RE.search(str(name or ""))
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0))
+
+
+def _is_niche(name: str) -> bool:
+    low = str(name or "").strip().lower()
+    return any(tok in low for tok in _NICHE_TOKENS)
+
+
+def _chat_rank_key(row: dict) -> tuple:
+    """对话模型推荐排序键：看图优先 > 通用基座优先 > 版本号高 > 发布新 > 名字短。"""
+    name = str(row.get("name") or "")
+    return (
+        1 if row.get("vision") else 0,
+        0 if _is_niche(name) else 1,
+        _version_key(name),
+        int(row.get("created") or 0),
+        -len(name),
+    )
+
+
+def rank_chat_models(rows: list[dict]) -> list[dict]:
+    """把可对话型号按「最新多模态优先」排在前面，非对话型号保持原序跟在后面。"""
+    chat = [r for r in (rows or []) if "chat" in (r.get("uses") or [])]
+    other = [r for r in (rows or []) if "chat" not in (r.get("uses") or [])]
+    chat.sort(key=_chat_rank_key, reverse=True)
+    return chat + other
+
+
+def pick_latest_chat(rows: list[dict]) -> str:
+    """挑出最适合作为默认勾选的对话型号（最新多模态优先，无视觉则最新文本）。"""
+    chat = [r for r in (rows or []) if "chat" in (r.get("uses") or [])]
+    if not chat:
+        return ""
+    chat.sort(key=_chat_rank_key, reverse=True)
+    return str(chat[0].get("name") or "")
+
+
 def classify_one(name: str, *, group: str = "", capability_hint: str = "",
-                 endpoints: tuple = (), taken: tuple = ()) -> dict:
-    """一个厂商型号名 → 界面能直接渲染的行（id / 用途 / 能力 / 动作标签）。
+                 endpoints: tuple = (), meta: dict | None = None,
+                 taken: tuple = ()) -> dict:
+    """一个厂商型号名 → 界面能直接渲染的行（id / 用途 / 能力 / 视觉 / 动作标签）。
 
     分类口径直接借 `capability.guess_capability`（上游端点 → 连接领域 → 分组兜底），
     **不另写一套**：两套分类器的表现是「列表里标视频、落盘后成图片」，而两边都不报错。
-    型号名只用来生成 id 与显示名，不参与分类（核心代码里没有厂商词表）。
-    分类结果顺带给两轴（用途 + 能力），向导按用途分组、按能力勾选，不再让
-    用户在同一个列表里靠猜「这个到底能不能进助手」。
+    型号名只用来生成 id 与显示名，不参与大类分类；视觉看图能力优先认上游声明的
+    `input_modalities`，上游没给时回退到 `agent_kinds.is_vision_name`。
     """
     cap = str(capability_hint or "").strip().lower()
     if cap not in provider_store.VALID_CAPABILITIES:
-        cap = capability.guess_capability(endpoints=endpoints, group=group)
+        info0 = meta if isinstance(meta, dict) else {}
+        cap = capability.guess_capability(
+            endpoints=endpoints, group=group, name=name,
+            modalities=(info0.get("output_modalities")
+                        or info0.get("modality") or ()))
     slug = capability.unique_slug(name, taken)
     ops = ops_def.derive(cap)
     kinds = list(domains_mod.DOMAIN_IDS) if cap == "multimodal" else [cap]
     uses = (["chat", "generate"] if cap == "multimodal"
             else domains_mod.uses_of({"capability": cap, "kinds": kinds}))
+    info = meta if isinstance(meta, dict) else {}
+    mods = [str(x).strip().lower() for x in (info.get("input_modalities") or [])
+            if str(x).strip()]
+    if mods:
+        vision = "image" in mods
+    elif cap == "multimodal":
+        vision = True
+    elif cap == "text":
+        vision = agent_kinds.is_vision_name(name)
+    else:
+        vision = False
+    created = int(info.get("created") or 0)
     return {"name": name, "id": slug, "label": name[:80],
             "capability": cap, "capability_label": domains_mod.label_of(cap),
+            "vision": vision, "input_modalities": mods, "created": created,
             "kinds": kinds, "kinds_label": [domains_mod.label_of(item) for item in kinds],
             "uses": uses,
             "use_label": " / ".join(domains_mod.use_label(item) for item in uses),
@@ -479,18 +588,36 @@ def classify_one(name: str, *, group: str = "", capability_hint: str = "",
 
 
 def classify(names: list[str], *, group: str = "", taken: tuple = (),
-             metas: dict | None = None) -> list[dict]:
-    """批量分类。`metas` 是拉目录时存下的上游元数据（端点类型），按同名索引。"""
+             metas: dict | None = None, hints: dict | None = None) -> list[dict]:
+    """批量分类。`metas` 是拉目录时存下的上游元数据（端点类型 / 模态 / 发布时间），按同名索引。
+
+    `hints` 是厂商声明（declared_models）：目录里已声明型号的能力/协议以声明
+    为准，不再靠端点/名字猜——A2A 展示名、ZZ Seedance 这类声明里写明了的
+    型号，拉目录时就该直接标对（2026-12-23 P1-1）。
+    """
     rows: list[dict] = []
     pool = {str(key).strip().lower(): value for key, value in (metas or {}).items()
             if isinstance(value, dict)}
+    hint_pool = {str(key).strip().lower(): value for key, value in (hints or {}).items()
+                 if isinstance(value, dict)}
     used = [str(item) for item in taken]
     for raw in names:
         name = str(raw or "").strip()
         if not name:
             continue
+        info = pool.get(name.lower()) or {}
+        hint = hint_pool.get(name.lower()) or hint_pool.get(
+            name.split("/")[-1].strip().lower()) or {}
+        cap_hint = str(hint.get("capability") or "").strip().lower()
+        if cap_hint not in provider_store.VALID_CAPABILITIES:
+            kinds = [str(x).strip().lower() for x in (hint.get("kinds") or [])]
+            cap_hint = kinds[0] if kinds else ""
         row = classify_one(name, group=group, taken=tuple(used),
-                           endpoints=(pool.get(name.lower()) or {}).get("endpoints") or ())
+                           capability_hint=cap_hint,
+                           endpoints=info.get("endpoints") or (), meta=info)
+        if hint: row["declared"] = True
+        proto = str(hint.get("protocol") or hint.get("contract") or "").strip()
+        if proto: row["protocol"] = proto
         used.append(row["id"])
         rows.append(row)
     return rows
@@ -508,7 +635,7 @@ def candidates(vendor: dict) -> list[dict]:
         if item.get("label"):
             row["label"] = str(item["label"])[:80]
         if item.get("protocol"):
-            row["protocol"] = str(item["protocol"])[:40]
+            row["protocol"] = str(item["protocol"])[:80]
         used.append(row["id"])
         rows.append(row)
     return rows

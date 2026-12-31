@@ -478,6 +478,12 @@ async function boot() {
       if (migrateSegmentResults(n)) migrated++;
     });
     if (migrated) scheduleSave();   // 升级结果落盘，避免每次打开都重算
+    /* 撤销栈种一份载入态基线：快照平时只在 scheduleSave 防抖后记「变更后」，
+       不种基线的话打开画布后的第一个动作（删节点/删连线）没有前态可退，
+       Ctrl+Z 只会说「已经退到最早一步」。 */
+    undoStack.length = 0;
+    redoStack.length = 0;
+    undoPush();
     state.title = c.title || '未命名画布';
     state.baseUpdatedAt = Number(c.updated_at || 0);
     // 从旧版链接打开的画布，自动归入 分镜台（独立画布列表）
@@ -556,6 +562,8 @@ window.addEventListener('beforeunload', () => { if (state.dirty) saveNow(); });
 /* 排障 / 自动化测试钩子 */
 window.__h3 = {
   state, nodeById, promptOf, promptTextOf, setPromptText, setPromptOf,
+  /* 时长记忆（唯一一份键在 00-core）：补丁层 / 模型菜单读写同一份 */
+  lastDuration: rememberedDuration, rememberDuration,
   /* 渠道口径只此一份：canvas-exec-source 的 fetch 注入要用同一个函数，
      否则「节点 any + 画布选了渠道」在生成链和工具链会各走各的 */
   channelOf,
@@ -588,6 +596,8 @@ window.__h3 = {
      验收要断言「建出来的节点落在目录默认上」，而不是按 key 建一个再回头查。
      （2026-12-01：这两条路以前写死 krea2，测试只覆盖了带 key 的 addImageGenNodeAt） */
   addImageGenNode, addImageEditNode,
+  // 新节点落点避让（唯一一份）：补丁层自己建节点（拖入文件）也走它，别再抄碰撞逻辑
+  freeSpotAt,
   // 图片工具：清单以目录为准（imageModels 就是被替换过的那一份），
   // 执行靠服务端 compose 组装 —— 补丁层/测试要能直接看当前清单。
   // pickImageModel 也导出去：排障时要能直接验证「未知 id 返回 missing 而不是换一个」
@@ -599,6 +609,7 @@ window.__h3 = {
   // 面板形态数据与默认工具：dock / 资产桥 / 补丁层都读这一份，不再各存一份模板名
   uiSpec: () => UI_SPEC, loadUiSpec, applyUiSpec,
   defaults: () => ({ video: VIDEO_TPL, audio: VOICE_TPL }),
+  noteDefault,
   limits: () => ({ fps: H3_FPS, duration: DURATION_UI,
                    refs: { images: MAX_REF_IMAGE, videos: MAX_REF_VIDEO, audios: MAX_REF_AUDIO },
                    seedMax: { video: VIDEO_SEED_MAX, audio: VOICE_SEED_MAX } }),
@@ -611,6 +622,8 @@ window.__h3 = {
   // 拿上游素材、传 ComfyUI、等任务、取产物、写运行态，都只有一份实现
   waitTask, pickOutputs, uploadToComfy, setRunning, upstreamMedia, nodeTitle,
   openPanel, closePanel, renderPanel,
+  /* 生成入口：补丁层「用这一版的种子重跑」把 panelId 指到节点后调它 */
+  runCurrent,
   // 引用计数：dock 的字数后面要跟着「· 引用 N 处」，别再各写一份正则
   refCount: mixedRefCount,
   // dock 的提示词是 textarea（塞不进 chip）：它要自己画「引用预览条」，
@@ -626,7 +639,14 @@ window.__h3 = {
   pendingTaskOf: (nodeId) => {
     const p = loadPending();
     return String((p && p[String(nodeId)] && p[String(nodeId)].taskId) || '');
-  }
+  },
+  /* 复制粘贴接续运行中任务（canvas-clip-deps.js；AGENTS §7.1 第 16 处）：
+     读原节点的待接记录 / 把任务号写到副本名下 / 只接回指定的那一条。 */
+  pendingOf: (nodeId) => {
+    const p = loadPending();
+    return (p && p[String(nodeId)]) || null;
+  },
+  addPending, clearPending, resumePendingTasks
 };
 
 /* 清单在 boot() 里加载（首帧之前），这里不再抢跑一份：两处并发拉同一份清单

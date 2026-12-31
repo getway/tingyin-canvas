@@ -94,6 +94,8 @@ class ApplyTest(unittest.TestCase):
 
     def test_h3_roles_come_from_contract(self):
         """H3 没有首尾帧槽，参考图是 subject（参考主体），不能冒充图生视频。"""
+        if not (ROOT / "workflows" / "imported" / "h3.json").exists():
+            self.skipTest("workflows/imported 是用户素材不入库，本机无此夹具")
         row = _row("imported/h3.json", "video")
         info = cp.apply(row)
         self.assertEqual(info["ops"], ["video.t2v"])
@@ -105,6 +107,8 @@ class ApplyTest(unittest.TestCase):
 
     def test_contract_only_workflow_gets_contract_source(self):
         """没登记画像但契约里有 9 个参考图槽：按契约推断，且不吞掉槽数量。"""
+        if not (ROOT / "workflows" / "imported" / "qa-fullflow-mv.json").exists():
+            self.skipTest("workflows/imported 是用户素材不入库，本机无此夹具")
         row = _row("imported/qa-fullflow-mv.json", "video")
         info = cp.apply(row)
         self.assertEqual(info["source"], "contract")

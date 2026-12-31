@@ -19,7 +19,8 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException
 
 from . import agent_providers as providers
-from . import agent_store, agent_vision, prompt_materials, prompt_refs, prompt_skills
+from . import (agent_store, agent_vision, ext, film_lab, prompt_ai_templates,
+               prompt_materials, prompt_refs, prompt_skills)
 from .agent_protocol import plain_text
 
 router = APIRouter(tags=["prompt-ai"])
@@ -55,101 +56,142 @@ FAITH_RULES = (
     "用户额外说明里明确给出的主体（例如怀里的小猫）不算新增。")
 
 
-def _pick(provider: str, model: str) -> tuple[dict[str, Any], str]:
-    """按 provider(=agent id) + model 选助手；没给就退到第一个可用助手。
+def _models_of(agent: dict[str, Any]) -> list[str]:
+    models = providers.openai_http.models_of(agent)
+    if models:
+        return models
+    opts = [str(item.get("name") or "").strip() for item in providers.model_options(agent)
+            if isinstance(item, dict) and str(item.get("name") or "").strip()]
+    if opts:
+        return opts
+    if providers.kind_of(agent).startswith("ext:"):
+        return ["web"]
+    return []
 
-    「可用」= 接法还认（`providers.supports`）。站点被撤之后 agents.json 里可能还留着
-    一条启用的网页版助手，按 id 或按顺序撞上它都会让扩写报「未知的助手类型」——
-    这里跳过它继续找，而不是把一句后端错误甩给提示词框。
-    """
+
+@router.get("/api/prompt-models")
+def list_prompt_models():
+    """提示词框可用大模型清单：AI 助手已配模型 + 扩展提供的仅限提示词 Web 端模型。"""
+    out: list[dict[str, Any]] = []
+    for row in agent_store.list_agents():
+        if row.get("enabled") is False or not providers.supports(row):
+            continue
+        aid = str(row.get("id") or "")
+        name = str(row.get("name") or aid)
+        prompt_only = providers.is_prompt_only(row)
+        for m in _models_of(row)[:3]:
+            suffix = "（仅提示词）" if prompt_only else ""
+            out.append({
+                "provider": aid,
+                "model": m,
+                "label": f"{name} · {m}{suffix}",
+                "prompt_only": prompt_only,
+            })
+    for item in ext.registry.prompt_models():
+        out.append({
+            "provider": str(item.get("provider") or ""),
+            "model": str(item.get("model") or "web"),
+            "label": str(item.get("label") or item.get("provider") or ""),
+            "prompt_only": True,
+            "site": str(item.get("site") or ""),
+            "ready": bool(item.get("ready", True)),
+        })
+    return {"models": out[:20]}
+
+
+def _pick(provider: str, model: str) -> tuple[dict[str, Any], str]:
+    """按 provider + model 选提示词模型：先认扩展仅限提示词模型，再走 AI 助手。"""
     aid = str(provider or "").strip()
+    if aid:
+        ext_hit = ext.registry.resolve_prompt_model(aid, model)
+        if ext_hit is not None:
+            return ext_hit
     agent = agent_store.get_agent(aid, raw=True) if aid else None
     if agent is not None and not providers.supports(agent):
         agent = None
     if agent is None or agent.get("enabled") is False:
         rows = [r for r in agent_store.list_agents() if providers.supports(r)]
         if not rows:
-            raise HTTPException(status_code=400,
-                                detail="还没有配置 AI 大模型（先在 AI 助手里加一个并填 Key）")
+            ext_hit = ext.registry.resolve_prompt_model("", model)
+            if ext_hit is not None:
+                return ext_hit
+            raise HTTPException(
+                status_code=400,
+                detail="还没有配置 AI 大模型（在 AI 助手里配 Key，或在内置浏览器登录提示词 Web 端）")
         if model:
-            hit = next((r for r in rows if model in (r.get("models") or [])), None)
+            hit = next((r for r in rows if model in _models_of(r)), None)
             if hit:
                 agent = agent_store.get_agent(str(hit.get("id") or ""), raw=True)
         if agent is None or agent.get("enabled") is False:
             agent = agent_store.get_agent(str(rows[0].get("id") or ""), raw=True)
-    # 模型名走共用解析：助手关联了「模型接入」时，模型清单在那条连接下，
-    # agent.models 是空的——只读它会误报「还没填模型」。
-    models = providers.openai_http.models_of(agent)
+    models = _models_of(agent)
     if not models:
         raise HTTPException(status_code=400, detail="这个助手还没填模型，无法改写提示词")
     wanted = str(model or "").strip()
     return agent, wanted if wanted in models else models[0]
 
 
+def _model_info(raw: Any) -> dict[str, str]:
+    """规整前端传来的当前节点生成模型信息（如 豆包 · Seedance 2.0 Fast / H3 / Qwen）。"""
+    if isinstance(raw, dict):
+        mid = str(raw.get("id") or "").strip()
+        label = str(raw.get("label") or "").strip()
+        kind = str(raw.get("kind") or "").strip().lower()
+    else:
+        mid = str(raw or "").strip()
+        label, kind = "", ""
+    return {"id": mid[:120], "label": (label or mid)[:120], "kind": kind[:40]}
+
+
+def _model_line(target: str, gen_model: dict[str, str] | None) -> str:
+    info = gen_model or {}
+    name = info.get("label") or info.get("id") or ""
+    if not name:
+        return ""
+    if target == "h3":
+        return f"\n当前目标生成模型：{name}（H3 六段式视频引擎）。"
+    if target == "video":
+        return (f"\n当前目标生成模型：{name}（通用视频生成模型，不是 H3 引擎）。"
+                "请按该视频模型偏好的自然连贯镜头语言写作，禁止强套 H3 六段式英文字段名"
+                "（如 subject_definitions / retention_analysis / non_diegetic_music）。")
+    if target == "audio":
+        return (f"\n当前目标生成模型：{name}（音色生成模型，输出的是「这个声音念这段台词」）。")
+    return f"\n当前目标生成模型：{name}（图片生成模型，静态单帧画面）。"
+
+
 def _system(task: str, target: str, source: str, lang: str,
             facts: prompt_materials.Facts | None = None,
-            skill: dict[str, Any] | None = None) -> str:
+            skill: dict[str, Any] | None = None,
+            fields=None,
+            gen_model: dict[str, str] | None = None) -> str:
     # head 里的「保留哪些事实」跟着载体走：图片没有台词与音轨，把「台词」写进图片
     # 提示词的约束里，模型就会顺手补一句对白——那是视频口径串味的第一处。
-    keeps = ("服装、镜头、台词等事实" if target == "h3"
-             else "服装、构图、光线、画风等事实")
+    is_video = target in ("h3", "video")
+    keeps = ("服装、镜头、台词等事实" if is_video
+             else ("音色听感事实（性别年龄/音高/质感/语速/情绪）" if target == "audio"
+                   else "服装、构图、光线、画风等事实"))
     head = ("你是听音画布的提示词编辑助手。只输出改写后的提示词本身，"
             "不要前言、解释、代码块或对话寒暄。"
             "保留原文里的人名、实体、" + keeps + "，不凭空换主体。"
             "用户若给了「额外说明」，它优先于原文与以下所有默认规则；"
-            "冲突时按额外说明执行，但额外说明不能要求你输出解释或代码块。")
-    # 同理：图片提示词里不该出现 <Video N> / <Audio N> 的保留要求，
-    # 只保留图片引用那一种标记。
-    # 旧画布的 `{{Mixed N}}` / `{{Audio N}}` 与 `<Audio N>` 是同一个引用：不写进
-    # 约束里，模型就当普通文字处理，改写时删掉或改写成「A1」——实测过，
-    # 那一版提示词提交后音频等于没接，口型对不上。
+            "冲突时按额外说明执行，但额外说明不能要求你输出解释或代码块。"
+            + _model_line(target, gen_model))
     common = ("原文里的参考素材标记必须原样保留、编号不要改，两种写法都算标记："
               "尖括号写法 <Picture N> / <Video N> / <Audio N>，"
               "以及旧画布的 {{Mixed N}} / {{Audio N}} / (Mixed N)。"
-              if target == "h3" else
+              if is_video else
               "原文里的参考素材标记必须原样保留、编号不要改，两种写法都算标记："
               "<Picture N> 与旧画布的 {{Mixed N}} / {{Picture N}}。")
-    if task == "adapt":
-        body = (head + "\n把任意来源的提示词改写成 H3 六段式，严格按下面六行输出，"
-                "字段名用半角冒号：\n" + "\n".join(k + ":" for k in SECTIONS) +
-                "\nsubject_definitions 写人物/实体定义；summary 写一句话梗概；"
-                "retention_analysis 写前 3 秒留存钩子；detailed_description 写逐镜头动作与光影；"
-                "overall_soundscape 写环境声；non_diegetic_music 写配乐。"
-                "台词必须用中文「」标出，不要超出原文已有的信息。")
-    elif task == "translate":
-        where = {"zh": "简体中文", "en": "英文", "auto": "与原文相反的语言（中文翻英文，其它翻中文）"}.get(
-            lang, "简体中文")
-        body = (head + "\n任务：只做翻译，不扩写、不润色、不解释。目标语言：" + where +
-                "。保留原有段落结构、换行、标点风格与台词引号。"
-                "只输出译文本身：不要复述原文，不要加「译文：」之类的标签或括号说明。")
-    elif task == "polish":
-        # 润色也要分载体：视频稿润色要保持六段式字段（否则一润色就散架），
-        # 图片稿润色不能引入时间维度（时长/台词/音轨/运镜编号）。
-        if target == "image":
-            body = (head + "\n任务：润色图片提示词，让主体、动作、环境、光线与画风的描述"
-                    "更准确具体，语序更顺。保持单段自然语言，不新增事实、不增删参考标记，"
-                    "不要引入时长、台词、音轨、分镜编号或六段式字段，长度与原文相近。")
-        else:
-            body = (head + "\n任务：润色提示词，让动词更准确、镜头描述更具体、结构更清晰。"
-                    "原文是六段式时，字段名与行序必须原样保留；不新增事实、不增删参考标记，"
-                    "长度与原文相近。")
-    elif target == "image":
-        body = (head + "\n任务：把简短想法扩写成一条适合图片生成的提示词，"
-                "写清主体、动作、环境、光线、镜头与画风，控制在 120-320 字。"
-                "这是**静态画面**：输出一段自然语言，不要分段、不要写字段名"
-                "（六段式只用于视频），不要出现时长、台词、音轨、运镜编号。")
-    else:
-        body = (head + "\n任务：把简短想法扩写成 H3 六段式提示词，严格按下面六行输出，"
-                "字段名用半角冒号：\n" + "\n".join(k + ":" for k in SECTIONS) +
-                "\n台词用中文「」标出，不要超出原文已有的信息。")
+    body = prompt_ai_templates.task_body(head, task, target, lang, fields, SECTIONS)
     # 技能配方位在 head 之后、素材规则之前：用户额外说明由 head 声明为最高优先级，
     # 技能是这一台机器上「这一步该怎么写」的纪律，压过下面的通用默认规则。
     out = body + prompt_skills.context_prompt(skill) + common
-    if facts is not None and facts.materials and task in ("expand", "adapt"):
+    if facts is not None and facts.materials and task in ("expand", "adapt", "polish"):
         # 图片节点只看图片素材：把音轨/参考视频列进清单，等于邀请模型写口型和音轨。
         use = facts.pictures_only() if target == "image" else facts
         if use.materials:
-            out += "\n\n" + FAITH_RULES + "\n\n" + prompt_materials.brief(use)
+            rules = FAITH_RULES if fields is None else FAITH_RULES.replace("subject_definitions 里", "正文")
+            out += "\n\n" + rules + "\n\n" + prompt_materials.brief(use)
     return out
 
 
@@ -158,10 +200,10 @@ def _user_message(payload: dict[str, Any], task: str, target: str = "h3",
     prompt = str(payload.get("prompt") or "").strip()
     lines = ["原始提示词：\n" + prompt]
     refs = payload.get("refs") or []
-    if facts is not None and facts.images and task in ("expand", "adapt"):
+    if facts is not None and facts.images and task in ("expand", "adapt", "polish"):
         lines.append("附图顺序：P1、P2… 依次对应上面素材清单里的图片（共 %d 张）。"
                      "先逐张核对人物长相 / 发型 / 服装 / 配饰；场景与光线只在附图是实景时"
-                     "核对，角色设定图 / 四视图的纯色底板不是场景。再按它们写提示词。"
+                     "核对，角色设定图 / 四视图的纯色底板不是场景。再按它们改写提示词。"
                      % len(facts.images))
     elif isinstance(refs, list) and refs:
         rows = [r for r in refs if isinstance(r, dict)]
@@ -175,7 +217,7 @@ def _user_message(payload: dict[str, Any], task: str, target: str = "h3",
             lines.append("可用参考素材：" + "、".join(names[:12]))
     if task in ("expand", "adapt"):
         aspect = str(payload.get("aspect") or "16:9")
-        if target == "h3":
+        if target in ("h3", "video"):
             seconds = max(1, min(int(payload.get("seconds") or 5), 120))
             lines.append("视频时长 %d 秒；画幅 %s；台词总量不要超过 %d 字。" %
                          (seconds, aspect, max(10, seconds * 5)))
@@ -193,6 +235,10 @@ def _user_message(payload: dict[str, Any], task: str, target: str = "h3",
     if extra:
         lines.append("【用户额外说明（最高优先级；与原文、附图或默认规则冲突时以此为准）】\n"
                      + extra[:EXTRA_MAX])
+    # 网页版对话模型（实测 Gemini）看到「图片模型」加画面描述，会当成出图请求去调它自己的
+    # 生图工具：卡一两分钟不出字，或者答非所问地塞一张图。结尾用一句纯文本口径把路堵死。
+    lines.append("补充：这是纯文本改写任务，只输出改写后的文字，不要生成图片、视频，"
+                 "也不要调用任何绘图/生图工具。")
     return "\n\n".join(lines)
 
 
@@ -235,14 +281,17 @@ def _strip_degrade(text: str) -> tuple[str, list[str]]:
     return re.sub(r"\n{3,}", "\n\n", out).strip(), notes
 
 
-def _clean(text: str, task: str, target: str) -> str:
+def _clean(text: str, task: str, target: str, fields=None) -> str:
     # 兜底：不管上游是哪条 provider、有没有人忘了解码信封，进提示词框的都只能是正文。
     out = plain_text(str(text or "")).strip()
     out = re.sub(r'^\s*```[a-z]*\s*', '', out, flags=re.I)
     out = re.sub(r'\s*```\s*$', '', out)
-    # 只有改写类任务才要求六段式；翻译/润色原文可能只有一句话，套六段会把
-    # 用户要的「只翻译/只润色」变成重写（实测：译文被误判缺 6 段而 502）。
-    if task == "adapt" or (task == "expand" and target == "h3"):
+    if fields is not None:
+        if fields and not film_lab.check_fields(out, fields, SECTIONS):
+            raise HTTPException(502, "请检查模型输出字段的顺序和内容：" + " / ".join(fields))
+    # 只有 H3 改写类任务才强制要求六段式；通用视频模型（如 Seedance 2.0 / Kling / Wan）
+    # 与翻译/润色都不强套六段式字段。
+    elif target == "h3" and task in ("adapt", "expand"):
         first = out.find(SECTIONS[0])
         if first > 0:
             out = out[first:]
@@ -262,6 +311,8 @@ def _clean(text: str, task: str, target: str) -> str:
     # 会退化成纯文本，音频/参考图的指向就断了。改写只做写法归一，不动编号。
     out = prompt_refs.normalize(out)
     if len(out) > 8000:
+        if fields is not None:
+            raise HTTPException(502, "视频提示词超过 8000 字，请按镜头拆分后再试")
         out = out[:8000].rstrip()
     return out
 
@@ -308,32 +359,36 @@ async def _stream_text(agent: dict[str, Any], message: str, model: str, system: 
 async def _generate(agent: dict[str, Any], model: str, payload: dict[str, Any], task: str,
                     target: str, facts: prompt_materials.Facts,
                     skill: dict[str, Any] | None = None,
+                    gen_model: dict[str, str] | None = None,
                     ) -> tuple[str, list[str], list[str]]:
     """要一次；素材没用全就补一句话再要一次（最多两次，第二次仍缺就认第一次）。
 
     返回 ``(提示词, 没用上的素材, 上游降级说明)``。
     """
+    fields = film_lab.video_fields(skill, task, target, payload, facts, SECTIONS, EXTRA_MAX)
     system = _system(task, target, str(payload.get("source") or "auto"),
-                     str(payload.get("lang") or "auto"), facts, skill)
+                     str(payload.get("lang") or "auto"), facts, skill, fields, gen_model)
     message = _user_message(payload, task, target, facts)
     images = list(facts.images)
     raw = await _stream_text(agent, message, model, system, images)
     raw, notes = _strip_degrade(raw)
-    text = _clean(raw, task, target)
-    # 只有 H3 六段式用 `<Picture N>` 语法，覆盖率才说得清；图片提示词是自然语言
-    # （「参考第一张图」），拿编号去量只会量出一个假缺口，白多跑一次请求。
-    if target != "h3" or task not in ("expand", "adapt"):
+    text = _clean(raw, task, target, fields)
+    # 视频（H3 / 通用视频）改写都用 `<Picture N>` / `<Audio N>` 语法，检查素材覆盖率；
+    # 图片提示词多为自然语言，翻译/润色不强行重跑。
+    if target not in ("h3", "video") or task not in ("expand", "adapt"):
         return text, [], notes
     missing = prompt_materials.coverage(text, facts)
     if not missing:
         return text, [], notes
+    picture_use = ("写进 subject_definitions 并参与画面"
+                   if fields is None and target == "h3" else "按原编号参与画面")
     retry = message + ("\n\n上一次的改写漏掉了这些已接入的素材：%s。"
-                       "这次必须把它们全部用上（图片写进 subject_definitions 并参与画面，"
-                       "音频挂到口型/音轨）。" % "、".join(missing))
+                       "这次必须把它们全部用上（图片%s，"
+                       "音频挂到口型/音轨）。" % ("、".join(missing), picture_use))
     try:
         again, more = _strip_degrade(await _stream_text(agent, retry, model, system, images))
         notes += more
-        text2 = _clean(again, task, target)
+        text2 = _clean(again, task, target, fields)
     except HTTPException:
         text2 = ""
     if text2 and not prompt_materials.coverage(text2, facts):
@@ -353,23 +408,32 @@ async def prompt_task(payload: dict = Body(default={})):
     if len(src) > 12000:
         raise HTTPException(status_code=400, detail="提示词太长（上限 12000 字），先精简再改写")
     target = str(payload.get("target") or "h3").strip().lower()
-    if target not in ("h3", "image"):
+    if target not in ("h3", "video", "image", "audio"):
         target = "h3"
-    # 「H3 适配」按定义只产六段式视频提示词：即使调用方把 target 写成 image，
-    # 也不能让 head 用图片口径（无台词/无音轨）去写六段式。
-    if task == "adapt":
+    gen_model = _model_info(payload.get("gen_model"))
+    # 兼容老调用方：未传 gen_model 且 task=adapt&target=image 时保持 H3 语义；
+    # 新前端对非 H3 视频模型（如豆包 Seedance 2.0 / Kling / Wan）会显式传 target="video"。
+    if task == "adapt" and target == "image" and not gen_model["id"]:
         target = "h3"
     agent, model = _pick(str(payload.get("provider") or ""), str(payload.get("model") or ""))
-    # 提示词改写是纯文本任务：关掉 function calling，避免模型顺手去建节点。
+    # 提示词改写是纯文本任务：关掉 function calling，避免模型顺手去建节点；
+    # 标记 prompt_only 以便网页版通道走单轮新对话、不混入画布助手人设。
     safe_agent = dict(agent)
     safe_agent["native_tools"] = False
-    # 翻译/润色只动文字，不需要吃像素（也不该为省事把图发一遍，白花钱）。
+    safe_agent["prompt_only"] = True
+    # 翻译只动文字不需要像素；扩写 / 适配 / 润色在节点带有参考图时都要把图送给模型看。
     facts = prompt_materials.Facts()
-    if task in ("expand", "adapt"):
+    if task in ("expand", "adapt", "polish") and (payload.get("refs") or []):
         facts = await asyncio.to_thread(prompt_materials.collect, payload.get("refs") or [])
     # 技能按「显式 skill_id → 全局默认 → auto 场景匹配」挑；翻译/润色不改事实，
     # 也允许挂技能（配方写的是文风纪律），但传错 id 就当没指定，不让一次改写失败。
+    # auto 匹配只在用户技能库（installed）里找；voice-design 这类还没「装入内置」的
+    # 技能走 on_demand 兜底——否则音色节点没点名时拿不到音色配方，七维纪律整个失效。
     skill = prompt_skills.select(str(payload.get("skill_id") or ""), target, task)
+    if skill is None and target == "audio" and task in ("expand", "adapt", "polish"):
+        skill = next((r for r in prompt_skills.all_skills()
+                      if r.get("id") == "voice-design" and not r.get("installed", True)),
+                     None)
     warnings: list[str] = []
     try:
         model, note, can_see = _vision_pick(safe_agent, model, facts)
@@ -378,7 +442,7 @@ async def prompt_task(payload: dict = Body(default={})):
         if facts.images and not can_see:
             facts.images = []
         text, missing, degraded = await _generate(
-            safe_agent, model, payload, task, target, facts, skill)
+            safe_agent, model, payload, task, target, facts, skill, gen_model)
         warnings.extend(degraded)
         if task == "translate":
             text = _drop_echoed_source(text, src)

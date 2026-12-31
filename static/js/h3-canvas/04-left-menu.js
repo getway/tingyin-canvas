@@ -262,6 +262,11 @@ function renderNodes() {
       nodeLayer.appendChild(el);
     }
     el.style.transform = `translate3d(${Number(n.x || 0)}px,${Number(n.y || 0)}px,0)`;
+    /* 刷新瞬间定宽：节点是 shrink-to-fit，底部提示词条 nowrap 长文本会把卡
+       横向撑成长条，直到 media-fit 扫描（120ms 后）才写回 cardW。
+       渲染当帧就按 cardSize 定宽，首帧即规范尺寸，不闪。 */
+    const wantW = cardSize(n).w + 'px';
+    if (el.style.width !== wantW) el.style.width = wantW;
     const html = nodeHTML(n);
     if (el._html !== html) { el.innerHTML = html; el._html = html; }
     el.classList.toggle('sel', state.selId === n.id);
@@ -270,6 +275,7 @@ function renderNodes() {
   [...nodeLayer.children].forEach(el => { if (!keep.has(el.dataset.id)) el.remove(); });
   nudgeVideoFrames();
   stampImageSizes();
+  stampVideoMeta();
 }
 
 /* 只刷新选中态，不重建节点内容（点击/关面板时用） */
@@ -309,6 +315,31 @@ function fetchImageSize(url) {
   imageSizePending.set(url, task);
   return task;
 }
+/* 节点框底下一行：比例 · 清晰度档名 · 时长（十六进制/短边/块数都按当前值说人话）。
+   未出片的生成节点也摆上，出片后由媒体适配补丁按视频真实像素改比例那一栏。 */
+function nodeMetaText(n) {
+  if (!n) return '';
+  const kind = cardKind(n);
+  if (kind === 'video') {
+    const isGen = isVideoGen(n);
+    const parts = [aspectOf(n)];
+    if (isGen) {
+      parts.push(h3Pixels(mpOf(n)));
+      parts.push(`${durationOf(n)}s`);
+    }
+    return parts.join(' · ');
+  }
+  if (kind === 'image' && (n.type === 'image')) {
+    const parts = [];
+    const ar = n.aspectRatio || '';
+    if (ar && ar !== '原图') parts.push(ar);
+    const lg = Number(n.imgLong || 0);
+    if (lg > 0) parts.push(IMG_OPTIONS.find(o => Math.abs(Number(o.v) - lg) < 1)?.t || (lg + 'px'));
+    if (Number(n.imgCount) > 1) parts.push(`${Number(n.imgCount)} 张`);
+    return parts.join(' · ');
+  }
+  return '';
+}
 /* 给任意容器里带 data-size-for 的角标填分辨率 */
 function stampSizes(root) {
   const scope = root || document;
@@ -323,7 +354,7 @@ function stampSizes(root) {
   });
 }
 
-/* 图片卡片右上角写真实像素 */
+/* 图片与视频卡片右上角写真实像素（视频优先读 /api/media-size，无 ffprobe 时退回 videoWidth） */
 function stampImageSizes() {
   nodeLayer.querySelectorAll('.h3-media img').forEach(img => {
     const tag = img.parentElement.querySelector('[data-size]');
@@ -337,6 +368,82 @@ function stampImageSizes() {
       else img.addEventListener('load', done, { once: true });
     }
     if (url) fetchImageSize(url).then(v => { if (v && tag.isConnected) tag.textContent = imageSizeText(v); });
+  });
+  nodeLayer.querySelectorAll('.h3-media video[src]').forEach(vid => {
+    const tag = vid.parentElement && vid.parentElement.querySelector('[data-size]');
+    if (!tag) return;
+    const url = vid.getAttribute('src') || '';
+    const fillMeta = () => {
+      if (vid.videoWidth && vid.videoHeight && tag.isConnected) {
+        const v = { w: vid.videoWidth, h: vid.videoHeight };
+        imageSizeCache.set(url, v);
+        tag.textContent = imageSizeText(v);
+      }
+    };
+    if (vid.videoWidth && vid.videoHeight) fillMeta();
+    else vid.addEventListener('loadedmetadata', fillMeta, { once: true });
+    if (url) fetchImageSize(url).then(v => { if (v && tag.isConnected) tag.textContent = imageSizeText(v); });
+  });
+}
+
+/* 视频素材卡的「比例徽标 + 分辨率」：素材不是生成节点，aspectOf(n) 只会落到默认
+   16:9，852×640 的 4:3 原片也被标成 16:9、右上角只写 "—"（2026-12-16 用户现场）。
+   改读 /api/media-size 的真实像素（视频走 ffprobe）；读不到时退用封面图比例。 */
+const videoMetaCache = new Map();     // url -> {w,h,ar} | null
+const videoMetaPending = new Map();   // url -> Promise
+function fetchVideoMeta(url) {
+  if (!url) return Promise.resolve(null);
+  if (videoMetaCache.has(url)) return Promise.resolve(videoMetaCache.get(url));
+  if (videoMetaPending.has(url)) return videoMetaPending.get(url);
+  const probePoster = () => new Promise(resolve => {
+    const im = new Image();
+    im.onload = () => resolve(im.naturalWidth && im.naturalHeight
+      ? { w: 0, h: 0, ar: im.naturalWidth / im.naturalHeight } : null);
+    im.onerror = () => resolve(null);
+    im.src = thumbUrlFor(url, 200);
+  });
+  const task = fetch('/api/media-size?url=' + encodeURIComponent(url))
+    .then(r => (r.ok ? r.json() : null))
+    .then(d => (d && d.width && d.height ? { w: d.width, h: d.height, ar: d.width / d.height } : null))
+    .catch(() => null)
+    .then(v => v || probePoster())
+    .then(v => { videoMetaCache.set(url, v || null); videoMetaPending.delete(url); return v || null; })
+    .catch(() => { videoMetaPending.delete(url); return null; });
+  videoMetaPending.set(url, task);
+  return task;
+}
+/* 像素宽高 → 习惯比例名；差 2.5% 以内吸附常见档，否则约分成 a:b */
+function ratioLabelOfDims(w, h) {
+  const sw = Number(w), sh = Number(h);
+  if (!sw || !sh) return '';
+  const r = sw / sh;
+  const COMMON = [['16:9', 16 / 9], ['9:16', 9 / 16], ['4:3', 4 / 3], ['3:4', 3 / 4],
+    ['1:1', 1], ['3:2', 1.5], ['2:3', 2 / 3], ['21:9', 21 / 9]];
+  let label = '', best = 0.025;
+  for (const [name, cr] of COMMON) {
+    const d = Math.abs(r - cr) / cr;
+    if (d <= best) { best = d; label = name; }
+  }
+  if (label) return label;
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const z = gcd(Math.round(sw), Math.round(sh)) || 1;
+  return `${Math.round(sw / z)}:${Math.round(sh / z)}`;
+}
+function stampVideoMeta() {
+  nodeLayer.querySelectorAll('[data-vmeta-for]').forEach(tag => {
+    const url = tag.dataset.vmetaFor;
+    if (!url) return;
+    const kind = tag.dataset.vmetaKind;
+    const apply = v => {
+      if (!tag.isConnected) return;
+      if (kind === 'size') { if (v && v.w) tag.textContent = imageSizeText(v); return; }
+      if (!v) { tag.textContent = '—'; return; }
+      if (v.w) tag.textContent = ratioLabelOfDims(v.w, v.h);
+      else if (v.ar) tag.textContent = ratioLabelOfDims(v.ar, 1);
+    };
+    const known = videoMetaCache.get(url);
+    if (known !== undefined) { apply(known); return; }
+    fetchVideoMeta(url).then(apply);
   });
 }
 
@@ -363,6 +470,8 @@ function nudgeVideoFrames() {
   });
 }
 
+/* 提示词预览展开态（仅内存，见 nodeHTML text 分支） */
+const promptOpenIds = new Set();
 function nodeHTML(n) {
   const kind = cardKind(n);
   const size = cardSize(n);
@@ -371,25 +480,35 @@ function nodeHTML(n) {
 
   let body = '';
   if (kind === 'text') {
-    body = `<div class="h3-card" style="width:${size.w}px"><div class="h3-node-text">${esc(promptOf(n) || '空提示词')}</div></div>`;
+    /* 长提示词默认折叠只显 2 行（CSS line-clamp），展开态记在内存 Set 里：
+       重渲染不丢、不写进画布数据；短提示词不给按钮，卡面与原来一致。 */
+    const ptxt = promptOf(n) || '';
+    const pLong = ptxt.length > 48 || ptxt.split('\n').length > 2;
+    const pOpen = pLong && promptOpenIds.has(n.id);
+    body = `<div class="h3-card" style="width:${size.w}px"><div class="h3-node-text${pOpen ? ' open' : ''}"><span class="h3-node-text-in">${esc(ptxt || '空提示词')}</span></div>`
+      + (pLong ? `<button class="h3-prompt-fold" data-prompt-fold title="${pOpen ? '收起提示词预览' : '展开看完整提示词'}">${pOpen ? '收起 ▴' : `展开全文（${ptxt.length} 字）▾`}</button>` : '')
+      + `</div>`;
   } else if (kind === 'video') {
     const url = media?.url || '';
-    const dims = isVideoGen(n) ? `${h3Pixels(mpOf(n))}` : '';
+    const knownPx = url ? imageSizeCache.get(url) : null;
+    /* 有成片时优先显示真实像素分辨率（与滑动对比一致，派生/放大视频也不再显示「—」）；
+       未出片的生成节点仍显示预设档位（如 480p · 0.4MP）。 */
+    const dims = knownPx ? imageSizeText(knownPx) : (isVideoGen(n) ? `${h3Pixels(mpOf(n))}` : '');
     const verCount = isVideoGen(n) ? segVersions(n).length : 0;
     /* 封面用 webp 预览图（几十 KB），视频本身 preload="none"：
        一张画布动辄上百个镜头节点，全量拉 metadata 时每个 video 都要发一次 range 请求，
        首屏能拖到三四秒；有了封面就不必先把所有视频的头部读一遍。
        档位同卡片图（见 thumbTierForCard）：近景按卡片屏幕像素吸附，远景 96，
        高清值留 data-poster-lg 给放大时恢复。 */
-    const posterLg = url ? thumbUrlFor(url, thumbTierForCard(size.w, 1)) : '';
-    const poster = url ? thumbUrlFor(url, thumbTierForCard(size.w)) : '';
+    const posterLg = url ? thumbUrlFor(url, thumbTierForCard(size.w, 1, size.h)) : '';
+    const poster = url ? thumbUrlFor(url, thumbTierForCard(size.w, null, size.h)) : '';
     body = `<div class="h3-card">
       <div class="h3-media" style="width:${size.w}px;height:${size.h}px">
         ${url ? `<div class="h3-fit-bg" style="background-image:url(&quot;${esc(poster || url)}&quot;)"></div>` : ''}
         ${url ? `<video src="${esc(url)}"${poster && poster !== url ? ` poster="${esc(poster)}"${posterLg !== poster ? ` data-poster-lg="${esc(posterLg)}"` : ''}` : ''} loop playsinline preload="none" data-nudge></video>`
         : `<div class="h3-ph">${ICON.video}<span>待生成视频</span></div>`}
         <span class="h3-tag tl">${esc(aspectOf(n))}</span>
-        <span class="h3-tag tr">${esc(dims || '—')}</span>
+        <span class="h3-tag tr"${url ? ' data-size' : ''}>${esc(dims || '—')}</span>
         ${verCount > 0 ? `<button class="h3-tag br h3-ver-badge${verCount > 1 ? '' : ' single'}" data-hist="${esc(n.id)}" title="${verCount > 1 ? `查看 ${verCount} 个版本` : '当前 1 个版本，再出片会自动保留为新版本'}">${verCount} 版</button>` : ''}
         ${url ? `<div class="h3-playbar">
           <button data-play data-icon="play" title="播放 / 暂停">${ICON.play}</button>
@@ -402,13 +521,15 @@ function nodeHTML(n) {
   } else if (kind === 'audio') {
     const url = media?.url || '';
     const voice = isVoiceGen(n);
+    const needRef = voice ? voiceNeedsRef(n) : false;
+    const toolTag = voice ? voiceToolLabel(n) : '音频';
     const verCount = voice && Array.isArray(n.history) ? n.history.length : 0;
     body = `<div class="h3-card">
       <div class="h3-media h3-audio" style="width:${size.w}px;height:${size.h}px">
         ${url
         ? `<div class="h3-audio-ico">${ICON.audio}</div><audio src="${esc(url)}" controls preload="metadata"></audio>`
-        : `<div class="h3-ph">${ICON.audio}<span>${voice ? '待生成语音 · 先接一条参考音色' : '空音频节点'}</span></div>`}
-        <span class="h3-tag tl">${voice ? '音色克隆' : '音频'}</span>
+        : `<div class="h3-ph">${ICON.audio}<span>${voice ? (needRef ? '待生成语音 · 先接一条参考音色' : '待生成音乐 · 写风格描述就能出歌') : '空音频节点'}</span></div>`}
+        <span class="h3-tag tl">${esc(toolTag)}</span>
         ${verCount > 1 ? `<span class="h3-tag br">${verCount} 版</span>` : ''}
       </div></div>`;
   } else {
@@ -421,8 +542,8 @@ function nodeHTML(n) {
        已零留白，这层模糊底只兜清单外比例。用同一张缩略图放大模糊铺底，
        主体照旧完整 contain；缩略图 img 已经请求过，背景层零额外请求。
        档位同主图（thumbTierForCard）：远景 96 也够铺这层 blur(20px) 的底。 */
-    const thumbLg = url ? thumbUrlFor(url, thumbTierForCard(size.w, 1)) : '';
-    const thumb = url ? thumbUrlFor(url, thumbTierForCard(size.w)) : '';
+    const thumbLg = url ? thumbUrlFor(url, thumbTierForCard(size.w, 1, size.h)) : '';
+    const thumb = url ? thumbUrlFor(url, thumbTierForCard(size.w, null, size.h)) : '';
     body = `<div class="h3-card">
       <div class="h3-media" style="width:${size.w}px;height:${size.h}px">
         ${url ? `<div class="h3-fit-bg" style="background-image:url(&quot;${esc(thumb)}&quot;)"></div>` : ''}
@@ -452,6 +573,7 @@ function nodeHTML(n) {
     </div>
     ${body}
     ${kind === 'text' ? '' : '<span class="h3-resize" data-resize title="拖动调整大小"></span>'}
+    ${(() => { const meta = nodeMetaText(n); return meta ? `<div class="h3-node-meta" title="比例 · 清晰度 · 时长（出片后按真实像素刷新）">${esc(meta)}</div>` : ''; })()}
     <span class="h3-port in" data-port="in"></span>
     <span class="h3-port out" data-port="out"></span>
     ${running ? `<div class="h3-badge-run" style="border-radius:14px"><div class="h3-spin"></div><span>生成中 ${Math.round((Date.now() - running.startedAt) / 1000)}s</span></div>` : ''}`;
@@ -529,6 +651,9 @@ function renderWires() {
       line.setAttribute('class', 'h3-wire');
       const hit = document.createElementNS(SVGNS, 'path');
       hit.setAttribute('class', 'h3-wire-hit');
+      /* 命中宽走 applyView 按缩放写的 --wf-hit-w（屏幕恒定约 12px），
+         不再吃基线 CSS 写死的 14 逻辑宽（低缩放点不中） */
+      hit.style.strokeWidth = 'var(--wf-hit-w, 14px)';
       hit.setAttribute('data-wire', c.id);
       hit.addEventListener('mouseenter', () => line.classList.add('hover'));
       hit.addEventListener('mouseleave', () => line.classList.remove('hover'));

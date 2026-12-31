@@ -127,6 +127,31 @@ class AgentProviderLinkTests(unittest.TestCase):
         self.assertEqual(openai_http._key(agent), "sk-manual")
         self.assertEqual(openai_http.model_of(agent), "manual-model")
 
+    def test_foreign_model_name_on_manual_agent_falls_back(self):
+        """手填接法也认模型清单：写着 DeepSeek 的助手收到 GLM 型号名不能原样发出去。"""
+        agent = {"id": "a2", "type": "openai-http",
+                 "base_url": "https://api.deepseek.com/v1",
+                 "models": ["deepseek-flash"]}
+        self.assertEqual(openai_http.model_of(agent, "deepseek-flash"), "deepseek-flash")
+        self.assertEqual(openai_http.model_of(agent, "glm-5.3"), "deepseek-flash")
+        self.assertEqual(openai_http.model_of(agent), "deepseek-flash")
+
+    def test_async_client_binds_ipv4_for_domain_and_skips_ipv6_literal(self):
+        """域名与 IPv4 目标强制绑 0.0.0.0 避开 Windows IPv6 黑洞；IPv6 字面量保持原样。"""
+        import httpx
+
+        # 本机有代理时 transport 走 proxy pool、local_address 不落池；测绑定口径先关代理
+        with patch.object(openai_http.proxy_env, "proxy_for", return_value=None):
+            c1 = openai_http._async_client("https://api.deepseek.com/v1/chat/completions", httpx.Timeout(5.0))
+        try:
+            self.assertIsInstance(c1._transport, httpx.AsyncHTTPTransport)
+            self.assertEqual(getattr(c1._transport._pool, "_local_address", None), "0.0.0.0")
+        finally:
+            pass
+        with patch.object(openai_http.proxy_env, "proxy_for", return_value=None):
+            c2 = openai_http._async_client("http://[::1]:11434/v1/chat/completions", httpx.Timeout(5.0))
+        self.assertIsNone(getattr(c2._transport._pool, "_local_address", None))
+
     def test_no_reference_keeps_legacy_behavior(self):
         agent = {"base_url": "https://manual.example/v1", "_key": "sk-manual",
                  "models": ["manual-model"]}

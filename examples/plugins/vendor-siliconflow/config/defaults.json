@@ -1,0 +1,24 @@
+{
+ "base": "https://api.siliconflow.cn/v1",
+ "timeout": 60,
+ "note": "出厂配置：不含任何 Key。用户填的 Key 存在连接记录里，按凭据引用存，不落这个文件。",
+ "model_count": 4,
+ "models": {
+  "Qwen/Qwen3-32B": {
+   "capability": "text",
+   "protocol": "siliconflow-chat"
+  },
+  "deepseek-ai/DeepSeek-V3": {
+   "capability": "text",
+   "protocol": "siliconflow-chat"
+  },
+  "black-forest-labs/FLUX.1-schnell": {
+   "capability": "image",
+   "protocol": "siliconflow-image"
+  },
+  "Kwai-Kolors/Kolors": {
+   "capability": "image",
+   "protocol": "siliconflow-image"
+  }
+ }
+}

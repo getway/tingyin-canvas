@@ -95,14 +95,22 @@ class AgentProtocolTest(unittest.TestCase):
         self.assertIn('{"tool": "node.get"', text)
         self.assertIn("说话", text)
 
-    def test_dual_protocol_doc_forbids_json_in_body(self):
-        """提示词必须消除「用围栏」与「用函数调用」两套相反指令。"""
+    def test_protocol_doc_native_or_fence_not_dual(self):
+        """协议说明按有无 native tools 二选一，不再发条件式 dual 版。"""
         from app import agent_protocol as proto
-        doc = proto.protocol_doc({"node.get": "read"}, dual=True)
-        self.assertIn("函数调用", doc)
-        self.assertIn("agent-tool", doc)
-        self.assertIn("json 代码块", doc)
-        self.assertNotIn("只**输出", doc)
+        groups = {"node.get": "read", "ui.ask": "read"}
+        native = proto.protocol_doc(groups, native=True)
+        self.assertIn("函数调用", native)
+        self.assertIn("node_get", native)
+        self.assertIn("ui_ask", native)
+        self.assertNotIn("只**输出", native)
+        self.assertNotIn("若已作为函数", native)
+        fence = proto.protocol_doc(groups, native=False)
+        self.assertIn("```agent-tool", fence)
+        self.assertIn("node.get", fence)
+        self.assertNotIn("node_get(", fence)
+        # 旧 dual 参数兼容：按 native 处理，不再产生条件式说明
+        self.assertEqual(proto.protocol_doc(groups, dual=True), native)
 
     def test_bad_json_becomes_bad_step_and_keeps_text(self):
         src = '开始\n```agent-tool\n{"tool": "node.get", "args": {\n```\n结束'

@@ -154,13 +154,25 @@ PURPOSE_OPS: dict[str, list[str]] = {
 # 一律按「未声明」处理——**不按型号名猜**（加一家厂商不该动主代码）。
 ENDPOINTS: dict[str, dict[str, str]] = {
     "image-generation": {"kind": "image", "label": "图片生成"},
+    "text-to-image": {"kind": "image", "label": "图片生成"},
+    "image-to-image": {"kind": "image", "label": "图片生成"},
+    "image-edit": {"kind": "image", "label": "图片编辑"},
     "images": {"kind": "image", "label": "图片生成"},
     "image": {"kind": "image", "label": "图片生成"},
     "openai-video": {"kind": "video", "label": "视频生成"},
+    "video-generation": {"kind": "video", "label": "视频生成"},
+    "text-to-video": {"kind": "video", "label": "视频生成"},
+    "image-to-video": {"kind": "video", "label": "视频生成"},
     "video": {"kind": "video", "label": "视频生成"},
     "audio": {"kind": "audio", "label": "语音 / 音频"},
     "tts": {"kind": "audio", "label": "语音合成"},
+    "text-to-speech": {"kind": "audio", "label": "语音合成"},
+    "speech-to-text": {"kind": "audio", "label": "语音识别"},
+    "transcription": {"kind": "audio", "label": "语音识别"},
     "speech": {"kind": "audio", "label": "语音合成"},
+    "chat-completions": {"kind": "text", "label": "对话"},
+    "chat": {"kind": "text", "label": "对话"},
+    "embeddings": {"kind": "text", "label": "向量检索"},
     "text-to-3d": {"kind": "text", "label": "三维生成"},
     "3d": {"kind": "text", "label": "三维生成"},
 }
@@ -183,11 +195,17 @@ def endpoints_of(raw: Any) -> list[str]:
 
 
 def endpoint_kind(raw: Any) -> str:
-    """端点类型 → 产物类别。表里没有就空串——**不猜**。"""
-    for name in endpoints_of(raw):
-        spec = ENDPOINTS.get(name)
-        if spec:
-            return str(spec["kind"])
+    """端点类型 → 产物类别。表里没有就空串——**不猜**。
+
+    多个端点并存时媒体优先于文本：聚合站常给生图型号同时报 `chat` +
+    `image-generation`（能聊也能出图），在画布里它是生图型号，按列表顺序
+    取第一个会被 chat 抢成对话。
+    """
+    kinds = {str(ENDPOINTS[name]["kind"]) for name in endpoints_of(raw)
+             if name in ENDPOINTS}
+    for kind in ("video", "image", "audio", "text"):
+        if kind in kinds:
+            return kind
     return ""
 
 

@@ -26,6 +26,8 @@
     exportResult: null, exportPreview: null, paramDesc: null, imported: null,
     mapping: null,        // 参数映射：{ "<节点>.<输入>": {mode,label,value,type,options,...} }
     mappingBase: null,    // 分析时的建议快照，「恢复建议」用它
+    mappingDirty: false,  // 映射改过还没接入：离开页面要确认
+    modelMap: null,       // 模型映射核对结果（analysis.model_map）
     mappedContract: null, // apply-mapping 返回的、可随导入提交的契约
     focusNode: '',        // 右侧当前选中的节点 id（左右联动的唯一真相）
     focusParam: '',       // 右侧当前选中的参数 "<节点>.<输入>"
@@ -49,9 +51,14 @@
   };
   var NODE_ROLE_LABELS = { loader: '加载', sampler: '采样', output: '输出', other: '处理' };
   var MAP_TYPES = [
-    ['text', '文本'], ['textarea', '多行文本'], ['number', '数字'],
-    ['select', '下拉框'], ['switch', '开关'], ['image', '图片']
+    ['text', '文本'], ['textarea', '多行文本'], ['number', '数字/滑杆'],
+    ['select', '下拉框'], ['switch', '开关'], ['image', '图片槽'],
+    ['video', '视频槽'], ['audio', '音频槽']
   ];
+  var GROUP_LABELS = {
+    text: '文本', media: '媒体输入', size: '尺寸', time: '时长与帧',
+    sampling: '采样', model: '模型与 LoRA', post: '后处理', other: '其他'
+  };
 
   /* ------------------------------- 基础 ------------------------------- */
 
@@ -350,7 +357,7 @@
       var st = await api('/api/gen/workflows/comfy/status?name=' + encodeURIComponent(name));
       if (!st.ok) { el.textContent = st.detail || '连不上 ComfyUI'; return; }
       if (!st.exported) el.textContent = '还没导出到 ComfyUI';
-      else if (st.changed) el.textContent = 'ComfyUI 里有改动，点「取回修改」';
+      else if (st.changed) el.textContent = 'ComfyUI 里有改动，点「预览同步差异」确认后同步';
       else if (st.exists) el.textContent = '已同步：' + st.comfy_file;
       else el.textContent = 'ComfyUI 里的那份文件已被删除';
     } catch (e) {
@@ -511,9 +518,11 @@
 
     /* 导入即预览：三块共用同一次分析结果，引导/专家模式都看得见 */
     buildMapping(out);
+    state.mappingDirty = false;
     renderGraph(ex.nodes || []);
     renderMappingEditor();
     renderLive();
+    renderModelMap(out.model_map);
     updateSummary(out);
     renderNodeDetail();       // 用新文件的映射重算「工作流概览」
     state.mappedContract = null;   // 新文件，旧的映射契约作废
@@ -541,19 +550,25 @@
       (n.fields || []).forEach(function (f) {
         var id = n.id + '.' + f.name;
         var e = byBind[id] || {};
+        var sg = f.suggest || {};
         var value = f.value;
-        var kind = guessType(f.name, value, e.type);
+        var kind = guessType(f.name, value, e.type || sg.widget);
+        var opts = (e.options && e.options.length) ? e.options : (sg.options || []);
         rows[id] = {
           id: id, node: n.id, input: f.name, nodeType: n.class_type || '',
           nodeTitle: n.title || '',
           layer: f.layer || 'free',
           mode: (f.layer === 'standard' || f.layer === 'custom') ? 'open' : 'fixed',
-          label: e.label || FIELD_LABELS[f.name] || f.name,
-          value: (e.default !== undefined && e.default !== null) ? e.default : value,
+          label: e.label || sg.label || FIELD_LABELS[f.name] || f.name,
+          value: (e.default !== undefined && e.default !== null && e.default !== '')
+            ? e.default : value,
           type: kind,
-          options: (e.options || []).join('\n'),
-          min: e.min, max: e.max, step: e.step,
-          var: e.layer === 'standard' ? e.name : '',
+          group: e.group || sg.group || 'other',
+          options: opts.join('\n'),
+          min: e.min !== undefined && e.min !== null ? e.min : sg.min,
+          max: e.max !== undefined && e.max !== null ? e.max : sg.max,
+          step: e.step !== undefined && e.step !== null ? e.step : sg.step,
+          var: e.layer === 'standard' ? e.name : (sg.var || ''),
           custom: e.layer === 'custom' ? e.name : '',
           linked: false
         };
@@ -579,7 +594,8 @@
   function guessType(name, value, hinted) {
     if (hinted) {
       var map = { int: 'number', float: 'number', number: 'number', enum: 'select',
-                  bool: 'switch', text: 'text', image: 'image' };
+                  bool: 'switch', switch: 'switch', text: 'text', textarea: 'textarea',
+                  select: 'select', image: 'image', video: 'video', audio: 'audio' };
       if (map[hinted]) return map[hinted];
     }
     if (typeof value === 'boolean') return 'switch';
@@ -612,11 +628,33 @@
       var typeOpts = MAP_TYPES.map(function (t) {
         return '<option value="' + t[0] + '"' + (r.type === t[0] ? ' selected' : '') + '>' + t[1] + '</option>';
       }).join('');
+      var extra = '';
+      if (open) {
+        extra = '<div class="we-map-extra">' +
+          '<label>分组<input data-f="group" list="weGroupList" value="' +
+            esc(r.group || 'other') + '" title="分组 id，可自建；常用：' +
+            esc(Object.keys(GROUP_LABELS).join(' / ')) + '"></label>';
+        if (r.type === 'number') {
+          extra += '<label>最小<input data-f="min" type="number" step="any" value="' +
+              esc(r.min === undefined || r.min === null ? '' : r.min) + '"></label>' +
+            '<label>最大<input data-f="max" type="number" step="any" value="' +
+              esc(r.max === undefined || r.max === null ? '' : r.max) + '"></label>' +
+            '<label>步长<input data-f="step" type="number" step="any" value="' +
+              esc(r.step === undefined || r.step === null ? '' : r.step) + '"></label>';
+        }
+        if (r.type === 'select') {
+          extra += '<label class="we-map-options">枚举选项（一行一个）' +
+            '<textarea data-f="options" rows="2" placeholder="euler&#10;dpmpp_2m">' +
+            esc(r.options || '') + '</textarea></label>';
+        }
+        extra += '</div>';
+      }
       return '<div class="we-map-row' + off + '" data-id="' + esc(id) + '">' +
         '<input type="checkbox" data-f="mode"' + (open ? ' checked' : '') + dis +
           ' title="勾选=开放给用户，不勾=固定值">' +
         '<div class="we-map-src"><b title="' + esc(id) + '">' + esc(r.label) + '</b>' +
-          '<small>' + esc(id) + ' · ' + esc(shortClass(r.nodeType)) + '</small></div>' +
+          '<small>' + esc(id) + ' · ' + esc(shortClass(r.nodeType)) +
+          (r.var ? ' · ' + esc(r.var) : '') + '</small></div>' +
         '<div class="we-map-ctl"><input data-f="label" value="' + esc(r.label) + '"' +
           (open ? '' : ' disabled') + ' placeholder="显示名称">' +
           '<span class="we-map-tag">' + esc(lockNote) + '</span></div>' +
@@ -624,7 +662,7 @@
           typeOpts + '</select><span class="we-map-tag">控件类型</span></div>' +
         '<div class="we-map-ctl we-map-default"><input data-f="value" value="' +
           esc(r.linked ? '' : fmt(r.value)) + '"' + (open ? '' : ' disabled') +
-          ' placeholder="默认值"></div>' +
+          ' placeholder="默认值"></div>' + extra +
         '</div>';
     }).join('');
     updateMapStat();
@@ -662,6 +700,7 @@
       /* 文本框的 change 只是补一次编译，值已在 input 时记下 */
       scheduleCompile(); return;
     }
+    state.mappingDirty = true;
     if (f === 'mode') {
       r.mode = el.checked ? 'open' : 'fixed';
       renderMappingEditor();   // 勾选会切换整行禁用态，重渲最省事
@@ -674,6 +713,13 @@
       if (b) b.textContent = el.value || r.input;
     } else if (f === 'type') {
       r.type = el.value;
+      renderMappingEditor();   // 范围/枚举编辑区随控件类型出现
+    } else if (f === 'group') {
+      r.group = el.value.trim() || 'other';
+    } else if (f === 'options') {
+      r.options = el.value;
+    } else if (f === 'min' || f === 'max' || f === 'step') {
+      r[f] = el.value === '' ? null : Number(el.value);
     }
     updateMapStat();
     renderLive();
@@ -695,31 +741,61 @@
       $('#pvLiveFoot').hidden = true;
       return;
     }
-    box.innerHTML = ids.map(function (id) {
-      var r = state.mapping[id];
-      var ctl;
-      var v = r.value == null ? '' : String(r.value);
-      if (r.type === 'textarea') {
-        ctl = '<textarea>' + esc(v) + '</textarea>';
-      } else if (r.type === 'select') {
-        var opts = String(r.options || '').split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
-        if (opts.indexOf(v) < 0 && v) opts.unshift(v);
-        ctl = '<select>' + opts.map(function (o) {
-          return '<option' + (o === v ? ' selected' : '') + '>' + esc(o) + '</option>';
-        }).join('') + '</select>';
-      } else if (r.type === 'switch') {
-        ctl = '<select><option' + (v === 'true' ? ' selected' : '') + '>开</option>' +
-              '<option' + (v !== 'true' ? ' selected' : '') + '>关</option></select>';
-      } else if (r.type === 'image') {
-        ctl = '<input type="text" value="' + esc(v) + '" placeholder="拖入或粘贴图片">';
-      } else {
-        ctl = '<input type="' + (r.type === 'number' ? 'number' : 'text') + '" value="' +
-          esc(v) + '" placeholder="' + esc(r.label) + '">';
-      }
-      return '<div class="we-live-row" data-id="' + esc(id) + '"><label>' + esc(r.label || r.input) +
-        '<span class="we-live-badge">' + esc(r.input) + '</span></label>' + ctl +
-        '<div class="we-live-hint">来自节点 ' + esc(r.node) + ' · ' + esc(shortClass(r.nodeType)) +
-        ' · 点这里在右侧定位</div></div>';
+    var groups = {}, groupOrder = [];
+    ids.forEach(function (id) {
+      var gid = state.mapping[id].group || 'other';
+      if (!groups[gid]) { groups[gid] = []; groupOrder.push(gid); }
+      groups[gid].push(id);
+    });
+    box.innerHTML = groupOrder.map(function (gid) {
+      var rowsHtml = groups[gid].map(function (id) {
+        var r = state.mapping[id];
+        var ctl;
+        var v = r.value == null ? '' : String(r.value);
+        if (r.type === 'textarea') {
+          ctl = '<textarea data-live="' + esc(id) + '">' + esc(v) + '</textarea>';
+        } else if (r.type === 'select') {
+          var opts = String(r.options || '').split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
+          if (opts.indexOf(v) < 0 && v) opts.unshift(v);
+          ctl = '<select data-live="' + esc(id) + '">' + opts.map(function (o) {
+            return '<option' + (o === v ? ' selected' : '') + '>' + esc(o) + '</option>';
+          }).join('') + '</select>';
+        } else if (r.type === 'switch') {
+          var on = r.value === true || v === 'true';
+          ctl = '<label class="we-switch"><input type="checkbox" data-live="' + esc(id) + '"' +
+            (on ? ' checked' : '') + '><i></i><span>' + (on ? '开' : '关') + '</span></label>';
+        } else if (r.type === 'image' || r.type === 'video' || r.type === 'audio') {
+          var accept = r.type === 'image' ? 'image/*' : r.type + '/*';
+          ctl = '<div class="we-img-slot" data-slot="' + esc(id) + '">' +
+            '<input type="file" accept="' + accept + '" data-live-file="' + esc(id) + '" hidden>' +
+            '<button type="button" class="we-img-slot-btn" data-slot-pick="' + esc(id) + '">' +
+            (r._preview ? '<img src="' + esc(r._preview) + '" alt="">' : '') +
+            '<span>' + esc(r._fileName || ('拖入或点击选择' +
+              (r.type === 'image' ? '参考图' : r.type === 'video' ? '参考视频' : '参考音频'))) +
+            '</span></button></div>';
+        } else if (r.type === 'number') {
+          var hasRange = r.min !== undefined && r.min !== null &&
+            r.max !== undefined && r.max !== null && Number(r.max) > Number(r.min) &&
+            Number(r.max) - Number(r.min) <= 100000;
+          ctl = '<div class="we-num-ctl">' +
+            (hasRange ? '<input type="range" data-live-range="' + esc(id) + '" min="' +
+              esc(r.min) + '" max="' + esc(r.max) + '" step="' + esc(r.step || 1) +
+              '" value="' + esc(v) + '">' : '') +
+            '<input type="number" data-live="' + esc(id) + '" value="' + esc(v) + '"' +
+            (r.min !== undefined && r.min !== null ? ' min="' + esc(r.min) + '"' : '') +
+            (r.max !== undefined && r.max !== null ? ' max="' + esc(r.max) + '"' : '') +
+            ' step="' + esc(r.step || 'any') + '" placeholder="' + esc(r.label) + '"></div>';
+        } else {
+          ctl = '<input type="text" data-live="' + esc(id) + '" value="' +
+            esc(v) + '" placeholder="' + esc(r.label) + '">';
+        }
+        return '<div class="we-live-row" data-id="' + esc(id) + '"><label>' + esc(r.label || r.input) +
+          '<span class="we-live-badge">' + esc(r.input) + '</span></label>' + ctl +
+          '<div class="we-live-hint">来自节点 ' + esc(r.node) + ' · ' + esc(shortClass(r.nodeType)) +
+          ' · 点这里在右侧定位</div></div>';
+      }).join('');
+      return '<section class="we-live-group"><h4>' +
+        esc(GROUP_LABELS[gid] || gid) + '</h4>' + rowsHtml + '</section>';
     }).join('');
     $('#pvLiveFoot').hidden = false;
     $('#pvLiveFoot').textContent = '共 ' + ids.length + ' 项。接入后画布节点上就是这些控件，' +
@@ -1041,25 +1117,105 @@
   }
 
   function designPayload() {
-    var fields = {}, order = [];
+    var fields = {}, order = [], customCount = 0;
     Object.keys(state.mapping || {}).forEach(function (id) {
       var r = state.mapping[id];
       if (r.linked) return;
       order.push(id);
       var item = { mode: r.mode, label: r.label, value: r.value,
-                   hint: r.options ? '可选值：' + String(r.options).replace(/\n/g, ' / ') : '' };
+                   group: r.group || 'other', widget: r.type, type: r.type };
       if (r.var) item.var = r.var;
       if (r.custom) item.custom = r.custom;
+      if (r.mode === 'open' && !r.var) customCount++;
       if (r.min !== undefined && r.min !== null && r.min !== '') item.min = Number(r.min);
       if (r.max !== undefined && r.max !== null && r.max !== '') item.max = Number(r.max);
       if (r.step !== undefined && r.step !== null && r.step !== '') item.step = Number(r.step);
-      if (r.options) item.options = String(r.options).split('\n').map(function (x) {
-        return x.trim();
-      }).filter(Boolean);
-      if (r.type === 'select') item.type = 'enum';
+      if (r.type === 'select' && r.options) {
+        item.options = String(r.options).split('\n').map(function (x) {
+          return x.trim();
+        }).filter(Boolean);
+      }
       fields[id] = item;
     });
-    return { fields: fields, order: order };
+    /* 勾开的自定义参数超过默认配额 2 时显式把配额提到硬上限 6 以内，
+       不让采样器/模型/LoRA 被静默降级固定（后端只认明写的 custom_quota） */
+    return { fields: fields, order: order,
+             custom_quota: Math.min(6, Math.max(2, customCount)) };
+  }
+
+  /* ---------------- 模型占位映射 ---------------- */
+
+  function renderModelMap(mm) {
+    state.modelMap = mm || null;
+    var card = $('#modelMapCard');
+    if (!card) return;
+    var rows = (mm && mm.rows) || [];
+    card.hidden = !rows.length;
+    if (!rows.length) return;
+    var s = mm.summary || {};
+    $('#modelMapStat').textContent = mm.checked
+      ? ('命中 ' + (s.matched || 0) + ' · 已映射 ' + (s.mapped || 0) +
+         ' · 未命中 ' + (s.unmatched || 0))
+      : '执行端未连上，无法核对清单';
+    var statusText = { matched: '已命中', mapped: '已映射',
+                       unmatched: '未命中', unknown: '无法核对' };
+    $('#modelMapList').innerHTML = rows.map(function (row, idx) {
+      var bad = row.status === 'unmatched';
+      var cands = row.candidates || [];
+      var picked = row.suggestion || row.mapped || '';
+      var select = '';
+      if (bad || row.status === 'mapped') {
+        select = '<select data-mm-pick="' + idx + '" aria-label="选择替代模型">' +
+          '<option value="">选择替代模型…</option>' + cands.map(function (c) {
+            return '<option value="' + esc(c) + '"' +
+              (c === picked ? ' selected' : '') + '>' + esc(c) + '</option>';
+          }).join('') + '</select>';
+      }
+      return '<div class="we-mm-row' + (bad ? ' bad' : '') + '">' +
+        '<span class="we-mm-role">' + esc(row.role_label || row.role) + '</span>' +
+        '<div class="we-mm-main"><b class="' + (bad ? 'we-mm-bad' : '') + '">' +
+          esc(row.value) + '</b><small>节点 ' + esc(row.node) + ' · ' +
+          esc(row.input) + (row.mapped ? ' → ' + esc(row.mapped) : '') +
+          '</small></div>' +
+        '<span class="we-mm-status ' + esc(row.status) + '">' +
+          esc(statusText[row.status] || row.status) + '</span>' + select +
+        '</div>';
+    }).join('');
+  }
+
+  async function refreshModelMap() {
+    if (!state.doc) return;
+    try {
+      var out = await postJSON('/api/workflow-exchange/model-map/match',
+                               { workflow: state.doc });
+      renderModelMap(out);
+    } catch (e) { toast(humanize(e.message), true); }
+  }
+
+  async function saveModelMap() {
+    var mm = state.modelMap;
+    if (!mm) return;
+    var mapping = {};
+    $$('#modelMapList [data-mm-pick]').forEach(function (sel) {
+      var row = (mm.rows || [])[Number(sel.dataset.mmPick)];
+      if (row && sel.value) mapping[row.value] = sel.value;
+    });
+    if (!Object.keys(mapping).length) {
+      toast('先给未命中的模型选一个替代', true);
+      return;
+    }
+    var btn = $('#modelMapSave');
+    btn.disabled = true;
+    try {
+      var out = await postJSON('/api/workflow-exchange/model-map/save', {
+        workflow: state.doc, mapping: mapping,
+        endpoint_id: mm.endpoint_id || ''
+      });
+      toast('模型映射已保存（端点 ' + (out.endpoint_id || '') + '）');
+      await refreshModelMap();
+    } catch (e) {
+      toast(humanize(e.message), true);
+    } finally { btn.disabled = false; }
   }
 
   async function compileMapping() {
@@ -1278,6 +1434,7 @@
         fix: '先在 ComfyUI-Manager 装好提供该节点的插件包，再回来导入' });
     });
     renderWarnings($('#doneWarn'), warns);
+    state.mappingDirty = false;
     $('#doneCard').hidden = false;
     $('#doneCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
     // 刚接进来的模型立刻出现在页尾的「已接入的模型」表里，不用刷新
@@ -1376,7 +1533,7 @@
     }
     try {
       var ed = await api('/api/edition');
-      $('#appVersion').textContent = 'v' + (ed.version || '0.1.0');
+      $('#appVersion').textContent = ed.version ? 'v' + ed.version : 'v—';
     } catch (e) { /* 版本徽标不是关键 */ }
   }
 
@@ -1458,8 +1615,82 @@
       if (row) focusParam(row.dataset.id);
     });
     $('#pvLive').addEventListener('click', function (e) {
+      var pick = e.target.closest && e.target.closest('[data-slot-pick]');
+      if (pick) {
+        var fileInput = $('#pvLive input[data-live-file="' + pick.dataset.slotPick + '"]');
+        if (fileInput) fileInput.click();
+        return;
+      }
       var row = e.target.closest && e.target.closest('.we-live-row');
       if (row) focusParam(row.dataset.id);
+    });
+    /* 预览控件改值回写映射默认值：预览就是最终表单的样子，改这里
+       等于改默认值，映射表与编译契约跟着走 */
+    function onLiveInput(e) {
+      var el = e.target;
+      var id = el.dataset.live || el.dataset.liveRange || el.dataset.liveFile;
+      if (!id || !state.mapping || !state.mapping[id]) return;
+      var r = state.mapping[id];
+      state.mappingDirty = true;
+      if (el.dataset.liveFile) {
+        var file = el.files && el.files[0];
+        if (!file) return;
+        r._fileName = file.name;
+        r.value = file.name;
+        if (r.type === 'image') {
+          if (r._preview) URL.revokeObjectURL(r._preview);
+          r._preview = URL.createObjectURL(file);
+        }
+        renderLive();
+      } else if (el.type === 'checkbox') {
+        r.value = el.checked;
+        var span = el.closest('.we-switch') &&
+          el.closest('.we-switch').querySelector('span');
+        if (span) span.textContent = el.checked ? '开' : '关';
+      } else {
+        r.value = r.type === 'number' && el.value !== '' && !isNaN(Number(el.value))
+          ? Number(el.value) : el.value;
+        var row = el.closest('.we-live-row');
+        if (row) {
+          var range = row.querySelector('[data-live-range]');
+          var num = row.querySelector('input[type="number"][data-live]');
+          if (range && el !== range) range.value = el.value;
+          if (num && el !== num) num.value = el.value;
+        }
+      }
+      var mapRow = $$('#mapList .we-map-row').filter(function (x) {
+        return x.dataset.id === id;
+      })[0];
+      var defInput = mapRow && mapRow.querySelector('[data-f="value"]');
+      if (defInput) defInput.value = fmt(r.value);
+      scheduleCompile();
+    }
+    $('#pvLive').addEventListener('input', onLiveInput);
+    $('#pvLive').addEventListener('change', onLiveInput);
+    $('#pvLive').addEventListener('dragover', function (e) {
+      if (e.target.closest && e.target.closest('.we-img-slot')) e.preventDefault();
+    });
+    $('#pvLive').addEventListener('drop', function (e) {
+      var slot = e.target.closest && e.target.closest('.we-img-slot');
+      if (!slot) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var file = e.dataTransfer && e.dataTransfer.files[0];
+      if (!file) return;
+      var input = slot.querySelector('input[data-live-file]');
+      if (input) {
+        try { input.files = e.dataTransfer.files; } catch (err) { /* 旧浏览器 */ }
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    var mmSave = $('#modelMapSave');
+    if (mmSave) mmSave.addEventListener('click', saveModelMap);
+    var mmRefresh = $('#modelMapRefresh');
+    if (mmRefresh) mmRefresh.addEventListener('click', refreshModelMap);
+    window.addEventListener('beforeunload', function (e) {
+      if (!state.mappingDirty) return;
+      e.preventDefault();
+      e.returnValue = '参数映射改过还没接入，离开会丢掉这些改动';
     });
     $('#ndBody').addEventListener('click', function (e) {
       var b = e.target.closest && e.target.closest('.we-nd-field');
@@ -1486,6 +1717,7 @@
     $('#mapReset').addEventListener('click', function () {
       if (!state.mappingBase) return;
       state.mapping = JSON.parse(JSON.stringify(state.mappingBase));
+      state.mappingDirty = false;
       state.mappedContract = null;
       renderMappingEditor(); renderLive(); syncFocus(); scheduleCompile();
       toast('已恢复接入向导的建议');
@@ -1536,24 +1768,185 @@
       try { await copyText(file); toast('已复制 ' + file); }
       catch (e) { toast('复制失败，手动选中文件名复制', true); }
     });
+    /* ---- ComfyUI 内嵌视图 + 同步 diff 预览/确认/回滚 ---- */
+    var syncPending = null;   // {name, document|null} 预览过的待应用同步
+    function renderSyncDiff(out) {
+      var d = out.diff || {}, sum = d.summary || {};
+      var box = $('#exSyncDiff'), body = $('#exSyncDiffBody');
+      $('#exSyncDiffTitle').textContent = '同步差异预览 · ' + out.workflow +
+        (out.in_place ? '（原地更新模板）' : '（新建一条导入，不覆盖内置模板）');
+      $('#exSyncRollback').hidden = true;
+      if (!d.changed) {
+        body.innerHTML = '<p>与画布模板没有差异，无需同步。</p>';
+        $('#exSyncApply').disabled = true;
+        box.hidden = false;
+        return;
+      }
+      $('#exSyncApply').disabled = false;
+      function val(v) {
+        if (v === undefined) return '（无）';
+        var t = typeof v === 'object' ? JSON.stringify(v) : String(v);
+        return esc(t.length > 80 ? t.slice(0, 80) + '…' : t);
+      }
+      var html = '<p>节点 ' + sum.old_nodes + ' → ' + sum.new_nodes +
+        '：新增 ' + sum.added + ' · 删除 ' + sum.removed +
+        ' · 参数变更 ' + sum.params + ' · 连线变更 ' + sum.links +
+        (sum.class_changed ? ' · 类型变更 ' + sum.class_changed : '') + '</p>';
+      (d.added_nodes || []).forEach(function (n) {
+        html += '<div>+ 新增节点 ' + esc(n.node) + ' · ' + esc(n.class_type) + '</div>';
+      });
+      (d.removed_nodes || []).forEach(function (n) {
+        html += '<div>− 删除节点 ' + esc(n.node) + ' · ' + esc(n.class_type) + '</div>';
+      });
+      (d.class_changed || []).forEach(function (n) {
+        html += '<div>节点 ' + esc(n.node) + ' 类型 <span class="from">' +
+          esc(n.from) + '</span> → <span class="to">' + esc(n.to) + '</span></div>';
+      });
+      var rows = (d.param_changes || []).concat(d.link_changes || []);
+      if (rows.length) {
+        html += '<table><thead><tr><th>节点</th><th>输入</th><th>画布模板</th>' +
+          '<th>ComfyUI 改后</th></tr></thead><tbody>' + rows.map(function (r) {
+            return '<tr><td>' + esc(r.node) + ' · ' + esc(r.class_type) +
+              '</td><td>' + esc(r.input) + '</td><td class="from">' + val(r.from) +
+              '</td><td class="to">' + val(r.to) + '</td></tr>';
+          }).join('') + '</tbody></table>';
+      }
+      body.innerHTML = html;
+      box.hidden = false;
+      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    async function previewSync(document) {
+      var name = resolveWorkflowName(currentRef());
+      if (!name) { toast('先选一份工作流', true); return; }
+      var payload = { name: name };
+      if (document !== undefined) payload.document = document;
+      var out = await postJSON('/api/gen/workflows/comfy/sync-preview', payload);
+      syncPending = { name: name, document: document };
+      renderSyncDiff(out);
+    }
     $('#exComfySync').addEventListener('click', async function () {
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = '正在比对…';
+      try { await previewSync(); }
+      catch (e) { toast(humanize(e.message), true); }
+      finally { btn.disabled = false; btn.textContent = '预览同步差异'; }
+    });
+    $('#exPasteSyncPreview').addEventListener('click', async function () {
+      var text = $('#exPasteSyncBox').value.trim();
+      if (!text) { toast('先粘贴 ComfyUI 导出的 JSON', true); return; }
+      try { await previewSync(parseJSONText(text, '粘贴的 JSON')); }
+      catch (e) { toast(humanize(e.message), true); }
+    });
+    $('#exSyncApply').addEventListener('click', async function () {
+      if (!syncPending) return;
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = '正在应用…';
+      try {
+        var payload = { name: syncPending.name };
+        if (syncPending.document !== undefined)
+          payload.document = syncPending.document;
+        var out = await postJSON('/api/gen/workflows/comfy/sync-apply', payload);
+        toast(out.message || '已同步到画布模板');
+        var rb = $('#exSyncRollback');
+        if (out.backup_id) {
+          rb.hidden = false;
+          rb.dataset.backup = out.backup_id;
+        }
+        syncPending = null;
+        await loadSources();
+        await refreshComfyState();
+        if (window.__weModels) window.__weModels.reload();
+      } catch (e) {
+        toast(humanize(e.message), true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '确认应用到画布模板';
+      }
+    });
+    $('#exSyncRollback').addEventListener('click', async function () {
+      var backup = this.dataset.backup;
+      if (!backup) return;
+      try {
+        var out = await postJSON('/api/gen/workflows/comfy/sync-rollback',
+                                 { backup_id: backup });
+        toast(out.message || '已回滚');
+        this.hidden = true;
+        $('#exSyncDiff').hidden = true;
+        await loadSources();
+        await refreshComfyState();
+        if (window.__weModels) window.__weModels.reload();
+      } catch (e) { toast(humanize(e.message), true); }
+    });
+    $('#exSyncClose').addEventListener('click', function () {
+      $('#exSyncDiff').hidden = true;
+      syncPending = null;
+    });
+    $('#exComfyEmbed').addEventListener('click', async function () {
       var name = resolveWorkflowName(currentRef());
       if (!name) { toast('先选一份工作流', true); return; }
       var btn = this;
       btn.disabled = true;
-      btn.textContent = '正在取回…';
+      btn.textContent = '正在写入 ComfyUI…';
       try {
-        var out = await postJSON('/api/gen/workflows/comfy/sync', { name: name });
-        toast(out.message || '已取回改动');
-        // 取回可能新建了一条导入（内置模板走这条路），来源列表要重刷
-        await loadSources();
+        var out = await postJSON('/api/gen/workflows/comfy/export', { name: name });
+        showComfyLocate(out.comfy_file, out.favorited);
+        if (!out.editor) {
+          toast('已写入 ' + out.comfy_file + '，但读不到 ComfyUI 地址', true);
+          return;
+        }
+        $('#exComfyEmbedUrl').textContent = out.editor;
+        $('#exComfyFrame').src = out.editor;
+        $('#exComfyEmbedWrap').hidden = false;
+        $('#exComfyEmbedWrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        toast('已内嵌打开 ComfyUI 前端，在里面改完保存后点「预览同步差异」');
         await refreshComfyState();
       } catch (e) {
         toast(humanize(e.message), true);
       } finally {
         btn.disabled = false;
-        btn.textContent = '取回我在 ComfyUI 里的修改';
+        btn.textContent = '写进 ComfyUI 并内嵌打开';
       }
+    });
+    $('#exComfyEmbedReload').addEventListener('click', function () {
+      var frame = $('#exComfyFrame');
+      frame.src = frame.src;
+    });
+    /* 放大：大窗高度档 / 全屏 / 底部拖拽缩放，真实 ComfyUI 页面自适应 */
+    $('#exComfyEmbedTall').addEventListener('click', function () {
+      var wrap = $('#exComfyEmbedWrap');
+      wrap.classList.toggle('tall');
+      this.textContent = wrap.classList.contains('tall') ? '小窗' : '大窗';
+      wrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    $('#exComfyEmbedFull').addEventListener('click', function () {
+      var wrap = $('#exComfyEmbedWrap');
+      if (document.fullscreenElement) document.exitFullscreen();
+      else if (wrap.requestFullscreen) wrap.requestFullscreen();
+      else { wrap.classList.add('tall'); toast('浏览器不支持全屏，已切大窗'); }
+    });
+    (function () {
+      var handle = $('#exComfyResize'), frame = $('#exComfyFrame');
+      if (!handle || !frame) return;
+      handle.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        var startY = e.clientY, startH = frame.offsetHeight;
+        $('#exComfyEmbedWrap').classList.remove('tall');
+        function move(ev) {
+          frame.style.height = Math.max(320, startH + ev.clientY - startY) + 'px';
+        }
+        function up() {
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+        }
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+      });
+    })();
+    $('#exComfyEmbedClose').addEventListener('click', function () {
+      $('#exComfyEmbedWrap').hidden = true;
+      $('#exComfyFrame').src = 'about:blank';
     });
     $('#exDownload').addEventListener('click', function () {
       if (state.exportResult) download(state.exportResult.filename, state.exportResult.workflow_json);

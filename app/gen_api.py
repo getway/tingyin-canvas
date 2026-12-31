@@ -15,12 +15,16 @@ from __future__ import annotations
 
 import copy
 import json
+import re
+import threading
+import time
 from functools import lru_cache
 from typing import Any, Optional
 
-from . import (anchor_overlap, comfy, config, diag, gen_catalog, gen_resolutions,
-               gen_semantic, h3_engine, http_guard, lora_inject, model_protocol,
-               param_std, param_studio, prompt_refs, provider_store, tasks, workflow_spec)
+from . import (anchor_overlap, comfy, config, diag, ext, gen_catalog, gen_resolutions,
+               gen_semantic, gen_submit_helpers, h3_engine, http_guard, lora_inject,
+               model_protocol, native_models, param_std, param_studio, prompt_refs,
+               provider_store, tela_studio, tasks, vsr_guard, workflow_models, workflow_spec)
 from .h3_engine import refs as h3_refs
 from .h3_engine import seed as h3_seed
 
@@ -39,7 +43,18 @@ SLOT_INPUT_NAMES = {"image", "images", "file", "files", "audio", "audios",
 
 
 class GenError(ValueError):
-    """请求不合法（参数 / 模型 / provider 状态）。路由层统一转 400。"""
+    """请求不合法（参数 / 模型 / provider 状态）。路由层统一转 400。
+
+    code 透传契约违规的机器码（bad_enum/out_of_range…），detail 给前端/测试
+    按码判型，不必匹配中文文案。
+    """
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
+
+    def detail(self) -> dict:
+        return {"code": self.code, "message": str(self)} if self.code else {"message": str(self)}
 
 
 def providers() -> dict:
@@ -76,14 +91,15 @@ def video_presets() -> dict:
 
 def models(kind: str = "", provider: str = "", tag: str = "", detail: bool = False,
            capability: str = "", source_kind: str = "", billing: str = "",
-           purpose: str = "", include_hidden: bool = False) -> dict:
+           purpose: str = "", include_hidden: bool = False,
+           canvas: bool = False) -> dict:
     from . import workflow_registry  # 延迟导入：注册表反向读 gen_catalog.models()
     promoted = workflow_registry.promoted_ids()
     rows = []
     for model in gen_catalog.models(kind=kind, provider=provider,
                                     capability=capability, source_kind=source_kind,
                                     billing=billing, purpose=purpose,
-                                    include_hidden=include_hidden):
+                                    include_hidden=include_hidden, on_canvas=canvas):
         if tag and tag not in (model.get("tags") or []):
             continue
         row = copy.deepcopy(model)
@@ -119,6 +135,7 @@ def models(kind: str = "", provider: str = "", tag: str = "", detail: bool = Fal
         _restore_missing_contract_params(row, entries)
         gen_resolutions.attach(row, entries)
         _attach_output_routes(row)
+        _attach_duration_unit(row, entries)
         _attach_template_values(row, entries)
         # H3 / 生图老模板的目录里只写了数字参数，没写 prompt：应用页会把提示词框整个
         # 隐藏，结果 H3 提交必 400「提示词是空的」、生图一直用模板默认词。按契约或
@@ -172,6 +189,15 @@ def _attach_param_suggest(row: dict) -> None:
             decl["suggest"] = values
 
 
+def _entry_names(entries: Optional[dict]) -> set:
+    """契约参数对外名：普通参数就是键名，targets 多落点参数按 group 记（键是 名#0…）。"""
+    names = set(entries or {})
+    for entry in (entries or {}).values():
+        if isinstance(entry, dict) and entry.get("group"):
+            names.add(str(entry["group"]))
+    return names
+
+
 def _prune_unknown_params(row: dict, entries: Optional[dict]) -> None:
     """目录声明了契约不认的参数 → 在这里摘掉并留痕。
 
@@ -197,7 +223,7 @@ def _prune_unknown_params(row: dict, entries: Optional[dict]) -> None:
     unknown = [str(key) for key in params
                if str(key) not in ("resolution", PARAM_ROUTE)
                and not str(key).isdigit() and "." not in str(key)
-               and str(key) not in entries]
+               and not workflow_spec.has_public_entry(entries, str(key))]
     for key in unknown:
         params.pop(key, None)
     if unknown:
@@ -222,6 +248,7 @@ def _attach_output_routes(row: dict) -> None:
         options = workflow_probe.route_modes(routes)
     except Exception:  # noqa: BLE001 - 打不开模板就当作单路，不阻塞目录
         return
+    _mark_mapping_unavailable(row, graph)
     row["output_routes"] = {"routes": routes, "options": options}
     if len(options) < 2:
         return
@@ -235,6 +262,106 @@ def _attach_output_routes(row: dict) -> None:
         "hint": "这份工作流有两路结果；选「关闭二采」会把二采及其独有节点整条裁掉，"
                 "真正省下一次采样，而不只是少显示一张图",
     }
+
+
+def _endpoint_mapped_placeholders() -> set:
+    """所有端点映射表（通配 + 逐端点）里出现过的占位符键。
+
+    目录标注只问「这台部署上有没有哪台机器能解这个占位符」：全局表没有、
+    但某台端点表里配了，就不该把模型标成不可用（提交到那台能跑）。
+    """
+    try:
+        from . import model_maps
+        out: set = set()
+        for table in (model_maps.load().get("endpoints") or {}).values():
+            if isinstance(table, dict):
+                out.update(str(key) for key in table)
+        return out
+    except Exception:  # noqa: BLE001 - 映射表坏了按「没配」处理，不拖垮目录
+        return set()
+
+
+def _mark_mapping_unavailable(row: dict, graph: dict) -> None:
+    """占位符无映射的本地模板在目录里明确标不可用（需自备映射）。
+
+    以前这类模板（krea2 双模板、ship=false 的双采）在应用库/画布菜单正常
+    露面可选，提交 200 入队后才异步 failed。目录先说清，提交期再同步拦截
+    （`_check_placeholders_sync`），两处同一判据：全局表 + 端点表都解不掉。
+    """
+    missing = [name for name in workflow_models.unresolved(graph)
+               if name not in _endpoint_mapped_placeholders()]
+    if not missing:
+        return
+    row["available"] = False
+    row["missing_model_mapping"] = missing
+    shown = "、".join(missing[:4]) + (f" 等 {len(missing)} 个" if len(missing) > 4 else "")
+    row["unavailable_reason"] = (
+        f"需自备模型映射：占位符 {shown} 没有映射到真实文件名"
+        "（随包默认表没有，在 .env 的 SIMPLE_MODEL_MAP 或端点映射里补齐后可用）")
+
+
+def _attach_duration_unit(row: dict, entries: Optional[dict]) -> None:
+    """时长落点是分块数（chunks）时给声明标 unit，前端按块摆档位。
+
+    Continuum 的 `duration_seconds` 落 `20.chunks`（1 块 = 5 秒）：前端若按
+    秒摆 5/10/15 胶囊，点「15s」实际下发 15 块 = 75 秒。判据认契约落点名，
+    不认模板名；每块秒数从声明文案里读，读不到按 5 秒。
+    """
+    entry = (entries or {}).get("duration_seconds")
+    if not isinstance(entry, dict) or str(entry.get("input") or "") != "chunks":
+        return
+    params = row.get("params")
+    decl = params.get("duration_seconds") if isinstance(params, dict) else None
+    if not isinstance(decl, dict):
+        return
+    text = f"{decl.get('label') or ''} {decl.get('hint') or ''}"
+    hit = re.search(r"每块\s*(\d+(?:\.\d+)?)\s*秒", text)
+    decl["unit"] = "chunks"
+    decl["chunk_seconds"] = float(hit.group(1)) if hit else 5
+
+
+def _check_placeholders_sync(workflow: str, exec_targets: Any) -> None:
+    """提交期同步拦占位符无映射：不再 200 入队后异步挂。
+
+    候选执行端逐台核：池子可能派给候选里任意一台，任一台解不掉就可能
+    异步失败，所以每台都要能解（全局表或该端点表）。没钉候选（全池调度 /
+    默认端）时放宽到「任一端点表能解」——那时选机不在提交期定死，
+    执行期 `ensure_resolved` 仍是兜底。
+    """
+    name = str(workflow or "").strip()
+    if not name:
+        return
+    try:
+        from . import workflows
+        graph = workflows.load(name)
+    except Exception:  # noqa: BLE001 - 模板读不到由既有链路报错，这里不抢
+        return
+    missing = workflow_models.unresolved(graph)
+    if not missing:
+        return
+    allowances: list[set] = []
+    keys = [str(k) for k in (exec_targets or []) if isinstance(k, str) and ":" in k]
+    if keys:
+        try:
+            from . import app_exec, model_maps, url_kinds
+            for target in app_exec.target_of_keys(keys):
+                allowances.append(set(model_maps.table(
+                    str(target.get("endpoint_id") or ""),
+                    local=url_kinds.is_local_url(str(target.get("base") or "")))))
+        except Exception:  # noqa: BLE001 - 候选解析失败按无端点表处理
+            allowances = []
+    if allowances:
+        remaining = [item for item in missing
+                     if not all(item in table for table in allowances)]
+    else:
+        mapped = _endpoint_mapped_placeholders()
+        remaining = [item for item in missing if item not in mapped]
+    if not remaining:
+        return
+    try:
+        workflow_models.ensure_resolved(remaining)
+    except workflow_models.MissingModelMapping as exc:
+        raise GenError(f"需自备模型映射，未入队：{exc}") from exc
 
 
 def _output_kind(model: dict) -> str:
@@ -309,7 +436,7 @@ def _contract_slots(entries: Optional[dict], bucket: str, limit: int) -> list[st
 
 def _narrow_mode(model: dict) -> str:
     provider = str(model.get("provider") or "")
-    if provider == "h3":
+    if provider in ("h3", "native", "tela-studio"):
         return "engine"
     # cloud 在这里的意思是「不走本地工作流的节点补丁，走统一任务通道按 provider 分派」，
     # 浏览器渠道（豆包）同样是这条路：它没有工作流文件，params 由执行器翻译成网页操作。
@@ -320,10 +447,10 @@ def _narrow_mode(model: dict) -> str:
 
 def _provider_of(model: dict) -> dict:
     mid = str(model.get("id") or "")
-    # 豆包渠道：执行侧是本机浏览器（CDP），不是 HTTP 连接 —— 没有 Key 与地址，
-    # 可用性由渠道页的连接状态决定，这里只要给一个能过校验的 provider 面。
-    if (model.get("capabilities") or {}).get("browser"):
-        return {"id": "doubao", "label": "豆包", "enabled": True, "configured": True}
+    # 扩展渠道（如本机浏览器渠道）：由 `app/ext` 注册表按 provider / capability 匹配。
+    ext_ch = ext.registry.channel_provider_for_model(model)
+    if ext_ch is not None:
+        return {"id": ext_ch.provider_id, "label": ext_ch.label, "enabled": True, "configured": True}
     # 模型接入表（protocol v2）里登记的模型：连接就是 provider，凭据在 secrets_store
     if model.get("protocol_v2") or (model.get("capabilities") or {}).get("protocol_v2"):
         from . import provider_store
@@ -460,37 +587,6 @@ def _protocol_request(model: dict, payload: dict) -> dict:
     }
 
 
-def _doubao_request(model: dict, payload: dict) -> dict:
-    """豆包渠道：请求体只带「画布选的参数 + 参考图引用」，网页操作在 doubao 包里。
-
-    参考图多数是库内 URL（``/assets/input/...``），但视频节点走 ComfyUI 那条链路时
-    给的是**裸文件名**（上传后的 ``comfy_*.png``）。两种都由 ``doubao.runtime`` 用
-    ``media.resolve_ref`` 解析成本机绝对路径再上传，提交入口不依赖执行端目录结构。
-    """
-    refs = payload.get("refs") if isinstance(payload.get("refs"), dict) else {}
-    images = []
-    for item in refs.get("images") or []:
-        if isinstance(item, str):
-            images.append(item)
-        elif isinstance(item, dict):
-            value = item.get("url") or item.get("path") or item.get("name")
-            if value:
-                images.append(str(value))
-    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
-    return {
-        # 没有工作流文件：这里是网页操作，留空比塞个假文件名诚实
-        "workflow_json": "",
-        "type": "doubao",
-        "provider": "doubao",
-        "model_id": str(model.get("id") or ""),
-        "prompt": str(payload.get("prompt") or ""),
-        "params": {"model": str(model.get("id") or ""), "values": params, "images": images},
-        "refs": {"images": images},
-        "snapshot": payload.get("snapshot") if isinstance(payload.get("snapshot"), dict) else {},
-        "client_id": str(payload.get("client_id") or ""),
-    }
-
-
 def _external_request(model: dict, payload: dict) -> dict:
     """外部 REST 模型：请求体不带工作流，由通用适配器按注册映射拼。"""
     refs = payload.get("refs") if isinstance(payload.get("refs"), dict) else {}
@@ -553,13 +649,24 @@ def _restore_missing_contract_params(row: dict, entries: Optional[dict]) -> None
             continue
         if str(name).isdigit() or "." in str(name):
             continue  # 节点补丁写法，不走契约变量表
-        if str(name) not in entries:
+        entry = workflow_spec.entry_of_public(entries, str(name))
+        if entry is None:
             continue  # 契约真没有：交给 prune 那条路，这里不臆造
-        # 从契约拿默认值/标签，拿不到就退通用声明
-        decl = dict(entries.get(str(name)) or {})
+        # 从契约拿默认值/标签/类型（多落点取 #0 代表条目）：类型不能一律 number，
+        # aspect_ratio/prompt 标成数字会让前端渲染错控件（P2 参数类型错位）
+        decl = dict(entry.get("def") or {})
         label = decl.get("label") or str(name)
-        params[str(name)] = {"label": label, "type": "number",
-                             "default": decl.get("default", 0)}
+        kind = str(decl.get("type") or "text")
+        restored: dict[str, Any] = {
+            "label": label,
+            "type": {"int": "number", "float": "number", "number": "number",
+                     "enum": "select", "bool": "boolean"}.get(kind, "text"),
+            "default": decl.get("default", entry.get("default")),
+        }
+        for field in ("min", "max", "step", "options", "hint", "note"):
+            if decl.get(field) is not None:
+                restored[field] = decl[field]
+        params[str(name)] = restored
         added.append(str(name))
     if added:
         diag.note("gen_catalog.params_lag", ValueError("契约已声明但目录未同步"),
@@ -604,7 +711,7 @@ def _attach_template_values(row: dict, entries: Optional[dict]) -> None:
     for name, decl in params.items():
         if not isinstance(decl, dict) or decl.get("default_overridden"):
             continue
-        entry = entries.get(name) or {}
+        entry = workflow_spec.entry_of_public(entries, name) or {}
         key = (str(entry.get("node") or ""), str(entry.get("input") or ""))
         if key[0] and key[1] and key in values:
             decl["template"] = values[key]
@@ -718,7 +825,7 @@ def _apply_overrides(model: dict, entries: dict, variables: dict) -> None:
     for name, decl in (model.get("params") or {}).items():
         if not isinstance(decl, dict) or not decl.get("default_overridden"):
             continue
-        if name in entries and name not in variables:
+        if workflow_spec.has_public_entry(entries, str(name)) and name not in variables:
             variables[name] = decl.get("default")
 
 
@@ -831,7 +938,8 @@ def _loras_of(payload: dict, model: dict) -> list[dict]:
     if isinstance(raw, list):
         for item in raw:
             if isinstance(item, dict):
-                name = str(item.get("name") or item.get("lora") or "").strip()
+                name = str(item.get("name") or item.get("lora")
+                           or item.get("lora_name") or "").strip()
                 strength = item.get("strength")
             else:
                 name, strength = str(item or "").strip(), None
@@ -840,6 +948,15 @@ def _loras_of(payload: dict, model: dict) -> list[dict]:
             row: dict = {"name": name}
             if strength not in (None, ""):
                 row["strength"] = strength
+            # 模板自带 LoRA 的强度行带 node（只调已有节点、不追加新权重），
+            # clip_strength 是双强度模板的 clip 侧。窄接口归一时丢掉这两键，
+            # 执行层就会把「调自带强度」误当「再挂一条」追加/同名跳过，
+            # 用户改的强度静默不生效（与 lora_inject.collect 同口径保留）。
+            if isinstance(item, dict):
+                if str(item.get("node") or "").strip():
+                    row["node"] = str(item["node"]).strip()
+                if item.get("clip_strength") not in (None, ""):
+                    row["clip_strength"] = item["clip_strength"]
             out.append(row)
     if not out:
         params = payload.get("params")
@@ -849,6 +966,123 @@ def _loras_of(payload: dict, model: dict) -> list[dict]:
     # 不在这里截断到 MAX_LORAS：静默丢第 4、5 条会让用户以为全挂上了（渲染完才发现
     # 打斗动作没出来）。真正的上限在 `lora_inject.collect`，那里会 400 说清超了几个。
     return out
+
+
+DURATION_REMEDY = ("时长只要求不小于 1 秒，不设上限（帧数由 H3 按 17k+5 网格自动对齐）")
+
+
+def _is_template_value(workflow: str, entry: dict, defn: dict, value: Any) -> bool:
+    try:
+        body = json.loads(workflow_spec.path_of(workflow).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - 读不到模板就按非法处理，不放行
+        return False
+    return workflow_spec.unchanged_value(body, entry, defn, value)
+
+
+def _prompt_values(entries: dict, variables: dict,
+                   node_patch: Optional[dict],
+                   prompt_text: Optional[str]) -> tuple[list, bool]:
+    """这次提交的提示词候选值 + 「到底给没给过提示词」。
+
+    提示词在不同提交形状里住在不同字段，校验必须全认，只认一处就会误杀
+    （2026-12-22 全流程 P0：视频/音频点生成报「提示词不能为空」）：
+
+    * 窄接口 ``/api/gen/tasks``：顶层 ``prompt`` → ``vars.prompt``；
+    * 画布旧契约 ``/api/canvas-comfy-tasks``：compose 把提示词写进节点补丁
+      ``params[<节点号>][<输入名>]``（落点由契约 prompt entry 声明，如
+      ``138.value`` / 音频 ``4.target_text``），顶层 ``prompt`` 与
+      ``filled.prompt`` 是同一份的回执，``vars`` 里通常没有 prompt。
+    """
+    values: list = []
+    given = prompt_text is not None
+    if prompt_text is not None:
+        values.append(prompt_text)
+    if "prompt" in variables:
+        given = True
+        values.append(variables.get("prompt"))
+    entry = entries.get("prompt") if isinstance(entries, dict) else None
+    if isinstance(entry, dict) and isinstance(node_patch, dict):
+        node, field = str(entry.get("node") or ""), str(entry.get("input") or "")
+        if node and field:
+            bucket = node_patch.get(node)
+            if isinstance(bucket, dict) and field in bucket:
+                given = True
+                values.append(bucket[field])
+            dotted = f"{node}.{field}"
+            if dotted in node_patch:
+                given = True
+                values.append(node_patch[dotted])
+    return values, given
+
+
+def _validate_sync(model: dict, entries: Optional[dict], variables: dict,
+                   node_patch: Optional[dict] = None,
+                   prompt_given: bool = False, workflow: str = "",
+                   prompt_text: Optional[str] = None) -> None:
+    """提交时同步校验参数，非法直接 400 不入队。
+
+    以前超限/非法值（duration 20、megapixels 10、seed -2、空提示词）一律
+    200 queued，用户等任务异步失败才知道（2026-12-22 全功能测试反馈 1/P1-3）。
+    校验口径两层：契约 entry 的类型/范围/枚举 + 目录 params 声明的 min/max
+    （megapixels 的模板上限 4.2 只写在目录里，标准变量表是 16）。
+    """
+    if entries:
+        for name, value in variables.items():
+            entry = workflow_spec.entry_of_public(entries, str(name))
+            if entry is None or value in (None, ""):
+                continue
+            defn = dict(entry.get("def") or {})
+            defn["id"] = str(name)
+            try:
+                workflow_spec.coerce(defn, value)
+            except workflow_spec.SpecError as exc:
+                # 模板原值放行（与 _resolve_vars 同口径）：遗留枚举值原样递回
+                # 不是用户新输入，拒掉等于让模板自己跑不起来
+                if workflow and _is_template_value(workflow, entry, defn, value):
+                    continue
+                msg = str(exc)
+                if str(name) == "duration_seconds":
+                    msg = f"{msg}。{DURATION_REMEDY}"
+                raise GenError(msg, code=getattr(exc, "code", "")) from exc
+        if "prompt" in entries:
+            # 任一通道带了真提示词就放行（旧契约的提示词在 params 节点补丁 /
+            # 顶层 prompt，不在 vars.prompt）；所有通道都空、且确实给过
+            # 提示词字段，才拦。没给过（应用式一键运行吃模板原值）不拦。
+            values, given = _prompt_values(entries, variables, node_patch,
+                                           prompt_text)
+            if (given or prompt_given) and not any(
+                    str(value or "").strip() for value in values):
+                raise GenError("提示词不能为空：填一句画面描述再提交")
+    # 目录声明层：只查数值范围，seed 的 -1 是随机哨兵不算越界
+    decls = model.get("params") if isinstance(model.get("params"), dict) else {}
+    for name, value in variables.items():
+        decl = decls.get(str(name))
+        if not isinstance(decl, dict) or isinstance(value, bool):
+            continue
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            continue
+        if str(name) == "seed" and num == -1:
+            continue
+        lo, hi = decl.get("min"), decl.get("max")
+        label = str(decl.get("label") or name)
+        if isinstance(lo, (int, float)) and num < lo:
+            raise GenError(f"{label}（{name}）不能小于 {lo:g}，收到 {num:g}")
+        if isinstance(hi, (int, float)) and num > hi:
+            msg = f"{label}（{name}）不能大于 {hi:g}，收到 {num:g}"
+            if str(name) == "duration_seconds":
+                msg = f"{msg}。{DURATION_REMEDY}"
+            raise GenError(msg)
+    for key, value in (node_patch or {}).items():
+        leaf = str(key).split(".")[-1]
+        if leaf in ("seed", "noise_seed"):
+            try:
+                num = float(value)
+            except (TypeError, ValueError):
+                raise GenError(f"种子（{key}）必须是数字，收到 {value!r}")
+            if num < -1:
+                raise GenError(f"种子（{key}）不能小于 -1（-1 = 随机），收到 {num:g}")
 
 
 def _local_request(model: dict, payload: dict) -> dict:
@@ -876,19 +1110,8 @@ def _local_request(model: dict, payload: dict) -> dict:
         except gen_semantic.SemanticError as exc:
             raise GenError(str(exc)) from exc
     else:
-        for key, value in params.items():
-            name = str(key)
-            if name.isdigit() or "." in name:
-                node_patch[name] = value
-                continue
-            if name not in entries:
-                raise GenError(f"{_label(model)} 不支持参数 {name}；可用：{', '.join(sorted(entries))}")
-            variables[name] = value
-        prompt = str(payload.get("prompt") or "").strip()
-        if prompt:
-            if "prompt" not in entries:
-                raise GenError(f"{_label(model)} 的契约里没有提示词槽，不能用 prompt 传")
-            variables.setdefault("prompt", prompt)
+        node_patch = gen_submit_helpers.bind_local_params(
+            _label(model), entries, params, variables, payload, _GENERIC_PARAM_KEYS, GenError)
         _assign_refs(entries, payload, variables, model)
         _apply_overrides(model, entries, variables)
 
@@ -906,6 +1129,15 @@ def _local_request(model: dict, payload: dict) -> dict:
     style = str(model.get("prompt_ref_style") or "")
     if style and isinstance(variables.get("prompt"), str) and variables["prompt"]:
         variables["prompt"] = prompt_refs.to_style(variables["prompt"], style)
+    # 同步校验在种子随机化之前：seed=-2 这类非法值不能被随机化洗白
+    _validate_sync(model, entries, variables, node_patch,
+                   prompt_given="prompt" in payload, workflow=workflow,
+                   prompt_text=(str(payload.get("prompt") or "")
+                                if "prompt" in payload else None))
+    try:
+        vsr_guard.check(variables, model=model, workflow=workflow)
+    except vsr_guard.VsrTooBig as exc:
+        raise GenError(str(exc)) from exc
     _resolve_seeds(variables, node_patch, entries=entries, workflow=workflow)
     loras = _loras_of(payload, model)
     return {
@@ -1080,134 +1312,226 @@ def estimate(payload: Optional[dict] = None) -> dict:
             "text": "≈ " + (hit.get("text") or ""), "reason": ""}
 
 
+def _patch_value(patch: dict, entry: Optional[dict]) -> Any:
+    """节点补丁里某个契约落点的值（嵌套 `{node:{input:v}}` 与点分键两种写法）。"""
+    if not isinstance(entry, dict):
+        return None
+    node, field = str(entry.get("node") or ""), str(entry.get("input") or "")
+    if not node or not field:
+        return None
+    bucket = patch.get(node)
+    if isinstance(bucket, dict) and bucket.get(field) not in (None, ""):
+        return bucket[field]
+    return patch.get(f"{node}.{field}")
+
+
+def _legacy_guard(template: str, workflow: str, entries: Optional[dict],
+                  variables: dict, patch: dict, filled: dict) -> None:
+    """旧契约（画布 compose→legacy）与窄接口同一套守卫：停用拒绝 + 显存预检。
+
+    以前 legacy 分支只查 vars：目录 `enabled=false` 的模板照样能 compose
+    提交；视频超分的源文件在 params 节点补丁里、vars 只有倍数，显存守卫
+    估不到源尺寸直接放行（2026-12-23 节点全模型测试 B2）。这里按契约
+    落点把源文件/倍数/分块批从补丁里捞回来再查，口径与窄接口一致。
+    """
+    model = gen_catalog.by_workflow(workflow) if workflow else None
+    if model is None and template:
+        model = gen_catalog.model(template)
+    if model is not None and model.get("enabled") is False:
+        raise GenError(
+            f"模型 {model.get('label') or model.get('id')} 已停用："
+            "去「模型接入」页重新开启后再用")
+    guard_vars = dict(variables)
+    for name in ("source_video", "c_scale_factor", "c_tiles_batch_size"):
+        if guard_vars.get(name) in (None, "") and entries:
+            value = _patch_value(
+                patch, workflow_spec.entry_of_public(entries, name))
+            if value not in (None, ""):
+                guard_vars[name] = value
+    if guard_vars.get("source_video") in (None, "") and filled.get("source"):
+        guard_vars["source_video"] = filled["source"]
+    factor = str(guard_vars.get("c_scale_factor") or "")
+    if factor and factor not in ("2", "4"):
+        # 补丁里的倍数已是节点枚举（2x / 2.25x / 4x / 4.0），折回对外档位
+        guard_vars["c_scale_factor"] = "2" if factor.startswith("2") else "4"
+    try:
+        vsr_guard.check(guard_vars, model=model, workflow=workflow)
+    except vsr_guard.VsrTooBig as exc:
+        raise GenError(str(exc)) from exc
+    # 守卫把分块批降到 1 时写回补丁，与窄接口改 vars 同效
+    if guard_vars.get("c_tiles_batch_size") == 1 and entries:
+        entry = workflow_spec.entry_of_public(entries, "c_tiles_batch_size")
+        if entry and _patch_value(patch, entry) not in (None, "", 1, "1"):
+            node, field = str(entry.get("node")), str(entry.get("input"))
+            bucket = patch.get(node)
+            if isinstance(bucket, dict):
+                bucket[field] = 1
+            if f"{node}.{field}" in patch:
+                patch[f"{node}.{field}"] = 1
+
+
+# ---- 顶层参数收编（2026-12-25 助手实测：参数写在顶层被静默吞掉）----
+# 窄接口的生成参数只认 params/vars。模型（尤其 function calling）很容易把
+# aspect_ratio/megapixels/seed 写成顶层键——以前这里不认也不报错，任务照建、
+# 产物按模板默认出（要求 16:9/0.5MP 出来竖版），用户和模型都以为生效了。
+# 口径：顶层键是该模型声明/契约里的参数 → 收编进 params；是通用参数词表
+# 里但该模型不支持 → 明确 400 列可用参数；其余未知顶层键保持兼容放行
+# （channel_id 等协议字段、客户端自带元数据不能误杀）。
+_TOP_LEVEL_KEYS = frozenset({
+    "model_id", "prompt", "params", "vars", "refs", "snapshot", "client_id",
+    "type", "workflow", "workflow_json", "channel_id", "channel_node",
+    "idempotency_key", "filled", "loras", "mute_audio", "ui_options",
+    "exec_targets", "root_plugin", "output_route", "provider",
+})
+_GENERIC_PARAM_KEYS = frozenset({
+    "aspect_ratio", "megapixels", "seed", "duration", "duration_seconds",
+    "width", "height", "steps", "cfg", "cfg_scale", "negative_prompt",
+    "batch", "batch_size", "fps", "sampler", "scheduler", "denoise",
+    "resolution", "lora", "text", "voice", "speed", "temperature",
+})
+
+
+def _declared_param_names(model: dict) -> set[str]:
+    names = {str(k) for k in (model.get("params") or {})}
+    workflow = str(model.get("workflow") or "")
+    entries = _spec_entries(workflow) if workflow else None
+    if entries:
+        names.update(workflow_spec.public_entries(entries))
+    return names
+
+
+def _hoist_top_level_params(model: dict, payload: dict) -> dict:
+    """顶层误写的生成参数收编进 params；不支持的通用参数名直接报错。"""
+    declared = _declared_param_names(model)
+    params = dict(payload.get("params")) if isinstance(payload.get("params"), dict) else {}
+    changed = False
+    for key, value in list(payload.items()):
+        name = str(key)
+        if name in _TOP_LEVEL_KEYS or value is None:
+            continue
+        if name in declared or name in ("resolution", PARAM_ROUTE, "lora"):
+            if name in params and params[name] != value:
+                raise GenError(
+                    f"参数 {name} 在顶层和 params 里各写了一份且不一致"
+                    f"（顶层 {value!r} / params {params[name]!r}）：只保留 params 里那份")
+            if name not in params:
+                params[name] = value
+                changed = True
+        elif name in _GENERIC_PARAM_KEYS:
+            raise GenError(
+                f"{_label(model)} 不支持参数 {name}（生成参数要写进 params 对象）；"
+                f"可用：{', '.join(sorted(declared)) or '（见 models_list 详情）'}")
+    return {**payload, "params": params} if changed else payload
+
+
+# ---- 幂等提交（2026-12-25 助手实测：带 refs 同步上传 78–102s，桥先超时，
+# 模型只看到失败便重试 → 同一任务可能建两条重复生成）----
+# 带 idempotency_key 的提交先登记再执行（登记点在上传参考素材之前）：
+# 同 key 并发/重试只等第一条的结果并回同一 task_id，不再重复建任务。
+# 失败不留档（没建任务，修好参数/瞬时故障后同 key 可重提）；成功留档
+# 15 分钟挡迟到的重试。没带 key 的直调/画布提交行为完全不变——
+# 助手桥（listening_bridge.generation_submit）会自动按参数内容派生 key。
+_IDEMPOTENCY_TTL = 900.0
+_IDEMPOTENCY_WAIT = 240.0
+_idem_lock = threading.Lock()
+_idem_registry: dict[str, dict] = {}
+
+
+def _idem_prune(now: float) -> None:
+    for key in [k for k, v in _idem_registry.items()
+                if v.get("done_at") and now - v["done_at"] > _IDEMPOTENCY_TTL]:
+        _idem_registry.pop(key, None)
+
+
 def submit(payload: Optional[dict] = None) -> dict:
+    payload = payload or {}
+    key = str(payload.get("idempotency_key") or "").strip()
+    if not key:
+        return _submit_once(payload)
+    now = time.time()
+    with _idem_lock:
+        _idem_prune(now)
+        entry = _idem_registry.get(key)
+        if entry is None:
+            entry = {"event": threading.Event(), "result": None,
+                     "error": None, "done_at": 0.0}
+            _idem_registry[key] = entry
+            owner = True
+        else:
+            owner = False
+    if not owner:
+        if not entry["event"].wait(_IDEMPOTENCY_WAIT):
+            return {"task_id": "", "status": "submitting",
+                    "deduplicated": True, "idempotency_key": key,
+                    "message": "相同参数的提交已在服务端处理中（多半在上传参考素材），"
+                               "不要重复提交；稍后用 task_list 按 model_id 查任务"}
+        if entry["error"] is not None:
+            raise entry["error"]
+        return {**entry["result"], "deduplicated": True,
+                "idempotency_key": key,
+                "message": "相同参数已提交过，返回原任务，未重复生成"}
+    try:
+        result = _submit_once(payload)
+    except BaseException as exc:  # noqa: BLE001 - 原样回给等待者再抛
+        with _idem_lock:
+            if _idem_registry.get(key) is entry:
+                _idem_registry.pop(key, None)
+        entry["error"] = exc
+        entry["event"].set()
+        raise
+    entry["result"] = result
+    entry["done_at"] = time.time()
+    entry["event"].set()
+    return {**result, "idempotency_key": key}
+
+
+def _submit_once(payload: Optional[dict] = None) -> dict:
     payload = payload or {}
     if not config.GENERATION_ENABLED:
         raise GenError("生成通道已关闭（SIMPLE_GENERATION_ENABLED=0）")
 
-    # 先留一份「用户点选时」的原始工具选项：往下 resolution 会被展开成 width/height，
-    # output_route 会被摘出 params，不留就只剩写回后的像素数字。
     raw_options = _ui_options(payload.get("params"))
     model_id = str(payload.get("model_id") or "").strip()
     if not model_id:
         if not any(payload.get(key) for key in LEGACY_KEYS):
             raise GenError("缺少 model_id（或旧格式的 workflow_json）")
-        # 旧契约（画布 inline workflow_json）没有模型目录条目，统一挂到内置根：
-        # 这样它同样能享受内置插件配的多 URL 执行池，不会变成漏网的串行任务。
-        #
-        # `model_id` 必须补一个可识别的值：旧格式把模板名塞在 `type` 里（画布 body
-        # 的 type 就是工作流名），任务表因此 model_id 为空 —— 外部 agent 点完生成
-        # 拿 generation_status{model_id} 一条都查不到，只能翻全量任务猜哪条是自己的。
-        # `template/` 前缀表明它不是目录里的模型（不能被 generation_submit 直接调），
-        # 但足以让任务中心与筛选说清「这是哪条模板跑的」。
-        from . import app_exec as _app_exec, plugin_roots
-        template = str(payload.get("type") or "").strip()
-        channel_id = str(payload.get("channel_id") or "").strip()
-        # 画布级「只用一台」：整张画布钉在一台机器上时，节点提交不带 channel_id 也会被
-        # 前端补上画布的渠道与机器（见 canvas-exec-source.js），这里按同一口径收窄。
-        channel_node = str(payload.get("channel_node") or "").strip()
-        legacy = {**payload, "ui_options": raw_options,
-                  "root_plugin": plugin_roots.DEFAULT_ROOT,
-                  "model_id": f"template/{template}" if template else ""}
-        # 画布这条旧契约**没有 model_id**，所以以前从来没写过 exec_targets：
-        # 应用页选的渠道、全局默认渠道对画布一律不生效，任务只在执行池里被
-        # least_queue 随便派一台。这里按渠道补上，口径与窄接口一致：
-        # 节点上选了渠道就钉住，没选就跟随全局（多机老配置仍交给池调度）。
-        legacy["exec_targets"] = _app_exec.channel_keys(channel_id, channel_node)
-        legacy["channel_id"] = channel_id
-        legacy["channel_node"] = channel_node
-        # 旧契约通道也要补锚点窗：**画布提交走的正是这条路**（body 里没有 model_id，
-        # 模板名塞在 type 里）。早先只有窄接口那条分支补，于是画布上点生成等于没补：
-        # 接口通、日志干净、出来还是整体晚 0.9167s。workflow 以 workflow_json 为准。
-        #
-        # 补锚点窗会**把重叠音频传进执行端**（anchor_overlap → comfy.upload_path），
-        # 所以必须先绑上节点钉的那台：不绑就走 current_target()（默认本机 8188），
-        # 云端渠道上点「口播锚点接续」会变成「往本机传音频」，本机没开 ComfyUI 时
-        # 直接 500（2026-11-28 仙云宫实测：h3-lipsync-anchor 500 就是这个）。
-        targets = _app_exec.target_of_keys(legacy["exec_targets"])
-        legacy_workflow = str(payload.get("workflow_json") or "")
-        try:
-            with comfy.target_scope(targets[0] if targets else None):
-                legacy = anchor_overlap.compensate(legacy_workflow, legacy)
-        except anchor_overlap.AnchorError as exc:
-            raise GenError(str(exc)) from exc
-        return tasks.submit(legacy)
-    payload = _adopt_refs(_normalize_prompt(payload))
+        return gen_submit_helpers.submit_legacy(
+            payload, raw_options, spec_entries=_spec_entries,
+            validate_sync=_validate_sync, legacy_guard=_legacy_guard,
+            check_placeholders=_check_placeholders_sync, err_cls=GenError)
 
+    payload = _adopt_refs(_normalize_prompt(payload))
     model = gen_catalog.model(model_id)
     if not model:
         raise GenError(f"未知的模型：{model_id}（见 /api/gen/models）")
     if model.get("enabled") is False:
         raise GenError(f"模型 {model.get('label') or model_id} 已停用：去「模型接入」页重新开启后再用")
+
+    payload = _hoist_top_level_params(model, payload)
+    raw_options = _ui_options(payload.get("params"))
     provider = _provider_of(model)
-    # LoRA 是本机权重的玩法：云端 / 外部厂商那几条通道没有这个能力。静默丢掉
-    # 用户选的 LoRA 会让「我明明挂了打斗 LoRA」变成跑完才发现没挂 —— 直接说清楚。
     if _loras_of(payload, model) and str(provider.get("id")) not in gen_resolutions.LOCAL_PROVIDERS:
         raise GenError(
             f"LoRA 只能用在本地 ComfyUI 跑的模型上：{_label(model)} 走的是"
             f"「{provider.get('label') or provider.get('id')}」通道，那边没有本地权重")
 
-    # 统一入口展开虚拟参数 `resolution`：展开后只剩契约里的标准变量名，
-    # 模型应用页 / 画布补丁 / 外部脚本三条链路因此不需要各自知道模板形态。
     params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
-    if (gen_resolutions.PARAM in params
-            and str(provider.get("id")) in gen_resolutions.LOCAL_PROVIDERS):
-        # 云端模型目录里可能自带同名的 resolution 参数（那是云端自己的枚举，
-        # 原样透传即可），只有本地模型走本项目的展开逻辑。
-        entries = _spec_entries(str(model.get("workflow") or ""))
+    if gen_resolutions.PARAM in params and str(provider.get("id")) in gen_resolutions.LOCAL_PROVIDERS:
         try:
-            params = gen_resolutions.expand(model, params, entries)
+            params = gen_resolutions.expand(
+                model, params, _spec_entries(str(model.get("workflow") or "")))
         except gen_resolutions.ResolutionError as exc:
             raise GenError(str(exc)) from exc
         payload = {**payload, "params": params}
 
-    if str(provider.get("id")) == "h3":
-        try:
-            request = h3_engine.build(model_id, payload)
-        except h3_engine.EngineError as exc:
-            raise GenError(str(exc)) from exc
-    elif str(provider.get("id")) == "doubao":
-        request = _doubao_request(model, payload)
-    elif model.get("protocol_v2") or (model.get("capabilities") or {}).get("protocol_v2"):
-        request = _protocol_request(model, payload)
-    elif str(model.get("source_kind") or "") == "external" or \
-            (model.get("capabilities") or {}).get("external"):
-        request = _external_request(model, payload)
-    else:
-        # 参考图要**先传进执行端的 input 目录**才能组装进工作流，而选机在提交时
-        # 才发生。不先绑一次，上传就落到插件默认地址上：默认地址和执行端不是
-        # 同一台时（换过端口 / 加了渠道 / 多 URL 池），文生图照样成功，一带参考图
-        # 就报「Invalid image file」——看着像工作流坏了，其实是图传到了另一台机器。
-        from . import app_exec as _app_exec
-        with comfy.upload_multi_scope(_app_exec.upload_targets(
-                model, str(payload.get("channel_id") or ""),
-                str(payload.get("channel_node") or ""))):
-            request = _local_request(model, payload)
-            # 锚点模板（契约里声明 anchor_window 的）：请求时长 +0.9167s，并把上一段
-            # 尾音拼到驱动音前面。不做这一步，920 裁掉的 22 帧会把整段内容往前顶
-            # 0.9167s —— 就是 11-24 那次「第二段口型全错」的根因。
-            try:
-                request = anchor_overlap.compensate(str(model.get("workflow") or ""), request)
-            except anchor_overlap.AnchorError as exc:
-                raise GenError(str(exc)) from exc
-    request["ui_options"] = raw_options
-    # 静音出片（显式开关）：画布旧格式把字段放顶层，应用页/外部脚本放在 params，
-    # 两边都归一到顶层 request，由 workflows.build_workflow 摘输出节点的 audio 输入。
-    if isinstance(payload.get("params"), dict) and "mute_audio" in payload["params"]:
-        request["mute_audio"] = payload["params"]["mute_audio"]
-    # 执行端选择归应用：应用页勾过的 ComfyUI 端点直接决定这次任务能打到哪几台；
-    # 没勾过就自动用本机默认端。调试运行页可带 channel_id 临时覆盖本次渠道（不落盘）。
-    # root_plugin 只作执行池关闭时的回落目标。
-    from . import app_exec, plugin_roots
-    if str(request.get("provider") or "") == "doubao":
-        # 浏览器渠道不挂在执行池上：选机 / 上传目标对它都没有意义，
-        # 留空才不会把一条豆包任务算到某台 ComfyUI 的并发里。
-        request["exec_targets"] = []
-    else:
-        request["exec_targets"] = app_exec.resolve_run(
-            model, payload.get("channel_id"), str(payload.get("channel_node") or ""))
+    request = gen_submit_helpers.build_channel_request(
+        model, provider, model_id, payload,
+        protocol_fn=_protocol_request, external_fn=_external_request,
+        local_fn=_local_request, err_cls=GenError)
+    from . import plugin_roots
+    gen_submit_helpers.finalize_request(
+        request, model, payload, raw_options, check_placeholders=_check_placeholders_sync)
     request["root_plugin"] = plugin_roots.pid_for(model)
-
     task = tasks.submit(request)
     return {**task, "model_id": model_id, "provider": provider.get("id")}
 

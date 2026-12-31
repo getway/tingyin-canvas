@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
 <title>工作流互通</title>
 <link rel="stylesheet" href="/static/css/shell.css">
@@ -28,7 +28,7 @@
 
     <div class="side-foot">
       <div class="side-meta" id="engineState"><span class="dot" id="engineDot"></span><span id="engineText">检查执行端…</span></div>
-      <div class="side-meta"><span id="appVersion">v0.1.0</span></div>
+      <div class="side-meta"><span id="appVersion">v—</span></div>
     </div>
   </aside>
 
@@ -168,6 +168,30 @@
             </div>
             <div class="we-map-list" id="mapList"></div>
             <div class="we-map-empty" id="mapEmpty" hidden>这份工作流没有可配置的字段，所有输入都来自连线。</div>
+            <datalist id="weGroupList">
+              <option value="text" label="文本"></option>
+              <option value="media" label="媒体输入"></option>
+              <option value="size" label="尺寸"></option>
+              <option value="sampling" label="采样"></option>
+              <option value="model" label="模型与 LoRA"></option>
+              <option value="post" label="后处理"></option>
+              <option value="other" label="其他"></option>
+            </datalist>
+          </div>
+
+          <!-- 模型占位映射：与已连 ComfyUI 清单比对，未命中红字 + 下拉选替代 -->
+          <div class="we-map-card we-model-map" id="modelMapCard" hidden>
+            <div class="we-map-head">
+              <div>
+                <strong>模型映射</strong>
+                <small>工作流里的模型名与已连 ComfyUI 的清单逐项比对；未命中的选一个替代保存，下次提交自动换名。</small>
+              </div>
+              <div class="spacer"></div>
+              <span class="we-map-stat" id="modelMapStat">—</span>
+              <button class="btn mini" id="modelMapRefresh" type="button">重新核对</button>
+              <button class="btn mini primary" id="modelMapSave" type="button">保存映射</button>
+            </div>
+            <div class="we-model-map-list" id="modelMapList"></div>
           </div>
 
           <!-- 高级：节点表 + 映射表 + 可编辑契约 / 原始 JSON -->
@@ -341,16 +365,57 @@
         </div>
 
         <div class="we-card">
-          <div class="we-card-head"><b>4</b><h2>在 ComfyUI 里直接编辑</h2><small>写进它的工作流列表，改完能取回</small></div>
+          <div class="we-card-head"><b>4</b><h2>在 ComfyUI 里直接编辑</h2><small>内嵌 ComfyUI 前端看节点布局，改完预览差异再同步回画布</small></div>
           <p class="we-note">
-            把上面选的这份工作流写进 ComfyUI 的「工作流」列表，在 ComfyUI 里打开就能改节点、改连线。
-            改完回到这里点「取回修改」，平台按你改后的图重新生成参数面板 —— 不用再手动导出再导入一遍。
+            把上面选的这份工作流写进 ComfyUI 的「工作流」列表，下方直接内嵌已连 ComfyUI
+            的前端视图看节点布局、改参数与连线（在 ComfyUI 里保存后，这里轮询指纹会提示有改动）。
+            点「预览同步差异」先看逐节点 diff，确认后才应用到画布模板，应用前自动快照、可回滚。
+          </p>
+          <p class="we-note we-auth-note">
+            鉴权说明：内嵌走画布后端同源代理，Basic/Bearer 凭据在服务端注入，
+            不弹登录框、密码不进前端；本地/远端/仙宫云端点都是真实 ComfyUI 页面，
+            可全屏放大、拖拽缩放，节点可缩放平移。代理连不上时用「新窗口打开」，
+            或在 ComfyUI 里导出 JSON 粘到下方「粘贴 JSON 同步」，走同一套 diff/确认/回滚。
           </p>
           <div class="we-actions">
-            <button class="btn" id="exComfyOpen">写进 ComfyUI 并打开编辑器</button>
-            <button class="btn ghost" id="exComfySync">取回我在 ComfyUI 里的修改</button>
+            <button class="btn" id="exComfyEmbed">写进 ComfyUI 并内嵌打开</button>
+            <button class="btn ghost" id="exComfyOpen">新窗口打开编辑器</button>
+            <button class="btn ghost" id="exComfySync">预览同步差异</button>
             <span class="we-tip" id="exComfyState">还没导出过</span>
           </div>
+          <div class="we-comfy-embed" id="exComfyEmbedWrap" hidden>
+            <div class="we-comfy-embed-head">
+              <span id="exComfyEmbedUrl"></span>
+              <span class="spacer"></span>
+              <button class="btn mini ghost" id="exComfyEmbedTall" type="button">大窗</button>
+              <button class="btn mini ghost" id="exComfyEmbedFull" type="button">全屏放大</button>
+              <button class="btn mini ghost" id="exComfyEmbedReload" type="button">刷新内嵌视图</button>
+              <button class="btn mini ghost" id="exComfyEmbedClose" type="button">收起</button>
+            </div>
+            <iframe id="exComfyFrame" title="ComfyUI 前端" src="about:blank"
+                    referrerpolicy="no-referrer" allowfullscreen></iframe>
+            <div class="we-comfy-resize" id="exComfyResize" title="拖拽缩放内嵌高度"></div>
+            <p class="we-note">这是真实 ComfyUI 页面：滚轮缩放、拖拽平移节点，改完在里面保存，
+              回来点「预览同步差异」。内嵌空白时改用新窗口打开，或粘贴 JSON 同步（下方）。</p>
+          </div>
+          <div class="we-sync-diff" id="exSyncDiff" hidden>
+            <div class="we-sync-diff-head">
+              <strong id="exSyncDiffTitle">同步差异预览</strong>
+              <span class="spacer"></span>
+              <button class="btn mini primary" id="exSyncApply" type="button">确认应用到画布模板</button>
+              <button class="btn mini ghost" id="exSyncRollback" type="button" hidden>回滚本次同步</button>
+              <button class="btn mini ghost" id="exSyncClose" type="button">关闭</button>
+            </div>
+            <div class="we-sync-diff-body" id="exSyncDiffBody"></div>
+          </div>
+          <details class="we-paste-sync">
+            <summary>粘贴 JSON 同步（内嵌/读取被挡时的替代路径）</summary>
+            <textarea id="exPasteSyncBox" rows="5"
+              placeholder="把 ComfyUI 导出的 API/UI JSON 粘到这里"></textarea>
+            <div class="we-actions">
+              <button class="btn ghost" id="exPasteSyncPreview" type="button">预览粘贴内容的差异</button>
+            </div>
+          </details>
           <!-- 定位块：写进 ComfyUI 之后展开。这个版本的前端没有任何 URL 深链（不读 query、
                不读 hash，工作流恢复只靠浏览器 localStorage），所以「点开就跳到那一份」做不到；
                能做的是把它顶进侧栏的收藏区，打开左边就是它。 -->
@@ -383,6 +448,12 @@
             <button class="chip toggle" data-kind="video">视频</button>
             <button class="chip toggle" data-kind="image">图片</button>
             <button class="chip toggle" data-kind="audio">音频</button>
+            <span class="spacer"></span>
+            <input class="wm-search" id="wmSearch" type="search"
+                   placeholder="搜索模板名 / id / 分类标记" aria-label="搜索模板">
+            <select class="wm-category" id="wmCategory" aria-label="按分类标记筛选">
+              <option value="">全部分类</option>
+            </select>
           </div>
           <div class="wm-list" id="wmList"></div>
           <div class="we-models-empty" id="wmEmpty" hidden>

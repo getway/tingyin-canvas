@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
 <title>首次设置 · 数据目录与管理员密码</title>
 <link rel="stylesheet" href="/static/css/shell.css">
@@ -66,6 +66,7 @@
     plan: null,       // 预检结果（migrate:false）
     applied: null,    // 复制结果（migrate:true）
     target: '',       // 输入框里那一条路径（重绘时保住）
+    user: 'admin',    // 管理员账号（校验失败重绘时保住，别变回 admin 害人登不上）
     busy: false,
     error: ''
   };
@@ -89,6 +90,47 @@
       + (S.busy ? ' disabled' : '') + (extra || '') + '>' + esc(label) + '</button>';
   }
 
+  /* 当前数据目录到底在不在「另一块盘」上：这是向导里最贵的一句话。
+   * 容器根分区会随实例销毁重建一起消失，而挂进来的云存储（数据盘）不会。
+   * 判定清单来自后端 `GET /api/setup` 的 `volumes`（app/setup_volumes.py），
+   * 这里不比设备号，只做「home 是某个候选盘的前缀」这一件事。 */
+  function onDisk(vols, home) {
+    var list = (vols && vols.volumes) || [];
+    for (var i = 0; i < list.length; i++) {
+      var p = (list[i].path || '').replace(/\/$/, '');
+      if (p && (home === p || home.indexOf(p + '/') === 0)) return list[i];
+    }
+    return null;
+  }
+
+  function diskNote(vols, home, canPick) {
+    if (!vols || !vols.supported) return '';
+    var hit = onDisk(vols, home);
+    if (hit) {
+      return '<div class="su-ok">当前目录在一块独立盘上（' + esc(hit.path) + '），'
+        + '实例销毁重建后数据还在。</div>';
+    }
+    var list = (vols.volumes || []).slice();
+    if (!list.length) {
+      /* 一块盘都没有：后端 advice 已经说了「会一起消失 + 先去挂盘」，别再重复一遍。 */
+      return '<div class="su-warn">' + esc(vols.advice) + '</div>';
+    }
+    if (!canPick) {
+      return '<div class="su-warn"><b>当前目录在容器根分区上，</b>'
+        + '实例销毁 / 重建 / 换镜像时会跟着一起消失。' + esc(vols.advice) + '</div>';
+    }
+    var rows = list.map(function (v) {
+      return '<button type="button" data-disk="' + esc(v.path) + '">'
+        + '<span class="p">' + esc(v.path) + '</span>'
+        + '<span class="s">可用 ' + bytes(v.free) + '</span></button>';
+    }).join('');
+    return '<div class="su-warn"><b>当前目录在容器根分区上，</b>'
+      + '实例销毁 / 重建 / 换镜像时会跟着一起消失。下面这些盘不在根分区上，'
+      + '建议把数据目录设在其中一个：</div>'
+      + '<div class="su-disks">' + rows + '</div>'
+      + '<p class="su-hint">点一行就填进下面的输入框，再点「检查这个位置」。</p>';
+  }
+
   /* ------------------------------------------------------------ 绘制 */
 
   function paintSteps() {
@@ -103,13 +145,22 @@
 
   function p1() {
     var info = S.info;
-    var head = '<h2>数据目录</h2>'
-      + '<p class="su-note">画布、素材、素材库索引都在这个目录下。'
-      + '<strong>远程部署时把它指到挂载卷上</strong>，重建容器数据才不会丢。</p>'
-      + '<div class="su-field"><label>当前目录</label><code>' + esc(info.home) + '</code></div>';
+    var canPick = !info.home_pinned;
+    /* 钉死时别再说「把它指到挂载卷上」：位置不是用户定的，他也没法改。
+       剩下要关心的只有一件事——这位置在不在独立盘上，那由 diskNote 说。 */
+    var note = '<p class="su-note">画布、素材、素材库索引都在这个目录下。'
+      + (canPick
+        ? '<strong>远程部署时把它指到挂载卷上</strong>，重建容器数据才不会丢。</p>'
+        : '</p>');
+    var head = '<h2>数据目录</h2>' + note
+      + '<div class="su-field"><label>当前目录</label><code>' + esc(info.home) + '</code></div>'
+      + diskNote(info.volumes, info.home, canPick);
 
     if (info.home_pinned) {
-      return head + '<div class="su-warn">' + esc(info.home_note) + '</div>'
+      /* 灰字一句「为什么改不了」就够：上面的绿色/黄色条已经在说「在不在独立盘上」，
+         再套一层黄色警告框只会把中性说明画成警报，还把同一句话说了两遍。 */
+      return head
+        + (info.home_note ? '<p class="su-hint">' + esc(info.home_note) + '</p>' : '')
         + errBox()
         + '<div class="su-actions"><span class="grow"></span>'
         + btn('next', '下一步', 'primary') + '</div>';
@@ -140,14 +191,19 @@
   }
 
   function p2() {
-    return '<h2>管理员密码<span class="su-opt">可选</span></h2>'
-      + '<p class="su-note">可以现在设，也可以<strong>跳过</strong>：跳过就不设账号，'
-      + '这台机器谁拿到地址都能进，之后在「设置 → 常规 → 访问鉴权」补上即可。'
-      + '密码只存 PBKDF2 派生值，配置文件里看不到明文。</p>'
+    var forced = !!(S.info && S.info.auth_required);
+    return '<h2>管理员密码<span class="su-opt">' + (forced ? '必设' : '可选') + '</span></h2>'
+      + (forced
+        ? '<p class="su-note">这台部署要求<strong>必须设置管理员密码</strong>，不能跳过：'
+          + '设好后所有访问都要登录。密码只存 PBKDF2 派生值，配置文件里看不到明文。</p>'
+        : '<p class="su-note">可以现在设，也可以<strong>跳过</strong>：跳过就不设账号，'
+          + '这台机器谁拿到地址都能进，之后在「设置 → 常规 → 访问鉴权」补上即可。'
+          + '密码只存 PBKDF2 派生值，配置文件里看不到明文。</p>')
       + '<div class="su-field"><label for="suUser">账号</label>'
-      + '<input id="suUser" type="text" value="admin" autocomplete="username" spellcheck="false"></div>'
+      + '<input id="suUser" type="text" value="' + esc(S.user) + '" autocomplete="username" spellcheck="false"></div>'
       + '<div class="su-field"><label for="suPass">密码</label>'
-      + '<input id="suPass" type="password" autocomplete="new-password" placeholder="不填就点下面的「跳过」">'
+      + '<input id="suPass" type="password" autocomplete="new-password" placeholder="'
+      + (forced ? '至少 4 位' : '不填就点下面的「跳过」') + '">'
       + '</div>'
       + '<div class="su-field"><label for="suPass2">再输一次</label>'
       + '<input id="suPass2" type="password" autocomplete="new-password"></div>'
@@ -155,7 +211,8 @@
       + '或设环境变量 SIMPLE_AUTH_DISABLED=1 重启。</p>'
       + errBox()
       + '<div class="su-actions">' + btn('prev', '上一步')
-      + btn('skip', '跳过，不设密码') + '<span class="grow"></span>'
+      + (forced ? '' : btn('skip', '跳过，不设密码'))
+      + '<span class="grow"></span>'
       + btn('account', '保存并继续', 'primary') + '</div>';
   }
 
@@ -210,6 +267,17 @@
     var body = el('suBody');
     if (info.done) { body.innerHTML = pDone(); return; }
     body.innerHTML = S.step === 1 ? p1() : (S.step === 2 ? p2() : p3());
+    /* 候选盘点一下 = 把路径填进输入框。`S.plan` 必须作废：那是上一个目标的预检。 */
+    var disks = body.querySelectorAll('[data-disk]');
+    for (var d = 0; d < disks.length; d++) {
+      disks[d].addEventListener('click', function () {
+        S.target = this.getAttribute('data-disk') || '';
+        S.plan = null;
+        paint();
+        var box = el('suTarget');
+        if (box) { box.value = S.target; box.focus(); }
+      });
+    }
     var input = el('suTarget');
     if (input) {
       input.addEventListener('input', function () { S.target = input.value.trim(); });
@@ -218,7 +286,10 @@
       });
     }
     var user = el('suUser');
-    if (user) user.addEventListener('keydown', function (e) { if (e.key === 'Enter') act('account'); });
+    if (user) {
+      user.addEventListener('input', function () { S.user = user.value; });
+      user.addEventListener('keydown', function (e) { if (e.key === 'Enter') act('account'); });
+    }
     var pass2 = el('suPass2');
     if (pass2) pass2.addEventListener('keydown', function (e) { if (e.key === 'Enter') act('account'); });
   }
@@ -286,8 +357,12 @@
 
   function doAccount() {
     var user = (el('suUser') && el('suUser').value || '').trim() || 'admin';
+    S.user = user;   // 先记下再校验：密码不一致重绘时账号不许变回 admin
     var pass = el('suPass') ? el('suPass').value : '';
     var pass2 = el('suPass2') ? el('suPass2').value : '';
+    if (S.info && S.info.auth_required && !pass) {
+      S.error = '这台部署要求必须设置管理员密码，不能留空'; paint(); return;
+    }
     if (pass !== pass2) { S.error = '两次输入的密码不一致'; paint(); return; }
     S.error = '';
     busy(true, '正在保存密码…');
@@ -302,6 +377,7 @@
   }
 
   function doSkip() {
+    if (S.info && S.info.auth_required) return;   // 强制密码的部署没有跳过这条路
     S.error = '';
     busy(true, '正在跳过密码…');
     call('/account', { skip: true }).then(function (r) {
@@ -334,7 +410,12 @@
       S.info = info;
       S.step = info.auth && info.auth.has_password ? 3 : 1;
       if (info.done) head('设置已完成');
-      else if (info.required) head('这台部署还没设置过：先选数据目录，密码可跳过', '远程部署');
+      else if (info.required) head(info.auth_required
+        ? (info.home_pinned ? '这台部署要求先设置管理员密码（不能跳过）'
+                            : '这台部署还没设置过：先选数据目录，再设置管理员密码（必设）')
+        : (info.home_pinned
+            ? '这台部署还没设置过：数据目录已固定，设个密码就能用'
+            : '这台部署还没设置过：先选数据目录，密码可跳过'), '远程部署');
       else if (info.wizard) head('向导已开，本机访问不拦；想设就往下走');
       else head('这台部署没开首次设置向导；想设数据目录或密码，也可以走完这三步');
       paint();

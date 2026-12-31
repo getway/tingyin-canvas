@@ -330,6 +330,9 @@
 .cmm-params .cp-opt.on .cp-ratio { opacity: 1; }
 .cmm-params .cp-inline { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .cmm-params .cp-inline input[data-cp] { flex: 1 1 auto; }
+/* 多行文本参数（decl.multiline，如歌词）：textarea 铺满并可纵向拉伸 */
+.cmm-params .cp-inline.cp-inline-multi { align-items: stretch; }
+.cmm-params .cp-inline textarea[data-cp] { flex: 1 1 auto; width: 100%; min-height: 64px; resize: vertical; }
 /* 滑块行：滑块吃满，右侧数字框给精确值，再右边「默认」 */
 .cmm-params .cp-slide { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .cmm-params .cp-slide input[type="range"] {
@@ -397,3 +400,49 @@
   font: inherit; font-size: 11px;
   border: 1px solid var(--h3-accent, #5b8cff); background: var(--h3-accent, #5b8cff); color: #fff;
 }
+
+/* ---------------- UI2：任务模式条 / 不兼容区 / 小白引导卡 ---------------- */
+#customModelMenu .cmm-intent {
+  display: flex; align-items: center; gap: 6px;
+  margin: 6px 8px 2px; padding: 7px 9px;
+  border: 1px solid #2c2f3a; border-radius: 9px;
+  background: #191b22; font: 11.5px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+#customModelMenu .cmm-intent.locked { border-color: rgba(91,140,255,.45); }
+#customModelMenu .cmm-intent-txt { flex: 1; min-width: 0; color: #9aa0af; }
+#customModelMenu .cmm-intent-txt b { color: #eceef4; font-weight: 600; margin-right: 4px; }
+#customModelMenu .cmm-intent-txt em { font-style: normal; color: #6f7584; }
+#customModelMenu .cmm-intent-btn {
+  flex: none; height: 24px; padding: 0 8px;
+  border: 1px solid #343846; border-radius: 7px;
+  background: transparent; color: #a2a7b6; font-size: 11px; cursor: pointer;
+}
+#customModelMenu .cmm-intent-btn:hover { color: #eceef4; border-color: #4a5064; }
+#customModelMenu .cmm-intent-btn.on { border-color: rgba(91,140,255,.55); color: #8fb0ff; }
+#customModelMenu .cmm-off-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 8px;
+}
+#customModelMenu .cmm-off-row:hover { background: #1f1f27; }
+#customModelMenu .cmm-off-row .cmm-text { flex: 1; min-width: 0; }
+#customModelMenu .cmm-off-row .cmm-text b { display: block; font-size: 12px; color: #c8ccd6; }
+#customModelMenu .cmm-off-row .cmm-text em {
+  display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; font-style: normal;
+}
+#customModelMenu .cmm-guide {
+  position: fixed; z-index: 2147483500; width: 236px;
+  padding: 10px 12px; border-radius: 11px;
+  border: 1px solid #343846; background: #1b1d25; color: #cfd3de;
+  box-shadow: 0 18px 46px rgba(0,0,0,.55);
+  font: 11.5px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  pointer-events: none;
+}
+#customModelMenu .cmm-guide b { display: block; color: #eceef4; font-size: 12.5px; padding-right: 60px; }
+#customModelMenu .cmm-guide .cmm-guide-mode {
+  display: inline-block; margin: 3px 0 4px; padding: 0 7px; border-radius: 999px;
+  border: 1px solid rgba(91,140,255,.45); color: #8fb0ff; font-style: normal; font-size: 10.5px;
+}
+#customModelMenu .cmm-guide p { margin: 2px 0 6px; color: #a2a7b6; }
+#customModelMenu .cmm-guide dl { margin: 0; display: grid; grid-template-columns: 54px 1fr; gap: 3px 6px; }
+#customModelMenu .cmm-guide dt { color: #6f7584; }
+#customModelMenu .cmm-guide dd { margin: 0; color: #c3c8d4; word-break: break-all; }

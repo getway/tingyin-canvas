@@ -41,6 +41,10 @@ DECISION_ACCEPT_SESSION = "acceptForSession"
 DECISION_DECLINE = "decline"
 VALID_DECISIONS = frozenset({DECISION_ACCEPT, DECISION_ACCEPT_SESSION, DECISION_DECLINE})
 
+# 删除类服务端工具：任意权限模式都当场授权，且不吃本会话白名单。
+# 画布侧 node.delete 与大批量修改（影响 >5 个节点）在前端同一口径拦截。
+DELETE_LIKE_TOOLS = frozenset({"task_cancel"})
+
 # 决策归一化：HTTP 层做了 .lower()，acceptForSession 会变成 acceptforsession；
 # 这里统一映射回规范值，前端传驼峰 / 全小写都能收（大小写不敏感，语义唯一）。
 _DECISION_ALIAS = {
@@ -140,7 +144,7 @@ def decide(request_id: str, decision: str) -> dict[str, Any]:
             return {"ok": False, "reason": "这个审批已经决定过了"}
         pending.decision = decision
         pending.resolved = True
-        if decision == DECISION_ACCEPT_SESSION:
+        if decision == DECISION_ACCEPT_SESSION and pending.tool not in DELETE_LIKE_TOOLS:
             _GRANTS.add(pending.scope)
         event = pending.event
         loop = pending.loop

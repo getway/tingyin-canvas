@@ -196,3 +196,197 @@ def sync_from_comfy(name: str) -> dict:
                     if in_place else
                     f"已把 ComfyUI 里的改动接成新的一条导入：{fresh.get('label') or title}"),
     }
+
+
+# ---------------- 同步差异预览 / 确认应用 / 回滚 ----------------
+# 盲同步（点一下直接覆盖）的问题：用户在 ComfyUI 里改了什么、会不会把参数面板
+# 冲掉，点之前完全看不见。这里先把「ComfyUI 那份」与「画布模板」逐节点 diff
+# 给前端预览，确认后才应用；应用前把旧工作流+契约快照存 data/comfy_sync_backups，
+# 应用后可一键回滚。粘贴 JSON 同步走同一条路（document 参数），是跨域/鉴权
+# 挡住内嵌与 userdata 时的替代路径。
+
+BACKUP_DIR = "comfy_sync_backups"
+
+
+def _is_link(value) -> bool:
+    return (isinstance(value, (list, tuple)) and len(value) == 2
+            and isinstance(value[0], (str, int)) and isinstance(value[1], int))
+
+
+def diff_workflows(old: dict, new: dict) -> dict:
+    """两份 API 格式工作流的逐节点差异（纯函数，可单测）。"""
+    old = old or {}
+    new = new or {}
+    added, removed, params, links, class_changed = [], [], [], [], []
+    for nid in sorted(set(new) - set(old), key=str):
+        added.append({"node": str(nid),
+                      "class_type": str((new[nid] or {}).get("class_type") or "")})
+    for nid in sorted(set(old) - set(new), key=str):
+        removed.append({"node": str(nid),
+                        "class_type": str((old[nid] or {}).get("class_type") or "")})
+    for nid in sorted(set(old) & set(new), key=str):
+        o, n = old[nid] or {}, new[nid] or {}
+        if str(o.get("class_type") or "") != str(n.get("class_type") or ""):
+            class_changed.append({"node": str(nid),
+                                  "from": str(o.get("class_type") or ""),
+                                  "to": str(n.get("class_type") or "")})
+            continue
+        o_in, n_in = o.get("inputs") or {}, n.get("inputs") or {}
+        for key in sorted(set(o_in) | set(n_in)):
+            ov, nv = o_in.get(key), n_in.get(key)
+            if ov == nv:
+                continue
+            row = {"node": str(nid),
+                   "class_type": str(n.get("class_type") or ""),
+                   "input": key, "from": ov, "to": nv}
+            if _is_link(ov) or _is_link(nv):
+                links.append(row)
+            else:
+                params.append(row)
+    changed = bool(added or removed or params or links or class_changed)
+    return {
+        "changed": changed,
+        "added_nodes": added, "removed_nodes": removed,
+        "class_changed": class_changed,
+        "param_changes": params, "link_changes": links,
+        "summary": {
+            "added": len(added), "removed": len(removed),
+            "params": len(params), "links": len(links),
+            "class_changed": len(class_changed),
+            "old_nodes": len(old), "new_nodes": len(new),
+        },
+    }
+
+
+def _incoming_api(name: str, document=None):
+    """待同步的那份 API 图：给了 document（粘贴 JSON）就用它，
+    否则从 ComfyUI userdata 读回编辑器里保存的那份。"""
+    from . import workflow_import, workflow_ui, workflows
+    rel = workflows._safe_rel(name)
+    if document is not None:
+        api, notes = workflow_import.parse_document(document)
+        return rel, api, list(notes or []), ""
+    row = _read_state().get(rel) or {}
+    target = str(row.get("comfy_file") or comfy_name(rel))
+    data = comfy_userdata.read(target)
+    try:
+        info = comfy.object_info()
+    except Exception:  # noqa: BLE001
+        info = {}
+    api, notes = workflow_ui.to_api(data, info)
+    return rel, api, list(notes or []), target
+
+
+def preview_sync(name: str, document=None) -> dict:
+    """同步前预览：只读不写。返回 diff + 当前指纹，确认时可核对没被再改。"""
+    from . import workflows
+    rel, api, notes, target = _incoming_api(name, document)
+    if not api:
+        from . import workflow_import
+        raise workflow_import.ImportFailure("待同步的工作流没有解析出节点")
+    # 用磁盘原文比对，不用 workflows.load（它会把模型名本地化，
+    # 与 ComfyUI 那份原始名比会冒出一堆假差异）
+    from .workflow_paths import path_of
+    try:
+        current = json.loads(path_of(rel).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        current = workflows.load(rel)
+    diff = diff_workflows(current, api)
+    entry = _model_row(rel)
+    return {
+        "ok": True, "workflow": rel, "comfy_file": target,
+        "source": "paste" if document is not None else "comfy",
+        "in_place": bool(rel.startswith("imported/") and entry.get("id")),
+        "model_id": str(entry.get("id") or ""),
+        "diff": diff, "notes": notes,
+        "editor": comfy_userdata.editor_url(target or None),
+    }
+
+
+def _backup_path(backup_id: str):
+    safe = "".join(ch for ch in str(backup_id or "")
+                   if ch.isalnum() or ch in "-_")
+    if not safe or safe != str(backup_id):
+        raise ValueError("非法的 backup_id")
+    return config.DATA_DIR / BACKUP_DIR / f"{safe}.json"
+
+
+def _snapshot(rel: str) -> str:
+    """应用前快照旧工作流+契约原文，返回 backup_id。"""
+    from .workflow_paths import path_of
+    wf_path = path_of(rel)
+    cfg_path = wf_path.with_name(wf_path.stem + ".config.json")
+    backup_id = (wf_path.stem + "-" + str(int(time.time() * 1000)))
+    payload = {
+        "backup_id": backup_id, "workflow": rel,
+        "created_at": int(time.time()),
+        "workflow_text": wf_path.read_text(encoding="utf-8")
+        if wf_path.is_file() else "",
+        "contract_text": cfg_path.read_text(encoding="utf-8")
+        if cfg_path.is_file() else "",
+        "created_model_id": "",
+    }
+    path = _backup_path(backup_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return backup_id
+
+
+def apply_sync(name: str, document=None) -> dict:
+    """确认后应用：先快照（可回滚），再走既有同步覆盖/新建导入。"""
+    from . import workflow_import
+    preview = preview_sync(name, document)
+    if not preview["diff"]["changed"]:
+        return {**preview, "applied": False, "backup_id": "",
+                "message": "与画布模板没有差异，无需同步"}
+    backup_id = _snapshot(preview["workflow"]) if preview["in_place"] else ""
+    if document is not None:
+        # 粘贴 JSON 路径：直接按同一身份导入，不经过 userdata
+        rel, api, _notes, _t = _incoming_api(name, document)
+        entry = _model_row(rel)
+        in_place = preview["in_place"]
+        title = str(entry.get("label") or rel) if in_place \
+            else f"{str(entry.get('label') or rel)}（ComfyUI 改）"
+        slug = (str(entry.get("workflow") or rel).split("/")[-1]
+                .replace(".json", "")) if in_place else ""
+        report = workflow_import.import_workflow(
+            api, model_id=str(entry.get("id") or "") if in_place else "",
+            title=title, name=slug, overwrite=in_place)
+        fresh = report.get("model") or {}
+        result = {"ok": True, "workflow": rel, "in_place": in_place,
+                  "model_id": str(fresh.get("id") or ""),
+                  "nodes": len(api),
+                  "message": "已按粘贴的 JSON 同步到画布模板"}
+    else:
+        result = sync_from_comfy(name)
+    if backup_id:
+        # 记录新建模型 id（非原地时 backup 为空，这里只补原地信息）
+        try:
+            path = _backup_path(backup_id)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["model_id"] = result.get("model_id") or ""
+            path.write_text(json.dumps(payload, ensure_ascii=False),
+                            encoding="utf-8")
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+    return {**result, "applied": True, "backup_id": backup_id,
+            "diff": preview["diff"]}
+
+
+def rollback_sync(backup_id: str) -> dict:
+    """把应用前的快照写回（工作流+契约原文），模板回到同步前。"""
+    from .workflow_paths import path_of
+    path = _backup_path(backup_id)
+    if not path.is_file():
+        raise ValueError("找不到这份同步备份（可能已被清理）")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    rel = str(payload.get("workflow") or "")
+    wf_path = path_of(rel)
+    if payload.get("workflow_text"):
+        wf_path.parent.mkdir(parents=True, exist_ok=True)
+        wf_path.write_text(payload["workflow_text"], encoding="utf-8")
+    cfg_path = wf_path.with_name(wf_path.stem + ".config.json")
+    if payload.get("contract_text"):
+        cfg_path.write_text(payload["contract_text"], encoding="utf-8")
+    return {"ok": True, "workflow": rel, "backup_id": backup_id,
+            "message": "已回滚到同步前的模板与契约"}

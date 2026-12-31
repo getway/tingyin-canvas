@@ -1,0 +1,162 @@
+{
+  "spec_version": 2,
+  "title": "音色设计 · Qwen3-TTS（音色描述生成对应音色）",
+  "workflow": "canvas/AUDIO-VoiceDesign-Qwen3.json",
+  "profile": "full",
+  "custom_quota": 2,
+  "expose_extra": [],
+  "outputs": {
+    "primary": {
+      "node": "2",
+      "kind": "audio"
+    },
+    "all": [
+      {
+        "node": "2",
+        "kind": "audio"
+      }
+    ],
+    "routes": [
+      {
+        "node": "2",
+        "kind": "audio",
+        "role": "primary",
+        "label": "试音",
+        "stage": 1,
+        "depth": 1,
+        "only": 1
+      }
+    ]
+  },
+  "locked": [
+    {
+      "node": "1",
+      "input": "model_choice",
+      "value": "1.7B",
+      "reason": "1.7B VoiceDesign 底模音色贴合度明显好于 0.6B；换档要整批重测示例音色，不在画布上开放"
+    },
+    {
+      "node": "1",
+      "input": "device",
+      "value": "auto",
+      "reason": "设备按本机可用算子自选，写死 cuda 会在无卡机器上跑不起来"
+    },
+    {
+      "node": "1",
+      "input": "precision",
+      "value": "bf16",
+      "reason": "本机 40 系卡跑 bf16 是基线；fp32 显存翻倍换不来音质"
+    },
+    {
+      "node": "1",
+      "input": "language",
+      "value": "Chinese",
+      "reason": "试音台词与音色描述都按中文口语调校；多语种台词另行验证，不默认开放"
+    },
+    {
+      "node": "1",
+      "input": "max_new_tokens",
+      "value": 2048,
+      "reason": "生成上限属推理实现细节；试音单段台词远用不到，调大只增加显存与跑偏风险"
+    },
+    {
+      "node": "1",
+      "input": "top_p",
+      "value": 1.0,
+      "reason": "采样链超参保持节点默认基线，调整属实验行为"
+    },
+    {
+      "node": "1",
+      "input": "top_k",
+      "value": 50,
+      "reason": "采样链超参保持节点默认基线，调整属实验行为"
+    },
+    {
+      "node": "1",
+      "input": "repetition_penalty",
+      "value": 1.05,
+      "reason": "采样链超参保持节点默认基线，调整属实验行为"
+    },
+    {
+      "node": "1",
+      "input": "attention",
+      "value": "auto",
+      "reason": "注意力实现按本机可用算子自选，写死 sage/flash 会在别的机器上跑不起来"
+    },
+    {
+      "node": "1",
+      "input": "unload_model_after_generate",
+      "value": false,
+      "reason": "试音常连续多次换描述重跑，保留模型在显存里更快；显存紧张场景由 ComfyUI 自行调度"
+    },
+    {
+      "node": "2",
+      "input": "filename_prefix",
+      "value": "audio/VoiceDesign-Qwen3",
+      "reason": "输出解析依赖固定设置"
+    },
+    {
+      "node": "2",
+      "input": "quality",
+      "value": "320k",
+      "reason": "语音要二次进视频/克隆链路，中间产物不压码率"
+    }
+  ],
+  "standard": [
+    {
+      "var": "prompt",
+      "node": "1",
+      "input": "instruct",
+      "scale": {
+        "kind": "identity"
+      }
+    },
+    {
+      "var": "seed",
+      "node": "1",
+      "input": "seed",
+      "scale": {
+        "kind": "identity"
+      }
+    }
+  ],
+  "custom": [
+    {
+      "id": "c_speech_text",
+      "node": "1",
+      "input": "text",
+      "type": "text",
+      "label": "试音台词",
+      "default": "大家好，写一段音色描述，就能生成属于这个声音的试音。",
+      "reason": "台词是试音的显示内容，与音色描述（prompt→instruct）语义不同；标准变量表没有第二个文本槽，落 custom 面板"
+    },
+    {
+      "id": "c_temperature",
+      "node": "1",
+      "input": "temperature",
+      "type": "float",
+      "label": "发挥度",
+      "default": 0.9,
+      "min": 0.1,
+      "max": 1.5,
+      "step": 0.05,
+      "reason": "temperature 决定描述还原的稳定性与自然度的权衡，属本模型特有量纲，标准变量表没有对应项"
+    }
+  ],
+  "fields": [
+    {
+      "id": "f_voice_description",
+      "node": "1",
+      "input": "instruct",
+      "name": "音色描述（年龄性别/音色质感/语速语气/收音方式）",
+      "type": "textarea",
+      "default": "22岁中国女性，音色清亮偏冷带一点气声，吐字清晰，语速自然，标准普通话",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "bind_prompt": true
+    }
+  ],
+  "mini_cards": {}
+}

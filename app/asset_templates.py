@@ -240,6 +240,74 @@ _ROOM_TEMPLATE = _scene_template(
     "地面与墙面材质清楚，室内尺度真实；写实摄影，景深自然。",
 )
 
+# ------------------------------------------------------------------ 宋式美学首帧
+# 宋式审美的三件事：留白（约三分之一空着）、低饱和雅色（天青 / 月白 / 浅赭）、
+# 小动作（落雪、烟起、帘动、衣发轻拂）。器物只取宋代文房与居室常见物，
+# 主体 + 场景器物 + 构图留白 + 色调四段拼成首帧提示词；运动描述留给视频提示词。
+_SONG_OBJECTS: list[dict] = [
+    {"id": "incense", "label": "汝窑香炉茶盏", "prompt":
+     "素净案几上一只汝窑天青釉香炉升起一缕细烟，旁边摆着月白瓷茶盏，釉面温润"},
+    {"id": "curtain", "label": "竹帘半卷", "prompt":
+     "半卷的竹帘被风轻轻掀起，帘后是素净的木格窗与远山淡影"},
+    {"id": "qin", "label": "古琴团扇", "prompt":
+     "一张古琴横在琴案上，旁边搁着一柄素面团扇，琴弦在柔和天光里微亮"},
+    {"id": "desk", "label": "窗格书案", "prompt":
+     "木格窗半开，窗下书案上摊着宣纸与毛笔，砚台里墨色沉静"},
+]
+_SONG_COMPOSITIONS: list[dict] = [
+    {"id": "asym", "label": "非对称留白", "prompt":
+     "非对称构图，主体偏于画面一侧，约三分之一画面留白，空处干净素净"},
+    {"id": "diag", "label": "对角线构图", "prompt":
+     "对角线构图，主体沿画面对角线展开，另一侧约三分之一画面留白"},
+    {"id": "corner", "label": "一隅构图", "prompt":
+     "主体位于画面一隅，其余大面积留白，空处只余清淡光影与空气"},
+]
+_SONG_PALETTES: list[dict] = [
+    {"id": "celadon", "label": "天青月白", "prompt":
+     "天青、月白、浅赭配色，低饱和，清雅克制"},
+    {"id": "ink", "label": "淡墨浅赭", "prompt":
+     "淡墨与浅赭配色，低饱和，素雅淡彩"},
+    {"id": "grey", "label": "雨后青灰", "prompt":
+     "雨后青灰与米白配色，低饱和，清冷安静"},
+]
+
+_SONG_TEMPLATE = {
+    "id": "song-aesthetic-frame",
+    "name": "宋式美学 · 首帧出图",
+    "desc": "主体 + 场景器物 + 构图留白 + 色调四段拼出宋式首帧提示词：约三分之一留白、低饱和雅色、小动作；可直接送去生图，再配「固定镜头 + 一个动作」做视频首帧。",
+    "kind": "image",
+    "category": "风格",
+    "tags": ["风格/宋式美学", "国风/留白", "模板"],
+    "icon": "◈",
+    "fields": [
+        {"key": "主体描述", "label": "主体描述", "type": "textarea", "required": True,
+         "placeholder": "例：一位宋代仕女立于窗格旁，侧身回望，衣袂垂落",
+         "hint": "只写人物 / 主体与动作（动作要小：回望、垂眸、执扇、翻书）；留白、色调、构图由下面三项补齐。"},
+        {"key": "器物与场景", "label": "器物与场景", "type": "select", "required": False,
+         "options": _SONG_OBJECTS, "hint": "宋代居室与文房器物：汝窑、香炉、竹帘、团扇、古琴、窗格。"},
+        {"key": "构图", "label": "构图与留白", "type": "select", "required": False,
+         "options": _SONG_COMPOSITIONS, "hint": "画面约三分之一留空，不要塞满。"},
+        {"key": "色调", "label": "色调", "type": "select", "required": False,
+         "options": _SONG_PALETTES, "hint": "天青、月白、浅赭等低饱和雅色。"},
+    ],
+    "prompt_template": (
+        "{主体描述}。场景器物：{器物与场景}。{构图}。{色调}。"
+        "宋式美学，真人实景，宋朝画作意境，柔和自然光，写实细节，安静克制。"
+    ),
+    "negative_prompt": (
+        "高饱和，霓虹荧光色，画面塞满，留白不足，画面过暗，动作幅度过大，"
+        "现代服装与物件，现代网红写真感，文字，乱码，水印，"
+        "畸形手指，多余肢体，人物穿帮，脏乱写实"
+    ),
+    "defaults": {
+        "器物与场景": _SONG_OBJECTS[0]["prompt"],
+        "构图": _SONG_COMPOSITIONS[0]["prompt"],
+        "色调": _SONG_PALETTES[0]["prompt"],
+    },
+    "params": {"width": 1344, "height": 768, "aspect": "16:9", "megapixels": None},
+    "placeholder_tokens": ["主体描述", "器物与场景", "构图", "色调"],
+}
+
 TEMPLATES += [
     {
         "id": "six-view-character",
@@ -266,7 +334,13 @@ TEMPLATES += [
     _PALACE_TEMPLATE,
     _FOREST_TEMPLATE,
     _ROOM_TEMPLATE,
+    _SONG_TEMPLATE,
 ]
+
+# 大制作人物多视图模板（《长安异闻录》《古人开麦·过来人》提炼，只读数据层）
+from .asset_templates_film import FILM_TEMPLATES as _FILM_TEMPLATES  # noqa: E402
+
+TEMPLATES += _FILM_TEMPLATES
 
 
 def list_templates(kind: str = "") -> list[dict]:

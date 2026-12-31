@@ -69,6 +69,7 @@
 | 开源合规现状 | [open-source-readiness.md](open-source-readiness.md) |
 | **查「这条规矩什么时候定的、当时踩了什么」** | 作者本机的私有日志 `docs/history/`，不随仓库分发；AGENTS.md §26 有旧编号对照 |
 | 写插件 / 自定义节点 | [node-dev/](node-dev/) · [../examples/node-kit/](../examples/node-kit/) |
+| 打成容器镜像交给别人：首次配置、数据放云存储、忘记密码 | [REMOTE-IMAGE.md](REMOTE-IMAGE.md) |
 
 ---
 

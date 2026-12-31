@@ -30,8 +30,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import config, diag
-from . import cli_agent
+from .. import config, diag, procutil
+from . import cli_agent, cli_registry
 
 FALLBACK_LABEL = "CLI 默认模型"
 HELP_TIMEOUT = 20.0
@@ -68,8 +68,8 @@ def _help_text(exe: str) -> str:
     """跑一次 ``--help``。失败一律回空串：拿不到清单不该让助手列表打不出来。"""
     argv = cli_agent._wrap(exe, ["--help"])           # noqa: SLF001 - 同一个包的壳处理
     try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=HELP_TIMEOUT, env=cli_agent._child_env())  # noqa: SLF001
+        done = procutil.run_hidden(argv, stdin=subprocess.DEVNULL,
+                                   timeout=HELP_TIMEOUT, env=cli_agent._child_env())  # noqa: SLF001
     except (OSError, subprocess.SubprocessError) as exc:
         diag.note("agents.cli_models_help", exc)
         return ""
@@ -92,23 +92,34 @@ def _cached(exe: str) -> list[str] | None:
     if not isinstance(data, dict):
         return None
     stamp = _stamp(exe)
-    if data.get("exe") != stamp["exe"] or float(data.get("mtime") or 0) != stamp["mtime"]:
+    entry = (data.get("entries") or {}).get(stamp["exe"]) if isinstance(data.get("entries"), dict) else data
+    if not isinstance(entry, dict):
         return None
-    age = stamp["at"] - int(data.get("at") or 0)
+    if entry.get("exe") != stamp["exe"] or float(entry.get("mtime") or 0) != stamp["mtime"]:
+        return None
+    age = stamp["at"] - int(entry.get("at") or 0)
     if age < 0 or age > CACHE_TTL:
         return None
-    rows = [str(x) for x in (data.get("models") or []) if str(x).strip()]
+    rows = [str(x) for x in (entry.get("models") or []) if str(x).strip()]
     return rows or None
 
 
 def _store(exe: str, rows: list[str]) -> None:
-    """落盘（tmp + os.replace）。写不进去只影响下次多花 2 秒，不当失败。"""
+    """落盘（tmp + os.replace）。按 exe 路径分条存，切不同 CLI 不会互相顶掉缓存。"""
     path = _cache_file()
+    try:
+        prev = json.loads(path.read_text("utf-8")) if path.is_file() else {}
+    except (OSError, ValueError):
+        prev = {}
+    entries = dict(prev.get("entries") or {}) if isinstance(prev, dict) else {}
+    stamp = _stamp(exe)
+    entries[stamp["exe"]] = {**stamp, "models": rows}
+    if len(entries) > 16:
+        entries = dict(list(entries.items())[-16:])
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({**_stamp(exe), "models": rows}, ensure_ascii=False),
-                       encoding="utf-8")
+        tmp.write_text(json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)
     except OSError as exc:                            # noqa: BLE001 - 缓存失败不算错
         diag.note("agents.cli_models_cache", exc)
@@ -116,6 +127,9 @@ def _store(exe: str, rows: list[str]) -> None:
 
 def models(agent: dict[str, Any] | None = None) -> list[str]:
     """这台机器上这条 CLI 声明的模型 id 清单；读不出来回 ``[]``（界面退回「默认」一项）。"""
+    prof = cli_registry.profile_of(agent)
+    if prof.get("help_models") is False or prof.get("protocol") != "claude_stream":
+        return []
     try:
         exe = cli_agent.exe_path(agent or {})
     except Exception:                                 # noqa: BLE001 - 没装 CLI 就没有清单
@@ -172,11 +186,14 @@ def options(agent: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     ``name`` 原样回发到 ``--model``，所以只能是 CLI 认的 id，不能是显示名。
     ``domains`` 留空：本接法还没有把图片/音频喂给 CLI，标成「能看图」就是骗人。
     """
+    prof = cli_registry.profile_of(agent)
     try:
         exe = cli_agent.exe_path(agent or {})
     except Exception:                                 # noqa: BLE001
         return []
     ids = models(agent or {})
+    if not ids:
+        ids = list(prof.get("suggested_models") or ())
     if not ids:
         return []
     title = _names(exe)

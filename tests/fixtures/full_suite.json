@@ -1,7 +1,7 @@
 {
   "schema": "full-suite/v1",
   "version": "0.1",
-  "updated": "2026-12-11",
+  "updated": "2026-12-27",
   "doc": "tests/全功能测试规划.md",
   "verdicts": ["PASS", "FAIL", "SKIP", "N/A"],
   "ops": ["eq", "ne", "in", "contains", "match", "range", "exists"],
@@ -15,6 +15,29 @@
   },
   "cost_policy": {"per_case_money": 0.1, "per_round_money": 0.5},
   "areas": [
+    {
+      "code": "LFR", "layer": "L2", "title": "导演台声音类型与教程录屏", "budget": 45, "state": "covered",
+      "cases": [
+        {"id": "FT-LFR-01", "entry": "cmd:python tests/test_longform_speech.py", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "对白、自白、旁白类型保持；正确字幕不能掩盖错误开口提示词", "cost": {"sec": 3, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-LFR-01.txt", "auto": "existing:tests/test_longform_speech.py"},
+        {"id": "FT-LFR-02", "entry": "cmd:node tests/probe_longform_recorder.js", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "授权后才录屏；分片写盘，暂停不计时，取消不启动，磁盘失败不虚报成功", "cost": {"sec": 2, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-LFR-02.txt", "auto": "existing:tests/probe_longform_recorder.js"},
+        {"id": "FT-LFR-03", "entry": "cmd:python -m unittest tests.test_longform_profile", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "切换配方同步执行模式与工作流、锁定编辑原子性、真实合片使用母带且不覆盖旧产物",
+         "cost": {"sec": 10, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-LFR-03.txt", "auto": "existing:tests/test_longform_profile.py"},
+        {"id": "FT-LFR-04", "entry": "cmd:node tests/probe_longform_profile.js", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "PATCH 配方、音频与首续段工作流一致，旧后端未同步模式时禁止继续执行",
+         "cost": {"sec": 1, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-LFR-04.txt", "auto": "existing:tests/probe_longform_profile.js"}
+      ]
+    },
     {
       "code": "STAT", "layer": "L0", "title": "仓库与构建卫生", "budget": 45, "state": "partial",
       "cases": [
@@ -102,7 +125,23 @@
          "expect": [{"target": "status", "op": "in", "value": [200, 400, 409]},
                     {"target": "body.detail", "op": "exists", "value": "app-exec"}],
          "judge": "⌷ 字段待核对：无渠道时必须是 400/409 + 中文原因，不许 500", "cost": {"sec": 3, "gpu": false, "money": 0},
-         "evidence": "data/tmp/full-suite/<run>/FT-GEN-03.json", "auto": "new"}
+         "evidence": "data/tmp/full-suite/<run>/FT-GEN-03.json", "auto": "new"},
+        {"id": "FT-GEN-04", "entry": "cmd:python tests/test_longform_continuity.py", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "口型与多参实际装配、硬切跳过、助手回退、版本恢复、有效切点前抽帧", "cost": {"sec": 5, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-GEN-04.txt", "auto": "existing:tests/test_longform_continuity.py"},
+        {"id": "FT-GEN-05", "entry": "cmd:node tests/probe_longform_continuity.js", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "模式分流、逐段上下文与请求期间改稿不被过时 AI 返回覆盖", "cost": {"sec": 1, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-GEN-05.txt", "auto": "existing:tests/probe_longform_continuity.js"},
+        {"id": "FT-GEN-06", "entry": "cmd:node tests/probe_longform_compose.js", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "剧本/指定参考图/音乐分镜依据、真实时长与气口请求、预览不覆盖、过期稿与锁定防护", "cost": {"sec": 1, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-GEN-06.txt", "auto": "existing:tests/probe_longform_compose.js"},
+        {"id": "FT-GEN-07", "entry": "cmd:node tests/probe_longform_simple_shots.js", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "创作模式如实显示、结构化描述与台词保留、当前镜头生成、批量影响数量及衔接真值", "cost": {"sec": 1, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-GEN-07.txt", "auto": "existing:tests/probe_longform_simple_shots.js"}
       ]
     },
     {
@@ -165,7 +204,13 @@
         {"id": "FT-AGENT-02", "entry": "http:GET /api/skill-packs", "setup": "E1", "input": {},
          "expect": [{"target": "status", "op": "eq", "value": 200}],
          "judge": "⌷ 空目录返回空数组不是 500；只装文本、分页读原文", "cost": {"sec": 2, "gpu": false, "money": 0},
-         "evidence": "data/tmp/full-suite/<run>/FT-AGENT-02.json", "auto": "existing:tests/test_skill_packs.py"}
+         "evidence": "data/tmp/full-suite/<run>/FT-AGENT-02.json", "auto": "existing:tests/test_skill_packs.py"},
+        {"id": "FT-AGENT-03", "entry": "ui:/", "setup": "E1",
+         "input": {"actions": ["咨询和取消", "确认单图和视频", "点名技能和 MCP 服务并补充分镜要求"]},
+         "expect": [{"target": "dom", "op": "exists", "value": "#hubToolsToggle"}],
+         "judge": "咨询、取消、失败均不建空画布。确认只发一单，刷新保留图片和可播放视频。多轮需求、素材、技能和指定服务交给画布助手并创建节点。",
+         "cost": {"sec": 20, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-AGENT-03.json",
+         "auto": "existing:tests/test_home_agent.py"}
       ]
     },
     {
@@ -229,7 +274,13 @@
          "expect": [{"target": "exit", "op": "eq", "value": 0}],
          "judge": "大画布从近景退回全局时保留选中并暂停流光，节点增减可跨过优化阈值",
          "cost": {"sec": 2, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-UI-03.json",
-         "auto": "existing:tests/test_canvas_zoom.py"}
+         "auto": "existing:tests/test_canvas_zoom.py"},
+        {"id": "FT-UI-04", "entry": "page:/", "setup": "E2", "input": {"query": "场景", "viewport": [1280, 720]},
+         "expect": [{"target": "dom", "op": "exists", "value": "#homeMatches .hm-item"},
+                    {"target": "console", "op": "eq", "value": "0 errors"}],
+         "judge": "全局搜索按来源分组、分页，中文输入不抢词，过期响应不覆盖结果，支持键盘选择和设置直达",
+         "cost": {"sec": 12, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-UI-04.json",
+         "auto": "existing:tests/test_home_search.py"}
       ]
     },
     {

@@ -272,6 +272,22 @@ class ProviderStoreTests(Base):
         self.assertEqual(ok["source"], "remote")
         self.assertEqual(len(ok["models"]), 2)
 
+    def test_failed_refresh_keeps_last_remote_catalog(self):
+        """拉目录失败必须沿用上次成功的远程清单，不能被静态候选冲掉。
+
+        2026-12-29 实测：zzai 拉到 550 个型号后一次 DNS 抖动点刷新，目录被冲成
+        3 个静态登记（source=static_unverified），几百个型号在导入面板集体消失。
+        """
+        provider_store.upsert_provider({"id": "demo", "base": "https://api.demo.com",
+                                        "policy_id": "media-async"})
+        provider_store.record_catalog("demo", ["demo/a", "demo/b"], source="remote",
+                                      meta={"demo/a": {"context_window": 128000}})
+        result = provider_store.catalog_result("demo", fetched=None, error="网络不通")
+        self.assertEqual(result["source"], "remote", "一次拉取失败把已有远程目录冲掉了")
+        self.assertEqual(result["models"], ["demo/a", "demo/b"])
+        self.assertIn("沿用", result["warning"])
+        self.assertEqual(result["meta"]["demo/a"]["context_window"], 128000)
+
     def test_key_change_invalidates_catalog(self):
         provider_store.upsert_provider({"id": "demo", "base": "https://api.demo.com",
                                         "policy_id": "openai-compatible"})
@@ -2654,7 +2670,11 @@ class VendorWizardTests(Base):
         self.assertNotIn(FAKE_KEY, res.text, "响应里出现了明文 Key")
         provider = provider_store.provider_of("a2afans")
         self.assertEqual(provider["base"], "https://openapi.a2afans.cn/api/v1")
-        self.assertEqual(provider["domains"], ["image", "text"], "预设的领域没带过来")
+        # domains 来源有两份：随包插件预设 image/video（启用时覆盖）与存档表
+        # image/text（插件被前序用例停用时）。验的是「预设领域带过来了」，
+        # 不锁死哪一份赢——锁死会随用例顺序红绿横跳。
+        self.assertIn(provider["domains"], (["image", "video"], ["image", "text"]),
+                      "预设的领域没带过来")
         model = provider_store.model_of("a2afans/image-2.5-sunburst")
         self.assertIsNotNone(model)
         self.assertEqual(model["name"], "Image 2.5 Sunburst", "型号名被改成小写了，上游会 404")
@@ -2685,6 +2705,57 @@ class VendorWizardTests(Base):
         self.assertEqual(res.status_code, 200, res.text)
         self.assertEqual(provider_store.catalog_of("siliconflow")["source"], "remote")
         self.assertEqual(provider_store.model_of("siliconflow/qwen-qwen3-8b")["name"], "Qwen/Qwen3-8B")
+
+    def test_wizard_records_full_catalog_when_list_is_capped_at_200(self):
+        """列表只展示前 200 个，但目录记录必须是厂商全集。
+
+        2026-12-29 实测：新建连接时只把前 200 个写进目录并标成已验证，
+        手填的第 201+ 个型号加完立刻被判「目录里已消失」（失效 3 个）。
+        """
+        names = ["m-%03d" % i for i in range(205)] + ["seedream-v5.5-i2i"]
+
+        def fake_probe(draft, path, method, key):
+            return {"ok": True, "status": 200, "latency_ms": 1, "models": names}
+
+        with mock.patch.object(provider_wizard.model_protocol, "probe", side_effect=fake_probe):
+            res = self.client.post("/api/provider-wizard/catalog", json={
+                "vendor_id": "siliconflow", "key": FAKE_KEY})
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual(body["count"], 200, "界面列表仍只展示前 200 个")
+        self.assertTrue(body["truncated"])
+        self.assertEqual(body["all_names"], names, "全集要随响应回传，提交时才能记完整")
+        done = self.client.post("/api/provider-wizard/commit", json={
+            "vendor_id": "siliconflow", "key": FAKE_KEY, "catalog_source": "remote",
+            "catalog": [{"name": n} for n in body["all_names"]],
+            "models": [{"name": "seedream-v5.5-i2i", "capability": "image"}],
+        })
+        self.assertEqual(done.status_code, 200, done.text)
+        cat = provider_store.catalog_of("siliconflow")
+        self.assertEqual(len(cat["models"]), len(names), "目录记录被截到 200 个了")
+        self.assertIn("seedream-v5.5-i2i", cat["models"])
+
+    def test_wizard_catalog_puts_declared_models_first(self):
+        """550 个型号里 500 多个没声明：有声明用途的必须排最前，不被返回顺序挤掉。"""
+        names = ["other-v9.9"] + ["m-%03d" % i for i in range(205)] + ["deepseek-v4-pro"]
+
+        def fake_probe(draft, path, method, key):
+            return {"ok": True, "status": 200, "latency_ms": 1, "models": names}
+
+        declared = {"deepseek-v4-pro": {"name": "deepseek-v4-pro", "capability": "text"}}
+        with mock.patch.object(provider_wizard.model_protocol, "probe", side_effect=fake_probe), \
+                mock.patch.object(provider_wizard.vendor_catalog, "declared_models",
+                                  return_value=declared):
+            res = self.client.post("/api/provider-wizard/catalog", json={
+                "vendor_id": "deepseek", "key": FAKE_KEY})
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual(body["count"], 200, "列表仍只展示 200 个")
+        self.assertEqual(body["total"], len(names))
+        self.assertEqual(body["all_names"], names, "全集要原样回传")
+        self.assertEqual(body["models"][0]["name"], "deepseek-v4-pro",
+                         "声明过的型号排最前（既在原始清单末尾，版本号也比 other-v9.9 低）")
+        self.assertTrue(body["models"][0].get("declared"))
 
     def test_catalog_reuses_saved_agent_key(self):
         """设置 →「AI 助手」的「拉取模型」：前端拿不到明文 Key，只传 agent_id。
@@ -3365,6 +3436,106 @@ class WizardModelsModeTests(unittest.TestCase):
         self.assertNotIn("mp-quick", self.page)
         self.assertNotIn("mp-qchip", self.page)
         self.assertNotIn("mp-quick", self.css)
+
+    def test_stale_skips_non_complete_catalog_and_wizard_sends_full_names(self):
+        """目录带 warning（未声明官方目录/可能不全）时不能判失效；
+        建连接提交的目录要带上界面截断之外的全集。"""
+        self.assertIn("if (cat.warning) return [];", self.page)
+        self.assertIn("all_names", self.wiz)
+        self.assertIn("state.catalogAll.length ? state.catalogAll : state.catalogIds", self.wiz)
+
+
+class MultimodalCatalogRecommendationTests(unittest.TestCase):
+    """拉取模型自动识别看图能力并推荐最新多模态对话型号（避免停在 4.7 等旧型号）。"""
+
+    def test_meta_extracts_modalities_and_created(self):
+        meta = model_protocol.model_meta({
+            "data": [
+                {"id": "deepseek-flash", "input_modalities": ["text", "image"]},
+                {"id": "deepseek-v4-pro", "input_modalities": ["text"]},
+                {"id": "glm-5.3-flash", "created": 1786636800},
+            ]
+        })
+        self.assertEqual(meta["deepseek-flash"]["input_modalities"], ["text", "image"])
+        self.assertEqual(meta["deepseek-v4-pro"]["input_modalities"], ["text"])
+        self.assertEqual(meta["glm-5.3-flash"]["created"], 1786636800)
+
+    def test_deepseek_recommends_multimodal_flash_via_input_modalities(self):
+        metas = {
+            "deepseek-flash": {"input_modalities": ["text", "image"]},
+            "deepseek-v4-pro": {"input_modalities": ["text"]},
+        }
+        group = vendor_catalog.group_of("openai-compatible")
+        rows = vendor_catalog.rank_chat_models(
+            vendor_catalog.classify(["deepseek-v4-pro", "deepseek-flash"],
+                                    group=group, metas=metas)
+        )
+        self.assertEqual(rows[0]["name"], "deepseek-flash")
+        self.assertTrue(rows[0]["vision"])
+        self.assertFalse(rows[1]["vision"])
+        self.assertEqual(vendor_catalog.pick_latest_chat(rows), "deepseek-flash")
+
+    def test_glm_recommends_latest_base_multimodal_over_old_and_niche(self):
+        names = [
+            "glm-4.5", "glm-4.6", "glm-4.7", "glm-4.7-flash",
+            "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx",
+            "glm-5.3-flashx-legal", "glm-5.4",
+        ]
+        metas = {
+            "glm-4.7-flash": {"created": 1760000000},
+            "glm-5.3-flash": {"created": 1786636800},
+            "glm-5.3-flashx": {"created": 1786636800},
+            "glm-5.3-flashx-legal": {"created": 1793620800},
+            "glm-5.4": {"created": 1795406400},
+        }
+        group = vendor_catalog.group_of("openai-compatible")
+        rows = vendor_catalog.rank_chat_models(
+            vendor_catalog.classify(names, group=group, metas=metas)
+        )
+        self.assertEqual(vendor_catalog.pick_latest_chat(rows), "glm-5.3-flash")
+        self.assertEqual(rows[0]["name"], "glm-5.3-flash")
+        self.assertTrue(rows[0]["vision"])
+
+    def test_builtin_presets_put_latest_multimodal_first(self):
+        glm = vendor_catalog.get("glm")
+        ds = vendor_catalog.get("deepseek")
+        self.assertEqual(glm["models"][0]["name"], "glm-5.3-flash")
+        self.assertEqual(ds["models"][0]["name"], "deepseek-flash")
+
+
+class SettingsModalTopOverlayFocusTests(unittest.TestCase):
+    """设置弹窗里打开的「新建连接」向导必须能打字（2026-12-20 用户实测）。
+
+    向导浮层挂在 `window.top.document`（嵌在 iframe 里会被裁掉），天然在设置弹窗的 DOM 之外。
+    设置的 `focusin` 兜底曾把这类落点当成「焦点跑到遮罩后面」，把焦点抢回分类按钮 ——
+    结果是 Key / 地址 / 型号名一个都打不进去（按钮照常能点），点「添加厂商」只会报
+    「这个协议需要 API Key」。同样的坑 import-simple 的导入弹窗也在踩。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sm = (ROOT / "static/js/settings-modal.js").read_text(encoding="utf-8")
+        cls.wiz = (ROOT / "static/js/provider-wizard.js").read_text(encoding="utf-8")
+
+    def test_wizard_and_import_modals_are_legal_focus_landings(self):
+        self.assertIn(".pw-modal", self.sm)
+        self.assertIn(".im-modal", self.sm)
+        self.assertIn("if (inTopOverlay(t)) return;", self.sm)
+
+    def test_focusin_no_longer_hardcodes_only_confirm_and_toast(self):
+        self.assertNotIn("t.closest('.cdlg-mask, .ux-toast-stack')", self.sm)
+
+    def test_tab_and_escape_belong_to_the_overlay(self):
+        self.assertIn("if (inTopOverlay(document.activeElement)) return;", self.sm)
+        self.assertIn("if (document.querySelector(TOP_OVERLAYS_OPEN)) return;", self.sm)
+
+    def test_wizard_really_mounts_on_top_document(self):
+        """前提：向导确实挂在顶层文档上，所以设置弹窗必须放行它。"""
+        self.assertIn("doc.body.appendChild(modal);", self.wiz)
+
+    def test_missing_key_error_focuses_the_field(self):
+        """报错要落到该填的地方：底栏那句话离输入框太远。"""
+        self.assertIn("try { $('pwKey').focus(); } catch (e) { /* noop */ }", self.wiz)
 
 
 if __name__ == "__main__":

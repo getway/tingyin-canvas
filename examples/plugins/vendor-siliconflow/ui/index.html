@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>硅基流动 SiliconFlow插件</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <h1>硅基流动 SiliconFlow插件</h1>
+      <p class="sub">国内聚合：开源对话模型 + FLUX/Kolors 生图，人民币计费。</p>
+    </div>
+    <span class="pill" id="state">等待主程序握手…</span>
+  </header>
+  <section class="card">
+    <h2>这个包装了什么</h2>
+    <table class="tbl"><tbody>
+      <tr><th>厂商</th><td>硅基流动（<code>siliconflow</code>）</td></tr>
+      <tr><th>站点</th><td><code>https://api.siliconflow.cn/v1</code></td></tr>
+      <tr><th>只读探测</th><td><code>GET /models</code></td></tr>
+      <tr><th>text</th><td><code>Qwen/Qwen3-32B</code> · siliconflow-chat</td></tr><tr><th>text</th><td><code>deepseek-ai/DeepSeek-V3</code> · siliconflow-chat</td></tr><tr><th>image</th><td><code>black-forest-labs/FLUX.1-schnell</code> · siliconflow-image</td></tr><tr><th>image</th><td><code>Kwai-Kolors/Kolors</code> · siliconflow-image</td></tr>
+    </tbody></table>
+    <p class="hint">国内站 api.siliconflow.cn 与国际站 api.siliconflow.com 的 Key 不互通，别串站。地址带 /v1，契约路径相对它拼。语音/TTS 是二进制返回端点，本包未声明音频契约。</p>
+  </section>
+  <section class="card">
+    <h2>出厂配置（包内只读）</h2>
+    <p class="hint">这里显示 <code>config/defaults.json</code> 的内容。它不含任何 Key。</p>
+    <pre id="factory">读取中…</pre>
+    <div class="row"><button type="button" id="btnRefresh">重新读取</button>
+    <span class="src" id="factorySrc"></span></div>
+  </section>
+  <section class="card">
+    <h2>怎么用起来</h2>
+    <ol class="steps">
+      <li>到「模型接入 → 新建连接」，厂商选 <strong>硅基流动</strong>。</li>
+      <li>接口地址已预填；只填你自己的 Key（或填 Key 的环境变量名）。</li>
+      <li>测连接 / 拉目录只打只读端点，不生成、不扣费。</li>
+      <li>勾选预设型号或目录型号保存后，画布与 AI 应用库就会出现。</li>
+    </ol>
+  </section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

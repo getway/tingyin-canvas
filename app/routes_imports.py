@@ -172,6 +172,16 @@ async def get_import_job(job_id: str):
     return {"job": _view(job)}
 
 
+@router.post("/api/imports/{job_id}/retry")
+async def retry_import_job(job_id: str):
+    _claim_slot()
+    job = imports.retry(job_id)
+    if not job:
+        raise HTTPException(status_code=404,
+                            detail="导入包已过期清理或记录不存在，请重新上传导入")
+    return {"job": _view(job)}
+
+
 @router.post("/api/imports/{job_id}/cancel")
 async def cancel_import_job(job_id: str):
     """取消：只置标记，worker 在下一条目开始时收摊，已写入的保留。"""

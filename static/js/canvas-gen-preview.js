@@ -27,6 +27,11 @@
      任务，靠一个诚实的计时比编一个假百分比有用。 */
   var tags = Object.create(null);
   var lastData = Object.create(null);
+  /* 普通生成（画布直接点「生成」）不经 watch()，任务号只能从轮询报文里认领。
+     卡片右上角「停止」靠它才有出口——以前只有派生任务（插帧 / 长视频段）带任务号，
+     普通视频卡在预览帧铺上来之后，基线 badge 里的 × 又被盖住，等于没有取消入口。 */
+  var taskIds = Object.create(null);
+  var cancelling = Object.create(null);   // nodeId -> 已发取消的任务号（等终态，别再露按钮）
   /* 失败的卡：nodeId → 一句话原因。任务失败时不再把占位卡静默撤掉——卡留在画布上
      带着红条，用户回头能看见「刚点的那次怎么没了」。刷新后由 resumePending 重放。 */
   var failed = Object.create(null);
@@ -202,11 +207,18 @@
     return el ? el.querySelector('.cgp-cancel') : null;
   }
 
-  /* 按钮跟 tags 里的 taskId 同步：有任务才露出来，任务换了或图层重建了要重置 */
+  function taskIdOf(nodeId) {
+    var t = tags[nodeId];
+    var id = String((t && t.taskId) || taskIds[nodeId] || '');
+    if (id && cancelling[nodeId] === id) return '';
+    return id;
+  }
+
+  /* 按钮跟任务号同步：有任务才露出来，任务换了或图层重建了要重置 */
   function syncCancel(el, nodeId) {
     var btn = cancelBtn(el);
     if (!btn) return;
-    var taskId = String((tags[nodeId] && tags[nodeId].taskId) || '');
+    var taskId = taskIdOf(nodeId);
     if (!taskId) { btn.hidden = true; return; }
     if (btn.dataset.task === taskId && !btn.disabled) { btn.hidden = false; return; }
     btn.hidden = false;
@@ -217,10 +229,12 @@
   }
 
   function cancelTask(nodeId) {
+    var taskId = taskIdOf(nodeId);
+    if (!taskId) return;
+    cancelling[nodeId] = taskId;    /* 请求发出后按钮立刻失效，连点不会再发第二条 */
     var t = tags[nodeId];
-    if (!t || !t.taskId) return;
-    var taskId = t.taskId;
-    t.taskId = '';                  /* 请求发出后按钮立刻失效，连点不会再发第二条 */
+    if (t) t.taskId = '';
+    if (taskIds[nodeId] === taskId) taskIds[nodeId] = '';
     var btn = cancelBtn(layers[nodeId]);
     if (btn) { btn.disabled = true; btn.textContent = '…'; btn.title = '正在停止…'; }
     originalFetch('/api/gen/tasks/' + encodeURIComponent(taskId) + '/cancel', { method: 'POST' })
@@ -229,16 +243,29 @@
       })
       .catch(function () {
         /* 失败（任务已经结束 / 后端撤了这条）：按钮放回去，让用户能再点一次 */
-        if (!tags[nodeId]) return;
-        tags[nodeId].taskId = taskId;
+        if (cancelling[nodeId] === taskId) delete cancelling[nodeId];
+        if (tags[nodeId]) tags[nodeId].taskId = taskId;
+        taskIds[nodeId] = taskId;
         var b = cancelBtn(layers[nodeId]);
         if (b) { b.disabled = false; b.textContent = '停止'; b.title = '没停掉，再点一次'; }
       });
   }
 
+  /* 长视频子节点卡底部有 72px 状态/提示词条、卡外还有 20px 元信息行：
+     直接把预览层挂进 .h3-media 内，天然只盖媒体区，绝不压住底部状态条或按钮。 */
+  function mountOf(host) {
+    if (!host) return null;
+    if (host.classList && host.classList.contains('lf-child-node')) {
+      var m = host.querySelector && host.querySelector('.h3-media');
+      if (m) return m;
+    }
+    return host;
+  }
+
   function build(nodeId) {
     var host = nodeEl(nodeId);
-    if (!host) return null;
+    var mount = mountOf(host);
+    if (!mount) return null;
     var el = document.createElement('div');
     el.className = 'cgp-layer';
     var bar = document.createElement('div');
@@ -247,11 +274,16 @@
     var msgSpan = document.createElement('span');
     msgSpan.className = 'cgp-err-msg';
     bar.appendChild(msgSpan);
-    /* 失败卡上的两个出口：复制错误全文 + AI 诊断（把错误与这次提交的内容一起
-       交给画布助手）。默认随红条一起 hidden，paintFailed 才显。 */
+    /* 失败卡上的出口：重试 + 复制错误全文 + AI 诊断。
+       重试只在提交方给了重试入口时显示（工具/占位卡失败会带；没有可重放请求的失败
+       不显示，免得点了还是同一个错）。复制/AI 诊断默认随红条一起 hidden，
+       paintFailed 才显。 */
     var acts = document.createElement('span');
     acts.className = 'cgp-err-acts';
     acts.hidden = true;
+    var retryBtn = errActionBtn('retry', '用这次的提交信息重新跑一遍', '重试');
+    retryBtn.hidden = true;
+    acts.appendChild(retryBtn);
     acts.appendChild(errActionBtn('copy', '复制错误信息（含完整原因）', '复制'));
     acts.appendChild(errActionBtn('diag', '让 AI 助手看这段错误和这次提交的参数，给出原因与改法', 'AI 诊断'));
     acts.addEventListener('click', function (ev) {
@@ -262,7 +294,8 @@
       ev.preventDefault();
       ev.stopPropagation();
       var act = b.getAttribute('data-err-act');
-      if (act === 'copy') copyErrText(nodeId);
+      if (act === 'retry') retryNode(nodeId);
+      else if (act === 'copy') copyErrText(nodeId);
       else if (act === 'diag') diagnoseNode(nodeId);
     });
     bar.appendChild(acts);
@@ -280,7 +313,7 @@
     el.appendChild(cancel);
     mediaFor(el, 'image');          // 先备一个 <img>：没帧时由 .cgp-bare 藏起来
     layers[nodeId] = el;
-    host.appendChild(el);
+    mount.appendChild(el);
     return el;
   }
 
@@ -290,8 +323,9 @@
   function ensure(nodeId) {
     var el = layers[nodeId];
     var host = nodeEl(nodeId);
-    if (!host) return null;
-    if (el && el.parentNode === host) return el;
+    var mount = mountOf(host);
+    if (!mount) return null;
+    if (el && el.parentNode === mount) return el;
     var src = el ? (el.getAttribute('data-media-src') || '') : '';
     var kind = el ? (el.getAttribute('data-media-kind') || 'image') : 'image';
     if (el && el.parentNode) el.parentNode.removeChild(el);
@@ -302,7 +336,12 @@
 
   function paint(nodeId, data) {
     var status = String(data && data.status || '');
-    if (!RUNNING[status]) { drop(nodeId); return; }
+    if (!RUNNING[status]) {
+      drop(nodeId);
+      delete taskIds[nodeId];
+      delete cancelling[nodeId];
+      return;
+    }
     lastData[nodeId] = data;
     var progress = (data && data.progress) || {};
     /* 帧在 progress.preview 里（comfy.progress 合并 tick 时顺手带的），不是任务顶层 */
@@ -341,6 +380,12 @@
     var snap = (data.request && data.request.snapshot) || {};
     var nodeId = String(data.node_id || snap.node_id || '');
     if (!nodeId) return;
+    /* 单任务轮询报文自带任务号（id）：普通生成靠它把「停止」露到卡片右上角 */
+    var taskId = String(data.id || data.task_id || '');
+    if (taskId) {
+      taskIds[nodeId] = taskId;
+      if (tags[nodeId] && !tags[nodeId].taskId) tags[nodeId].taskId = taskId;
+    }
     try { paint(nodeId, data); } catch (e) { /* 预览是装饰，出错不影响生成 */ }
   }
 
@@ -403,6 +448,8 @@
     nodeId = String(nodeId || '');
     delete tags[nodeId];
     delete lastData[nodeId];
+    delete taskIds[nodeId];
+    delete cancelling[nodeId];
     clearFailed(nodeId);        // 成功要顺带收掉上一轮留下的红条/角标
   }
 
@@ -585,6 +632,9 @@
     if (span && span.textContent !== msg) span.textContent = msg;
     var acts = bar && bar.querySelector('.cgp-err-acts');
     if (acts) acts.hidden = false;
+    /* 只有提交方留了可重放请求的失败才露「重试」；没有的不给假按钮 */
+    var rb = bar && bar.querySelector('[data-err-act="retry"]');
+    if (rb) rb.hidden = !row.retry;
     var fill = bar && bar.querySelector('i');
     if (fill) fill.style.width = '100%';
     el.setAttribute('title', msg);       // 长报错靠悬停看全文
@@ -649,16 +699,41 @@
       msg: brief(message),
       full: String(message == null ? '' : message).replace(/\s+/g, ' ').trim() || '任务失败',
       badge: badge,
-      detail: (opts && opts.detail) || null
+      detail: (opts && opts.detail) || null,
+      /* 重试入口只活在内存里；失败现场（detail）与可重放请求（node.pending.retry）
+         各自落盘，刷新后由 resumePending 重新接回回调 */
+      retry: (opts && typeof opts.retry === 'function') ? opts.retry : null
     };
     delete tags[nodeId];
     delete lastData[nodeId];
+    delete taskIds[nodeId];
+    delete cancelling[nodeId];
     if (badge) {
       drop(nodeId);                          // 万一还挂着进度层，先撤掉
       idBadge(nodeId, 0);
     } else {
       idError(nodeId, 0);
     }
+  }
+
+  /* 点失败卡上的「重试」：先清掉这一轮的红条/角标，再把同一张卡交回重放函数。
+     重放失败会再次 markFailed（红条重新贴回来），成功则照常走 done / 进度层。 */
+  function retryNode(nodeId) {
+    nodeId = String(nodeId || '');
+    var row = failed[nodeId];
+    if (!row || typeof row.retry !== 'function') {
+      toastMsg('这条失败没有可重试的提交记录', true);
+      return false;
+    }
+    var fn = row.retry;
+    clearFailed(nodeId);
+    try {
+      var out = fn();
+      if (out && typeof out.catch === 'function') out.catch(function () { });
+    } catch (e) {
+      toastMsg('重试失败：' + (e && e.message ? e.message : e), true);
+    }
+    return true;
   }
 
   function clearFailed(nodeId) {
@@ -689,6 +764,7 @@
 
   window.__cgp = { watch: watch, done: finish, fail: finish, paint: paint,
                    caption: captionOf, error: markFailed, clearError: clearFailed,
+                   retry: retryNode,
                    /* 失败卡与底栏共用同一个「AI 诊断」出口：两处都调它，别各写一份提示词 */
                    diagnose: diagnoseNode, copyError: copyErrText,
                    diagText: diagText, buildDiagText: buildDiagText,

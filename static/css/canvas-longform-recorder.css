@@ -1,0 +1,17 @@
+.lfd-speech-summary { display: grid; gap: 6px; margin: 8px 0; }
+.lfd-speech-row { border-left: 3px solid #7c9ad8; padding: 6px 10px; background: var(--bg-elevated, rgba(120,140,180,.08)); border-radius: 5px; }
+.lfd-speech-row[data-speech-kind="monologue"] { border-color: #aa87d6; }
+.lfd-speech-row[data-speech-kind="narration"] { border-color: #61aaa1; }
+.lfd-speech-row b { font-size: 11px; }
+.lfd-speech-row p { margin: 4px 0 0; white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
+.lfd-speech-row small { opacity: .65; }
+[data-lfr="open"] { border: 1px solid var(--border, #5556); background: var(--bg-elevated, transparent); color: inherit; border-radius: 7px; padding: 6px 10px; cursor: pointer; white-space: nowrap; }
+.lfd-recorder { position: fixed; z-index: 110000; right: 16px; bottom: 16px; width: min(370px, calc(100vw - 32px)); box-sizing: border-box; max-height: calc(100vh - 32px); overflow: auto; padding: 16px; background: var(--bg-panel, #222631); color: var(--text, #f0f1f5); border: 1px solid var(--border, #747a8e); border-radius: 14px; box-shadow: 0 8px 40px #0005; font: 13px/1.5 system-ui, sans-serif; }
+.lfd-recorder[hidden] { display: none; }
+.lfr-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lfr-note { opacity: .72; font-size: 12px; }
+.lfr-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.lfd-recorder button { font: inherit; color: inherit; background: #7b86b622; border: 1px solid #8993af55; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.lfd-recorder button:disabled { opacity: .4; cursor: default; }
+.lfd-recorder small { overflow-wrap: anywhere; }
+.lfr-mic { display: flex; align-items: center; gap: 6px; }

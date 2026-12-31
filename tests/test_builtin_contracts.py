@@ -34,13 +34,20 @@ PLACEHOLDER_RX = re.compile(
     r"^(?:model-|h3-)[\w.-]+\.(?:safetensors|ckpt|pt|pth|bin|gguf|onnx)$", re.I)
 
 
+def _object_info() -> dict:
+    try:
+        return comfy.object_info() or {}
+    except Exception:  # noqa: BLE001 - ComfyUI 离线时 object_info 不可用
+        return {}
+
+
 def _is_output_node(class_type: str) -> bool:
     """是不是「写盘节点」——问机器声明的 `output_node`，不靠类名。
 
     `VHS_VideoCombine` 类名里既没有 save 也没有 preview，靠正则猜会漏掉 h3 全系
     的成片节点（这张表以前就漏过一次：只认 `Save*`，h3 的成片被当成悬空）。
     """
-    return bool((comfy.object_info().get(class_type) or {}).get("output_node"))
+    return bool((_object_info().get(class_type) or {}).get("output_node"))
 
 
 def _config(app_id: str) -> dict:
@@ -49,7 +56,7 @@ def _config(app_id: str) -> dict:
 
 
 def _class_entry(class_type: str) -> dict:
-    return (comfy.object_info() or {}).get(class_type) or {}
+    return _object_info().get(class_type) or {}
 
 
 def _declared_inputs(class_type: str) -> dict:
@@ -100,6 +107,8 @@ class StaticContractTests(unittest.TestCase):
                 cfg_path = Path(str(wf_path).replace(".json", ".config.json"))
                 self.assertTrue(wf_path.exists(), f"缺工作流文件：{wf_path}")
                 self.assertTrue(cfg_path.exists(), f"缺契约文件：{cfg_path}")
+                if app.get("ship") is False:
+                    continue  # 不随包分发（如 Pika 双采需自备映射），不进 fixture 真值表
                 self.assertIn(str(app["id"]), B.APPS, "契约存在但没进 fixture 真值表")
 
     def test_a02_every_entry_lands_on_a_real_target(self):
@@ -111,6 +120,8 @@ class StaticContractTests(unittest.TestCase):
           3. autogrow 组的合法展开（`ref_images.ref_image_8` 这种模板只声明组名）。
         三级都不成立，说明契约在往一个不存在的输入写值 —— 提交时会静默丢素材。
         """
+        if not _object_info():
+            self.skipTest("ComfyUI 离线，object_info 不可用（环境缺失）")
         for app_id in B.app_ids():
             workflow = B.template_of(app_id)
             spec = workflow_spec.load(B.workflow_name(app_id))
@@ -169,6 +180,8 @@ class StaticContractTests(unittest.TestCase):
         只认 `MiniMaxH3ReferenceToVideo` 一个类，换成 `MiniMaxH3UnifiedToVideo`
         就少一半槽位（ref_image_4..9 全丢），所以这里顺带验证「换个类也算得出同样的上限」。
         """
+        if not _object_info():
+            self.skipTest("ComfyUI 离线，object_info 不可用（环境缺失）")
         for app_id in B.app_ids():
             workflow = B.template_of(app_id)
             grown: dict[tuple, int] = {}
@@ -193,6 +206,8 @@ class StaticContractTests(unittest.TestCase):
 
     def test_a05_primary_output_reaches_a_save_node(self):
         """A05 契约声明的成片节点必须真实存在，且能从它走到保存节点。"""
+        if not _object_info():
+            self.skipTest("ComfyUI 离线，object_info 不可用（环境缺失）")
         for app_id in B.app_ids():
             with self.subTest(app=app_id):
                 primary = B.primary_of(app_id)

@@ -1036,8 +1036,10 @@
     var segs = segsOf();
     box.innerHTML = segs.map(function (s, i) {
       var tag = s.cut_kind === 'silence' ? '闭口 ' + (s.cut_span || 0).toFixed(2) + 's'
-        : (s.cut_kind === 'hard' ? '硬切' : '结尾');
-      var cls = s.cut_kind === 'silence' ? 'ok' : (s.cut_kind === 'hard' ? 'warn' : '');
+        : (s.cut_kind === 'dip' ? '气口 ' + (s.cut_span || 0).toFixed(2) + 's'
+          : (s.cut_kind === 'hard' ? '硬切' : '结尾'));
+      var cls = s.cut_kind === 'silence' ? 'ok'
+        : (s.cut_kind === 'dip' ? 'ok' : (s.cut_kind === 'hard' ? 'warn' : ''));
       return '<div class="as-row" data-i="' + i + '">' +
         '<b>' + (i + 1) + '</b>' +
         '<span class="as-range">' + s.start.toFixed(2) + ' – ' + s.end.toFixed(2) + 's</span>' +

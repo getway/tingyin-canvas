@@ -1,0 +1,109 @@
+{
+  "spec_version": 2,
+  "title": "视频超分 · RelayVSR 2x",
+  "workflow": "canvas/VID-Upscale-RelayVSR-X2.json",
+  "profile": "full",
+  "custom_quota": 1,
+  "expose_extra": [],
+  "outputs": {
+    "primary": {
+      "node": "9",
+      "kind": "video"
+    },
+    "all": [
+      {
+        "node": "9",
+        "kind": "video"
+      }
+    ],
+    "routes": [
+      {
+        "node": "9",
+        "kind": "video",
+        "role": "primary",
+        "label": "视频超分结果",
+        "stage": 1,
+        "depth": 1,
+        "only": 1
+      }
+    ]
+  },
+  "locked": [
+    {
+      "node": "3",
+      "input": "unet_name",
+      "value": "model-relayvsr-x2-unet.safetensors",
+      "reason": "RelayVSR 倍数由权重决定（节点无倍数参数），2x 主模型走占位符映射；与 4x 的 VAE 配对，不得混装"
+    },
+    {
+      "node": "6",
+      "input": "vae_name",
+      "value": "model-relayvsr-x2-vae.safetensors",
+      "reason": "RelayVSR Flash 解码 VAE 与主模型倍数必须配对（x2 配 x2），走占位符映射"
+    },
+    {
+      "node": "5",
+      "input": "steps",
+      "value": 1,
+      "reason": "RelayVSR 是单步蒸馏模型（节点说明要求 1 步 cfg 1），多步不改善结果只翻倍耗时"
+    },
+    {
+      "node": "5",
+      "input": "cfg",
+      "value": 1.0,
+      "reason": "单步修复不吃 CFG"
+    },
+    {
+      "node": "5",
+      "input": "sampler_name",
+      "value": "euler",
+      "reason": "官方模板的采样器/调度器组合，换别的等于改训练时调度"
+    },
+    {
+      "node": "5",
+      "input": "scheduler",
+      "value": "simple",
+      "reason": "与官方模板一致"
+    },
+    {
+      "node": "5",
+      "input": "denoise",
+      "value": 1.0,
+      "reason": "完整修复；调低等于保留插值软化"
+    },
+    {
+      "node": "7",
+      "input": "detail",
+      "value": 1.0,
+      "reason": "解码器细节保留度：1 为完整模型输出，调低向双三次插值软化退化"
+    },
+    {
+      "node": "9",
+      "input": "filename_prefix",
+      "value": "upscale/relayvsr-x2",
+      "reason": "产物目录固定，输出解析依赖它；倍数不进逻辑判断，两档各一条模板"
+    }
+  ],
+  "standard": [
+    {
+      "var": "source_video",
+      "node": "1",
+      "input": "file",
+      "scale": {
+        "kind": "identity"
+      },
+      "kind": "slot",
+      "required": true
+    },
+    {
+      "var": "seed",
+      "node": "5",
+      "input": "seed",
+      "scale": {
+        "kind": "identity"
+      }
+    }
+  ],
+  "custom": [],
+  "fields": []
+}

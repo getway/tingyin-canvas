@@ -219,8 +219,42 @@
     toast('正文里找不到这条引用');
   }
 
+  /* 长提示词折叠：估算折行数 >2 才折（CJK 按 1 字宽、其余 0.55 估）。
+     折叠只改框高，不动正文/生成逻辑；聚焦编辑自动展开、失焦收回，
+     点「展开提示词」显式展开后失焦不收，再点「收起」才收。 */
+  function promptIsLong(ta, s) {
+    const w = (ta && ta.clientWidth) || 0;
+    if (!w) return s.length > 90;
+    const fs = parseFloat(getComputedStyle(ta).fontSize) || 12.5;
+    const perLine = Math.max(8, (w - 24) / fs);
+    let lines = 0;
+    for (const seg of s.split('\n')) {
+      let units = 0;
+      for (const ch of seg) units += ch.charCodeAt(0) > 255 ? 1 : 0.55;
+      lines += Math.max(1, Math.ceil(units / perLine));
+      if (lines > 2) return true;
+    }
+    return false;
+  }
+  function paintPromptFold(text) {
+    const ta = dock.querySelector('.nd-prompt');
+    const btn = dock.querySelector('.nd-prompt-fold');
+    if (!ta || !btn) return;
+    const s = typeof text === 'string' ? text : (ta.value || '');
+    const long = promptIsLong(ta, s);
+    const open = ndState.large || ndState.promptEditing || ndState.promptOpen;
+    const folded = long && !open;
+    const was = dock.classList.contains('nd-prompt-folded');
+    dock.classList.toggle('nd-prompt-folded', folded);
+    btn.hidden = !long || ndState.large;
+    const label = (folded || (!open && long)) ? '展开提示词 ▾' : '收起提示词 ▴';
+    if (btn.textContent !== label) btn.textContent = label;
+    if (was !== folded) { schedulePromptChips(); if (window.__ndWake) window.__ndWake(2); }
+  }
+
   /* 字数 + 引用计数一起刷（缺图时数字转琥珀色） */
   function paintCount(n, text) {
+    paintPromptFold(text);
     const cnt = dock.querySelector('.nd-count');
     const s = typeof text === 'string' ? text : '';
     if (cnt) {
@@ -437,18 +471,31 @@
   }
 
 
-  /* ------------------------- @ 选素材（提示词内插引用） -------------------------
-     用户口径（2026-11-15）：「@ 会自动可选资源，并且里面有预览图」。
-     候选取本节点**上游实际接到的素材**，编号口径与提交完全同一份（refListOf：
-     图片 9 / 视频 3 / 音频 3，组内从 1 编号），所以列表里写 P2，插进去的就是
-     提交时会变成 <Picture 2> 的那一张，不会出现「选的是第二张、生成用的是第三张」。
-     插入写法跟「libtv 转换」开关一致：开 → {{Mixed 2}}（提交前再改写）；
-     关 → <Picture 2>（原文即最终文本）。关着开关还塞 {{}} 会原样送进工作流。 */
-  const mention = { open: false, start: -1, query: '', items: [], sel: 0, dismissed: -1 };
+  /* ------------------------- @ 选素材（提示词内插引用 + 直连画布/资产库） -------------------------
+     用户口径（2026-11-15 / 2026-12-31）：
+       · 「@ 会自动可选资源，并且里面有预览图」；
+       · 大画布拉线麻烦：除「已引用」的上游素材外，支持在 @ 菜单里按「素材引用
+         （图片 / 视频 / 音频 / 文本）」和「资产（资产库）」直接挑选，选中即自动
+         连线（资产库条目自动落到宿主左侧并连线）并按新编号插入引用标签。
+     编号口径与提交完全同一份（refListOf：图片 9 / 视频 3 / 音频 3，组内从 1 编号）。
+     插入写法跟「libtv 转换」开关一致：开 → {{Mixed 2}}；关 → <Picture 2>。 */
+  const mention = {
+    open: false, start: -1, caret: -1, query: '', boxQuery: '', view: '',
+    items: [], sel: 0, dismissed: -1,
+    assets: [], assetLoading: false, assetErr: '', assetSeq: 0, assetTimer: null, assetLastQ: null
+  };
   let mentionEl = null;
 
-  const MENTION_CN = { image: '参考图', video: '参考视频', audio: '参考音频' };
-  const MENTION_SHORT = { image: '图', video: '视频', audio: '音频' };
+  const MENTION_CN = { image: '参考图', video: '参考视频', audio: '参考音频', text: '文本' };
+  const MENTION_SHORT = { image: '图', video: '视频', audio: '音频', text: '文本' };
+  const MENTION_CAP = { image: 9, video: 3, audio: 3 };
+  const MENTION_ICO = {
+    image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>',
+    video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg>',
+    audio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>',
+    text: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>',
+    asset: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M9 14h6"/></svg>'
+  };
 
   function refTokenOf(kind, idx) {
     const on = !!(window.__h3 && window.__h3.refConvertOn && window.__h3.refConvertOn());
@@ -458,17 +505,337 @@
     return (kind === 'image' || kind === 'picture') ? `{{Mixed ${idx}}}` : `{{${tag} ${idx}}}`;
   }
 
+  function guessMediaKindByUrl(url, explicitKind) {
+    const k = String(explicitKind || '').toLowerCase();
+    if (k === 'video' || k === 'audio' || k === 'image') return k;
+    return /\.(mp4|webm|mov|m4v|avi|mkv)(\?|$)/i.test(String(url || '')) ? 'video'
+      : /\.(mp3|wav|m4a|aac|flac|ogg|opus)(\?|$)/i.test(String(url || '')) ? 'audio' : 'image';
+  }
+
+  /* 从画布节点提取可作为上游参考的媒体（与 refListOf / upstreamRefList 同口径：
+     只认 node.images，版本化节点取 finalUrl 那一张） */
+  function nodeMediaItems(nd) {
+    if (!nd || !Array.isArray(nd.images) || !nd.images.length) return [];
+    const urlOf = it => (typeof it === 'string' ? it : (it && (it.url || it.path || it.src)) || '');
+    const picked = nd.finalUrl ? nd.images.filter(m => urlOf(m) === nd.finalUrl) : [];
+    const list = picked.length ? picked : nd.images;
+    const out = [];
+    list.forEach(m => {
+      const url = urlOf(m);
+      if (!url) return;
+      out.push({
+        url,
+        kind: guessMediaKindByUrl(url, m && m.kind),
+        name: String((m && (m.name || m.label)) || nd.name || nd.title || nd.id || '')
+      });
+    });
+    return out;
+  }
+
+  function nodeDisplayName(nd, fallbackUrl) {
+    if (!nd) return '';
+    const raw = String(nd.name || nd.title || '').trim();
+    if (raw) return raw;
+    const items = nodeMediaItems(nd);
+    if (items[0] && items[0].name) return items[0].name;
+    if (nd.type === 'prompt') {
+      const t = String(nd.text || nd.prompt || '').trim().replace(/\s+/g, ' ');
+      if (t) return t.slice(0, 24) + (t.length > 24 ? '…' : '');
+    }
+    if (fallbackUrl) {
+      const seg = String(fallbackUrl).split('?')[0].split('/').pop();
+      if (seg) return decodeURIComponent(seg);
+    }
+    return String(nd.id || '');
+  }
+
   function mentionPool(n) {
     if (!n) return [];
-    return refListOf(n.id).map(r => ({ ...r, token: refTokenOf(r.kind, r.index) }));
+    return refListOf(n.id).map(r => ({
+      ...r, itemType: 'ref', token: refTokenOf(r.kind, r.index)
+    }));
+  }
+
+  /* 画布上可直接连线引用的候选节点（按 image / video / audio / text 分桶） */
+  function canvasMentionCandidates(hostId) {
+    const out = { image: [], video: [], audio: [], text: [] };
+    const s = st();
+    if (!s || !hostId) return out;
+    const ab = window.__ab;
+    const linked = new Set((s.connections || []).filter(c => c.to === hostId).map(c => c.from));
+    const connectedMap = new Map();
+    refListOf(hostId).forEach(r => { if (r.srcId && !connectedMap.has(r.srcId)) connectedMap.set(r.srcId, r); });
+    (s.nodes || []).forEach(nd => {
+      if (!nd || nd.id === hostId) return;
+      if (window.__longform && window.__longform.isLongform && window.__longform.isLongform(nd)) return;
+      if (ab && ab.wouldCycle && ab.wouldCycle(s, nd.id, hostId)) return;
+      if (nd.type === 'prompt') {
+        const text = String(nd.text || nd.prompt || '').trim();
+        out.text.push({
+          itemType: 'canvas-text', kind: 'text', nodeId: nd.id,
+          name: nodeDisplayName(nd), snippet: text.replace(/\s+/g, ' ').slice(0, 42),
+          linked: linked.has(nd.id)
+        });
+        return;
+      }
+      const items = nodeMediaItems(nd);
+      if (!items.length) return;
+      const first = items[0];
+      if (!out[first.kind]) return;
+      const connRef = connectedMap.get(nd.id);
+      out[first.kind].push({
+        itemType: 'canvas-media', kind: first.kind, nodeId: nd.id,
+        url: first.url, name: nodeDisplayName(nd, first.url),
+        linkedCode: connRef ? connRef.code : '',
+        linkedIndex: connRef ? connRef.index : 0
+      });
+    });
+    return out;
+  }
+
+  function mentionEffectiveQuery() {
+    const bq = String(mention.boxQuery || '').trim();
+    return bq || String(mention.query || '').trim();
   }
 
   function mentionMatch(it, q) {
     if (!q) return true;
     const s = q.toLowerCase();
-    return [it.code.toLowerCase(), String(it.index),
-      String(it.name || '').toLowerCase(),
-      MENTION_CN[it.kind], MENTION_SHORT[it.kind]].join(' ').indexOf(s) >= 0;
+    return [
+      it.code || '', String(it.index || ''), it.name || '', it.nodeId || '',
+      it.snippet || '', it.assetId || '',
+      MENTION_CN[it.kind] || '', MENTION_SHORT[it.kind] || ''
+    ].join(' ').toLowerCase().indexOf(s) >= 0;
+  }
+
+  function fetchMentionAssets(q) {
+    const query = String(q || '').trim();
+    if (mention.assetLastQ === query && !mention.assetLoading && !mention.assetErr) return;
+    const seq = ++mention.assetSeq;
+    mention.assetLoading = true;
+    mention.assetErr = '';
+    mention.assetLastQ = query;
+    const params = new URLSearchParams();
+    params.set('limit', '24');
+    params.set('sort', 'updated');
+    if (query) params.set('q', query);
+    fetch('/api/assets?' + params.toString())
+      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(data => {
+        if (seq !== mention.assetSeq) return;
+        const rows = Array.isArray(data && data.assets) ? data.assets : [];
+        mention.assets = rows.filter(a => a && a.url).map(a => {
+          const kind = guessMediaKindByUrl(a.url, a.kind);
+          return {
+            itemType: 'library-asset', kind, assetId: String(a.id || ''),
+            url: String(a.url || ''), thumb: String(a.thumb || a.url || ''),
+            name: String(a.name || a.filename || a.id || '资产'),
+            raw: a
+          };
+        });
+        mention.assetLoading = false;
+        if (mention.open) renderMentionBody();
+      })
+      .catch(err => {
+        if (seq !== mention.assetSeq) return;
+        mention.assetLoading = false;
+        mention.assetErr = (err && err.message) || '资产库加载失败';
+        if (mention.open) renderMentionBody();
+      });
+  }
+
+  function scheduleMentionAssetSearch(q) {
+    clearTimeout(mention.assetTimer);
+    mention.assetTimer = setTimeout(() => {
+      if (mention.open) fetchMentionAssets(q);
+    }, 160);
+  }
+
+  function mentionRowThumbHtml(it) {
+    if (it.kind === 'image' && it.url) {
+      return `<img src="${esc(thumbUrl(it.thumb || it.url, 96))}" data-src="${esc(it.url)}" alt="" draggable="false"`
+        + ` onerror="this.onerror=null;this.src=this.dataset.src">`;
+    }
+    if (it.kind === 'video' && it.url) {
+      return `<img src="${esc(thumbUrl(it.thumb || it.url, 96))}" alt="" draggable="false"`
+        + ` onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">`
+        + `<span class="nd-mi-ico" style="display:none">▶</span>`;
+    }
+    if (it.kind === 'audio') return '<span class="nd-mi-ico">♪</span>';
+    if (it.kind === 'text') return '<span class="nd-mi-ico">T</span>';
+    return '<span class="nd-mi-ico">◈</span>';
+  }
+
+  function mentionItemRowHtml(it, idx, sel) {
+    if (it.itemType === 'cat') {
+      const cnt = it.count != null ? `<span class="nd-mi-cnt">${it.count}</span>` : '';
+      return `<div class="nd-mi nd-mi-cat${idx === sel ? ' sel' : ''}" data-mention-idx="${idx}">`
+        + `<span class="nd-mi-cat-ico">${MENTION_ICO[it.cat] || ''}</span>`
+        + `<span class="nd-mi-name">${esc(it.label)}</span>`
+        + cnt + `<span class="nd-mi-arr">›</span></div>`;
+    }
+    const kindCls = it.kind === 'video' ? ' is-v' : it.kind === 'audio' ? ' is-a' : it.kind === 'text' ? ' is-t' : '';
+    let badge = '';
+    let right = '';
+    if (it.itemType === 'ref') {
+      badge = `<b class="nd-mi-code">${esc(it.code)}</b>`;
+      right = `<code class="nd-mi-tok">${esc(it.token)}</code>`;
+    } else if (it.itemType === 'canvas-media') {
+      badge = it.linkedCode
+        ? `<b class="nd-mi-code">${esc(it.linkedCode)}</b>`
+        : `<span class="nd-mi-tag">${esc(MENTION_SHORT[it.kind] || '')}</span>`;
+      right = it.linkedCode
+        ? `<span class="nd-mi-act">已连线</span>`
+        : `<span class="nd-mi-act is-link">连线+引用</span>`;
+    } else if (it.itemType === 'canvas-text') {
+      badge = `<span class="nd-mi-tag">文本</span>`;
+      right = `<span class="nd-mi-act is-link">${it.linked ? '插入文本' : '连线+插入'}</span>`;
+    } else if (it.itemType === 'library-asset') {
+      badge = `<span class="nd-mi-tag">${esc(MENTION_SHORT[it.kind] || '资产')}</span>`;
+      right = `<span class="nd-mi-act is-link">上画布+连线</span>`;
+    }
+    const sub = it.snippet ? `<span class="nd-mi-sub">${esc(it.snippet)}</span>` : '';
+    return `<div class="nd-mi${idx === sel ? ' sel' : ''}${kindCls}" data-mention-idx="${idx}"`
+      + ` title="${esc(it.name || MENTION_CN[it.kind] || '')}">`
+      + `<span class="nd-mi-th">${mentionRowThumbHtml(it)}</span>`
+      + badge
+      + `<span class="nd-mi-main"><span class="nd-mi-name">${esc(it.name || MENTION_CN[it.kind])}</span>${sub}</span>`
+      + right + `</div>`;
+  }
+
+  function renderMentionBody() {
+    if (!mention.open || !mentionEl) return;
+    const s = st();
+    const n = s && (s.nodes || []).find(x => x.id === ndState.host);
+    if (!n) { closeMention(); return; }
+    const refs = mentionPool(n);
+    const cands = canvasMentionCandidates(n.id);
+    const q = mentionEffectiveQuery();
+    const bodyEl = mentionEl.querySelector('.nd-mb');
+    if (!bodyEl) return;
+
+    const items = [];
+    let html = '';
+
+    if (q) {
+      const mRefs = refs.filter(it => mentionMatch(it, q));
+      const allCanvas = [...cands.image, ...cands.video, ...cands.audio, ...cands.text]
+        .filter(it => !it.linkedCode && mentionMatch(it, q));
+      const mAssets = mention.assets.filter(it => mentionMatch(it, q));
+
+      if (mRefs.length) {
+        html += '<div class="nd-mgrp">已引用</div>';
+        mRefs.forEach(it => { html += mentionItemRowHtml(it, items.length, -1); items.push(it); });
+      }
+      if (allCanvas.length) {
+        html += '<div class="nd-mgrp">画布素材 · 选中自动连线</div>';
+        allCanvas.slice(0, 16).forEach(it => { html += mentionItemRowHtml(it, items.length, -1); items.push(it); });
+      }
+      if (mAssets.length || mention.assetLoading) {
+        html += '<div class="nd-mgrp">资产库 · 选中上画布并连线</div>';
+        if (mention.assetLoading && !mAssets.length) {
+          html += '<div class="nd-me nd-me-sm">正在搜索资产库…</div>';
+        } else {
+          mAssets.slice(0, 12).forEach(it => { html += mentionItemRowHtml(it, items.length, -1); items.push(it); });
+        }
+      }
+      if (!items.length && !mention.assetLoading) {
+        html = `<div class="nd-me">没有匹配「${esc(q)}」的素材或资产，换个关键词或直接上传</div>`;
+      }
+    } else if (mention.view) {
+      const titleMap = { image: '画布图片', video: '画布视频', audio: '画布音频', text: '画布文本', asset: '资产库' };
+      const list = mention.view === 'asset' ? mention.assets : (cands[mention.view] || []);
+      html += `<div class="nd-msub-head">`
+        + `<button type="button" class="nd-mback" data-mention-back="1">‹ 返回</button>`
+        + `<b>${esc(titleMap[mention.view] || '')}</b>`
+        + `<span>${mention.view === 'asset' && mention.assetLoading ? '加载中…' : list.length + ' 项'}</span></div>`;
+      if (mention.view === 'asset' && mention.assetLoading && !list.length) {
+        html += '<div class="nd-me">正在读取资产库…</div>';
+      } else if (mention.view === 'asset' && mention.assetErr && !list.length) {
+        html += `<div class="nd-me">资产库加载失败：${esc(mention.assetErr)}</div>`;
+      } else if (!list.length) {
+        html += `<div class="nd-me">${mention.view === 'asset'
+          ? '资产库里还没有素材；在「资产管理」收录或在节点点「保存到我的资产」后即可直接 @ 引用'
+          : '当前画布上没有可连线的' + esc(MENTION_SHORT[mention.view] || '') + '节点'}</div>`;
+      } else {
+        list.forEach(it => { html += mentionItemRowHtml(it, items.length, -1); items.push(it); });
+      }
+    } else {
+      if (refs.length) {
+        html += '<div class="nd-mgrp">已引用</div>';
+        refs.forEach(it => { html += mentionItemRowHtml(it, items.length, -1); items.push(it); });
+      }
+      html += '<div class="nd-mgrp">素材引用</div>';
+      [
+        { itemType: 'cat', cat: 'image', label: '图片', count: cands.image.length },
+        { itemType: 'cat', cat: 'video', label: '视频', count: cands.video.length },
+        { itemType: 'cat', cat: 'audio', label: '音频', count: cands.audio.length },
+        { itemType: 'cat', cat: 'text', label: '文本', count: cands.text.length }
+      ].forEach(it => { html += mentionItemRowHtml(it, items.length, -1); items.push(it); });
+      html += '<div class="nd-msep"></div>';
+      const assetCat = { itemType: 'cat', cat: 'asset', label: '资产', count: null };
+      html += mentionItemRowHtml(assetCat, items.length, -1);
+      items.push(assetCat);
+    }
+
+    mention.items = items;
+    if (mention.sel >= items.length) mention.sel = Math.max(0, items.length - 1);
+    bodyEl.innerHTML = `<div class="nd-ml">${html}</div>`;
+    const rows = bodyEl.querySelectorAll('.nd-mi');
+    rows.forEach((r, i) => r.classList.toggle('sel', i === mention.sel));
+    placeMention();
+  }
+
+  function handleMentionKey(e, n) {
+    if (!mention.open) return false;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); e.stopPropagation();
+      const len = mention.items.length;
+      if (len) {
+        mention.sel = (mention.sel + (e.key === 'ArrowDown' ? 1 : len - 1)) % len;
+        const rows = mentionEnsure().querySelectorAll('.nd-mi');
+        rows.forEach((r, i) => r.classList.toggle('sel', i === mention.sel));
+        const cur = rows[mention.sel];
+        if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+      }
+      return true;
+    }
+    if (e.key === 'ArrowRight') {
+      const it = mention.items[mention.sel];
+      if (it && it.itemType === 'cat') {
+        e.preventDefault(); e.stopPropagation();
+        enterMentionView(it.cat);
+        return true;
+      }
+    }
+    if (e.key === 'ArrowLeft' && mention.view && !mentionEffectiveQuery()) {
+      e.preventDefault(); e.stopPropagation();
+      mention.view = '';
+      mention.sel = 0;
+      renderMentionBody();
+      return true;
+    }
+    if ((e.key === 'Enter' || e.key === 'Tab') && mention.items.length) {
+      e.preventDefault(); e.stopPropagation();
+      if (n) pickMention(n);
+      return true;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      const sPos = mention.start;
+      closeMention(sPos);
+      const ta = dock.querySelector('.nd-prompt');
+      if (ta) ta.focus();
+      return true;
+    }
+    return false;
+  }
+
+  function enterMentionView(cat) {
+    mention.view = cat;
+    mention.sel = 0;
+    if (cat === 'asset') fetchMentionAssets(mentionEffectiveQuery());
+    renderMentionBody();
   }
 
   function mentionEnsure() {
@@ -476,25 +843,34 @@
     mentionEl = document.createElement('div');
     mentionEl.className = 'nd-mention';
     mentionEl.hidden = true;
-    /* 点候选时别让 textarea 先失焦（失焦会关掉弹层，点击就落空了） */
-    mentionEl.addEventListener('pointerdown', e => { e.stopPropagation(); e.preventDefault(); });
-    /* 候选行的缩略图悬停放大：弹层挂在 body 上，不在 dock 的委托范围内 */
+    /* 点非输入框区域时别让 textarea 失焦；点搜索框时允许正常聚焦输入 */
+    mentionEl.addEventListener('pointerdown', e => {
+      e.stopPropagation();
+      if (!e.target || !e.target.closest || !e.target.closest('.nd-ms-in')) {
+        e.preventDefault();
+      }
+    });
     mentionEl.addEventListener('mousemove', e => {
       const row = e.target && e.target.closest ? e.target.closest('.nd-mi') : null;
       const img = row && row.querySelector('img[data-src]');
       if (!img) return hideZoom();
-      const code = ((row.querySelector('.nd-mi-code') || {}).textContent || '').trim();
+      const code = ((row.querySelector('.nd-mi-code, .nd-mi-name') || {}).textContent || '').trim();
       showZoom(img.getAttribute('data-src') || img.getAttribute('src'), code, 'image', e.clientX, e.clientY);
     });
     mentionEl.addEventListener('mouseleave', () => hideZoom());
     mentionEl.addEventListener('click', e => {
       e.stopPropagation();
-      const pick = e.target.closest && e.target.closest('[data-mention-pick]');
+      if (e.target.closest && e.target.closest('[data-mention-back]')) {
+        mention.view = '';
+        mention.sel = 0;
+        renderMentionBody();
+        return;
+      }
+      const pick = e.target.closest && e.target.closest('[data-mention-idx]');
       if (pick) {
         const s = st();
         const n = s && (s.nodes || []).find(x => x.id === ndState.host);
-        mention.sel = Math.max(0, mention.items.findIndex(
-          it => it.kind === pick.dataset.kind && String(it.index) === pick.dataset.idx));
+        mention.sel = Number(pick.dataset.mentionIdx) || 0;
         if (n) pickMention(n);
         return;
       }
@@ -505,25 +881,24 @@
         if (n) { pickRefFile(n); toast('上传后会自动连成这个节点的参考，再输入 @ 就能选到'); }
       }
     });
+    mentionEl.addEventListener('input', e => {
+      if (!e.target || !e.target.classList || !e.target.classList.contains('nd-ms-in')) return;
+      mention.boxQuery = e.target.value || '';
+      mention.sel = 0;
+      const q = mentionEffectiveQuery();
+      if (q || mention.view === 'asset') scheduleMentionAssetSearch(q);
+      renderMentionBody();
+    });
+    mentionEl.addEventListener('keydown', e => {
+      if (!e.target || !e.target.classList || !e.target.classList.contains('nd-ms-in')) return;
+      const s = st();
+      const n = s && (s.nodes || []).find(x => x.id === ndState.host);
+      handleMentionKey(e, n);
+      e.stopPropagation();
+    });
     mentionEl.addEventListener('wheel', e => e.stopPropagation());
     document.body.appendChild(mentionEl);
     return mentionEl;
-  }
-
-  function mentionRowsHtml(items, sel) {
-    return items.map((it, i) => {
-      const th = it.kind === 'image'
-        ? `<img src="${esc(thumbUrl(it.url, 96))}" data-src="${esc(it.url)}" alt="" draggable="false"`
-          + ` onerror="this.onerror=null;this.src=this.dataset.src">`
-        : `<span class="nd-mi-ico">${it.kind === 'audio' ? '♪' : '▶'}</span>`;
-      return `<div class="nd-mi${i === sel ? ' sel' : ''}${it.kind === 'video' ? ' is-v' : it.kind === 'audio' ? ' is-a' : ''}"`
-        + ` data-mention-pick="1" data-kind="${it.kind}" data-idx="${it.index}"`
-        + ` title="插入 ${esc(it.token)}">`
-        + `<span class="nd-mi-th">${th}</span>`
-        + `<b class="nd-mi-code">${it.code}</b>`
-        + `<span class="nd-mi-name">${esc(it.name || MENTION_CN[it.kind])}</span>`
-        + `<code class="nd-mi-tok">${esc(it.token)}</code></div>`;
-    }).join('');
   }
 
   function placeMention() {
@@ -531,47 +906,55 @@
     const ta = dock.querySelector('.nd-prompt');
     if (!ta || box.hidden) return;
     const r = ta.getBoundingClientRect();
-    const w = Math.min(Math.max(292, Math.round(r.width * 0.66)), 392);
+    const w = Math.min(Math.max(280, Math.round(r.width * 0.56)), 356);
     box.style.width = w + 'px';
-    const h = box.offsetHeight || 220;
+    const h = box.offsetHeight || 280;
     const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - w - 8));
-    let top = r.top - h - 8;
-    if (top < 8) top = Math.min(window.innerHeight - h - 8, r.bottom + 8);
+    let top = r.bottom + 6;
+    if (top + h > window.innerHeight - 8) {
+      const above = r.top - h - 8;
+      top = above >= 8 ? above : Math.max(8, window.innerHeight - h - 8);
+    }
     box.style.left = Math.round(left) + 'px';
     box.style.top = Math.round(Math.max(8, top)) + 'px';
   }
 
   function openMention(n, start, query) {
-    const all = mentionPool(n);
-    const items = all.filter(it => mentionMatch(it, query));
     const box = mentionEnsure();
+    const ta = dock.querySelector('.nd-prompt');
+    const wasOpen = mention.open && mention.start === start;
     mention.open = true;
     mention.start = start;
+    mention.caret = ta && ta.selectionEnd != null ? ta.selectionEnd : start + 1 + String(query || '').length;
     mention.query = query;
-    mention.items = items;
-    if (mention.sel >= items.length) mention.sel = 0;
-    const count = `<span>${items.length === all.length ? all.length + ' 份' : items.length + ' / ' + all.length + ' 份'}</span>`;
-    const head = items.length
-      ? `<div class="nd-mh">插入参考素材${query ? ` · 匹配「${esc(query)}」` : ''}${count}</div>`
-      : `<div class="nd-mh">${all.length ? '没有匹配的素材' : '这个节点还没接素材'}${count}</div>`;
-    const body = items.length
-      ? `<div class="nd-ml">${mentionRowsHtml(items, mention.sel)}</div>`
-      : all.length
-        ? `<div class="nd-me">没有匹配「${esc(query)}」的素材，换个关键词，或直接删掉 @ 后重选</div>`
-        : `<div class="nd-me">先用顶部「上传」加素材，或在画布上把图片 / 视频连到本节点<br>接好的素材会按 P1、V1、A1 编号出现在这里</div>`;
-    box.innerHTML = head + body
-      + `<div class="nd-mf"><span>↑↓ 选择 · Enter 插入 · Esc 关闭</span>`
-      + `<button type="button" data-mention-upload="1">＋ 上传素材</button></div>`;
+    if (!wasOpen) {
+      mention.boxQuery = '';
+      mention.view = '';
+      mention.sel = 0;
+      box.innerHTML = `<div class="nd-ms">`
+        + `<svg class="nd-ms-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>`
+        + `<input type="text" class="nd-ms-in" placeholder="搜索" autocomplete="off" spellcheck="false">`
+        + `</div>`
+        + `<div class="nd-mb"></div>`
+        + `<div class="nd-mf"><span>↑↓ 选择 · Enter 确认 · Esc 关闭</span>`
+        + `<button type="button" data-mention-upload="1">＋ 上传素材</button></div>`;
+    }
     box.hidden = false;
-    placeMention();
+    const q = mentionEffectiveQuery();
+    if (q) scheduleMentionAssetSearch(q);
+    renderMentionBody();
   }
 
   function closeMention(dismissAt) {
+    clearTimeout(mention.assetTimer);
     mention.open = false;
     mention.items = [];
     mention.sel = 0;
+    mention.view = '';
+    mention.boxQuery = '';
     if (typeof dismissAt === 'number') mention.dismissed = dismissAt;
     if (mentionEl) { mentionEl.hidden = true; mentionEl.innerHTML = ''; }
+    hideZoom();
   }
 
   /* 光标前是不是一个 `@词`：只在同一「词」内找 @，遇到空白就断了
@@ -598,25 +981,155 @@
       return;
     }
     if (mention.dismissed === found) return;
-    if (mention.open && mention.start === found && mention.query === q) return;
+    if (mention.open && mention.start === found && mention.query === q) {
+      mention.caret = caret;
+      return;
+    }
     openMention(n, found, q);
   }
 
-  /* 把 `@词` 整段换成引用写法（前后补空格，贴着汉字也不会黏住） */
-  /* 把 `@词` 整段换成引用写法（前后补空格，贴着汉字也不会黏住）。
-     走 execCommand('insertText') 而不是直接改 value：前者保留 Ctrl+Z 撤销栈，
-     插错了还能一键退回；不可用时再退回直接赋值（行为一致，只是没有撤销）。 */
+  function linkCanvasNodeAndInsert(n, srcId, mediaKind, displayName, start, end) {
+    const s = st();
+    const ta = dock.querySelector('.nd-prompt');
+    const ab = window.__ab;
+    if (!s || !n || !ta) return;
+    const existing = refListOf(n.id).find(r => r.srcId === srcId && r.kind === mediaKind);
+    if (existing) {
+      if (ta.setSelectionRange) ta.setSelectionRange(start, end);
+      insertAtCaret(ta, n, refTokenOf(existing.kind, existing.index), existing.code);
+      return;
+    }
+    const curOfKind = refListOf(n.id).filter(r => r.kind === mediaKind).length;
+    const cap = MENTION_CAP[mediaKind] || 9;
+    if (curOfKind >= cap) {
+      toast(`${MENTION_CN[mediaKind] || '素材'}已达上限（${cap} 份），请先删除或替换现有参考`, true);
+      return;
+    }
+    const reason = ab && ab.linkNodes ? ab.linkNodes(s, srcId, n.id) : '';
+    if (reason && reason !== '这两个节点已经连过') {
+      toast(reason, true);
+      return;
+    }
+    if (!ab || !ab.linkNodes) {
+      s.connections = s.connections || [];
+      if (!s.connections.some(c => c.from === srcId && c.to === n.id)) {
+        s.connections.push({ id: 'conn_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), from: srcId, to: n.id });
+      }
+    }
+    if (ab && ab.adaptImageNode && !n.modelPinned) {
+      try { ab.adaptImageNode(n); } catch (_) { }
+    }
+    lastRefSig = null;
+    lastBarSig = null;
+    paintRefStrip();
+    paintRefConflict(n);
+    paintParams(n);
+    try { window.__h3 && window.__h3.render && window.__h3.render(); } catch (_) { }
+    scheduleSaveSafe();
+    const hit = refListOf(n.id).find(r => r.srcId === srcId && r.kind === mediaKind)
+      || refListOf(n.id).find(r => r.srcId === srcId);
+    if (!hit) { toast('已连线，但未能识别参考编号', true); return; }
+    if (ta.setSelectionRange) ta.setSelectionRange(start, end);
+    insertAtCaret(ta, n, refTokenOf(hit.kind, hit.index), hit.code);
+    toast(`已自动连线「${displayName}」并插入 ${hit.code}`);
+  }
+
+  function spawnAssetForHost(s, host, asset) {
+    const ab = window.__ab;
+    if (!ab || !ab.addAssetNode) return null;
+    const hw = Number(host.w || 332), hh = Number(host.h || 244);
+    const mw = 332, mh = 244;
+    let tx = Math.round(Number(host.x || 0) - 72 - mw);
+    let ty = Math.round(Number(host.y || 0) + hh / 2 - mh / 2);
+    if (window.__h3 && typeof window.__h3.freeSpotAt === 'function') {
+      const spot = window.__h3.freeSpotAt(tx, ty, mw, mh);
+      if (spot && isFinite(spot.x) && isFinite(spot.y)) {
+        tx = Math.round(spot.x);
+        ty = Math.round(spot.y);
+      }
+    }
+    const created = ab.addAssetNode(s, asset, { x: tx + Math.round(mw / 2), y: ty + Math.round(mh / 2) });
+    if (created) { created.x = tx; created.y = ty; }
+    return created;
+  }
+
+  function linkLibraryAssetAndInsert(n, it, start, end) {
+    const s = st();
+    const ta = dock.querySelector('.nd-prompt');
+    const ab = window.__ab;
+    if (!s || !n || !ta || !ab || !ab.addAssetNode) {
+      toast('资产桥组件未加载，无法从资产库直连', true);
+      return;
+    }
+    const mediaKind = it.kind || 'image';
+    const curOfKind = refListOf(n.id).filter(r => r.kind === mediaKind).length;
+    const cap = MENTION_CAP[mediaKind] || 9;
+    if (curOfKind >= cap) {
+      toast(`${MENTION_CN[mediaKind] || '素材'}已达上限（${cap} 份），请先删除或替换现有参考`, true);
+      return;
+    }
+    const created = spawnAssetForHost(s, n, { url: it.url, kind: mediaKind, name: it.name });
+    if (!created) return;
+    /* 保持宿主选中态，不切走当前 dock */
+    s.selId = n.id;
+    linkCanvasNodeAndInsert(n, created.id, mediaKind, it.name, start, end);
+  }
+
   function pickMention(n) {
     const it = mention.items[mention.sel];
     const ta = dock.querySelector('.nd-prompt');
     if (!it || !ta) return;
+    if (it.itemType === 'cat') {
+      enterMentionView(it.cat);
+      return;
+    }
     const text = ta.value || '';
-    const caret = ta.selectionEnd == null ? text.length : ta.selectionEnd;
-    const start = mention.start >= 0 ? mention.start : caret;
+    const start = mention.start >= 0 ? mention.start : (ta.selectionEnd == null ? text.length : ta.selectionEnd);
+    const end = mention.caret >= start ? Math.min(mention.caret, text.length)
+      : (ta.selectionEnd == null ? text.length : ta.selectionEnd);
     closeMention();
-    /* 把 @ 起点到光标的这段先选中，插入通道按选区替换 —— 与手打引用同一条路 */
-    if (ta.setSelectionRange) ta.setSelectionRange(start, caret);
-    insertAtCaret(ta, n, it.token, it.code);
+
+    if (it.itemType === 'ref') {
+      if (ta.setSelectionRange) ta.setSelectionRange(start, end);
+      insertAtCaret(ta, n, it.token, it.code);
+      return;
+    }
+    if (it.itemType === 'canvas-media') {
+      linkCanvasNodeAndInsert(n, it.nodeId, it.kind, it.name, start, end);
+      return;
+    }
+    if (it.itemType === 'canvas-text') {
+      const s = st();
+      const src = s && (s.nodes || []).find(x => x.id === it.nodeId);
+      const ab = window.__ab;
+      if (s && src) {
+        if (ab && ab.linkNodes) {
+          const reason = ab.linkNodes(s, src.id, n.id);
+          if (reason && reason !== '这两个节点已经连过') { toast(reason, true); return; }
+        }
+        try { window.__h3 && window.__h3.renderWires && window.__h3.renderWires(); } catch (_) { }
+        const body = String(src.text || src.prompt || '').trim();
+        if (ta.setSelectionRange) ta.setSelectionRange(start, end);
+        if (body) {
+          insertAtCaret(ta, n, body, it.name);
+          toast(`已连线文本卡「${it.name}」并插入内容`);
+        } else {
+          /* 空文本卡只清掉 @ 词，保留连线 */
+          const next = text.slice(0, start) + text.slice(end);
+          ta.value = next;
+          ta.dataset.sig = next;
+          if (ta.setSelectionRange) ta.setSelectionRange(start, start);
+          try { window.__h3.setPromptOf(n, next); } catch (_) { }
+          paintCount(n, next);
+          scheduleSaveSafe();
+          toast(`已连线文本卡「${it.name}」（卡片内容为空）`);
+        }
+      }
+      return;
+    }
+    if (it.itemType === 'library-asset') {
+      linkLibraryAssetAndInsert(n, it, start, end);
+    }
   }
 
   /* 站内深色确认框：走 canvas-dialog.js 的 __dlg（弹层没加载时回退原生 confirm，
@@ -793,7 +1306,8 @@ non_diegetic_music:
   fileInput.hidden = true;
 
   const ndState = { host: '', progTimer: 0, saveTimer: 0, large: false, addRefOnly: false,
-                    farNear: undefined, taTouched: false };
+                    farNear: undefined, taTouched: false,
+                    promptEditing: false, promptOpen: false };
 
   /* 缩略图大图预览：自建浮层，不借上游 #lightbox
      （hostOf() 在 lightbox 开着时会把 dock 藏掉，点一下图框就没了；自建浮层
@@ -839,6 +1353,7 @@ non_diegetic_music:
       <div class="nd-prompt-wrap">
         <div class="nd-refstrip" hidden></div>
         <textarea class="nd-prompt" placeholder="这一镜要发生什么：人物、动作、情绪、镜头运动、光影与声音…（输入 @ 选参考素材）"></textarea>
+        <button type="button" class="nd-prompt-fold" data-nd="prompt-fold" hidden>展开提示词 ▾</button>
         <div class="nd-ovl" hidden aria-hidden="true"></div>
         <span class="nd-count"></span>
       </div>
@@ -846,6 +1361,9 @@ non_diegetic_music:
            选完自动收起。不占画布也不改节点尺寸（2026-12-03 用户）。 -->
       <div class="nd-cands" hidden></div>
       <div class="nd-refbar" hidden></div>
+      <!-- 参考图×模型冲突常驻条（P0-3）：显式选过的模型吃不下参考图时不自动切，
+           在这里常驻说明 + 一键切换；样式内联（补丁层不另开 CSS 文件） -->
+      <div class="nd-refconflict" hidden></div>
       <div class="nd-error" hidden>
         <span class="nd-error-text"></span>
         <button type="button" data-nd="diag" title="让 AI 助手看这段错误和这次提交的参数，给出原因与改法">AI 诊断</button>
@@ -860,11 +1378,17 @@ non_diegetic_music:
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
           <span class="nd-hist-label">版本</span>
         </button>
+        <button data-nd="slidecmp" title="滑动对比当前节点的多个版本（拖动分割线同步看细节）" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 3v18M8 12H6m12 0h-2"/></svg>
+          <span>滑动对比</span>
+        </button>
         <span class="nd-params"></span>
         <span class="nd-spacer"></span>
         <span class="nd-kind"></span>
       </div>`;
-    document.body.appendChild(dock);
+    /* 挂进 #h3app（与顶栏 75 / 左下新建菜单 70 / 侧栏 66 同一个 stacking context），
+       避免 Chromium 中 #h3app(position:fixed) 形成独立层叠上下文导致 body>.nd-dock 压住菜单。 */
+    (document.getElementById('h3app') || document.body).appendChild(dock);
     document.body.appendChild(fileInput);
     document.body.appendChild(preview);
     document.body.appendChild(paramPop);
@@ -960,18 +1484,23 @@ non_diegetic_music:
         /* 单层下拉（pill 直接摊开、没有当前值框）：选完把整张卡收回 ——
            没有那个框就只剩选项列，留着会是一张空卡。其它形态（tabs 等）
            仍按「只收选项列」的老行为。延时放到目标回调之后执行，别打断
-           选项自己的写值/重画。 */
+           选项自己的写值/重画；单层收回时不提前把列 hidden 掉，免得回调里的
+           popFrameAll 按缩矮后的卡重算坐标、在关闭前闪跳一下。 */
         const dd = e.target.closest('.ndpp-dd');
         const cur = dd && dd.querySelector('.ndpp-dd-cur');
         const singleLayer = !!(cur && cur.hidden);
+        if (singleLayer) {
+          paramPop.dataset.closing = '1';
+          setTimeout(closeParamPop, 0);
+          return;
+        }
         ndDdCloseAll();
-        if (singleLayer) { setTimeout(closeParamPop, 0); return; }
         ndDdReframe();
       }
     }, true);
-    /* 卡内滚轮不该把画布一起缩放：下拉列表常驻滚动 */
+    /* 卡内滚轮不该把画布一起缩放：下拉列表与选模型卡片区常驻滚动 */
     paramPop.addEventListener('wheel', e => {
-      if (e.target.closest && e.target.closest('.ndpp-dd-pop')) e.stopPropagation();
+      if (e.target.closest && e.target.closest('.ndpp-dd-pop, .ndch-mix, .ndch-cards')) e.stopPropagation();
     }, { passive: true });
 
     /* 参数弹层：点外面 / Esc 关（capture 截住 Esc，别漏给画布快捷键） */
@@ -1055,10 +1584,18 @@ non_diegetic_music:
            同一颗再点一次收起，换一颗则直接切到那一组（卡不关）。 */
         if (act2 === 'all') {
           const grp = pill.dataset.ndgrp || '';
+          /* 合并形态（全 grid）整卡本来就全开着：卡开着时点任何一颗都收起来
+             （再点同一颗也是收），不再出现「点清晰度把整卡换成只有清晰度」的割裂感。 */
           const same = !paramPop.hidden && paramPop.dataset.act === 'all'
-            && (paramPop.dataset.grp || '') === grp;
+            && (ND_FORM_DEFAULT === 'grid' || (paramPop.dataset.grp || '') === grp);
           if (same) { closeParamPop(); return; }
           openAllParamPop(pill, n2, grp);
+          return;
+        }
+        /* 种子：固定 / 随机切换 + 复用上一版（同颗再点一次收起） */
+        if (act2 === 'seed') {
+          if (paramPop.hidden || paramPop.dataset.act !== 'seed') openSeedPop(pill, n2);
+          else closeParamPop();
           return;
         }
         if (paramPop.hidden || paramPop.dataset.act !== act2) {
@@ -1072,10 +1609,31 @@ non_diegetic_music:
       const act = b.dataset.nd;
       /* 尺寸切换不依赖宿主节点，也不该碰画布状态 */
       if (act === 'size') { setLarge(!ndState.large); return; }
+      if (act === 'prompt-fold') {
+        if (dock.classList.contains('nd-prompt-folded')) {
+          ndState.promptOpen = true;
+        } else {
+          ndState.promptOpen = false;
+          ndState.promptEditing = false;
+          const ta0 = dock.querySelector('.nd-prompt');
+          if (ta0 && document.activeElement === ta0) ta0.blur();
+        }
+        paintPromptFold();
+        place();
+        return;
+      }
       const s = st();
       const n = s && (s.nodes || []).find(x => x.id === ndState.host);
       if (!n) return;
-      if (act === 'ref') {
+      if (act === 'refdel') {
+        removeDockRef(n.id, b.dataset.url);
+      }
+      else if (act === 'refrep') {
+        const hit = refListOf(n.id).find(r => r.url === b.dataset.url && r.code === b.dataset.code)
+          || refListOf(n.id).find(r => r.url === b.dataset.url);
+        if (hit) openRefReplace(b.closest('.nd-ref') || b, n, hit);
+      }
+      else if (act === 'ref') {
         /* 统一口径：点击 = 放大预览；Shift+点击 = 加到提示词框 */
         if (e.shiftKey) insertRefToPrompt(n, b.dataset.kind, Number(b.dataset.idx), b.dataset.code);
         else previewRef(b.dataset.url, b.dataset.kind);
@@ -1103,6 +1661,15 @@ non_diegetic_music:
         toast(on ? 'libtv 引用转换 开：提交时 {{Mixed 1}} → <Picture 1>'
           : 'libtv 引用转换 关：提示词原文一字不改地提交');
       }
+      else if (act === 'refadapt') {
+        /* 一键切换 = 用户显式同意换模型：先解锁定再走资产桥同一份适配，
+           切完保持未锁定，后续再超张数还能继续自动适配。 */
+        n.modelPinned = false;
+        const ab = window.__ab;
+        if (ab && ab.adaptImageNode) ab.adaptImageNode(n);
+        paintRefConflict(n);
+        paintParams(n);
+      }
       else if (act === 'upload') { pickFile(n); }
       else if (act === 'run') { runHost(n); }
       else if (act === 'cancel') { cancelHost(n, b); }
@@ -1113,11 +1680,23 @@ non_diegetic_music:
       }
       else if (act === 'save') { saveHost(n); }
       else if (act === 'hist') { openHistPop(b, n); }
+      else if (act === 'slidecmp') {
+        closeParamPop();
+        if (window.__cmp2 && typeof window.__cmp2.compareVersions === 'function') {
+          window.__cmp2.compareVersions(n.id);
+        } else {
+          toast('滑动对比组件还没加载，刷新后再试', true);
+        }
+      }
     });
 
     /* 提示词编辑：写回节点数据（与面板同源），防抖存盘；Ctrl+Enter 直接生成 */
     const ta = dock.querySelector('.nd-prompt');
-    ta.addEventListener('focus', () => { ndState.taTouched = true; });
+    ta.addEventListener('focus', () => {
+      ndState.taTouched = true;
+      ndState.promptEditing = true;   // 编辑即展开全文，失焦再收（显式展开过的不收）
+      paintPromptFold();
+    });
     ta.addEventListener('input', () => {
       const s = st();
       const n = s && (s.nodes || []).find(x => x.id === ndState.host);
@@ -1134,30 +1713,9 @@ non_diegetic_music:
       /* 弹层开着时先把方向键 / Enter / Esc 吃掉：Enter 不能变成换行，
          Esc 更不能漏给画布（画布 Esc 会把整个 dock 关掉）。 */
       if (mention.open) {
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          e.preventDefault(); e.stopPropagation();
-          const len = mention.items.length;
-          if (len) {
-            mention.sel = (mention.sel + (e.key === 'ArrowDown' ? 1 : len - 1)) % len;
-            const rows = mentionEnsure().querySelectorAll('.nd-mi');
-            rows.forEach((r, i) => r.classList.toggle('sel', i === mention.sel));
-            const cur = rows[mention.sel];
-            if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
-          }
-          return;
-        }
-        if ((e.key === 'Enter' || e.key === 'Tab') && mention.items.length) {
-          e.preventDefault(); e.stopPropagation();
-          const s = st();
-          const n = s && (s.nodes || []).find(x => x.id === ndState.host);
-          if (n) pickMention(n);
-          return;
-        }
-        if (e.key === 'Escape') {
-          e.preventDefault(); e.stopPropagation();
-          closeMention(mention.start);
-          return;
-        }
+        const s = st();
+        const n = s && (s.nodes || []).find(x => x.id === ndState.host);
+        if (handleMentionKey(e, n)) return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
@@ -1167,9 +1725,17 @@ non_diegetic_music:
       }
       e.stopPropagation();   // Delete/输入别漏给上游的画布快捷键
     });
-    /* 点到别处就收：dock 内部自己维护（点候选时 pointerdown 已 preventDefault，
-       textarea 不会失焦），画布 / 页面其它地方一点就关，免得弹层悬在半空。 */
-    ta.addEventListener('blur', () => closeMention());
+    /* 点到别处就收：点击 @ 弹层内的搜索框时不收（焦点转进了 mentionEl）；
+       画布 / 页面其它地方一点就关，免得弹层悬在半空。 */
+    ta.addEventListener('blur', () => {
+      setTimeout(() => {
+        if (mention.open && (!mentionEl || !mentionEl.contains(document.activeElement))) {
+          closeMention();
+        }
+      }, 0);
+      ndState.promptEditing = false;
+      paintPromptFold();
+    });
     /* 正文滚动 / 窗口缩放：覆盖层的胶囊是按行位置画死的，滚了就要重画 */
     ta.addEventListener('scroll', () => { hideZoom(); schedulePromptChips(); });
     /* 悬停正文胶囊 → 描边高亮 + 旁边浮出大图（覆盖层不可点，只能按坐标判定） */
@@ -1184,6 +1750,7 @@ non_diegetic_music:
        capture 是因为 textarea 自己的 mousemove 要先生效，这里遇到 ta 直接让开。 */
     dock.addEventListener('mousemove', e => {
       if (e.target === ta) return;
+      if (e.target && e.target.closest && e.target.closest('.nd-ref-act')) return hideZoom();
       const chip = e.target && e.target.closest ? e.target.closest('.nd-rb, .nd-mi, .nd-ref') : null;
       if (!chip) return hideZoom();
       const img = chip.querySelector('img[data-src]');
@@ -1209,6 +1776,10 @@ non_diegetic_music:
         chip.classList.add(e.clientX >= r.left + r.width / 2 ? 'nd-drop-after' : 'nd-drop-before');
       };
       refStrip.addEventListener('dragstart', e => {
+        if (e.target && e.target.closest && e.target.closest('.nd-ref-act')) {
+          e.preventDefault();
+          return;
+        }
         const chip = e.target.closest ? e.target.closest('.nd-ref[data-url]') : null;
         if (!chip) return;
         dragUrl = chip.dataset.url;
@@ -1256,12 +1827,22 @@ non_diegetic_music:
     }
 
     document.addEventListener('pointerdown', e => {
-      if (!mention.open) return;
-      if (mentionEl && mentionEl.contains(e.target)) return;
-      if (dock.contains(e.target)) return;
-      closeMention();
+      if (mention.open) {
+        if (!(mentionEl && mentionEl.contains(e.target)) && !dock.contains(e.target)) {
+          closeMention();
+        }
+      }
+      if (refRep.open) {
+        if (!(refRepEl && refRepEl.contains(e.target)) && !(refRep.anchor && refRep.anchor.contains(e.target))) {
+          closeRefReplace();
+        }
+      }
     }, true);
-    window.addEventListener('resize', () => { if (mention.open) placeMention(); schedulePromptChips(); });
+    window.addEventListener('resize', () => {
+      if (mention.open) placeMention();
+      if (refRep.open) placeRefReplace();
+      schedulePromptChips();
+    });
 
     fileInput.addEventListener('change', async () => {
       const files = [...(fileInput.files || [])];
@@ -1269,13 +1850,24 @@ non_diegetic_music:
       const s = st();
       const n = s && (s.nodes || []).find(x => x.id === ndState.host);
       const forceRef = ndState.addRefOnly;
+      const repTarget = ndState.replaceRefTarget;
       ndState.addRefOnly = false;
+      ndState.replaceRefTarget = null;
       if (!files.length || !n) return;
+      if (repTarget) {
+        await uploadAndReplaceRef(n, repTarget, files[0]);
+        return;
+      }
       await ingestFor(n, files[0], { forceRef });
     });
 
-    /* 预览浮层：Esc / 点击空白关闭（capture 截住，别把 Esc 漏给画布快捷键） */
+    /* 预览 / 替换浮层：Esc 关闭（capture 截住，别把 Esc 漏给画布快捷键） */
     document.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && refRep.open) {
+        closeRefReplace();
+        ev.stopPropagation();
+        return;
+      }
       if (ev.key === 'Escape' && !preview.hidden) {
         closePreview();
         ev.stopPropagation();
@@ -1442,7 +2034,70 @@ non_diegetic_music:
     }
   }
 
-  function runHost(n) {
+  /* 参考图×模型冲突（P0-3）：判定只有资产桥一份（__ab.imageRefConflict），
+     dock 只负责常驻提示与生成前拦截。未锁定的冲突本应已被观察器自动切掉，
+     还留在这里的要么是用户显式选的模型，要么是老画布载入的存量冲突。 */
+  let lastConflictSig = '';
+  function paintRefConflict(n) {
+    const bar = dock.querySelector('.nd-refconflict');
+    if (!bar) return;
+    const ab = window.__ab;
+    const c = (n && ab && ab.imageRefConflict) ? ab.imageRefConflict(n) : null;
+    const sig = c ? [n.id, c.count, c.cap, c.model.key, c.reason].join('|') : '';
+    if (sig === lastConflictSig) {
+      setHidden(bar, !c);
+      bar.style.display = c ? 'flex' : 'none';   // inline display 会盖过 [hidden]
+      return;
+    }
+    lastConflictSig = sig;
+    setHidden(bar, !c);
+    if (!c) { bar.innerHTML = ''; bar.style.display = 'none'; return; }
+    const label = c.model.label || c.model.key;
+    const why = c.reason === 'cap'
+      ? `已连 ${c.count} 张参考图，「${label}」最多吃 ${c.cap} 张，多出来的不会进请求`
+      : `已连 ${c.count} 张参考图，但「${label}」是文生图模型，参考图不会进请求`;
+    const next = (ab.pickEditModelFor && ab.pickEditModelFor(c.count)) || null;
+    bar.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:6px;'
+      + 'padding:6px 8px;border-radius:8px;font-size:11px;line-height:1.45;'
+      + 'color:var(--h3-text,#eee);border:1px solid color-mix(in srgb,var(--tone-warn,#e79a3c) 55%,transparent);'
+      + 'background:color-mix(in srgb,var(--tone-warn,#e79a3c) 14%,transparent)';
+    bar.innerHTML = '<span style="flex:1">' + esc(why) + '</span>'
+      + (next
+        ? '<button type="button" data-nd="refadapt" style="flex:none;cursor:pointer;'
+          + 'border:1px solid var(--h3-line,rgba(120,120,130,.4));border-radius:6px;'
+          + 'background:var(--h3-panel,#222);color:var(--h3-text,#eee);padding:3px 8px;font-size:11px">'
+          + '切换到「' + esc(next.label || next.key) + '」</button>'
+        : '<span style="flex:none">目录里没有能吃下这么多张的编辑模型</span>');
+  }
+
+  /* 生成前最后一道闸：仍冲突就弹确认明说参考图将被忽略，绝不静默提交。 */
+  async function confirmRefConflict(n) {
+    const ab = window.__ab;
+    const c = (n && ab && ab.imageRefConflict) ? ab.imageRefConflict(n) : null;
+    if (!c) return true;
+    const label = c.model.label || c.model.key;
+    const message = c.reason === 'cap'
+      ? `已连 ${c.count} 张参考图，「${label}」最多吃 ${c.cap} 张，多出来的 ${c.count - c.cap} 张将被忽略。仍要生成？`
+      : `已连 ${c.count} 张参考图，但「${label}」吃不下参考图，它们将被忽略。仍要生成？`;
+    if (window.siteConfirm) {
+      return window.siteConfirm({
+        title: '参考图将被忽略', message,
+        note: '想让参考图生效，先在提示词框的冲突条里一键切换到编辑模型。',
+        okText: '仍要生成', cancelText: '先不生成', danger: true
+      });
+    }
+    return window.confirm(message);
+  }
+  let refGuardBypass = false;
+  function clickRunBtn() {
+    const btn = document.getElementById('runBtn');
+    if (!btn) return false;
+    refGuardBypass = true;
+    try { btn.click(); } finally { refGuardBypass = false; }
+    return true;
+  }
+
+  async function runHost(n) {
     const s = st();
     if (!s) return;
     /* 提示词草稿卡没有生成链路：按钮已隐藏，但 Ctrl+Enter 还能走到这里，
@@ -1452,10 +2107,9 @@ non_diegetic_music:
     if (isAssetCard(n)) { toast('这是素材资产，没有生成入口；连线到视频/图片节点即可当参考', false); return; }
     if (s.running && s.running[n.id]) { toast('这一条已经在跑了'); return; }
     autofillFromPromptCard(n);   // 自己空 + 上游有草稿卡 → 先带词，再生成
+    if (!(await confirmRefConflict(n))) return;   // P0-3：参考图将被忽略必须明说
     s.panelId = n.id;          // runCurrent 读 panelId
-    const btn = document.getElementById('runBtn');
-    if (!btn) { toast('找不到生成入口', true); return; }
-    btn.click();
+    if (!clickRunBtn()) { toast('找不到生成入口', true); return; }
   }
 
   async function cancelHost(n, btn) {
@@ -1562,6 +2216,7 @@ non_diegetic_music:
     const btn = dock.querySelector('[data-nd="size"]');
     if (btn) btn.title = next ? '缩回小框（内容与交互不变）' : '放大提示词框（内容与交互不变）';
     if (window.__ndWake) window.__ndWake(3);
+    paintPromptFold();
     place();                 // 宽度变了，left/top 要按新宽度重算一次
     schedulePromptChips();   // 宽度变了，正文的折行也变了，覆盖层要重新量
   }
@@ -1774,10 +2429,13 @@ non_diegetic_music:
     const items = histItemsOf(n);
     if (!items.length) { toast('这个节点还没有生成结果'); return; }
     const video = n.type === 'minimax' && items.length > 1;
+    const canSlide = (n.type === 'minimax' || kindOf(n) === 'image') && items.length > 1;
     paramPop.dataset.act = 'hist';
     paramPop.innerHTML = '<div class="ndpp-sec"><label>生成历史 · 共 ' + items.length + ' 版'
       + (n.type === 'voice' ? '（选一条设为当前）' : '') + '</label>'
       + '<div class="ndpp-hist">' + items.map(histRowHtml).join('') + '</div>'
+      + (canSlide ? '<button class="ndpp-hbtn wide" data-hist-slide title="两版叠放，拖动中间分割线同步播放对比细节">'
+        + '滑动对比（卷帘同步）</button>' : '')
       + (video ? '<button class="ndpp-hbtn wide" data-hist-cmp title="并排播放，顺便换最终版">'
         + '并排对比 / 换最终版</button>' : '')
       + '<div class="ndpp-note">点缩略图看大图；「文」= 这一版的提示词（可复制 / 复用），'
@@ -1817,6 +2475,16 @@ non_diegetic_music:
         toast('已切到这一版语音');
       };
     });
+    const slide = paramPop.querySelector('[data-hist-slide]');
+    if (slide) slide.onclick = e => {
+      e.stopPropagation();
+      closeParamPop();
+      if (window.__cmp2 && typeof window.__cmp2.compareVersions === 'function') {
+        window.__cmp2.compareVersions(n.id);
+      } else {
+        toast('滑动对比组件还没加载，刷新后再试', true);
+      }
+    };
     const cmp = paramPop.querySelector('[data-hist-cmp]');
     if (cmp) cmp.onclick = e => {
       e.stopPropagation();
@@ -1965,6 +2633,13 @@ non_diegetic_music:
   function refListOf(nodeId) {
     const s = st();
     if (!s) return [];
+    /* 长视频展开后的子视频节点：参考素材挂在父段上（共享上游图 / 段专用图 / 参考音），
+       不在本节点自己的连线上 —— 由 canvas-longform.childRefsOf 统一算（同一份给参考条、
+       @ 候选、提交口径用）。非子节点返回 null，继续走连线口径。 */
+    if (window.__longform && window.__longform.childRefsOf) {
+      const lfRefs = window.__longform.childRefsOf(nodeId);
+      if (lfRefs) return lfRefs;
+    }
     const raw = [];
     const urlOf = it => (typeof it === 'string' ? it : (it && (it.url || it.path || it.src)) || '');
     (s.connections || []).forEach(c => {
@@ -2026,6 +2701,24 @@ non_diegetic_music:
     if (!sec || sec <= 0) return '';
     return (Number.isInteger(sec) ? sec : sec.toFixed(1)) + 's';
   }
+  /* UI2 时长清洁口径：生成参数里的时长只展示干净整数秒（真半秒档保留 .5，
+     帧数换算出来的 5.166667 这类显示成 5s）；提交值本身不受影响。
+     实现统一在 lib/footer-bar.js（TingyinFooter.cleanSec），这里只做转调与兜底。 */
+  function ndCleanSec(v) {
+    if (window.TingyinFooter && window.TingyinFooter.cleanSec) {
+      return window.TingyinFooter.cleanSec(v);
+    }
+    const n = Number(v);
+    if (!isFinite(n)) return v;
+    const r = Math.round(n);
+    if (Math.abs(n - r) < 0.2) return r;
+    const half = Math.round(n * 2) / 2;
+    if (Math.abs(n - half) < 0.05) return half;
+    return Math.round(n * 10) / 10;
+  }
+  function ndSecText(v) {
+    return ndCleanSec(v) + 's';
+  }
 
   /* 回填时长角标：rAF 里跑（不在渲染路径上），探测完成只写角标文本（值比对），
      不重建参考条 DOM。同一批 url 只排一帧。 */
@@ -2079,27 +2772,356 @@ non_diegetic_music:
     slots.forEach((ci, k) => { s.connections[ci] = next[k]; });
   }
 
-  function remapDockRefTags(n, kind, before, after) {
+  function remapDockRefTagsMap(n, kind, map) {
     const H = window.__h3 || {};
     const tag = kind === 'image' ? 'Picture' : kind === 'video' ? 'Video' : 'Audio';
     const text = H.promptOf ? H.promptOf(n) : (n.prompt || n.text || '');
-    if (!text) return;
+    if (!text) return { changed: false, lost: [] };
+    let changed = false;
+    const lost = [];
+    const applyNum = (rawNum, fmt) => {
+      const from = Number(rawNum);
+      const to = map[from];
+      if (to === undefined) return null;
+      if (to === 0) {
+        if (!lost.includes(from)) lost.push(from);
+        changed = true;
+        return fmt(99);
+      }
+      if (to === from) return null;
+      changed = true;
+      return fmt(to);
+    };
+    let out = text.replace(new RegExp('<' + tag + '\\s*(\\d+)>', 'gi'), (m, num) => {
+      const rep = applyNum(num, v => `<${tag} ${v}>`);
+      return rep == null ? m : rep;
+    });
+    /* 同步改写 libtv 写法（{{Mixed n}} / (Mixed n) / （Mixed n）等） */
+    const kw = kind === 'image' ? '(?:mixed|image|img|picture|ref)'
+      : kind === 'video' ? 'video' : '(?:audio|voice)';
+    out = out.replace(new RegExp('(\\{\\{\\s*' + kw + '\\s*)(\\d{1,3})(\\s*\\}\\})', 'gi'),
+      (m, pre, num, suf) => {
+        const rep = applyNum(num, v => pre + v + suf);
+        return rep == null ? m : rep;
+      });
+    out = out.replace(new RegExp('([（(]\\s*' + kw + '\\s*)(\\d{1,3})(\\s*[)）])', 'gi'),
+      (m, pre, num, suf) => {
+        const rep = applyNum(num, v => pre + v + suf);
+        return rep == null ? m : rep;
+      });
+    if (!changed) return { changed: false, lost };
+    if (H.setPromptOf) H.setPromptOf(n, out);
+    else if (n.type === 'prompt') n.text = out;
+    else n.prompt = out;
+    /* dock 是纯 textarea：直接把框里的编号一起换掉，别等下一次 rAF 从节点读回 */
+    const ta = dock.querySelector('.nd-prompt');
+    if (ta && ndState.host === n.id) {
+      ta.value = out;
+      ta.dataset.sig = out;
+      paintCount(n, out);
+    }
+    return { changed: true, lost };
+  }
+
+  function remapDockRefTags(n, kind, before, after) {
     const oldNum = new Map(before.map((u, i) => [u, i + 1]));
     const newNum = new Map(after.map((u, i) => [u, i + 1]));
     const map = {};
     oldNum.forEach((num, url) => { map[num] = newNum.get(url) || num; });
-    let changed = false;
-    const out = text.replace(new RegExp('<' + tag + '\\s*(\\d+)>', 'gi'), (m, num) => {
-      const to = map[Number(num)];
-      if (!to || to === Number(num)) return m;
-      changed = true;
-      return `<${tag} ${to}>`;
+    return remapDockRefTagsMap(n, kind, map);
+  }
+
+  /* 移除单条参考：保留画布上的旧素材卡，只断连线（多图无 finalUrl 节点只摘当前张），
+     并把后续顺位的 <Picture n> / {{Mixed n}} 同步前移。 */
+  function removeDockRef(hostId, url) {
+    const s = st();
+    const n = s && (s.nodes || []).find(x => x.id === hostId);
+    if (!s || !n || !url) return false;
+    if (window.__longform && window.__longform.isChild && window.__longform.isChild(n)) {
+      toast('分镜段的参考增删在导演台里改', true);
+      return false;
+    }
+    const before = refListOf(hostId);
+    const hit = before.find(r => r.url === url);
+    if (!hit) { toast('这条参考无法移除', true); return false; }
+    const src = (s.nodes || []).find(x => x.id === hit.srcId);
+    const urlOf = it => (typeof it === 'string' ? it : (it && (it.url || it.path || it.src)) || '');
+    let spliced = false;
+    if (src && !src.finalUrl && Array.isArray(src.images) && src.images.length > 1) {
+      const k = src.images.findIndex(i => urlOf(i) === url);
+      if (k >= 0) { src.images.splice(k, 1); spliced = true; }
+    }
+    if (!spliced) {
+      s.connections = (s.connections || []).filter(c => c.id !== hit.connId);
+      if (s.wireSel === hit.connId) s.wireSel = '';
+    }
+    const kindBefore = before.filter(r => r.kind === hit.kind);
+    const kindAfter = refListOf(hostId).filter(r => r.kind === hit.kind).map(r => r.url);
+    const newNum = new Map(kindAfter.map((u, i) => [u, i + 1]));
+    const map = {};
+    kindBefore.forEach((r, i) => { map[i + 1] = newNum.get(r.url) || 0; });
+    const { lost } = remapDockRefTagsMap(n, hit.kind, map);
+
+    closeRefReplace();
+    lastRefSig = null;
+    lastBarSig = null;
+    paintRefStrip();
+    paintCount(n, (dock.querySelector('.nd-prompt') || {}).value || promptSig(n));
+    paintRefConflict(n);
+    try { window.__h3 && window.__h3.render && window.__h3.render(); } catch (_) { }
+    scheduleSaveSafe();
+    if (lost.length) {
+      const tag = hit.kind === 'image' ? 'Picture' : hit.kind === 'video' ? 'Video' : 'Audio';
+      toast(`已移除 ${hit.code}；提示词里有 ${lost.length} 处引用原指着它，已标成 <${tag} 99> 提醒修改`, true);
+    } else {
+      toast(spliced ? `已摘除 ${hit.code}（原卡其它图片保留）` : `已断开 ${hit.code} 参考连线（旧素材卡保留在画布上）`);
+    }
+    return true;
+  }
+
+  /* 原地替换参考：把入边数组同一位置的 from 换成新素材卡，保证 P5 编号与提示词引用不变 */
+  function replaceDockRef(hostId, targetRef, newSrcId) {
+    const s = st();
+    const n = s && (s.nodes || []).find(x => x.id === hostId);
+    const newSrc = s && (s.nodes || []).find(x => x.id === newSrcId);
+    if (!s || !n || !targetRef || !newSrc) return false;
+    if (window.__longform && window.__longform.isChild && window.__longform.isChild(n)) {
+      toast('分镜段的参考替换在导演台里改', true);
+      return false;
+    }
+    if (newSrc.id === hostId) { toast('不能连到自己', true); return false; }
+    const ab = window.__ab;
+    if (ab && ab.wouldCycle && ab.wouldCycle(s, newSrc.id, hostId)) {
+      toast('这条连线会造成循环', true);
+      return false;
+    }
+    if (newSrc.id === targetRef.srcId) { closeRefReplace(); return false; }
+    const dup = (s.connections || []).find(c => c.to === hostId && c.from === newSrc.id && c.id !== targetRef.connId);
+    if (dup) {
+      toast('这张素材卡已经连到本节点了，无需重复连线', true);
+      return false;
+    }
+    const ci = (s.connections || []).findIndex(c => c.id === targetRef.connId);
+    if (ci < 0) { toast('原连线不存在，无法替换', true); return false; }
+
+    const oldSrc = (s.nodes || []).find(x => x.id === targetRef.srcId);
+    const urlOf = it => (typeof it === 'string' ? it : (it && (it.url || it.path || it.src)) || '');
+    const oldMulti = oldSrc && !oldSrc.finalUrl && Array.isArray(oldSrc.images)
+      && oldSrc.images.filter(m => guessMediaKindByUrl(urlOf(m), m && m.kind) === targetRef.kind).length > 1;
+    if (oldMulti) {
+      const k = oldSrc.images.findIndex(i => urlOf(i) === targetRef.url);
+      if (k >= 0) oldSrc.images.splice(k, 1);
+      s.connections.splice(ci, 0, {
+        id: 'conn_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        from: newSrc.id, to: hostId
+      });
+    } else {
+      /* 原地替换 from：连线位置不变 → 槽位号 P_n 与提示词里的 <Picture n> 严格不变 */
+      s.connections[ci] = { ...s.connections[ci], from: newSrc.id };
+    }
+
+    closeRefReplace();
+    lastRefSig = null;
+    lastBarSig = null;
+    paintRefStrip();
+    paintCount(n, (dock.querySelector('.nd-prompt') || {}).value || promptSig(n));
+    paintRefConflict(n);
+    try { window.__h3 && window.__h3.render && window.__h3.render(); } catch (_) { }
+    scheduleSaveSafe();
+    const nm = nodeDisplayName(newSrc);
+    toast(`已将 ${targetRef.code} 替换为「${nm}」（编号与提示词引用不变）`);
+    return true;
+  }
+
+  async function uploadAndReplaceRef(n, targetRef, file) {
+    const s = st();
+    const ab = window.__ab;
+    if (!s || !n || !targetRef || !file || !ab || !ab.uploadOne) {
+      toast('资产桥组件未加载，无法上传替换', true);
+      return;
+    }
+    try {
+      const up = await ab.uploadOne(file);
+      const live = (s.nodes || []).find(x => x.id === n.id);
+      if (!live) return;
+      const fk = guessMediaKindByUrl(up.url, (file.type || '').split('/')[0]);
+      if (fk !== targetRef.kind) {
+        toast(`需要上传${MENTION_SHORT[targetRef.kind] || '同类'}文件来替换 ${targetRef.code}`, true);
+        return;
+      }
+      const created = spawnAssetForHost(s, live, { url: up.url, kind: fk, name: file.name });
+      if (!created) return;
+      s.selId = live.id;
+      replaceDockRef(live.id, targetRef, created.id);
+    } catch (err) {
+      toast('上传替换失败：' + (err && err.message ? err.message : err), true);
+    }
+  }
+
+  /* ------------------------- 参考条「替换 ⇄」浮层 ------------------------- */
+  const refRep = { open: false, hostId: '', target: null, anchor: null, query: '' };
+  let refRepEl = null;
+
+  function refRepEnsure() {
+    if (refRepEl) return refRepEl;
+    refRepEl = document.createElement('div');
+    refRepEl.className = 'nd-refrep';
+    refRepEl.hidden = true;
+    refRepEl.addEventListener('pointerdown', e => e.stopPropagation());
+    refRepEl.addEventListener('wheel', e => e.stopPropagation());
+    refRepEl.addEventListener('mousemove', e => {
+      const row = e.target && e.target.closest ? e.target.closest('.nd-rr-item') : null;
+      const img = row && row.querySelector('img[data-src]');
+      if (!img) return hideZoom();
+      const name = ((row.querySelector('.nd-rr-name') || {}).textContent || '').trim();
+      showZoom(img.getAttribute('data-src') || img.getAttribute('src'), name, 'image', e.clientX, e.clientY);
     });
-    if (!changed) return;
-    if (H.setPromptOf) H.setPromptOf(n, out);
-    /* dock 是纯 textarea：直接把框里的编号一起换掉，别等下一次 rAF 从节点读回 */
-    const ta = dock.querySelector('.nd-prompt');
-    if (ta) { ta.value = out; ta.dataset.sig = out; }
+    refRepEl.addEventListener('mouseleave', () => hideZoom());
+    refRepEl.addEventListener('input', e => {
+      if (!e.target || !e.target.classList || !e.target.classList.contains('nd-rr-q')) return;
+      refRep.query = e.target.value || '';
+      renderRefReplaceList();
+    });
+    refRepEl.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeRefReplace(); }
+      e.stopPropagation();
+    });
+    refRepEl.addEventListener('click', e => {
+      e.stopPropagation();
+      if (e.target.closest && e.target.closest('[data-rr-close]')) { closeRefReplace(); return; }
+      if (e.target.closest && e.target.closest('[data-rr-upload]')) {
+        if (!window.__ab || !window.__ab.uploadOne) { toast('资产桥组件未加载', true); return; }
+        ndState.replaceRefTarget = refRep.target;
+        closeRefReplace();
+        fileInput.click();
+        return;
+      }
+      const btn = e.target.closest && e.target.closest('[data-rr-pick]');
+      if (btn && !btn.disabled && refRep.hostId && refRep.target) {
+        replaceDockRef(refRep.hostId, refRep.target, btn.dataset.rrPick);
+      }
+    });
+    document.body.appendChild(refRepEl);
+    return refRepEl;
+  }
+
+  function refReplaceCandidates(hostId, targetRef, query) {
+    const s = st();
+    if (!s || !hostId || !targetRef) return [];
+    const ab = window.__ab;
+    const refsNow = refListOf(hostId);
+    const linkedCodeBySrc = new Map();
+    refsNow.forEach(r => { if (r.srcId) linkedCodeBySrc.set(r.srcId, r.code); });
+    const q = String(query || '').trim().toLowerCase();
+    const out = [];
+    (s.nodes || []).forEach(nd => {
+      if (!nd || nd.id === hostId) return;
+      if (window.__longform && window.__longform.isLongform && window.__longform.isLongform(nd)) return;
+      if (ab && ab.wouldCycle && ab.wouldCycle(s, nd.id, hostId)) return;
+      const items = nodeMediaItems(nd).filter(m => m.kind === targetRef.kind);
+      if (!items.length) return;
+      const first = items[0];
+      const name = nodeDisplayName(nd, first.url);
+      if (q && (name + ' ' + nd.id).toLowerCase().indexOf(q) < 0) return;
+      const isCurrent = nd.id === targetRef.srcId;
+      const otherCode = !isCurrent ? (linkedCodeBySrc.get(nd.id) || '') : '';
+      out.push({ id: nd.id, name, url: first.url, kind: targetRef.kind, isCurrent, otherCode });
+    });
+    return out;
+  }
+
+  function renderRefReplaceList() {
+    if (!refRep.open || !refRepEl || !refRep.target) return;
+    const listEl = refRepEl.querySelector('.nd-rr-list');
+    if (!listEl) return;
+    const cands = refReplaceCandidates(refRep.hostId, refRep.target, refRep.query);
+    if (!cands.length) {
+      const kn = MENTION_SHORT[refRep.target.kind] || '素材';
+      listEl.innerHTML = `<div class="nd-rr-empty">${refRep.query
+        ? `没有匹配「${esc(refRep.query)}」的${kn}素材卡`
+        : `画布里暂时没有其它可替换的${kn}素材卡，可直接点下方「上传本地替换」`}</div>`;
+      return;
+    }
+    listEl.innerHTML = cands.map(c => {
+      const th = c.kind === 'image'
+        ? `<img src="${esc(thumbUrl(c.url, 96))}" data-src="${esc(c.url)}" alt="" draggable="false" onerror="this.onerror=null;this.src=this.dataset.src">`
+        : c.kind === 'video'
+          ? `<img src="${esc(thumbUrl(c.url, 96))}" alt="" draggable="false" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><span class="nd-mi-ico" style="display:none">▶</span>`
+          : '<span class="nd-mi-ico">♪</span>';
+      let actHtml;
+      if (c.isCurrent) actHtml = '<span class="nd-rr-badge">当前</span>';
+      else if (c.otherCode) actHtml = `<span class="nd-rr-badge">已连 ${esc(c.otherCode)}</span>`;
+      else actHtml = `<button type="button" class="nd-rr-go" data-rr-pick="${esc(c.id)}">替换 + 连线</button>`;
+      return `<div class="nd-rr-item${c.isCurrent || c.otherCode ? ' is-dim' : ''}">`
+        + `<span class="nd-rr-th">${th}</span>`
+        + `<span class="nd-rr-meta"><b class="nd-rr-name" title="${esc(c.name)}">${esc(c.name)}</b>`
+        + `<small class="nd-rr-id">${esc(c.id)}</small></span>`
+        + actHtml + `</div>`;
+    }).join('');
+    placeRefReplace();
+  }
+
+  function placeRefReplace() {
+    if (!refRep.open || !refRepEl) return;
+    const anchor = refRep.anchor && refRep.anchor.isConnected ? refRep.anchor : dock.querySelector('.nd-refstrip');
+    if (!anchor) return;
+    const r = anchor.getBoundingClientRect();
+    const w = 316;
+    refRepEl.style.width = w + 'px';
+    const h = refRepEl.offsetHeight || 360;
+    const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - w - 8));
+    let top = r.bottom + 8;
+    if (top + h > window.innerHeight - 8) {
+      top = Math.max(8, window.innerHeight - h - 8);
+    }
+    refRepEl.style.left = Math.round(left) + 'px';
+    refRepEl.style.top = Math.round(top) + 'px';
+  }
+
+  function openRefReplace(anchorEl, hostNode, targetRef) {
+    if (!hostNode || !targetRef) return;
+    closeMention();
+    closeParamPop();
+    const box = refRepEnsure();
+    refRep.open = true;
+    refRep.hostId = hostNode.id;
+    refRep.target = targetRef;
+    refRep.anchor = anchorEl || null;
+    refRep.query = '';
+    const kn = MENTION_SHORT[targetRef.kind] || '素材';
+    const tag = targetRef.kind === 'video' ? 'Video' : targetRef.kind === 'audio' ? 'Audio' : 'Picture';
+    const th = targetRef.kind === 'image'
+      ? `<img src="${esc(thumbUrl(targetRef.url, 96))}" alt="" draggable="false" onerror="this.onerror=null;this.src='${esc(targetRef.url)}'">`
+      : targetRef.kind === 'video'
+        ? `<img src="${esc(thumbUrl(targetRef.url, 96))}" alt="" draggable="false" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><span class="nd-mi-ico" style="display:none">▶</span>`
+        : '<span class="nd-mi-ico">♪</span>';
+    box.innerHTML =
+      `<div class="nd-rr-head">`
+      + `<span class="nd-rr-cur">${th}<em>${esc(targetRef.code)}</em></span>`
+      + `<div class="nd-rr-hinfo"><b>替换 ${esc(targetRef.code)} 参考</b>`
+      + `<p>选画布里的${kn}素材卡，替换后自动连线；${esc(targetRef.code)} 编号与提示词引用不变</p></div>`
+      + `<button type="button" class="nd-rr-x" data-rr-close="1" title="关闭">×</button>`
+      + `</div>`
+      + `<div class="nd-rr-search"><input type="text" class="nd-rr-q" placeholder="搜索素材名 / 卡片 ID" autocomplete="off" spellcheck="false"></div>`
+      + `<div class="nd-rr-list"></div>`
+      + `<div class="nd-rr-foot">`
+      + `<span>旧素材卡保留在画布上，只断开它与当前节点的连线；提示词里的 &lt;${tag} n&gt; 不改写</span>`
+      + `<button type="button" class="nd-rr-up" data-rr-upload="1">＋ 上传替换</button>`
+      + `</div>`;
+    box.hidden = false;
+    renderRefReplaceList();
+    const qInput = box.querySelector('.nd-rr-q');
+    if (qInput) qInput.focus();
+  }
+
+  function closeRefReplace() {
+    refRep.open = false;
+    refRep.hostId = '';
+    refRep.target = null;
+    refRep.anchor = null;
+    refRep.query = '';
+    if (refRepEl) { refRepEl.hidden = true; refRepEl.innerHTML = ''; }
+    hideZoom();
   }
 
   function moveDockRefOrder(host, dragUrl, targetUrl, after) {
@@ -2107,6 +3129,11 @@ non_diegetic_music:
     const H = window.__h3 || {};
     const n = H.nodeById ? H.nodeById(host) : null;
     if (!s || !n || !dragUrl || !targetUrl || dragUrl === targetUrl) return false;
+    /* 长视频子节点的参考挂在父段上：拖排序要改的是段参考图，去导演台改 */
+    if (window.__longform && window.__longform.isChild && window.__longform.isChild(n)) {
+      toast('分镜段的参考顺序在导演台里改', true);
+      return false;
+    }
     const all = refListOf(host);
     const drag = all.find(r => r.url === dragUrl), tgt = all.find(r => r.url === targetUrl);
     if (!drag || !tgt) return false;
@@ -2161,10 +3188,13 @@ non_diegetic_music:
     if (!strip) return;
     const id = ndState.host;
     const refs = id ? refListOf(id) : [];
+    /* 长视频子节点：参考来自父段，顺序/增删归导演台管，这里只读展示（不可拖排序、不给 +） */
+    const lfChild = !!(window.__longform && window.__longform.isChild && window.__longform.isChild(
+      id ? ((st() || {}).nodes || []).find(x => x.id === id) : null));
     /* 这个条只放参考素材。版本缩略图不再进节点框（用户 2026-11-12：版本不摆进
        框里，看弹窗）——统一走「版本」按钮：图片/视频开生成历史大弹窗，音色开
        框旁的历史浮层。素材卡也走同一条路（按钮随版本数出现）。 */
-    const sig = refs.map(r => r.code + ':' + r.url).join('|');
+    const sig = (lfChild ? 'c|' : '') + refs.map(r => r.code + ':' + r.url).join('|');
     if (sig === lastRefSig) return;
     lastRefSig = sig;
     if (!refs.length) { setHidden(strip, true); strip.innerHTML = ''; return; }
@@ -2182,12 +3212,22 @@ non_diegetic_music:
       } else {
         inner = `<span class="nd-ref-ico">♪</span>`;
       }
-      const title = `点击放大预览 · Shift+点击加进提示词框（${r.code}） · 拖动能换顺序${r.name ? ' · ' + r.name : ''}`;
+      const title = `点击放大预览 · Shift+点击加进提示词框（${r.code}）`
+        + (lfChild ? ' · 分镜段参考（顺序/增删在导演台改）' : ' · 拖动能换顺序')
+        + `${r.name ? ' · ' + r.name : ''}`;
       const dur = (r.kind === 'audio' || r.kind === 'video') ? '<i class="nd-ref-dur"></i>' : '';
-      return `<span class="nd-ref nd-ref-${r.kind}" draggable="true" data-nd="ref" data-url="${esc(r.url)}" data-kind="${r.kind}"`
-        + ` data-idx="${r.index}" data-code="${r.code}" title="${esc(title)}">${inner}<em>${r.code}</em>${dur}</span>`;
+      const acts = lfChild ? '' : (
+        `<button type="button" class="nd-ref-act nd-ref-del" draggable="false" data-nd="refdel"`
+        + ` data-url="${esc(r.url)}" data-kind="${r.kind}" data-code="${r.code}"`
+        + ` title="移除 ${r.code} 参考（旧素材卡保留在画布上）">×</button>`
+        + `<button type="button" class="nd-ref-act nd-ref-rep" draggable="false" data-nd="refrep"`
+        + ` data-url="${esc(r.url)}" data-kind="${r.kind}" data-idx="${r.index}" data-code="${r.code}"`
+        + ` title="替换 ${r.code} 参考（原地换线，编号与提示词不变）">⇄</button>`
+      );
+      return `<span class="nd-ref nd-ref-${r.kind}" draggable="${lfChild ? 'false' : 'true'}" data-nd="ref" data-url="${esc(r.url)}" data-kind="${r.kind}"`
+        + ` data-idx="${r.index}" data-code="${r.code}" title="${esc(title)}">${inner}<em>${r.code}</em>${dur}${acts}</span>`;
     }).join('')
-      + '<button class="nd-ref-add" data-nd="addref" title="添加参考：上传一张/一段并连到本节点">+</button>';
+      + (lfChild ? '' : '<button class="nd-ref-add" data-nd="addref" title="添加参考：上传一张/一段并连到本节点">+</button>');
     scheduleDurFill();
   }
 
@@ -2197,12 +3237,15 @@ non_diegetic_music:
   let lastHistSig = '';
   function paintHistBtn(n) {
     const btn = dock.querySelector('[data-nd="hist"]');
+    const slideBtn = dock.querySelector('[data-nd="slidecmp"]');
     if (!btn) return;
     const cnt = versionCountOf(n);
-    const sig = cnt + '';
+    const canSlide = cnt >= 2 && n && (n.type === 'minimax' || kindOf(n) === 'image');
+    const sig = cnt + ':' + (canSlide ? '1' : '0');
     if (sig === lastHistSig) return;
     lastHistSig = sig;
     btn.hidden = cnt < 2;
+    if (slideBtn) slideBtn.hidden = !canSlide;
     const label = btn.querySelector('.nd-hist-label');
     if (label) label.textContent = cnt + ' 版';
     btn.title = cnt + ' 个版本 · 点开生成历史可换最终版';
@@ -2219,7 +3262,13 @@ non_diegetic_music:
     lastErrSig = sig;
     setHidden(box, !text);
     const span = box.querySelector('.nd-error-text');
-    if (span) span.textContent = text ? '生成失败：' + text : '';
+    if (span) {
+      let msg = text ? '生成失败：' + text : '';
+      if (text && /context_video|接续源视频/.test(text) && !/选接续源/.test(text)) {
+        msg += '（请点下方「⇥ 选接续源」指定上一段视频，或切回普通图生视频模型）';
+      }
+      span.textContent = msg;
+    }
     box.title = text ? '点击复制错误信息' : '';
   }
 
@@ -2274,12 +3323,25 @@ non_diegetic_music:
   function ndRatioText(value) {
     return String(value || '').split(' ')[0];
   }
+  /* 声明式模型的分辨率档（megapixels）显示名：目录里既有 `0.98` 这种纯数字，也有
+     图像模型写死的 `4mp` 档位词，统一成「0.98MP / 4MP」——与本地模板的 MP 档同一种读数。 */
+  function ndSizeText(value) {
+    const s = String(value === null || value === undefined ? '' : value).trim();
+    if (!s) return '—';
+    if (/mp$/i.test(s)) return s.replace(/mp$/i, '') + 'MP';
+    return /^\d+(\.\d+)?$/.test(s) ? s + 'MP' : s;
+  }
   function ndAspectIcon(a) { return ndSpec().aspectIcon[a] || [28, 16]; }
   function ndFramePlan(sec) {
     const fps = Number(ndSpec().limits.fps || 24);
-    const target = Math.max(5, Math.round((Number(sec) || 5) * fps));
-    const frames = 17 * Math.round((target - 5) / 17) + 5;
-    return { frames, seconds: +(frames / fps).toFixed(2) };
+    /* 与后端 h3_engine/timing.frames_for 同一公式：向上对齐最近的 17k+5；
+       共享实现在 lib/footer-bar.js（framePlan），这里转调避免两处公式漂移 */
+    if (window.TingyinFooter && window.TingyinFooter.framePlan) {
+      return window.TingyinFooter.framePlan(sec, { fps });
+    }
+    const want = Math.max(5, Math.round((Number(sec) || 5) * fps));
+    const frames = want + (5 - (want % 17)) % 17;
+    return { frames, seconds: Math.round(frames / fps * 10) / 10 };
   }
 
   /* 上游 h3WorkflowList 只在闭包里：这里再查一次 /api/workflows，把不存在本机的模板置灰 */
@@ -2359,7 +3421,14 @@ non_diegetic_music:
       ndParkInline(n, patch.workflow);
       n.workflow = patch.workflow;
     }
-    if (patch.aspect !== undefined) { n.aspectRatio = patch.aspect; if (seg) seg.aspectRatio = patch.aspect; }
+    if (patch.aspect !== undefined) {
+      n.aspectRatio = patch.aspect;
+      if (seg) seg.aspectRatio = patch.aspect;
+      const el = pickEl(n.id);
+      const tag = el && el.querySelector('.h3-tag.tl');
+      if (tag) tag.textContent = String(patch.aspect || '16:9');
+      try { if (window.__mf && window.__mf.rescan) window.__mf.rescan(); } catch (e) { }
+    }
     if (patch.mp !== undefined) { n.megapixels = patch.mp; if (seg) seg.megapixels = patch.mp; }
     if (patch.dur !== undefined) { n.duration = patch.dur; if (seg) { seg.duration = patch.dur; seg.trimOut = patch.dur; } }
     /* 换工作流（参数条上那颗「工作流」）也要把时长夹进新模板声明的区间：
@@ -2426,6 +3495,9 @@ non_diegetic_music:
         alignAspectToModelFamily(n, patch.model);
       }
       n.imageModel = patch.model;
+      /* 参数条选模型 = 用户显式锁定（P0-3）：之后连入参考图不自动切模型，
+         改出冲突条 + 生成前确认。没选过的节点没有这个字段，自动适配。 */
+      n.modelPinned = true;
       /* 这一列只有画布工具（IMAGE_MODELS）：选了它就代表「这个节点用这套模板跑」。
          留着旧的 customModel 会让补丁层继续把请求改写成接入模型，参数按另一套
          契约翻译，两边对不上的那部分被静默丢掉（2026-11-22：提示词、宽高全丢）。 */
@@ -2478,9 +3550,15 @@ non_diegetic_music:
      必须贴回「刚点的这颗」，不然会跳到左边第一颗上去（2026-12-10 拆分后）。 */
   let ndAllAnchor = null;
   function ndAllPillEl() {
-    return (ndAllAnchor && document.contains(ndAllAnchor))
-      ? ndAllAnchor
-      : dock.querySelector('.nd-nd[data-act="all"]');
+    if (ndAllAnchor && document.contains(ndAllAnchor)) return ndAllAnchor;
+    /* paintParams 重建整排 pill 会把旧锚点 DOM 换掉：按当前打开的分组找回新 pill，
+       不能退回第一颗（否则拖时长滑块会把整张卡跳到最左边的「比例」pill 上方）。 */
+    const grp = paramPop && paramPop.dataset ? String(paramPop.dataset.grp || '') : '';
+    if (grp) {
+      const byGrp = dock.querySelector('.nd-nd[data-act="all"][data-ndgrp="' + grp.replace(/"/g, '\\"') + '"]');
+      if (byGrp) { ndAllAnchor = byGrp; return byGrp; }
+    }
+    return dock.querySelector('.nd-nd[data-act="all"]');
   }
   /* 参数卡里只摆「刚点的那一组」：三颗 pill 是三个独立下拉，别把另外两组也摞进同一张卡
      （2026-12-10 用户：03/04/05 里别的内容也要切分，不要放一起）。grid 形态是
@@ -2518,6 +3596,41 @@ non_diegetic_music:
      隐藏那个框；选完整卡收回（见 paramPop 的 capture 点击处理）。 */
   function ndOpenGroup(grp) {
     if (!grp) return;
+    /* 合并形态（ND_FORM_DEFAULT=grid，2026-12-28 用户「默认就合起来」）：
+       整张卡本就全部摊开，点哪颗 pill 都不该再按组把别组藏起来 ——
+       以前 ndSoloGroup 跳过 grid 段，于是点「清晰度」出来的还是整卡，
+       和「合并」是对着干的。合并形态下连卡片内的参数段也一起留在卡里。
+       重画路径统一走 ndReopenGroup（合并时就是整卡，不再按组过滤）。 */
+    if (ND_FORM_DEFAULT === 'grid') {
+      /* allPopHtml 开头按 grp 剃过一遍（ndSoloGroup 也在里面过滤）：合并下把
+         「组」丢回去 —— 只恢复 grid 形态的段（合并就是全 grid）；dd / 选项卡 / 选项列
+         属于拆分/选项卡形态，即便用户自定义混配了也不该被「合并」分支误放出来，
+         仍按组显示。 */
+      paramPop.dataset.grp = grp;
+      const formOfSec = sec => {
+        const inner = sec.querySelector('[data-dd],[data-pop]');
+        if (!inner) return '';
+        return ndFormOf(String(inner.dataset.dd || inner.dataset.pop || ''));
+      };
+      paramPop.querySelectorAll('.ndpp-all > .ndpp-sec').forEach(sec => {
+        if (sec.hasAttribute('data-cpblock')) { setHidden(sec, grp !== 'params'); return; }
+        if (formOfSec(sec) === 'grid') { setHidden(sec, false); return; }
+        const inner = sec.querySelector('[data-dd],[data-pop]');
+        if (!inner) return;
+        const key2 = String(inner.dataset.dd || inner.dataset.pop || '');
+        setHidden(sec, ndFormGroup(key2) !== grp);
+      });
+      paramPop.querySelectorAll('.ndpp-tabs .ndpp-tab').forEach(b => {
+        setHidden(b, ndFormGroup(b.dataset.ddFor) !== grp);
+      });
+      paramPop.querySelectorAll('.ndpp-all > .ndpp-tabs').forEach(bar => {
+        setHidden(bar, ![...bar.querySelectorAll('.ndpp-tab')].some(b => !b.hidden));
+      });
+      paramPop.querySelectorAll('.ndpp-all > .ndpp-tabpop').forEach(p => {
+        if (ndFormGroup(p.dataset.pop) !== grp) setHidden(p, true);
+      });
+      return;
+    }
     ndSoloGroup(grp);
     const same = el => el && ndFormGroup(el.dataset.dd || el.dataset.pop) === grp;
     /* 同一分组可能落在多块 dd 上（「其它选项」一格管多个 select），逐块处理 */
@@ -2541,6 +3654,12 @@ non_diegetic_music:
       if (bar) bar.classList.add('open');
       ndDdReframe();
     }
+  }
+  /* 整卡重画后恢复「刚点的那一组」：合并形态下整张卡本就全开着，直接跳过
+     （ND_FORM_DEFAULT=grid 时 ndOpenGroup 也会走整卡分支，这里提前返回省一次 DOM 清理）。 */
+  function ndReopenGroup() {
+    if (ND_FORM_DEFAULT === 'grid') return;
+    ndOpenGroup(paramPop.dataset.grp);
   }
   /* 参数条：每类档位各一颗 pill（2026-12-10 用户「切成三个独立的下拉」）。
      以前是一段话把三样值用 · 连起来、整段只算一个点击目标，点开才是合并卡；
@@ -2586,15 +3705,19 @@ non_diegetic_music:
   /* 比例图标：优先用目录里的 icon 表，查不到再按「宽:高」现算 —— 21:9 / 3:2
      这类外部 API 的档位在内置表里没有，一律退成横条就看不出画幅差别。
      传 dashed 画「原图 / 自动」那种虚线框（它不是某个比例，是「不改」）。 */
+  /* 比例图标：长边固定 20、短边按真实比例算（16:9→20×11、4:3→20×15、3:4→15×20、
+     9:16→11×20、21:9→20×8.5）；<1px 也保留 0.5px 步进。以前 18 方框太挤，4:3 的
+     18×13.5 和 3:4 的 13.5×18 在 1px 描边下几乎同形，用户反馈「看着都一样」。 */
   function ndRatioIcon(value, dashed) {
     if (dashed) return '<i style="width:16px;height:13px;border:1px dashed currentColor;background:none"></i>';
-    const ic = ndAspectIcon(value);
+    let rw = 16, rh = 9;
     const m = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(String(value || '').split(' ')[0]);
-    const rw = (m ? Number(m[1]) : Number(ic[0])) || 28;
-    const rh = (m ? Number(m[2]) : Number(ic[1])) || 16;
-    const k = Math.min(18 / rw, 18 / rh, 1);
-    return '<i style="width:' + Math.max(6, rw * k).toFixed(1) + 'px;height:'
-      + Math.max(6, rh * k).toFixed(1) + 'px"></i>';
+    if (m) { rw = Number(m[1]) || 16; rh = Number(m[2]) || 9; }
+    else { const ic = ndAspectIcon(value); rw = Number(ic[0]) || 28; rh = Number(ic[1]) || 16; }
+    const r = Math.min(rw, rh) / Math.max(rw, rh, 0.001);
+    const short = Math.max(5, Math.round(20 * r * 2) / 2);
+    if (rw >= rh) return '<i style="width:20px;height:' + short + 'px"></i>';
+    return '<i style="width:' + short + 'px;height:20px"></i>';
   }
 
   /* 参数档位怎么摊开（2026-12-10 三轮口径）：
@@ -2608,9 +3731,14 @@ non_diegetic_music:
   /* v2：默认形态由 tabs 改成 dd（用户 2026-12-10 第三次口径「切成三个独立的下拉」）。
      换 key 而不复用 v1：v1 里躺着的多是我探针脚本写回的「全 tabs」，跟用户没设过一样，
      不能拿它当「用户选过横排」继续压着新默认。迁移只继承 v1 里显式选成别形态的分组。 */
-  const ND_FORM_KEY = 'libtvs.paramForm.v2';
-  const ND_FORM_LEGACY = 'libtvs.paramForm.v1';
-  const ND_FORM_DEFAULT = 'dd';
+  const ND_FORM_KEY = 'libtvs.paramForm.v4';
+  const ND_FORM_LEGACY = 'libtvs.paramForm.v3';
+  const ND_FORM_LEGACY2 = 'libtvs.paramForm.v2';
+  const ND_FORM_LEGACY1 = 'libtvs.paramForm.v1';
+  /* 2026-12-28 用户「默认就合起来」：默认形态 = 合并（全常驻网格，一张卡全部摊开，
+     参数直接铺在卡片里、点哪颗 pill 都看见全部档位）。连体分段（seg，参考图 480P|768P|1080P）、
+     拆分（dd）、横排选项卡仍可在设置里切换。 */
+  const ND_FORM_DEFAULT = 'grid';
   // hardcode-ok: 分组是界面渲染细节（同「ui-form」那一档），不是模型/档位数据
   const ND_FORM_GROUPS = [
     { key: 'aspect', label: '比例' },
@@ -2622,10 +3750,27 @@ non_diegetic_music:
   ];
   // hardcode-ok: 三种摊法也是渲染细节，改它只换样子、不动参数本身
   const ND_FORMS = [
+    { v: 'seg', t: '连体分段' },
     { v: 'dd', t: '独立下拉' },
     { v: 'tabs', t: '横排选项卡' },
     { v: 'grid', t: '常驻网格' }
   ];
+  /* 整体样式预设（2026-12-28 用户：「样式支持多种模式选择，可拆可合」「默认就合起来」）：
+     把「每类各选一种形态」的 6 组配置收拢成一键切换的整体模式。
+     merge=合（全 grid，一张卡全部摊开，默认）/ split=拆（全 dd，各自独立下拉）/
+     seg=连体（全 seg，同组选项连成一条分段）/ tabs=横排选项卡；
+     都不匹配就是 custom（沿用下方按类型微调的结果）。 */
+  // hardcode-ok: 预设只是把 ND_FORMS 组合起来，仍是渲染细节
+  const ND_PRESETS = [
+    { v: 'merge', t: '合并', meta: '一张卡全部摊开（默认）', form: 'grid' },
+    { v: 'split', t: '拆分', meta: '每类各自独立下拉', form: 'dd' },
+    { v: 'seg', t: '连体', meta: '同组选项连成一条分段', form: 'seg' },
+    { v: 'tabs', t: '横排选项卡', meta: '顶部一条切换', form: 'tabs' }
+  ];
+  function ndFormPresetOf(all) {
+    const hit = ND_PRESETS.find(p => ND_FORM_GROUPS.every(g => (all || {})[g.key] === p.form));
+    return hit ? hit.v : 'custom';
+  }
   /* 参数名 → 分组。key 是各分支自带的名字（aspect / long / mp / tier / count / dur /
      quality / sel:<name>），分组只是把「同一类语义」归到一格配置上。 */
   function ndFormGroup(key) {
@@ -2643,16 +3788,24 @@ non_diegetic_music:
     let raw = null;
     try { raw = JSON.parse(localStorage.getItem(ND_FORM_KEY) || 'null'); } catch (e) { raw = null; }
     if (!raw || typeof raw !== 'object') {
-      /* 从 v1 迁一次：只继承「非旧默认」的值，旧默认 tabs 不算用户选过 */
+      /* 迁一次：只继承「非旧默认」的值（v3 默认 seg、v2 默认 dd、v1 默认 tabs），
+         没动过的组落新默认 grid（合并）。v3 里没改过的组会被当成默认 seg 继承进来，
+         所以 v3 迁移放在最后、且只接显式改过的组 —— 实际上 v3 的默认就是 seg，
+         用户没切过视图时应直接吃新默认，因此 v3 不再继承，只在 v4 里显式落 grid。 */
       raw = {};
-      let old = null;
-      try { old = JSON.parse(localStorage.getItem(ND_FORM_LEGACY) || 'null'); } catch (e) { old = null; }
-      if (old && typeof old === 'object') {
+      const inherit = (key, oldDefaults) => {
+        let old = null;
+        try { old = JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { old = null; }
+        if (!old || typeof old !== 'object') return;
         ND_FORM_GROUPS.forEach(g => {
           const v = String(old[g.key] || '');
-          if (v && v !== 'tabs' && ND_FORMS.some(f => f.v === v)) raw[g.key] = v;
+          if (v && oldDefaults.indexOf(v) < 0 && ND_FORMS.some(f => f.v === v) && !raw[g.key]) raw[g.key] = v;
         });
-      }
+      };
+      /* 旧版默认：v3=seg（全连体，没动过的组不继承）；v2=dd；v1=tabs */
+      inherit(ND_FORM_LEGACY, ['seg']);
+      inherit(ND_FORM_LEGACY2, ['dd']);
+      inherit(ND_FORM_LEGACY1, ['tabs']);
     }
     const out = {};
     ND_FORM_GROUPS.forEach(g => {
@@ -2668,18 +3821,29 @@ non_diegetic_music:
   }
   /* 设置弹窗（外观）读写同一份偏好：清单只在这里定义一次，那边通过 __ndForm 取，
      不抄第二份分组表。改完发 ndform:change，本页参数卡下次重画就换形态。 */
+  function ndFormWrite(next) {
+    /* 基底用解析后的全量（含默认与 v1 迁移），否则第一次只点一格会把别组写成空 */
+    const raw = Object.assign({}, ndFormAll());
+    ND_FORM_GROUPS.forEach(g => {
+      if (next && next[g.key]) raw[g.key] = next[g.key];
+    });
+    try { localStorage.setItem(ND_FORM_KEY, JSON.stringify(raw)); } catch (e) { /* 隐私模式：只本次生效 */ }
+    ndFormCache = null;
+    document.dispatchEvent(new CustomEvent('ndform:change'));
+  }
   window.__ndForm = {
-    KEY: ND_FORM_KEY, GROUPS: ND_FORM_GROUPS, FORMS: ND_FORMS,
+    KEY: ND_FORM_KEY, GROUPS: ND_FORM_GROUPS, FORMS: ND_FORMS, PRESETS: ND_PRESETS,
     read: () => Object.assign({}, ndFormAll()),
-    write: (next) => {
-      /* 基底用解析后的全量（含默认与 v1 迁移），否则第一次只点一格会把别组写成空 */
-      const raw = Object.assign({}, ndFormAll());
-      ND_FORM_GROUPS.forEach(g => {
-        if (next && next[g.key]) raw[g.key] = next[g.key];
-      });
-      try { localStorage.setItem(ND_FORM_KEY, JSON.stringify(raw)); } catch (e) { /* 隐私模式：只本次生效 */ }
-      ndFormCache = null;
-      document.dispatchEvent(new CustomEvent('ndform:change'));
+    preset: () => ndFormPresetOf(ndFormAll()),
+    write: ndFormWrite,
+    /* 一键套整组预设：拆/合/选项卡各自对应一种形态，全部组一起改 */
+    applyPreset: (v) => {
+      const p = ND_PRESETS.find(x => x.v === v);
+      if (!p) return false;
+      const next = {};
+      ND_FORM_GROUPS.forEach(g => { next[g.key] = p.form; });
+      ndFormWrite(next);
+      return true;
     }
   };
   /* 多标签页同步：别处改了形态就清缓存。沙箱（node/vm 里跑这份文件的用例）不给
@@ -2730,30 +3894,32 @@ non_diegetic_music:
     }
     out += (mid || '');
     out += rest.map(o => {
-      if (ndFormOf(o.key) === 'grid') {
+      const form = ndFormOf(o.key);
+      if (form === 'grid') {
         return '<div class="ndpp-sec"><div class="ndpp-h">' + esc(o.label) + '</div>'
           + '<div class="ndpp-grid g4">' + ndOptItems(o, 'ndpp-opt', false) + '</div>'
+          + (o.extra || '') + '</div>';
+      }
+      if (form === 'seg') {
+        /* 连体分段（参考图「清晰度 480P|768P|1080P」那条）：一组选项一个圆角槽，
+           段与段之间没有空隙；放不下自动换行仍同槽，别退回成散颗按钮。 */
+        return '<div class="ndpp-sec"><div class="ndpp-h">' + esc(o.label) + '</div>'
+          + '<div class="ndpp-seg" role="group" aria-label="' + esc(o.label) + '">'
+          + ndOptItems(o, 'ndpp-seg-i', false) + '</div>'
           + (o.extra || '') + '</div>';
       }
       return '<div class="ndpp-sec">' + ndDdSec(o) + (o.extra || '') + '</div>';
     }).join('');
     return '<div class="ndpp-all">' + out + (tail || '') + '</div>';
   }
-  /* LoRA 不占参数条（用户 2026-12-10「怎么每个选项里面都有 lora 了，还是和参数
-     放一起吧，单独的 lora 不用了」），它归「参数」入口（完整面板的参数区，由
-     canvas-model-menu 渲染）。这里只需要判断一件事：**要不要为了它多摆一颗
-     「参数」pill** —— 只有比例/清晰度/数量、没有通用参数的模板（Qwen 文生图这类）
-     本来不摆参数 pill，撤掉独立 LoRA 后就彻底没有入口了。
-     判定一律委托 canvas-model-menu 的 loraAllowed（唯一口径：provider h3/comfy-local
-     或 builtin/local/imported 来源），这里不抄第二份；判不到按允许处理。 */
+  /* 所有节点都能挂 LoRA（2026-12-22）：判定唯一口径仍是 canvas-model-menu 的
+     loraAllowed，经 loraPicker.canLora 转一道（类型不限、只有厂商通道被挡），
+     dock 不抄第二份。判不到按不允许处理（无 picker 时没有入口可点）。 */
   function loraOk(n) {
-    if (!window.__loraPicker || !n) return false;
+    if (!window.__loraPicker || !n || typeof window.__loraPicker.canLora !== 'function') return false;
     try {
-      if (window.__cmm && typeof window.__cmm.loraAllowed === 'function') {
-        return !!window.__cmm.loraAllowed(n);
-      }
-    } catch (err) { /* 判定失败按允许处理 */ }
-    return true;
+      return !!window.__loraPicker.canLora(n);
+    } catch (err) { return false; }
   }
   /* 「参数」入口：与「比例 / 清晰度 / 数量」同一张卡、同一套观感。
      2026-12-10 用户：「参数点出来是独立的东西，和原来的其他框怎么不在一个频道上」
@@ -2804,29 +3970,66 @@ non_diegetic_music:
      拿画布全局的 1–30 当滑轨会让用户拖到模板根本不接受的秒数，提交时又被夹回去 ——
      「看着拖了 22s、跑的是 15s」（2026-12-11 用户：「那个时间选择交互有点问题」）。
      判据只认目录声明，不认模板名；没声明的（老条目 / 纯图片工具）才落回全局口径。 */
+  function ndDurHasHi(b) {
+    return b && b.hi !== null && b.hi !== undefined && Number.isFinite(Number(b.hi));
+  }
+  function ndDurSliderMax(b, cur) {
+    const cfg = ((ndSpec().limits || {}).duration) || {};
+    if (window.TingyinFooter && window.TingyinFooter.sliderMax) {
+      return window.TingyinFooter.sliderMax(b, cur, Number(cfg.max) || 30);
+    }
+    if (ndDurHasHi(b)) return Math.max(Number(b.hi), Number(cur) || 0);
+    const base = Number(cfg.max) || 30;
+    return Math.max(base, Math.ceil((Number(cur) || 0) / 10) * 10);
+  }
+  function ndDurRangeText(b) {
+    return ndDurHasHi(b) ? (b.lo + '–' + b.hi + 's') : ('≥' + b.lo + 's（不设上限）');
+  }
+  function rememberDur(v) {
+    try {
+      if (window.__h3 && typeof window.__h3.rememberDuration === 'function') {
+        window.__h3.rememberDuration(v);
+      }
+    } catch (e) { /* 记忆失败不影响写值 */ }
+  }
   function tplDurDecl(n) {
     const row = tplRowOf(n);
     const params = (row && row.params) || {};
     const d = params.duration_seconds || params.duration;
     if (!d || typeof d !== 'object') return null;
     const lo = Number(d.min);
-    const hi = Number(d.max);
-    if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) return null;
+    const hi = (d.max === null || d.max === undefined || !Number.isFinite(Number(d.max)))
+      ? null : Number(d.max);
+    if (!Number.isFinite(lo) || (hi !== null && hi <= lo)) return null;
     const def = Number(d.default);
+    /* 分块语义（Continuum 落点 chunks）：值是块数不是秒数，档位/文案按块走，
+       否则点「15s」实际下发 15 块 = 75 秒。判据认目录 unit，旧缓存认文案。 */
+    const chunks = d.unit === 'chunks' ||
+      /分块/.test(String(d.label || '') + String(d.hint || ''));
+    const chunkSec = Number(d.chunk_seconds) > 0 ? Number(d.chunk_seconds) : 5;
     return {
-      lo, hi,
+      lo, hi, chunks, chunkSec,
       step: Number(d.step) > 0 ? Number(d.step) : 1,
       def: Number.isFinite(def) ? def : lo,
       options: (Array.isArray(d.options) ? d.options : []).map(Number)
-        .filter(v => Number.isFinite(v) && v >= lo && v <= hi)
+        .filter(v => Number.isFinite(v) && v >= lo && (hi === null || v <= hi))
     };
   }
+  function ndDurText(n, v) {
+    const own = tplDurDecl(n);
+    if (own && own.chunks) {
+      const secs = Number(v) * own.chunkSec;
+      return v + '块≈' + (Number.isInteger(secs) ? secs : secs.toFixed(1)) + 's';
+    }
+    return ndSecText(v);
+  }
   function ndDurBounds(n) {
-    /* 声明式模型自己声明边界（豆包 4–15 / 4–30）：画布 H3 的 1–30 是另一套语义，
-       拿它当滑轨范围会让用户拖到网页根本不接受的秒数。 */
+    /* 声明式模型自己声明边界（max 为 null 表示不设上限）。 */
     const decl = ndDecl(n);
     if (decl && decl.duration) {
-      return { lo: Number(decl.duration.min), hi: Number(decl.duration.max),
+      const hi = (decl.duration.max === null || decl.duration.max === undefined
+        || !Number.isFinite(Number(decl.duration.max))) ? null : Number(decl.duration.max);
+      return { lo: Number(decl.duration.min) || 1, hi,
                step: Number(decl.duration.step) || 1 };
     }
     /* 本地模板同理：区间与步长都是模板声明的一部分（0.5 秒一档的模板拖不出 8.5） */
@@ -2834,32 +4037,59 @@ non_diegetic_music:
     if (own) return { lo: own.lo, hi: own.hi, step: own.step };
     const d = ((ndSpec().limits || {}).duration) || {};
     const lo = Number.isFinite(Number(d.min)) ? Number(d.min) : 1;
-    const hi = Number.isFinite(Number(d.max)) ? Number(d.max) : 30;
-    return { lo, hi, step: Number(d.step) || 1 };
+    const clamp = Array.isArray(d.clamp) ? d.clamp : null;
+    const cap = clamp
+      ? ((clamp[1] === null || clamp[1] === undefined || !Number.isFinite(Number(clamp[1])))
+          ? null : Number(clamp[1]))
+      : null;
+    return { lo, hi: cap, step: Number(d.step) || 1 };
   }
-  /* 值按声明的步长吸附：step 0.5 的模板要能落 8.5 秒，而 `Math.round` 会把它
-     吃成 8 / 9（用户拖到两格之间，落值却跟手不一样）。step=1 时与取整等价。 */
+  /* 值按声明的步长吸附：step 0.5 的模板要能落 8.5 秒；无上限时只保下限不截短。 */
   function ndDurSnap(raw, b) {
+    if (window.TingyinFooter && window.TingyinFooter.snap) {
+      return window.TingyinFooter.snap(raw, b);
+    }
     const lo = Number(b.lo) || 1;
-    const hi = Number.isFinite(Number(b.hi)) ? Number(b.hi) : lo;
+    const hasHi = ndDurHasHi(b);
+    const hi = hasHi ? Number(b.hi) : null;
     const step = Number(b.step) > 0 ? Number(b.step) : 1;
-    const v = Math.max(lo, Math.min(hi, Number(raw) || lo));
+    const num = Number(raw);
+    const v = Math.max(lo, hasHi ? Math.min(hi, Number.isFinite(num) ? num : lo) : (Number.isFinite(num) ? num : lo));
     const snapped = lo + Math.round((v - lo) / step) * step;
-    return Math.round(Math.max(lo, Math.min(hi, snapped)) * 1000) / 1000;
+    const clamped = Math.max(lo, hasHi ? Math.min(hi, snapped) : snapped);
+    return Math.round(clamped * 1000) / 1000;
   }
   /* 标准时长档 5s / 10s / 15s 来自数据层；滑块与数字框负责区间内的自定义值，
      H3 按帧对齐后实际秒数可能略短（17k+5 网格），帧数写在下面那行注里。
      模板自己登记了档位就用它的，并把它声明的默认值补成一颗快捷档 ——
      「模板默认 8s」在 5/10/15 里根本点不到，用户想回到模板值只能自己拖。 */
   function ndDurationOptions(n) {
+    const own0 = tplDurDecl(n);
+    if (own0 && own0.chunks) {
+      const picks = [1, 3, 6].filter(v => v >= own0.lo &&
+        (own0.hi === null || v <= own0.hi));
+      if (own0.def >= own0.lo && (own0.hi === null || own0.def <= own0.hi) &&
+          picks.indexOf(own0.def) < 0) picks.push(own0.def);
+      return picks.sort((a, b) => a - b);
+    }
     const spec = ((window.__h3 && window.__h3.uiSpec && window.__h3.uiSpec()) || {});
     const rows = ((spec.video || {}).duration || {}).options || [5, 10, 15];
     const own = tplDurDecl(n);
     const b = ndDurBounds(n);
+    const hasHi = ndDurHasHi(b);
     const list = (own && own.options.length ? own.options : rows.map(Number))
-      .filter(v => Number.isFinite(v) && v >= b.lo && v <= b.hi);
-    if (own && own.def >= b.lo && own.def <= b.hi && list.indexOf(own.def) < 0) list.push(own.def);
-    return list.sort((a, b2) => a - b2);
+      .filter(v => Number.isFinite(v) && v >= b.lo && (b.hi === null || b.hi === undefined || v <= b.hi));
+    if (own && own.def >= b.lo && (b.hi === null || b.hi === undefined || own.def <= b.hi)
+        && list.indexOf(own.def) < 0) list.push(own.def);
+    /* 档位只出干净秒数：帧数换算来的 5.166667 并成 5s，重复档去重 */
+    if (window.TingyinFooter && window.TingyinFooter.intPresets) {
+      return window.TingyinFooter.intPresets(list);
+    }
+    const clean = [];
+    list.map(ndCleanSec).sort((a, b2) => a - b2).forEach(v => {
+      if (clean.indexOf(v) < 0) clean.push(v);
+    });
+    return clean;
   }
   /* 执行端是不是本地 H3：外部模型（vendor='external'）自己声明时长档，
      超 15s 不能按 H3 的边界去提示 */
@@ -2868,18 +4098,25 @@ non_diegetic_music:
     const wf = String((n && n.workflow) || ndVideoTpl() || '');
     return /h3/i.test(wf);
   }
-  /* 时长区的唯一读数值文案，三处（档位/滑块/数字框）共用一份，别各写一套 */
+  /* 时长区的唯一读数值文案，三处（档位/滑块/数字框）共用一份，别各写一套。
+     不设上限时写「1s 以上」；本地 H3 仍附实际帧数，但不再有 15s 超限警告。 */
   function ndDurNote(sec, n) {
+    const own = tplDurDecl(n);
+    if (own && own.chunks) {
+      return '自定义 ' + own.lo + '–' + (own.hi === null ? '∞' : own.hi) +
+        ' 块 · 每块 ' + own.chunkSec + ' 秒 · 共约 ' +
+        (Number(sec) * own.chunkSec) + ' 秒';
+    }
     const b = ndDurBounds(n);
-    let text = '自定义 ' + b.lo + '–' + b.hi + 's';
+    let text = '自定义 ' + ndDurRangeText(b);
     /* 帧数只有 H3 这种「按 17k+5 网格换算」的模板才有意义：Pika / 超分这类
        模板写「H3 实际 260 帧」是假信息，宁可只说区间 */
     if (ndIsLocalH3(n)) {
       const plan = ndFramePlan(sec);
-      text += ' · H3 实际 ' + plan.frames + ' 帧 · ' + plan.seconds + 's';
-      /* H3 官方单段是 4–15s：模板没声明时放开到 30s 是给外部模型留的余地，
-         本地超了要说明白，不然用户拖到 25s 只会收到一次莫名其妙的失败 */
-      if (Number(sec) > 15) text += ' · 超过 H3 单条 15s 上限，可能跑不动';
+      /* 实际对齐秒数最多保留 1 位小数（362 帧=15.08s→15.1s）：不能走 ndSecText，
+         那里把 15.1 当「接近整数」圆成 15，帧数提示就说不清真实时长了 */
+      const exact = Number(plan.seconds).toFixed(1).replace(/\.0$/, '');
+      text += ' · H3 实际 ' + plan.frames + ' 帧 · ' + exact + 's';
     }
     return text;
   }
@@ -2960,6 +4197,11 @@ non_diegetic_music:
     const vsize = (n.type === 'minimax' || !window.__cmm || !window.__cmm.size)
       ? null : window.__cmm.size(n);
     if (vsize) return virtualAllPopHtml(n, vsize);
+    /* 语音 / 提示词 / 文本 / 自定义工具 / 素材等节点没有比例·清晰度·时长档位：
+       卡里只摆参数段（额外 LoRA 等）。以前会掉进下面的图片兜底分支铺一排假档位。 */
+    if (n.type !== 'image' && n.type !== 'minimax') {
+      return ndLayout([], paramsSection(n));
+    }
     if (n.type === 'minimax') {
       const p = videoParamsOf(n);
       /* 视频也走同一份能力面（参数条摆哪颗，卡里就铺哪个区）：接了云端视频模型时
@@ -2976,27 +4218,42 @@ non_diegetic_music:
         });
       }
       if (vis.size) {
+        const mpTiers = ndSpec().videoTiers;
         secs.push({
           key: 'mp', label: '分辨率', cur: String(p.mp) + ' MP', attr: 'data-mp',
-          items: ndSpec().mp.map(o => ({
-            value: o.v, text: o.t, on: Math.abs(o.v - p.mp) < 0.001
-          }))
+          items: ndSpec().mp.map(o => {
+            /* 档名按分辨率参照表的真实短边（640P/768P/928P），悬停补 16:9 实际像素 */
+            const vt = mpTiers.find(x => Math.abs(Number(x.mp) - o.v) < 0.001);
+            return {
+              value: o.v, text: o.t, on: Math.abs(o.v - p.mp) < 0.001,
+              tip: vt && vt.pixels ? ('16:9 输出 ' + vt.pixels) : ''
+            };
+          })
         });
       }
       if (vis.duration) {
-        /* 滑块与数字框是常驻件（档位只是快捷档）：放进 extra，别塞进 hidden 的展开列 */
+        const smax = ndDurSliderMax(b, p.dur);
+        const hiAttr = ndDurHasHi(b) ? ' max="' + b.hi + '"' : '';
+        const durOpts = ndDurationOptions(n);
+        const isCustomDur = !durOpts.some(v => Math.abs(v - p.dur) < 0.001);
+        /* 快捷档位与自定义滑块/数字框分区排布：上面横排快捷档，下面清晰分隔出
+           「自定义时长」，非预设值时高亮自定义区并标出「自定义」，与上面预设互斥。 */
         secs.push({
-          key: 'dur', label: '视频时长', cur: p.dur + 's', attr: 'data-dur-preset',
-          items: ndDurationOptions(n).map(v => ({
-            value: v, text: v + 's', on: Math.abs(v - p.dur) < 0.001
+          key: 'dur', label: '视频时长', cur: ndDurText(n, p.dur), attr: 'data-dur-preset',
+          items: durOpts.map(v => ({
+            value: v, text: ndDurText(n, v), on: Math.abs(v - p.dur) < 0.001
           })),
-          extra: '<div class="ndpp-dur-row">'
-            + '<input class="ndpp-slider" type="range" min="' + b.lo + '" max="' + b.hi + '" step="' + b.step
+          extra: '<div class="ndpp-dur-custom' + (isCustomDur ? ' is-custom' : '') + '" data-dur-custom>'
+            + '<div class="ndpp-dur-head"><span>自定义时长</span>'
+            + '<em data-dur-mode>' + (isCustomDur ? '自定义' : '已选预设') + '</em></div>'
+            + '<div class="ndpp-dur-row">'
+            + '<input class="ndpp-slider" type="range" min="' + b.lo + '" max="' + smax + '" step="' + b.step
             + '" value="' + p.dur + '" data-dur>'
-            + '<input class="ndpp-dur-num" type="number" min="' + b.lo + '" max="' + b.hi + '" step="' + b.step
-            + '" value="' + p.dur + '" data-dur-num title="自定义 ' + b.lo + '–' + b.hi + ' 秒，回车或失焦生效">'
-            + '<span class="ndpp-dur-unit">s</span></div>'
-            + '<div class="ndpp-note" data-frame-note>' + ndDurNote(p.dur, n) + '</div>'
+            + '<input class="ndpp-dur-num" type="number" min="' + b.lo + '"' + hiAttr + ' step="' + b.step
+            + '" value="' + p.dur + '" data-dur-num title="自定义 ' + ndDurRangeText(b) + '，回车或失焦生效">'
+            + '<span class="ndpp-dur-unit">' +
+            ((tplDurDecl(n) || {}).chunks ? '块' : 's') + '</span></div>'
+            + '<div class="ndpp-note" data-frame-note>' + ndDurNote(p.dur, n) + '</div></div>'
         });
       }
       /* 参数段（模板参数 + 额外 LoRA）挂在卡尾：与「参数」pill 同一个入口，
@@ -3064,12 +4321,17 @@ non_diegetic_music:
      所以现在把「贴着控件」排第一：卡的底边落在 pill 上沿 8px，盖住提示词框算预期
      （下拉本来就该从控件长出来，选完即收）；只有卡比 pill 上方空间还高时才退到
      dock 上方，最后才考虑向下。 */
-  function popFrameAll(anchorEl) {
+  function popFrameAll(anchorEl, opts) {
+    if (paramPop.dataset.closing === '1') return;
     setHidden(paramPop, false);
     const r = anchorEl.getBoundingClientRect();
     const w = paramPop.offsetWidth;
     const h = paramPop.offsetHeight;
-    const left = clampNum(r.left + r.width / 2 - w / 2, 8, Math.max(8, innerWidth - w - 8));
+    const keepX = !!(opts && opts.keepX);
+    const prevLeft = parseFloat(paramPop.style.left);
+    const left = (keepX && Number.isFinite(prevLeft))
+      ? clampNum(prevLeft, 8, Math.max(8, innerWidth - w - 8))
+      : clampNum(r.left + r.width / 2 - w / 2, 8, Math.max(8, innerWidth - w - 8));
     const dockTop = dock ? dock.getBoundingClientRect().top : r.top;
     let top;
     if (r.top - h - 8 >= 8) top = r.top - h - 8;                        // 贴着 pill 往上长
@@ -3079,11 +4341,23 @@ non_diegetic_music:
     paramPop.style.left = left + 'px';
     paramPop.style.top = top + 'px';
   }
+  /* 合并形态下点参数里任意一颗 pill 都开整张卡；激活态标在 pill 上（.nd-nd.act），
+     关卡时由 closeParamPop 统一清掉，视觉上「点的是哪颗」与卡开着一致。 */
+  function ndMarkPillAct() {
+    dock.querySelectorAll('.nd-nd.act').forEach(el => el.classList.remove('act'));
+    if (paramPop && !paramPop.hidden) {
+      const g = String(paramPop.dataset.grp || '');
+      dock.querySelectorAll('.nd-nd[data-act="all"][data-ndgrp="' + g.replace(/"/g, '\\"') + '"]')
+        .forEach(el => el.classList.add('act'));
+    }
+  }
   function openAllParamPop(anchorEl, n, grp) {
     ndAllAnchor = anchorEl || null;
     paramPop.classList.add('nd-pop-all');
     paramPop.dataset.act = 'all';
     paramPop.dataset.grp = grp || '';
+    /* 合并形态（ND_FORM_DEFAULT=grid）下「整张卡」本身就是最终态：
+       不按 grp 过滤（allPopHtml(n) 带 grp 会把别组藏掉），三颗 pill 任意一颗都摊开全卡 */
     paramPop.innerHTML = withQuote(allPopHtml(n), grp);
     popFrameAll(anchorEl);
     bindAllPop(n);
@@ -3094,6 +4368,7 @@ non_diegetic_music:
     /* 点哪颗 pill 就把对应那一组直接摊开：三颗各自是「独立的下拉」，
        点开还要再点一次组头才算能选，等于多一步（2026-12-10 用户口径） */
     ndOpenGroup(grp);
+    ndMarkPillAct();
     /* 单组模式收起其余段后卡会变矮，必须按新高度再贴一次：popFrameAll 上面那次
        量的是「全段展开」的高度，卡被判定成太高就浮到框上方，收起后不复位会留在
        原处，和点的那颗 pill 之间空出一大截（看着像参数卡没打开）。 */
@@ -3135,7 +4410,7 @@ non_diegetic_music:
       /* 整卡重画会把刚才藏掉的别组又摆回来：重画后按记录的分组再切一次。
          走 ndOpenGroup 而不是 ndSoloGroup —— 单层口径下重画后要直接把选项列
          摊开（否则只剩一个被藏起来的当前值框，卡会看起来是空的）。 */
-      ndOpenGroup(paramPop.dataset.grp);
+      ndReopenGroup();
       paintParams(liveNode(n));
       paintQuote(liveNode(n));
       const anchor = ndAllPillEl();
@@ -3268,13 +4543,51 @@ non_diegetic_music:
         }))
       });
     }
-    d.selects.forEach(s => secs.push({
-      key: 'sel:' + s.name, label: s.label, cur: String(s.value ?? '—'),
-      items: s.options.map(o => ({
-        value: o, text: String(o), on: o === s.value,
-        attrs: ' data-dopt="' + esc(s.name) + '" data-dval="' + esc(o) + '"'
-      }))
-    }));
+    /* 分辨率档（megapixels）：和本地模板的「分辨率」那颗 pill 同一个位置、同一种卡
+       （折叠下拉 + 勾选），不再当通用 select 混进别的选项堆里。 */
+    if (d.size) {
+      secs.push({
+        key: 'mp', label: d.size.label || '分辨率', cur: ndSizeText(d.size.value),
+        attr: 'data-dsize',
+        items: d.size.options.map(o => ({
+          value: o, text: ndSizeText(o), on: String(o) === String(d.size.value)
+        }))
+      });
+    }
+    /* 时长：与本地模板的时长卡同一套结构 —— 常用档位（5s / 10s / 15s…，取画布档位表
+       里落在声明区间内的）+ 滑轨 + 数字框 + 一行注。声明式模型以前只给滑轨，且没有
+       档位可选，和之前的模型看着是两张卡。 */
+    if (d.duration) {
+      const v = Number(d.duration.value);
+      const db = { lo: Number(d.duration.min) || 1,
+                   hi: (d.duration.max === null || d.duration.max === undefined
+                        || !isFinite(Number(d.duration.max))) ? null : Number(d.duration.max),
+                   step: Number(d.duration.step) || 1 };
+      const dmax = ndDurSliderMax(db, v);
+      const hiAttr = ndDurHasHi(db) ? ' max="' + db.hi + '"' : '';
+      const base = (((ndSpec().video || {}).duration || {}).options) || [5, 10, 15];
+      const presets = [];
+      base.map(Number).map(ndCleanSec)
+        .filter(x => isFinite(x) && x >= db.lo && (db.hi === null || x <= db.hi))
+        .forEach(x => { if (presets.indexOf(x) < 0) presets.push(x); });
+      const cleanDef = ndCleanSec(d.duration.def);
+      if (cleanDef >= db.lo && (db.hi === null || cleanDef <= db.hi)
+          && presets.indexOf(cleanDef) < 0) presets.push(cleanDef);
+      presets.sort((a, b) => a - b);
+      secs.push({
+        key: 'dur', label: d.duration.label || '时长', cur: ndSecText(v), attr: 'data-dur-preset',
+        items: presets.map(x => ({ value: x, text: ndSecText(x), on: Math.abs(x - v) < 0.001 })),
+        extra: '<div class="ndpp-dur-row">'
+          + '<input class="ndpp-slider" type="range" min="' + db.lo + '" max="' + dmax
+          + '" step="' + db.step + '" value="' + v + '" data-dur>'
+          + '<input class="ndpp-dur-num" type="number" min="' + db.lo + '"' + hiAttr
+          + ' step="' + db.step + '" value="' + v + '" data-dur-num title="'
+          + esc('自定义 ' + ndDurRangeText(db) + '，回车或失焦生效') + '">'
+          + '<span class="ndpp-dur-unit">s</span></div>'
+          + '<div class="ndpp-note" data-frame-note>'
+          + esc(d.duration.hint || ('自定义 ' + ndDurRangeText(db))) + '</div>'
+      });
+    }
     /* 张数只有模型声明了才摆。豆包网页一次固定出 4 张，画布按 imgCount 循环
        并不会改变它 —— 那颗「× 1」是假旋钮（2026-12-03 用户实测）。 */
     if (d.kind === 'image' && d.count) {
@@ -3291,16 +4604,22 @@ non_diegetic_music:
     let durMid = '';
     if (d.duration) {
       const v = Number(d.duration.value);
+      const db = { lo: Number(d.duration.min) || 1,
+                   hi: (d.duration.max === null || d.duration.max === undefined
+                        || !Number.isFinite(Number(d.duration.max))) ? null : Number(d.duration.max),
+                   step: Number(d.duration.step) || 1 };
+      const smax = ndDurSliderMax(db, v);
+      const hiAttr = ndDurHasHi(db) ? ' max="' + db.hi + '"' : '';
       durMid = '<div class="ndpp-sec"><div class="ndpp-h">' + esc(d.duration.label)
         + '<b data-dur-val>' + v + 's</b></div>'
         + '<div class="ndpp-dur-row">'
-        + '<input class="ndpp-slider" type="range" min="' + d.duration.min + '" max="' + d.duration.max
-        + '" step="' + d.duration.step + '" value="' + v + '" data-dur>'
-        + '<input class="ndpp-dur-num" type="number" min="' + d.duration.min + '" max="' + d.duration.max
-        + '" step="' + d.duration.step + '" value="' + v + '" data-dur-num title="'
-        + esc(d.duration.min + '–' + d.duration.max + ' 秒，回车或失焦生效') + '">'
+        + '<input class="ndpp-slider" type="range" min="' + db.lo + '" max="' + smax
+        + '" step="' + db.step + '" value="' + v + '" data-dur>'
+        + '<input class="ndpp-dur-num" type="number" min="' + db.lo + '"' + hiAttr
+        + ' step="' + db.step + '" value="' + v + '" data-dur-num title="'
+        + esc('自定义 ' + ndDurRangeText(db) + '，回车或失焦生效') + '">'
         + '<span class="ndpp-dur-unit">s</span></div>'
-        + '<div class="ndpp-note" data-frame-note>' + esc(d.duration.hint || '') + '</div></div>';
+        + '<div class="ndpp-note" data-frame-note>' + esc(d.duration.hint || ('自定义 ' + ndDurRangeText(db))) + '</div></div>';
     }
     return ndLayout(secs, paramsSection(n)
       + '<div class="ndpp-sec"><button class="ndpp-opt wide" data-dreset="1"'
@@ -3308,9 +4627,9 @@ non_diegetic_music:
   }
 
   function bindDeclaredPop(n, d) {
-    const reframe = () => {
+    const reframe = (opts) => {
       const anchor = ndAllPillEl();
-      if (anchor && !paramPop.hidden) popFrameAll(anchor);
+      if (anchor && !paramPop.hidden) popFrameAll(anchor, opts);
     };
     /* 换格整卡重画（档位文案与选中态都跟着声明走），拖动滑轨则只更新读数 */
     const redraw = () => {
@@ -3318,7 +4637,7 @@ non_diegetic_music:
       bindAllPop(n);
       bindParamsSec(n);
       /* 同 bindVirtualPop：重画后只留回刚点开的那一组，且是单层（选项列直出） */
-      ndOpenGroup(paramPop.dataset.grp);
+      ndReopenGroup();
       paintParams(liveNode(n));
       paintQuote(liveNode(n));
       reframe();
@@ -3351,6 +4670,13 @@ non_diegetic_music:
         redraw();
       };
     });
+    paramPop.querySelectorAll('[data-dsize]').forEach(b => {
+      b.onclick = e => {
+        e.stopPropagation();
+        window.__cmm.setDecl(n, { size: b.dataset.dsize });
+        redraw();
+      };
+    });
     paramPop.querySelectorAll('[data-dopt]').forEach(b => {
       b.onclick = e => {
         e.stopPropagation();
@@ -3369,38 +4695,65 @@ non_diegetic_music:
     const durNow = () => ((ndDecl(n) || {}).duration) || d.duration;
     const paintDur = v => {
       const val = paramPop.querySelector('[data-dur-val]');
-      if (val) val.textContent = v + 's';
+      if (val) val.textContent = ndSecText(v);
       const sl = paramPop.querySelector('[data-dur]');
       if (sl && Number(sl.value) !== Number(v)) sl.value = v;
       const num = paramPop.querySelector('[data-dur-num]');
       if (num && Number(num.value) !== Number(v)) num.value = v;
+      paramPop.querySelectorAll('[data-dur-preset]').forEach(b =>
+        b.classList.toggle('on', Math.abs(Number(b.dataset.durPreset) - Number(v)) < 0.001));
+      ndDdSetCur('dur', ndSecText(v));
     };
     /* live=false 用在数字框正在输入的场合：只改读数不重画，别把光标打断 */
-    const commitDur = (raw, live) => {
+    const commitDur = (raw, live, fromSlider) => {
       const dd = durNow();
-      const v = ndDurSnap(raw, { lo: dd.min, hi: dd.max, step: dd.step });
+      const db = { lo: dd.min, hi: dd.max, step: dd.step };
+      const v = ndDurSnap(raw, db);
       window.__cmm.setDecl(n, { duration: v });
+      rememberDur(v);
+      const sl = paramPop.querySelector('[data-dur]');
+      if (sl) {
+        const wantMax = ndDurSliderMax(db, v);
+        if (!fromSlider || wantMax > Number(sl.max)) sl.max = String(wantMax);
+      }
       paintDur(v);
       if (live === false) return;
       paintParams(liveNode(n));
-      reframe();
+      reframe({ keepX: true });
     };
     const sl = paramPop.querySelector('[data-dur]');
-    if (sl) sl.addEventListener('input', () => { commitDur(sl.value); });
+    if (sl) {
+      sl.addEventListener('input', () => { commitDur(sl.value, true, true); });
+      sl.addEventListener('change', () => { commitDur(sl.value, true, false); });
+    }
+    paramPop.querySelectorAll('[data-dur-preset]').forEach(b => {
+      b.onclick = e => {
+        e.stopPropagation();
+        commitDur(Number(b.dataset.durPreset));
+      };
+    });
     const num = paramPop.querySelector('[data-dur-num]');
     if (num) {
       const commit = () => {
         const dd = durNow();
         const raw = num.value === '' ? dd.value : num.value;
-        num.value = Math.max(dd.min, Math.min(dd.max, Math.round(Number(raw) || dd.min)));
+        num.value = ndDurSnap(raw, { lo: dd.min, hi: dd.max, step: dd.step });
         commitDur(num.value);
       };
       num.addEventListener('input', () => {
         const v = Number(num.value);
-        if (Number.isFinite(v) && v > 0 && sl) sl.value = v;
+        if (Number.isFinite(v) && v > 0 && sl) {
+          const dd = durNow();
+          const wantMax = ndDurSliderMax({ lo: dd.min, hi: dd.max, step: dd.step }, v);
+          if (wantMax > Number(sl.max)) sl.max = String(wantMax);
+          sl.value = v;
+        }
       });
       num.addEventListener('change', commit);
-      num.addEventListener('blur', commit);
+      num.addEventListener('blur', e => {
+        if (e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('[data-dur-preset]')) return;
+        commit();
+      });
       num.addEventListener('keydown', e => {
         if (e.key === 'Enter') { e.preventDefault(); commit(); num.blur(); }
         e.stopPropagation();
@@ -3418,29 +4771,43 @@ non_diegetic_music:
     const isVideo = n.type === 'minimax';
     /* 时长只有一个存值点（节点/段的 duration）：档位、滑块、数字框都调它，
        谁也别自己算夹取范围 —— 三处各写一套就会出现「滑块 30 数字框 15」。 */
-    const applyDur = (raw, live) => {
+    const applyDur = (raw, live, fromSlider) => {
       const b2 = ndDurBounds(n);
       const v = ndDurSnap(raw, b2);
       ndSetVideo(n, { dur: v });
+      rememberDur(v);
       const val = paramPop.querySelector('[data-dur-val]');
-      if (val) val.textContent = v + 's';
+      if (val) val.textContent = ndDurText(n, v);
       const sl2 = paramPop.querySelector('[data-dur]');
-      if (sl2 && Number(sl2.value) !== v) sl2.value = v;
+      if (sl2) {
+        const wantMax = ndDurSliderMax(b2, v);
+        /* 拖动滑块途中不缩小 max（防止从 40s 往回拖时滑轨刻度突缩、滑块跳手） */
+        if (!fromSlider || wantMax > Number(sl2.max)) sl2.max = String(wantMax);
+        if (Number(sl2.value) !== v) sl2.value = v;
+      }
       const num2 = paramPop.querySelector('[data-dur-num]');
       if (num2 && Number(num2.value) !== v) num2.value = v;
       const note = paramPop.querySelector('[data-frame-note]');
       if (note) note.textContent = ndDurNote(v, n);
-      paramPop.querySelectorAll('[data-dur-preset]').forEach(b =>
-        b.classList.toggle('on', Math.abs(Number(b.dataset.durPreset) - v) < 0.001));
-      ndDdSetCur('dur', v + 's');
+      let matchedPreset = false;
+      paramPop.querySelectorAll('[data-dur-preset]').forEach(b => {
+        const on = Math.abs(Number(b.dataset.durPreset) - v) < 0.001;
+        if (on) matchedPreset = true;
+        b.classList.toggle('on', on);
+      });
+      const customBox = paramPop.querySelector('[data-dur-custom]');
+      if (customBox) customBox.classList.toggle('is-custom', !matchedPreset);
+      const modeTag = paramPop.querySelector('[data-dur-mode]');
+      if (modeTag) modeTag.textContent = matchedPreset ? '已选预设' : '自定义';
+      ndDdSetCur('dur', ndDurText(n, v));
       /* live=false 用在数字框正在输入的场合：只改读数不重画 pill，
          否则 paintParams 换掉底部那颗按钮，用户的光标会被打断 */
       if (live !== false) {
         paintParams(liveNode(n));
-        /* 跨 15s 时注会多出一行（超限提示），卡高变了就得重贴 pill，
-           否则弹层底部会盖住 pill 或顶上出屏 */
+        /* 锁定水平位置（keepX）：秒数位数变化（8s→10s）微调 pill 宽度时不让整张卡
+           左右抖动，拖滑块更跟手；ndAllPillEl 会按 grp 找回被重建的 dur pill。 */
         const anchor = ndAllPillEl();
-        if (anchor && !paramPop.hidden) popFrameAll(anchor);
+        if (anchor && !paramPop.hidden) popFrameAll(anchor, { keepX: true });
       }
       return v;
     };
@@ -3450,7 +4817,7 @@ non_diegetic_music:
       if (isVideo) {
         paramPop.querySelectorAll('[data-mp]').forEach(b => b.classList.toggle('on', Math.abs(Number(b.dataset.mp) - p.mp) < 0.001));
         const val = paramPop.querySelector('[data-dur-val]');
-        if (val) val.textContent = p.dur + 's';
+        if (val) val.textContent = ndDurText(n, p.dur);
         const sl = paramPop.querySelector('[data-dur]');
         if (sl && Number(sl.value) !== Number(p.dur)) sl.value = p.dur;
         const num = paramPop.querySelector('[data-dur-num]');
@@ -3467,7 +4834,7 @@ non_diegetic_music:
       ndDdSetCur('aspect', String(p.aspect || '—'));
       if (isVideo) {
         ndDdSetCur('mp', String(p.mp) + ' MP');
-        ndDdSetCur('dur', p.dur + 's');
+        ndDdSetCur('dur', ndDurText(n, p.dur));
       } else {
         ndDdSetCur('long', Number(p.long) === 0 ? '原图'
           : (ndLongLabel(p.long) + (Number(p.long) >= 4096 ? ' · 4K 耗时明显增加' : '')));
@@ -3499,9 +4866,13 @@ non_diegetic_music:
       b.onclick = e => { e.stopPropagation(); ndSetImage(n, { count: Number(b.dataset.count) }); sync(); };
     });
     const sl = paramPop.querySelector('[data-dur]');
-    if (sl) sl.addEventListener('input', () => { applyDur(sl.value); });
+    if (sl) {
+      sl.addEventListener('input', () => { applyDur(sl.value, true, true); });
+      sl.addEventListener('change', () => { applyDur(sl.value, true, false); });
+    }
     /* 数字框：输入中途只跟着动滑块（不夹取、不写节点，免得输 "1" 想打 "15" 时被改成 1），
-       回车 / 失焦才落值。blur 里再夹一次，是因为 type=number 也允许滚轮与粘贴越界值。 */
+       回车 / 失焦才落值。blur 里跳过「正在点上方预设按钮」的情况，免得失焦抢先提交
+       把点预设那一下顶掉；type=number 也允许滚轮与粘贴越界值，commit 里再夹一次。 */
     const num = paramPop.querySelector('[data-dur-num]');
     if (num) {
       const commit = () => {
@@ -3512,10 +4883,18 @@ non_diegetic_music:
       };
       num.addEventListener('input', () => {
         const v = Number(num.value);
-        if (Number.isFinite(v) && v > 0 && sl) sl.value = v;
+        if (Number.isFinite(v) && v > 0 && sl) {
+          const b3 = ndDurBounds(n);
+          const wantMax = ndDurSliderMax(b3, v);
+          if (wantMax > Number(sl.max)) sl.max = String(wantMax);
+          sl.value = v;
+        }
       });
       num.addEventListener('change', commit);
-      num.addEventListener('blur', commit);
+      num.addEventListener('blur', e => {
+        if (e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('[data-dur-preset]')) return;
+        commit();
+      });
       num.addEventListener('keydown', e => {
         if (e.key === 'Enter') { e.preventDefault(); commit(); num.blur(); }
         e.stopPropagation();   // 别让画布的快捷键（Delete 删节点等）吃掉输入
@@ -3865,7 +5244,35 @@ non_diegetic_music:
     return extVendorOf(n) ? 'external' : 'comfyui';
   }
 
+  /* 画布执行源选定的渠道（顶栏 chip 同一份设置）。节点自己没单独钉渠道、只写着
+     「随机可用 any」时，任务实际会被 channelOf 收窄到这个渠道里（h3-canvas.js
+     channelOf ②）——pill 得说清「限这个画布渠道」，否则画布明明选了本机 ComfyUI，
+     新节点却还挂着「随机可用」，看着像没生效。 */
+  function canvasScope() {
+    let id = '';
+    try {
+      const s = (st() && st().canvas && st().canvas.settings) || {};
+      id = String(s.execChannel || '').trim();
+    } catch (e) { id = ''; }
+    if (!id) return null;
+    const hit = (chState.rows || []).concat(chState.extChannels || [], chState.browsers || [])
+      .find(c => c && String(c.id) === id);
+    if (hit) {
+      const live = Array.isArray(hit.live_nodes) ? hit.live_nodes.length : -1;
+      return { id, name: String(hit.name || id), dead: hit.protocol === 'comfyui' && live === 0 };
+    }
+    try {
+      const es = window.__execSrc;
+      const r = es && typeof es.resolve === 'function' ? es.resolve(null) : null;
+      if (r && r.scope === 'canvas' && String(r.show || '') === id) {
+        return { id, name: String(r.name || id), dead: !!r.dead };
+      }
+    } catch (e) { /* 执行源脚本还没装载：先按 id 兜底 */ }
+    return { id, name: id, dead: false };
+  }
+
   function channelLabel(n) {
+    if (n && n.channelId === '__local_media__') return String(n.customModel?.id || '').startsWith('native/remote/') ? '远程独立推理' : '本机独立推理';
     const ext = extVendorOf(n);
     if (ext) return ext.name;
     /* 厂商已经切到外部 API、但还没挑模型：如实写「外部 API」，别回落到渠道名——
@@ -3873,7 +5280,10 @@ non_diegetic_music:
     if (vendorOf(n) === 'external') return '外部 API';
     const cid = String((n && n.channelId) || '');
     if (!cid) return '跟随';
-    if (cid === 'any') return '随机可用';
+    if (cid === 'any') {
+      const sc = canvasScope();
+      return sc ? '画布 · ' + sc.name + (sc.dead ? '（已停用）' : '') : '随机可用';
+    }
     const hit = channelRows().find(c => c.id === cid);
     if (!hit) return cid;
     /* 节点全被停用的渠道，后端 expand() 会回落本机——任务照样能跑，但跑的不是
@@ -3885,6 +5295,16 @@ non_diegetic_music:
   /* 渠道 pill 上「跑什么」的部分：2026-12-11 用户「选择完显示渠道和具体模型就行」。
      名字走目录的 `short`（取不到退 label），不再在 dock 里拼模板文件名 ——
      换模板只改目录，这里不动。 */
+  /* UI2：展示名把「任务｜采样策略」里的策略段拆掉（策略进「参数(n)」卡里说明），
+     原始 label 仍用于提交 / 反查目录，这里只影响显示。 */
+  function ndShowName(raw) {
+    const ui2 = window.TingyinUI2;
+    if (ui2 && ui2.splitStrategy) {
+      try { const sp = ui2.splitStrategy(raw); if (sp && sp.name) return String(sp.name); } catch (e) { /* 兜底 */ }
+    }
+    return String(raw || '');
+  }
+
   function ndToolShort(n) {
     try {
       const rows = (window.__cmm && window.__cmm.catalog) ? (window.__cmm.catalog() || []) : [];
@@ -3900,7 +5320,7 @@ non_diegetic_music:
         hit = rows.find(m => String(m.workflow || '') === String(n.workflow));
       }
       if (!hit) return '';
-      return String(hit.short || hit.label || '');
+      return ndShowName(hit.short || hit.label || '');
     } catch (e) { return ''; }
   }
 
@@ -3915,11 +5335,15 @@ non_diegetic_music:
        · 视频/音频 → 目录 short，按 workflow 反查；目录还没到时退回文件名，
          与原来那颗 pill 的兜底一致。 */
   function ndModelName(n) {
+    return ndShowName(ndModelNameRaw(n));
+  }
+
+  function ndModelNameRaw(n) {
     try {
       const cm = (n && n.customModel && n.customModel.id) ? n.customModel : null;
       if (cm) {
         const info = (window.__cmm && window.__cmm.info) ? window.__cmm.info(n) : null;
-        return String((info && info.label) || cm.label || cm.id || '');
+        return ndShowName(String((info && info.label) || cm.label || cm.id || ''));
       }
       if (n && n.type === 'image') {
         const p = imageParamsOf(n);
@@ -3940,7 +5364,10 @@ non_diegetic_music:
         const wf = String(videoParamsOf(n).workflow || '');
         const row = tplRowOf(n);
         const name = (row && row.short)
-          || ((specs.videoTools || []).find(w => w.name === wf) || {}).short;
+          || ((specs.videoTools || []).find(w => w.name === wf) || {}).short
+          /* 隐藏模板（长视频续段 WF-16 口播接续等）不在画布目录里：走 longform 带的
+             include_hidden 映射，别把裸文件名「WF-16-…」当模型名显示 */
+          || ((window.__longform && window.__longform.wfLabelOf) ? window.__longform.wfLabelOf(wf) : '');
         if (name) return String(name);
         return wf ? wf.replace(/^canvas\//, '').replace(/\.json$/, '') : '';
       }
@@ -4000,9 +5427,14 @@ non_diegetic_music:
     }
     const dead = /（已停用）$/.test(name);
     const anyMode = cid === 'any';
+    const scope = anyMode ? canvasScope() : null;
     const title = anyMode
-      ? '执行渠道：随机可用 —— 池里哪台闲就用哪台'
-        + (anyText() ? '（' + anyText() + '）' : '')
+      ? (scope
+        ? '执行渠道：跟随画布执行源「' + scope.name + '」—— 节点没单独钉渠道，只在这个渠道里挑最闲的一台'
+          + (scope.dead ? '（当前不可用，任务可能回落到本机）' : '')
+          + '，点开可单独改'
+        : '执行渠道：随机可用 —— 池里哪台闲就用哪台'
+          + (anyText() ? '（' + anyText() + '）' : ''))
       : cid
         ? (dead
           ? '执行渠道：' + name.replace('（已停用）', '')
@@ -4039,6 +5471,7 @@ non_diegetic_music:
       const ok = window.__cmm.pick(mid, target);
       scheduleSaveSafe();
       paintParams(target);
+      try { if (window.TingyinUI2 && window.TingyinUI2.syncIntent) window.TingyinUI2.syncIntent(target, true); } catch (e) { /* 忽略 */ }
       closeParamPop();
       /* false = 目录还没到（pick 会补拉后自己重试）或确实查不到（pick 已提示）；
          两种情况都不该再报一句「已选」把用户带偏。 */
@@ -4297,7 +5730,9 @@ non_diegetic_music:
       const vendorName = String(ent.name || '');
       const tags = cardTags(m);
       const note = String(m.description || m.credit_hint || '');
-      const label = String(m.label || m.id || '');
+      const rawLabel = String(m.label || m.id || '');
+      const label = ndShowName(rawLabel);
+      const proOn = !!(window.TingyinUI2 && window.TingyinUI2.proMode && window.TingyinUI2.proMode());
       /* 这张卡是谁给的：内置（随安装包分发）/ 已接入（用户自己导入）/ 插件应用。
          文案走 `__cmm.srcText` 那一份映射，不在这里再写一套「内置/自建」，
          否则同一个模板在应用库叫法一个样、在画布卡片上又是另一个样。
@@ -4310,6 +5745,7 @@ non_diegetic_music:
         + ' data-extname="' + esc(vendorName) + '" data-extkind="' + tag + '"'
         + ' data-vid="' + esc(ent.id) + '"'
         + ' data-hay="' + esc(cardHay(m, vendorName, tags) + ' ' + src) + '"'
+        + ' data-u2-id="' + esc(m.id || '') + '"'
         + ' title="' + esc(on ? '这个节点正在用它'
           : '换成「' + label + '」· ' + vendorName) + '">'
         + '<span class="ndch-cv" style="--h:' + hueOf(label) + '">'
@@ -4320,6 +5756,8 @@ non_diegetic_music:
         + (src ? '<i class="ndch-src' + (m.source_kind === 'builtin' ? ' builtin' : '')
           + '">' + esc(src) + '</i>' : '') + '</span>'
         + '<em>' + esc(vendorName) + (stText ? ' · ' + esc(stText) : '') + '</em>'
+        + (proOn && rawLabel && rawLabel !== label
+          ? '<span class="ndch-cd ndch-orig" title="专业模式显示：模型目录原名">原名 ' + esc(rawLabel) + '</span>' : '')
         + (note ? '<span class="ndch-cd">' + esc(note) + '</span>' : '')
         + (tags.length ? '<span class="ndch-ct">'
           + tags.map(t => '<i>' + esc(t) + '</i>').join('') + '</span>' : '')
@@ -4329,7 +5767,7 @@ non_diegetic_music:
     /* 网格外壳：搜索 / 胶囊 / 卡片 / 脚下注 / 展开。三档共用这一份结构，
        调用方只拼「胶囊里写什么、卡里写什么」—— 上一版外部档与 ComfyUI 档各写一套
        外壳，两边的搜索与折叠行为立刻分叉（12-11 用户要求统一在一起选）。 */
-    const cardsShell = (opt) => '<label class="ndch-search">'
+    const cardsShell = (opt) => (opt.top || '') + '<label class="ndch-search">'
       + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">'
       + '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>'
       + '<input type="text" data-card-q placeholder="搜索模型"'
@@ -4340,6 +5778,7 @@ non_diegetic_music:
       + '<div class="ndch-card ndch-card-none" data-card-nomatch hidden>'
       + '<b>没有匹配的模型</b><span>换个关键词试试</span></div>'
       + '</div>'
+      + (opt.after || '')
       + '<div class="ndch-cards-foot"><span data-card-note></span>'
       + '<button type="button" class="ndch-more" data-card-more hidden></button></div>'
       + (opt.manage || '');
@@ -4446,10 +5885,73 @@ non_diegetic_music:
         + (channelRows().length ? '' : '<button type="button" class="ndch-vchip" disabled>'
           + (chState.failed ? '渠道读取失败' : (chState.loading ? '正在读取渠道…' : '没有可用的执行端'))
           + '</button>');
+      /* ---- UI2：意图路由 / 小白推荐 / 不兼容折叠 / 专业模式 ---- */
+      const u2 = window.TingyinUI2 || null;
+      let intent = null;
+      try { intent = (u2 && u2.intentOf) ? u2.intentOf(liveNode(n) || n) : null; } catch (e) { intent = null; }
+      const compatOf = (m) => {
+        try { return !intent || !u2 || !u2.modelCompat ? true : !!u2.modelCompat(m, intent); }
+        catch (e) { return true; }
+      };
+      const okAll = rows.filter(compatOf);
+      /* 兜底：模式分类太粗把整屏模板都判成不兼容时，不空着网格 —— 全部按可用摆，
+         顶部任务模式条仍在，用户能自己看见当前模式并锁定/恢复 */
+      const okRows = okAll.length || !rows.length ? okAll : rows;
+      const badRows = okRows === rows ? [] : rows.filter(m => !compatOf(m));
+      const cardOf = (m) => cardHtml(m, { id: '', name: String(m.provider_label || 'ComfyUI') }, 'loc', '', mineId);
+      /* 小白推荐区：优先当前模式对得上的模板，不足 3 个用兼容列表补齐；
+         可选模板太少（≤3）时不摆，免得和下面的网格重复。 */
+      let recRows = [];
+      if (intent && okRows.length > 3) {
+        okRows.forEach(m => {
+          const meta = (u2 && u2.asset) ? u2.asset(m.id) : null;
+          if (meta && meta.mode === intent.mode) recRows.push(m);
+        });
+        if (recRows.length < 2) okRows.forEach(m => { if (recRows.indexOf(m) < 0) recRows.push(m); });
+        recRows = recRows.slice(0, 3);
+      }
+      const recHtml = recRows.length
+        ? '<div class="ndch-u2rec" data-u2-rec><span class="ndch-u2rec-t">小白推荐'
+          + '<em>按当前模式与素材挑的，先看这三张</em></span>'
+          + recRows.map(cardOf).join('') + '</div>'
+        : '';
+      const barHtml = intent
+        ? '<div class="ndch-u2bar' + (intent.locked ? ' locked' : '') + '" data-u2-bar>'
+          + '<span class="ndch-u2bar-t"><b>任务模式 · ' + esc(intent.label) + '</b>'
+          + (intent.locked
+            ? '<i>已锁定（素材变化不再自动切换）</i>'
+            : '<i>自动识别 · ' + esc(intent.reason) + '</i>') + '</span>'
+          + '<button type="button" class="ndch-u2btn' + (intent.locked ? ' on' : '') + '" data-u2-lock="'
+          + (intent.locked ? '0' : '1') + '" title="'
+          + esc(intent.locked ? '解除锁定，跟随素材自动切换' : '锁定当前模式，增删素材时不被自动改掉')
+          + '">' + (intent.locked ? '恢复自动' : '锁定此模式') + '</button>'
+          + '<button type="button" class="ndch-u2btn' + ((u2.proMode && u2.proMode()) ? ' on' : '')
+          + '" data-u2-pro="1" title="专业模式：显示底层原名等技术指标">专业模式</button>'
+          + '</div>'
+        : '';
+      const badHtml = badRows.length
+        ? '<details class="ndch-u2bad" data-u2-bad><summary>不兼容当前模式（' + badRows.length
+          + '）· 展开看原因与一键适配</summary>'
+          + badRows.map(m => {
+            const meta = (u2 && u2.asset) ? u2.asset(m.id) : null;
+            const why = (u2 && u2.incompatReason) ? u2.incompatReason(m, intent)
+              : ('它用于「' + ((meta && (meta.mode_label || meta.mode)) || '其它模式') + '」');
+            return '<div class="ndch-u2bad-row">'
+              + '<span class="ndch-u2bad-n"><b>' + esc(ndShowName(m.label || m.id)) + '</b>'
+              + '<em>' + esc(why) + '</em></span>'
+              + '<button type="button" class="ndch-u2btn" data-u2-adapt="' + esc(m.id)
+              + '" title="把任务模式切成这个模型擅长的模式并选中它">一键适配</button></div>';
+          }).join('') + '</details>'
+        : '';
+      const emptyOk = rows.length && !okRows.length
+        ? '<div class="ndch-card ndch-card-none"><b>当前模式下没有直接兼容的模板</b>'
+          + '<span>下方「不兼容当前模式」里可一键适配</span></div>'
+        : '';
       return cardsShell({
+        top: barHtml + recHtml,
         chips: chips,
-        cards: rows.map(m => cardHtml(m, { id: '', name: String(m.provider_label || 'ComfyUI') },
-          'loc', '', mineId)).join(''),
+        cards: okRows.map(cardOf).join('') + emptyOk,
+        after: badHtml,
         none: rows.length ? '' : '<b>没有能用于' + esc(kindWord) + '的本地模板</b>'
           + '<span>去「AI 应用 / 插件管理」装一套，或在画布上导入工作流</span>',
         manage: '',
@@ -4469,13 +5971,14 @@ non_diegetic_music:
       try { if (window.__mf && window.__mf.rescan) window.__mf.rescan(); } catch (e) { }
       scheduleSaveSafe();
       paintParams(target);
+      try { if (window.TingyinUI2 && window.TingyinUI2.syncIntent) window.TingyinUI2.syncIntent(target, true); } catch (e) { /* 忽略 */ }
       closeParamPop();
       if (ok === false) return;
       const row = localRows().find(m => String(m.id) === String(mid)) || {};
       /* 渠道名本身已经写着「本机 ComfyUI / 仙宫云」，前面再挂一遍厂商名就成了
          「ComfyUI · 本机 ComfyUI」；这里只报「在哪跑 · 跑什么」。 */
-      toast('执行厂商：' + channelLabel(target)
-        + (row.short || row.label ? ' · ' + (row.short || row.label) : ''));
+      const rowName = row.short || row.label ? ndShowName(row.short || row.label) : '';
+      toast('执行厂商：' + channelLabel(target) + (rowName ? ' · ' + rowName : ''));
     };
 
     const draw = () => {
@@ -4509,18 +6012,43 @@ non_diegetic_music:
         + '</div>'
         + '<div class="ndch-mix" data-mix="' + (local ? 'local' : 'ext') + '">'
         + body + '</div></div>';
-      /* 首帧才贴 anchor；宽度变化（外面那圈视口变了）要重贴，否则右边顶出视口。
-         只重新贴位、不重新居中，免得每次点都跳一下。 */
-      if (!placed) { popFrame(anchorEl); placed = true; lastW = paramPop.offsetWidth; }
-      else if (lastW !== paramPop.offsetWidth) { lastW = paramPop.offsetWidth; popFrame(anchorEl); }
-      else {
-        /* 换档时高度会变，弹层可能顶出视口底：只夹 top，不重新居中。 */
+      /* UI2 悬停引导卡挂在 body 上，重画/关闭前先清掉，避免残影 */
+      document.querySelectorAll('.ndch-guide').forEach(g => g.remove());
+      /* 先显示让 applyCardFilter 能正确量出卡片高度，再按最终真实高度贴回锚点：
+         以前在 applyCardFilter 之前调 popFrame，脚下注与「收起 ▴」当时还 hidden，
+         过滤后脚下撑开 ~36px 直接向下盖住底栏的选择点（2026-12-19 截图）。 */
+      setHidden(paramPop, false);
+      const placeChannelPop = (keepX) => {
+        const a = (anchorEl && document.contains(anchorEl))
+          ? anchorEl
+          : (dock.querySelector('.nd-nd[data-act="channel"], .nd-nd[data-act="browser"]') || anchorEl);
+        if (!a) return;
+        setHidden(paramPop, false);
+        const r = a.getBoundingClientRect();
+        const topEl = document.querySelector('.h3-top');
+        const topBar = topEl ? Math.ceil(topEl.getBoundingClientRect().bottom) : 0;
+        const gap = 8;
+        const topSafe = (topBar > 0 && r.top - topBar - gap * 2 >= 260) ? (topBar + gap) : 8;
+        const rawAbove = Math.floor(r.top - topSafe - gap);
+        const rawBelow = Math.floor(innerHeight - r.bottom - gap - 8);
+        paramPop.style.maxHeight = '';
+        const natH = paramPop.offsetHeight;
+        const openBelow = (natH <= rawBelow) || (natH > rawAbove && rawBelow > rawAbove);
+        const avail = openBelow ? rawBelow : rawAbove;
+        /* 按锚点上下真实剩余空间限高，让内部卡片网格自己滚，底边绝不压住锚点按钮 */
+        paramPop.style.maxHeight = Math.max(160, Math.min(820, avail)) + 'px';
         const h = paramPop.offsetHeight;
-        const top = parseFloat(paramPop.style.top) || 0;
-        if (top + h > innerHeight - 8) {
-          paramPop.style.top = Math.max(8, innerHeight - h - 8) + 'px';
-        }
-      }
+        const w = paramPop.offsetWidth;
+        const prevLeft = parseFloat(paramPop.style.left);
+        const left = (keepX && Number.isFinite(prevLeft))
+          ? clampNum(prevLeft, 8, Math.max(8, innerWidth - w - 8))
+          : clampNum(r.left, 8, Math.max(8, innerWidth - w - 8));
+        const top = openBelow
+          ? Math.min(Math.max(8, innerHeight - h - 8), Math.round(r.bottom + gap))
+          : Math.max(topSafe, Math.round(r.top - h - gap));
+        paramPop.style.left = left + 'px';
+        paramPop.style.top = top + 'px';
+      };
       /* 厂商切换只换栏，不落盘：写入落在「点卡」那一下。
          切到 ComfyUI 时把选中项放回节点现在钉的渠道（'' 就是跟随全局）。 */
       paramPop.querySelectorAll('[data-vendor]').forEach(b => {
@@ -4565,6 +6093,9 @@ non_diegetic_music:
         /* 折叠态要把网格上限收回来（`is-folded` 的 CSS）：全摊档的 640 让
            `previewRows` 量出六行，「收起」就只藏掉最后两张，等于没收起。 */
         box.classList.toggle('is-folded', !cardOpen);
+        /* UI2 推荐区是独立一栏，搜索时跟着收掉，不干扰过滤结果 */
+        const recBox = paramPop.querySelector('[data-u2-rec]');
+        if (recBox) recBox.hidden = !!cardQ;
         /* ComfyUI 档的胶囊是执行端，不是模型分组：它不参与筛卡，
            只决定「点下一张卡时钉哪条渠道」。 */
         const byVendor = !isLocalMix();
@@ -4624,6 +6155,7 @@ non_diegetic_music:
           if (isLocalMix()) selId = id;
           else cardVendor = id;
           applyCardFilter();
+          placeChannelPop(true);
         };
       });
       const cardInput = paramPop.querySelector('[data-card-q]');
@@ -4631,6 +6163,7 @@ non_diegetic_music:
         cardInput.oninput = () => {
           cardQ = String(cardInput.value || '').trim().toLowerCase();
           applyCardFilter();
+          placeChannelPop(true);
         };
       }
       const cardMore = paramPop.querySelector('[data-card-more]');
@@ -4639,9 +6172,21 @@ non_diegetic_music:
           e.stopPropagation();
           cardOpen = !cardOpen;
           applyCardFilter();
+          placeChannelPop(true);
         };
       }
       applyCardFilter();
+      const badDetails = paramPop.querySelector('[data-u2-bad]');
+      if (badDetails) {
+        badDetails.addEventListener('toggle', () => placeChannelPop(true));
+      }
+      if (!placed || lastW !== paramPop.offsetWidth) {
+        placeChannelPop(false);
+        placed = true;
+        lastW = paramPop.offsetWidth;
+      } else {
+        placeChannelPop(true);
+      }
       /* 一张卡 = 一个模型：点卡就生效（本地档连渠道一起钉）。
          卡上写着是哪一家 / 哪一档（`data-extname` / `data-extkind`），
          不再需要「先选左边、再选右边」两步。 */
@@ -4662,6 +6207,76 @@ non_diegetic_music:
           }
           applyModel(b.dataset.extmodel, name, kind);
         };
+      });
+      /* UI2：任务模式锁定 / 专业模式 / 不兼容一键适配 / 悬停小白引导卡 */
+      paramPop.querySelectorAll('[data-u2-lock]').forEach(b => {
+        b.onclick = e => {
+          e.stopPropagation();
+          const u2 = window.TingyinUI2;
+          if (!u2) return;
+          const live = liveNode(n) || n;
+          const cur = u2.intentOf(live);
+          const next = b.dataset.u2Lock === '1' ? cur.auto : '';
+          u2.setIntentLock(live, next);
+          toast(next ? '已锁定任务模式：' + u2.labelOf(next) : '已恢复自动模式（按素材自动切换）');
+          draw();
+        };
+      });
+      paramPop.querySelectorAll('[data-u2-pro]').forEach(b => {
+        b.onclick = e => {
+          e.stopPropagation();
+          const u2 = window.TingyinUI2;
+          if (u2 && u2.setProMode) { u2.setProMode(!u2.proMode()); draw(); }
+        };
+      });
+      paramPop.querySelectorAll('[data-u2-adapt]').forEach(b => {
+        b.onclick = e => {
+          e.stopPropagation();
+          const u2 = window.TingyinUI2;
+          const id = b.dataset.u2Adapt || '';
+          const meta = (u2 && u2.asset) ? u2.asset(id) : null;
+          const live = liveNode(n) || n;
+          if (u2 && u2.setIntentLock && meta && meta.mode) {
+            u2.setIntentLock(live, meta.mode);
+            toast('已适配为「' + (meta.mode_label || meta.mode) + '」并选中该模型');
+          }
+          applyLocal(id);
+        };
+      });
+      const killGuide = () => { document.querySelectorAll('.ndch-guide').forEach(g => g.remove()); };
+      const showGuide = (card) => {
+        killGuide();
+        const u2 = window.TingyinUI2 || null;
+        const id = card.dataset.u2Id || '';
+        const m = localRows().find(x => String(x.id) === id);
+        if (!u2 || !m) return;
+        const meta = u2.asset ? u2.asset(id) : null;
+        const shown = u2.displayName ? u2.displayName(m) : ndShowName(m.label || m.id);
+        const acc = (window.__cmm && window.__cmm.accepts) ? (window.__cmm.accepts(m) || []) : [];
+        const need = (window.__cmm && window.__cmm.needsRef && window.__cmm.needsRef(m))
+          ? '必须带参考素材'
+          : (acc.length ? '可不带素材（也能带 ' + acc.map(r => r.kind === 'image' ? '图片' : r.kind === 'video' ? '视频' : '音频').join(' / ') + '）' : '纯文本');
+        const tags = (m.tags || []).slice(0, 4).map(t => '#' + t).join(' ');
+        const one = (meta && meta.short_desc) || m.description || '';
+        const g = document.createElement('div');
+        g.className = 'ndch-guide';
+        g.innerHTML = '<b>' + esc(shown) + '</b>'
+          + (meta && meta.mode_label ? '<i class="ndch-guide-mode">' + esc(meta.mode_label) + '</i>' : '')
+          + (one ? '<p>' + esc(one) + '</p>' : '')
+          + '<dl><dt>素材要求</dt><dd>' + esc(need) + '</dd>'
+          + (tags ? '<dt>擅长</dt><dd>' + esc(tags) + '</dd>' : '')
+          + '<dt>底层原名</dt><dd>' + esc(String(m.label || m.id || '')) + '</dd></dl>';
+        document.body.appendChild(g);
+        const r = card.getBoundingClientRect();
+        const gw = 236;
+        const left = r.right + 8 + gw <= window.innerWidth ? r.right + 8 : Math.max(8, r.left - gw - 8);
+        g.style.left = Math.round(left) + 'px';
+        g.style.top = Math.round(Math.max(8, Math.min(r.top, window.innerHeight - 210))) + 'px';
+      };
+      paramPop.querySelectorAll('.ndch-card[data-u2-id]').forEach(card => {
+        card.addEventListener('mouseenter', () => showGuide(card));
+        card.addEventListener('mouseleave', killGuide);
+        card.addEventListener('click', killGuide);
       });
       const retry = paramPop.querySelector('[data-retry]');
       if (retry) retry.onclick = e => { e.stopPropagation(); kick(); };
@@ -4824,11 +6439,153 @@ non_diegetic_music:
     return html.indexOf(open) >= 0 ? html.replace(open, open + sec) : sec + html;
   }
 
+  /* --------------------------- 种子（固定 / 随机） ---------------------------
+     与基线 11-gen.js 的 pickSeed 同一口径：>0 固定、0 / 空 / 负数随机。
+     落点：视频节点写当前段 seg.seed（没建段时写 n.seed），图片 / 语音写 n.seed。
+     固定种子解决的就是「满意这一版但想提高画质重跑」——同一颗种子下改清晰度
+     再生成，构图/动作更接近原版（分辨率变了仍可能有细微差异）。 */
+  function ndSeedSeg(n) {
+    if (!n || n.type !== 'minimax') return null;
+    const list = Array.isArray(n.segments) ? n.segments.filter(x => x && typeof x === 'object') : [];
+    if (!list.length) return null;
+    return list.find(s => s.id === n.selectedSegmentId) || list[0];
+  }
+  function ndSeedOf(n) {
+    const seg = ndSeedSeg(n);
+    const raw = seg && seg.seed != null && seg.seed !== '' ? seg.seed
+      : (n && n.seed != null && n.seed !== '' ? n.seed : 0);
+    const v = Number(raw);
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  }
+  function ndLastSeed(n) {
+    const seg = ndSeedSeg(n);
+    const raw = seg && seg.lastSeed != null && seg.lastSeed !== '' ? seg.lastSeed : (n && n.lastSeed);
+    const v = Number(raw);
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  }
+  function ndSeedMax(n) {
+    let lim = {};
+    try { lim = (window.__h3 && window.__h3.limits) ? (window.__h3.limits().seedMax || {}) : {}; } catch (e) { }
+    return (n && n.type === 'voice') ? (Number(lim.audio) || 2147483647) : (Number(lim.video) || 4294967295);
+  }
+  /* 抽一颗新种子时的上限：目录允许 2^53-1，但 16 位数字塞在底栏 pill 里太长，
+   * 随机抽值收到 32 位（仍是合法固定种子；手工输入 / 粘贴不受限，夹到 ndSeedMax）。 */
+  function ndSeedRollMax(n) {
+    return Math.min(ndSeedMax(n), 4294967295);
+  }
+  function ndSetSeed(n, value) {
+    if (!n) return;
+    const max = ndSeedMax(n);
+    const v = Math.floor(Number(value) || 0);
+    const fixed = v > 0 ? Math.min(Math.max(1, v), max) : 0;
+    const seg = ndSeedSeg(n);
+    if (seg) seg.seed = fixed;
+    else n.seed = fixed;
+    scheduleSaveSafe();
+  }
+  function ndSeedPill(n) {
+    if (!n || !['minimax', 'voice', 'image'].includes(n.type)) return '';
+    if (isAssetCard(n)) return '';
+    const fixed = ndSeedOf(n);
+    const tip = fixed > 0
+      ? '固定种子 ' + fixed + '：再次生成复用这颗种子，只改清晰度/画质时画面更接近原版'
+      : '随机种子：每次生成抽新种子（点开可固定，或复用上一版种子）';
+    return '<span class="nd-nd nd-seed' + (fixed > 0 ? ' on' : '') + '" data-act="seed" title="'
+      + esc(tip) + '">' + (fixed > 0 ? '🎯 ' + fixed : '🎲 随机') + '</span>';
+  }
+  function ndSeedPopHtml(n) {
+    const fixed = ndSeedOf(n);
+    const last = ndLastSeed(n);
+    const max = ndSeedMax(n);
+    return '<div class="ndpp-sec nd-seed-pop"><label>种子</label>'
+      + '<div class="nd-seed-mode">'
+      + '<button type="button" class="ndpp-item' + (!fixed ? ' on' : '') + '" data-seed-mode="random">'
+      + '<b>🎲 随机</b><span>每次生成抽一颗新种子（每一版都会记下实际种子）</span></button>'
+      + '<button type="button" class="ndpp-item' + (fixed ? ' on' : '') + '" data-seed-mode="fixed">'
+      + '<b>🎯 固定</b><span>每次都用下面这颗种子：改画质重跑时画面更接近</span></button>'
+      + '</div>'
+      + '<div class="nd-seed-row">'
+      + '<input class="nd-seed-in" type="number" min="1" max="' + max + '" step="1" data-seed-input'
+      + ' value="' + (fixed || last || '') + '" placeholder="输入固定种子" aria-label="固定种子">'
+      + '<button type="button" class="nd-seed-dice" data-seed-roll title="随机换一颗固定种子">🎲</button>'
+      + '</div>'
+      + (last ? '<div class="nd-seed-last">上一版种子 <b>' + last + '</b>'
+        + '<button type="button" data-seed-use-last="' + last + '">固定为它</button></div>' : '')
+      + '<div class="ndpp-note">先固定种子，再改清晰度 / 画质后点生成：同一颗种子下构图与动作更接近原版（分辨率变了仍可能有细微差异）。</div>'
+      + '</div>';
+  }
+  function bindSeedPop(n, repaint) {
+    const setFixed = val => { ndSetSeed(n, val); repaint(); };
+    paramPop.querySelectorAll('[data-seed-mode]').forEach(b => {
+      b.onclick = e => {
+        e.stopPropagation();
+        if (b.dataset.seedMode === 'random') { ndSetSeed(n, 0); repaint(); return; }
+        if (ndSeedOf(n) > 0) return;
+        const max = ndSeedRollMax(n);
+        setFixed(ndLastSeed(n) || (Math.floor(Math.random() * (max - 1)) + 1));
+      };
+    });
+    const input = paramPop.querySelector('[data-seed-input]');
+    if (input) {
+      input.onclick = e => e.stopPropagation();
+      input.onkeydown = e => {
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); setFixed(input.value); }
+        if (e.key === 'Escape') { e.stopPropagation(); closeParamPop(); }
+      };
+      input.onchange = () => setFixed(input.value);
+    }
+    const roll = paramPop.querySelector('[data-seed-roll]');
+    if (roll) roll.onclick = e => {
+      e.stopPropagation();
+      const max = ndSeedRollMax(n);
+      setFixed(Math.floor(Math.random() * (max - 1)) + 1);
+    };
+    const useLast = paramPop.querySelector('[data-seed-use-last]');
+    if (useLast) useLast.onclick = e => { e.stopPropagation(); setFixed(useLast.dataset.seedUseLast); };
+  }
+  function openSeedPop(anchorEl, n) {
+    const live = () => {
+      const s = st();
+      return (s && (s.nodes || []).find(x => x.id === ndState.host)) || n;
+    };
+    const repaint = () => {
+      const cur = live();
+      paintParams(cur);
+      if (paramPop.hidden || paramPop.dataset.act !== 'seed') return;
+      paramPop.innerHTML = ndSeedPopHtml(cur);
+      popFrame(anchorEl);
+      bindSeedPop(cur, repaint);
+    };
+    paramPop.classList.remove('nd-pop-all');
+    paramPop.dataset.act = 'seed';
+    paramPop.innerHTML = ndSeedPopHtml(live());
+    popFrame(anchorEl);
+    bindSeedPop(live(), repaint);
+  }
+
   function paintParams(n) {
     const holder = dock.querySelector('.nd-params');
     if (!holder) return;
-    if (!n || isAssetCard(n) || n.type === 'prompt' || isToolNode(n)) {
-      setHidden(holder, true); lastParamSig = ''; return;
+    /* 豆包 / 工具 / 不吃提示词的产物（超分 · 放大）以及非图片·视频·语音节点：
+       一律不生图档位。2026-12-22 起所有节点都能挂 LoRA：这些没有档位的节点
+       仍摆一颗「参数」pill 作为 LoRA 入口（点开只有参数段），其余 pill 照旧不画。 */
+    if (!n) { setHidden(holder, true); lastParamSig = ''; return; }
+    const bare = isAssetCard(n) || n.type === 'prompt' || promptlessNode(n)
+      || (n.type !== 'image' && n.type !== 'minimax' && n.type !== 'voice');
+    if (bare) {
+      const pill = loraOk(n) ? paramPill(n, 0) : '';
+      const bareSig = 'bare|' + String(n.id || '') + '|' + (pill ? '1' : '0');
+      if (!pill) {
+        setHidden(holder, true); lastParamSig = '';
+        holder.dataset.sig = ''; holder.innerHTML = '';
+        return;
+      }
+      setHidden(holder, false);
+      lastParamSig = bareSig;
+      if (holder.dataset.sig === bareSig && holder.innerHTML) return;
+      holder.dataset.sig = bareSig;
+      holder.innerHTML = pill;
+      return;
     }
     setHidden(holder, false);
     let sig, html;
@@ -4884,8 +6641,8 @@ non_diegetic_music:
       const parts = [];
       if (decl) {
         if (decl.ratios.length) parts.push(['▭', ndRatioText(decl.ratio), 'aspect']);
-        if (decl.duration) parts.push(['⏱', decl.duration.value + 's', 'dur']);
-        decl.selects.forEach(s => parts.push(['▣', s.value, 'select']));
+        if (decl.size) parts.push(['▣', ndSizeText(decl.size.value), 'size']);
+        if (decl.duration) parts.push(['⏱', ndSecText(decl.duration.value), 'dur']);
         /* 张数只有模型声明了才摆（豆包固定出 4 张，画布这颗 ×N 是假旋钮） */
         if (!isVideo && decl.count) parts.push(['×', String(vp.count), 'count']);
       } else if (vs) {
@@ -4896,7 +6653,7 @@ non_diegetic_music:
         if (vis.aspect) parts.push(['▭', vp.aspect, 'aspect']);
         if (vis.size) parts.push(['▣', isVideo ? ndMpLabel(vp.mp) : ndLongLabel(vp.long), 'size']);
         if (isVideo) {
-          if (vis.duration) parts.push(['⏱', vp.dur + 's', 'dur']);
+          if (vis.duration) parts.push(['⏱', ndDurText(n, vp.dur), 'dur']);
         } else if (vis.count) {
           parts.push(['×', String(vp.count), 'count']);
         }
@@ -4948,10 +6705,11 @@ non_diegetic_music:
       sig = ['voice', wf, row ? (row.id || '') : (wf ? 'stale' : 'empty')].join('|');
       /* 工具名已经在渠道 pill 上（ndModelName 同一份目录反查）；只有目录还没到 /
          查不到时才留这颗，别让节点变成「什么都没有」。 */
-      html = merged ? ''
+      html = (merged ? ''
         : '<span class="nd-nd" data-act="model" title="音频工具（点开切换）'
           + (row ? '' : ' · 目录里没有这条工作流，点开换一个')
-          + '">⚒ ' + esc(toolT) + '</span>';
+          + '">⚒ ' + esc(toolT) + '</span>')
+        + paramPill(n, 0);
     } else if (n.type === 'minimax') {
       const p = videoParamsOf(n);
       const row = tplRowOf(n);
@@ -4963,23 +6721,35 @@ non_diegetic_music:
         || String(p.workflow).replace(/^canvas\//, '').replace(/\.json$/, '');
       const mpT = ndMpLabel(p.mp);
       const anchorOn = !!(p.anchor || p.anchorBuiltin);
+      const anchorTplName = ndAnchorTpl();
+      const needsAnchor = !!(anchorTplName && p.workflow === anchorTplName)
+        || !!n.anchorBuiltin
+        || !!(row && row.inputs && (row.inputs.context_video || row.inputs.context));
       /* 只摆模板真能写的档位：VREV 竖屏没有画幅变量、大闹天宫没有时长变量，
          这三颗里对应的那颗改了也不生效 */
       const parts = [];
       if (can('aspect_ratio')) parts.push(['▭', p.aspect, 'aspect']);
       if (can('megapixels')) parts.push(['▣', mpT, 'size']);
-      if (can('duration')) parts.push(['⏱', p.dur + 's', 'dur']);
+      if (can('duration')) parts.push(['⏱', ndDurText(n, p.dur), 'dur']);
       const extra = tplExtras(n);
       /* 少了哪颗要说清楚：模板把画幅/时长写死在图里，不是画布漏画了控件 */
       const fixedNote = (can('aspect_ratio') ? '' : ' · 画幅由模板固定')
         + (can('duration') ? '' : ' · 时长由模板固定');
-      sig = ['minimax', p.workflow, p.aspect, p.mp, p.dur, anchorOn, !!n.muteAudio,
+      sig = ['minimax', p.workflow, p.aspect, p.mp, p.dur, anchorOn, needsAnchor ? (p.anchor ? p.anchor.name || '1' : 'miss') : 'no', !!n.muteAudio,
              row ? (row.writes || []).join(',') : '-', extra.length].join('|');
       if (fixedNote) modelNote = fixedNote.replace(/^\s*·\s*/, '');
+      const anchorPill = needsAnchor
+        ? (p.anchor
+            ? '<span class="nd-nd" data-act="anchor" title="已指定接续源视频：'
+              + esc(p.anchor.name || '已选片段') + '（点开更换或清除）">⇥ 接续：'
+              + esc((p.anchor.name || '已选片段').slice(0, 12)) + '</span>'
+            : '<span class="nd-nd nd-stale" data-act="anchor" title="当前「段间锚点接续」模板必须指定一条上一段视频；点此选取，或点前面渠道/模型切回普通图生视频">⇥ 选接续源（必填）</span>')
+        : '';
       html = (merged ? ''
           : '<span class="nd-nd" data-nd="wf" data-act="wf" title="视频工作流（点开切换）'
             + esc(fixedNote) + '">⚒ ' + esc(wfShort) + '</span>')
         + (parts.length ? ndAllPill(parts, '比例 · 分辨率 · 时长：点开一张卡里连着调（模板没有的档位不摆）') : '')
+        + anchorPill
         + (extra.length
             ? '<span class="nd-nd" data-act="all" data-ndgrp="params" title="模板参数：'
               + esc(extra.join('、')) + '——点开在同一张卡里调">参数 (' + extra.length + ')</span>'
@@ -5042,6 +6812,9 @@ non_diegetic_music:
        pill 自己就带着「几个号可接活」，它是渠道口径的唯一真话来源。 */
     const chPill = channelPill(n, modelName, modelNote);
     html = chPill + html;
+    /* 种子 pill：固定 / 随机（所有会抽种子的生成节点都有：图片 / 视频 / 语音） */
+    const seedPill = ndSeedPill(n);
+    if (seedPill) { html += seedPill; sig += '|sd:' + ndSeedOf(n); }
     /* LoRA 只决定「参数」那颗 pill 摆不摆（它自己不做入口）：picker 晚于 dock
        装载时首帧判不到，靠这一位进签名，装载完下一帧才会补上「参数」 */
     sig = 'ch:' + chPill.replace(/<[^>]*>/g, '') + '|' + sig + '|lora:' + (loraOk(n) ? 1 : 0);
@@ -5059,9 +6832,13 @@ non_diegetic_music:
   function closeParamPop() {
     setHidden(paramPop, true);
     paramPop.innerHTML = '';
+    document.querySelectorAll('.ndch-guide').forEach(g => g.remove());
     paramPop.classList.remove('nd-pop-all');
+    paramPop.style.maxHeight = '';
+    dock.querySelectorAll('.nd-nd.act').forEach(el => el.classList.remove('act'));
     delete paramPop.dataset.act;
     delete paramPop.dataset.grp;
+    delete paramPop.dataset.closing;
     ndAllAnchor = null;
   }
 
@@ -5268,15 +7045,18 @@ non_diegetic_music:
       paintProgress();
       paintRefStrip();
       paintRefBar(n, (ta && ta.value) || promptSig(n));
+      paintRefConflict(n);
       paintHistBtn(n);
       paintError(n);
       paintToolChrome(n);
       paintParams(n);
+      try { if (window.TingyinUI2 && window.TingyinUI2.syncIntent) window.TingyinUI2.syncIntent(n); } catch (e) { /* 意图提示失败不影响 dock */ }
       paintCandidates(n);
       paintSaveBtn(n);
       paintMediaBtn(n);
       /* dock 是 fixed 定位、跟着节点走：拖动/缩放时弹层要跟着重算，否则会飘在半空 */
       if (mention.open) placeMention();
+      if (refRep.open) placeRefReplace();
       return;
     }
     /* 只在「从一个真宿主切到另一个」时收预览。
@@ -5284,7 +7064,7 @@ non_diegetic_music:
        面板里点参考图刚打开的预览会在下一帧被同步逻辑立刻关掉
        （真浏览器实测：previewOpen=false）。 */
     if (ndState.host && id !== ndState.host) closePreview();
-    if (id !== ndState.host) closeMention();   // 换节点：上一个节点的素材列表不能留在屏幕上
+    if (id !== ndState.host) { closeMention(); closeRefReplace(); }   // 换节点：上一个节点的弹层不能留在屏幕上
     ndState.host = id;
     lastProgState = '';    // 换宿主：进度区显隐强制校准一次
     if (!id) { setHidden(dock, true); closeParamPop(); return; }
@@ -5293,6 +7073,8 @@ non_diegetic_music:
     setHidden(dock, false);
     lastHistSig = '';      // 换宿主：哨兵重置，版本按钮/参考条强制刷新一次
     ndState.taTouched = false;   // 换节点：光标位置重新算，别拿上一个框的
+    ndState.promptOpen = false;  // 换节点：长提示词重新默认折叠
+    ndState.promptEditing = false;
     lastRefSig = null;     // null：保证「新节点没有参考」也会把上一条清掉
     lastBarSig = null;     // 引用条同理（'' 当哨兵会漏掉「两个节点都没引用」）
     lastParamSig = '';
@@ -5318,6 +7100,8 @@ non_diegetic_music:
       ta.dataset.sig = sig;
     }
     paintCount(n, sig);
+    lastConflictSig = '';
+    paintRefConflict(n);
     paintProgress();
     paintRefStrip();
     paintHistBtn(n);
@@ -5365,11 +7149,14 @@ non_diegetic_music:
       ndState.farNear = undefined;
       dock.classList.remove('nd-far-near', 'nd-far-dock');
     }
-    /* 大版（用户主动点 ⤢）：保持原来的「贴节点正下方、放不下整框上移」口径。
-       这是明确的读全文意图，遮挡由用户自己承担，不进下面的避让分流。 */
+    const sideEl = document.querySelector('.h3-side');
+    const topEl = document.querySelector('.h3-top');
+    const minL = Math.max(8, sideEl ? Math.ceil(sideEl.getBoundingClientRect().right) + 8 : 8);
+    const minT = Math.max(8, topEl ? Math.ceil(topEl.getBoundingClientRect().bottom) + 8 : 8);
+    /* 大版（用户主动点 ⤢）：保持原来的「贴节点正下方、放不下整框上移」口径，但避开左侧栏与顶栏。 */
     if (ndState.large) {
-      const bigL = clampNum(r.left + r.width / 2 - w / 2, 8, Math.max(8, innerWidth - w - 8));
-      const bigT = Math.min(r.bottom + 10, Math.max(8, innerHeight - h - 8));
+      const bigL = clampNum(r.left + r.width / 2 - w / 2, minL, Math.max(minL, innerWidth - w - 8));
+      const bigT = clampNum(Math.min(r.bottom + 10, Math.max(minT, innerHeight - h - 8)), minT, Math.max(minT, innerHeight - h - 8));
       const bls = bigL + 'px', bts = bigT + 'px';
       if (dock.style.left !== bls) dock.style.left = bls;
       if (dock.style.top !== bts) dock.style.top = bts;
@@ -5381,23 +7168,27 @@ non_diegetic_music:
        会把整个 dock 抬到宿主节点身上（130% 缩放：节点 560×347 @ y565..912，
        dock 640×290 @ y602..892，节点中心命中 TEXTAREA.nd-prompt），而且 dock
        挂在 body 上，被压住的那片区域连滚轮缩放都收不到。
-       现在按「绝不压宿主节点」挑位：下 → 上 → 右 → 左，整框留在视口内；
+       现在按「绝不压宿主节点、不压左侧栏与顶栏」挑位：下 → 上 → 右 → 左，整框留在视口内；
        都放不下（节点比视口还大）时取遮挡面积最小、且不盖住节点中心的一档。 */
     const dr = dock.getBoundingClientRect();      // 远景态有 scale:.88，量真实渲染尺寸
     const dw = dr.width || DOCK_W;
     const dh = dr.height || dock.offsetHeight || 214;
     const M = 8, G = 10;
-    const maxL = Math.max(M, innerWidth - dw - M);
-    const maxT = Math.max(M, innerHeight - dh - M);
-    const centerL = clampNum(r.left + r.width / 2 - dw / 2, M, maxL);
-    const sideT = clampNum(r.top, M, maxT);
+    const maxL = Math.max(minL, innerWidth - dw - M);
+    const maxT = Math.max(minT, innerHeight - dh - M);
+    const centerL = clampNum(r.left + r.width / 2 - dw / 2, minL, maxL);
+    const sideT = clampNum(r.top, minT, maxT);
     const spots = [
       ['below', centerL, r.bottom + G],
       ['above', centerL, r.top - dh - G],
       ['right', r.right + 20, sideT],
       ['left', r.left - dw - 20, sideT]
     ];
-    const inView = (l, t) => l >= M && l <= maxL && t >= M && t <= maxT;
+    const inView = (l, t) => {
+      const loL = typeof minL === 'number' ? minL : M;
+      const loT = typeof minT === 'number' ? minT : M;
+      return l >= loL && l <= maxL && t >= loT && t <= maxT;
+    };
     /* 宿主矩形外扩 6px 容差：选中 / 重绘那一瞬卡片会有几像素漂移，贴太紧会
        在下一帧又压回角上（1280×720 实测踩过）。按「下→上→右→左」确定性
        挑位，框始终尽量贴着节点，缩放时不会在四个方位之间来回跳。 */
@@ -5407,8 +7198,10 @@ non_diegetic_music:
     if (!best) {
       /* 四种都放不下（节点比视口还大）：取压住宿主最少、且不盖住节点中心的一档 */
       const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const loL = typeof minL === 'number' ? minL : M;
+      const loT = typeof minT === 'number' ? minT : M;
       best = spots.map(([side, l, t]) => {
-        const cl = clampNum(l, M, maxL), ct = clampNum(t, M, maxT);
+        const cl = clampNum(l, loL, maxL), ct = clampNum(t, loT, maxT);
         const ox = Math.max(0, Math.min(cl + dw, r.right) - Math.max(cl, r.left));
         const oy = Math.max(0, Math.min(ct + dh, r.bottom) - Math.max(ct, r.top));
         const centerCovered = cx >= cl && cx <= cl + dw && cy >= ct && cy <= ct + dh;
@@ -5425,11 +7218,114 @@ non_diegetic_music:
 
   /* --------------------- 视频 hover 自动播放 --------------------- */
 
-  /* 委托：hover 静音预览；用户点过播放键后交还控制权（data-user-played）。
-     renderNodes 整块重建会丢掉 dataset——重建后回到 hover 预览模式，可接受。 */
+  /* 只控制节点内的预览。显式选择留在卡片 DOM 上，视频移出视口再恢复时仍然有效。 */
+  function syncPreviewSound(video, button) {
+    const muted = video.muted || video.volume === 0;
+    const label = muted ? '开启声音' : '静音';
+    if (button.title === label) return;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.classList.toggle('is-muted', muted);
+  }
+
+  function mountPreviewSound(node) {
+    const video = node.querySelector('.h3-media > video');
+    const bar = video && video.parentElement.querySelector('.h3-playbar');
+    if (!bar) return;
+    let button = bar.querySelector('[data-preview-sound]');
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.previewSound = '';
+      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        + '<path d="M3 9h4l5-4v14l-5-4H3z"/>'
+        + '<path class="nd-waves" d="M15.5 8.5a5 5 0 0 1 0 7M18 5.5a9 9 0 0 1 0 13"/>'
+        + '<path class="nd-cross" d="m16 10 5 5m0-5-5 5"/></svg>';
+      bar.insertBefore(button, bar.querySelector('[data-expand]'));
+    }
+    if (node.dataset.ndMuted !== undefined) {
+      video.muted = node.dataset.ndMuted === '1';
+      video.dataset.userPlayed = '1';
+    }
+    syncPreviewSound(video, button);
+  }
+
+  function bindPreviewPlayback(layer) {
+    // 从封面恢复的 video 尚未绑定基线播放事件，悬停开声后也要显示暂停和进度。
+    function syncPlaying(e) {
+      const v = e.target;
+      if (v.onplay || !v.matches('.h3-media > video')) return;
+      v.closest('.h3-node')?.classList.toggle('playing', !v.paused);
+    }
+    layer.addEventListener('play', syncPlaying, true);
+    layer.addEventListener('pause', syncPlaying, true);
+    layer.addEventListener('timeupdate', e => {
+      const v = e.target;
+      if (v.ontimeupdate || !v.duration || !v.matches('.h3-media > video')) return;
+      const bar = v.parentElement.querySelector('.h3-playbar');
+      if (!bar) return;
+      const pct = v.currentTime / v.duration * 100 + '%';
+      bar.querySelector('.h3-scrub i').style.width = pct;
+      bar.querySelector('.h3-scrub b').style.left = pct;
+      bar.querySelector('[data-time]').textContent = v.currentTime.toFixed(1) + 's';
+    }, true);
+    // 基线在同一层先打开大图，显式静音的卡片放大时也保持安静。
+    function muteExpanded(e) {
+      if (e.type === 'click' && !e.target.closest('[data-expand]')) return;
+      const node = e.target.closest('.h3-node');
+      if (node?.dataset.ndMuted !== '1') return;
+      const video = document.querySelector('#lightbox:not([hidden]) video');
+      if (video && video.src === node.querySelector('.h3-media > video')?.src) video.muted = true;
+    }
+    layer.addEventListener('click', muteExpanded);
+    layer.addEventListener('dblclick', muteExpanded);
+  }
+
+  function watchPreviewSound() {
+    const layer = document.getElementById('nodeLayer');
+    if (!layer) return;
+    bindPreviewPlayback(layer);
+    layer.querySelectorAll('.h3-node').forEach(mountPreviewSound);
+    // 仅处理新卡片、重画的卡片和从封面恢复的视频。播放进度、缩放都不扫描节点列表。
+    new MutationObserver(records => {
+      const changed = new Set();
+      for (const { target, addedNodes } of records) {
+        if (!addedNodes.length) continue;
+        if (target === layer) {
+          for (const el of addedNodes) if (el.classList?.contains('h3-node')) changed.add(el);
+        } else if (target.parentNode === layer) changed.add(target);
+        else if (target.classList.contains('h3-media') && addedNodes[0].tagName === 'VIDEO') {
+          changed.add(target.closest('.h3-node'));
+        }
+      }
+      for (const node of changed) if (node?.isConnected) mountPreviewSound(node);
+    }).observe(layer, { childList: true, subtree: true });
+    layer.addEventListener('volumechange', e => {
+      const video = e.target;
+      if (!video.matches('.h3-media > video')) return;
+      const button = video.parentElement.querySelector('[data-preview-sound]');
+      if (button) syncPreviewSound(video, button);
+    }, true);
+    for (const type of ['mousedown', 'dblclick', 'click']) layer.addEventListener(type, e => {
+      const button = e.target.closest('[data-preview-sound]');
+      if (!button) return;
+      e.stopPropagation();
+      if (type !== 'click') return;
+      const node = button.closest('.h3-node');
+      const video = node.querySelector('.h3-media > video');
+      if (!video) return;
+      video.dataset.userPlayed = '1';
+      if (!video.volume) { video.volume = 1; video.muted = false; }
+      else video.muted = !video.muted;
+      node.dataset.ndMuted = video.muted ? '1' : '0';
+      syncPreviewSound(video, button);
+    }, true);
+  }
+
+  /* 在同一张卡片内移向播放条时保持预览，避免刚要点声音就暂停。 */
   function hoverVideoOf(e) {
     const nodeEl = e.target.closest && e.target.closest('.h3-node');
-    if (!nodeEl) return null;
+    if (!nodeEl || (e.relatedTarget instanceof Node && nodeEl.contains(e.relatedTarget))) return null;
     return nodeEl.querySelector('video');
   }
   /* 2026-11-15：hover 播放不能有「即时」语义。实测远景态下这里发起 play()，
@@ -5471,7 +7367,7 @@ non_diegetic_music:
     if (v.dataset.userPlayed) return;   // 用户接管后 hover 离开不暂停
     try { v.pause(); } catch (err) { }
   }, true);
-  /* 点播放键 = 用户接管（有声），此后 hover 不再抢 */
+  /* 手动播放解除悬停静音，保留用户明确选择的静音。 */
   document.addEventListener('click', e => {
     if (!e.target.closest || !e.target.closest('[data-play]')) return;
     const nodeEl = e.target.closest('.h3-node');
@@ -5479,7 +7375,7 @@ non_diegetic_music:
     if (!v) return;
     delete v.dataset.lbHold;
     v.dataset.userPlayed = '1';
-    v.muted = false;
+    v.muted = nodeEl.dataset.ndMuted === '1';
   }, true);
 
   /* --------------------------- 启动 --------------------------- */
@@ -5496,20 +7392,46 @@ non_diegetic_music:
        等画布 JSON 加载完 state.nodes 第一次非空时再 seed 基线——顺序反过来会漏
        加载窗口期内新建的节点。 */
     watchNewNodes();
+    watchPreviewSound();
 
     /* 完整面板的生成按钮走 h3-canvas.js 原生 #runBtn（不经过 dock 的 runHost），
        这里用 capture 前置钩子补上「上游草稿卡自动带入」——不碰 R3 基线，
        只在原生 click 处理之前把词写进节点数据，原生 runCurrent 自然读到。 */
     const fullRun = document.getElementById('runBtn');
     if (fullRun) {
-      fullRun.addEventListener('click', () => {
+      new MutationObserver(() => {
+        const s = st(), n = s?.nodes?.find(x => x.id === s.panelId);
+        if (fullRun.disabled && n?.type === 'voice' && String(n.customModel?.id || '').startsWith('native/')) {
+          fullRun.disabled = false;
+        }
+      }).observe(fullRun, {attributes: true, attributeFilter: ['disabled']});
+      fullRun.addEventListener('click', e => {
         const s = st();
         const n = s && s.panelId ? (s.nodes || []).find(x => x.id === s.panelId) : null;
         if (n) autofillFromPromptCard(n);
+        /* nativeAudioClick 从未定义（合并时丢了实现）：无守卫调用让每次点
+           完整面板 #runBtn 都抛 ReferenceError。定义回来前先守卫，
+           原生 runCurrent 照常走 runVoice/runImage/runVideo。 */
+        if (typeof nativeAudioClick === 'function') nativeAudioClick(n, e);
       }, true);
     }
+    /* P0-3 生成前闸（完整面板/整组执行等一切点 #runBtn 的路径）：document
+       capture 先于按钮自己的监听，冲突时拦下弹确认，确认后带 bypass 重点。
+       dock 自己的 runHost 已确认过，走 clickRunBtn 的 bypass 不重复弹。 */
+    document.addEventListener('click', e => {
+      if (refGuardBypass) return;
+      if (!e.target.closest || !e.target.closest('#runBtn')) return;
+      const s = st();
+      const n = s && s.panelId ? (s.nodes || []).find(x => x.id === s.panelId) : null;
+      const ab = window.__ab;
+      if (!n || !ab || !ab.imageRefConflict || !ab.imageRefConflict(n)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      confirmRefConflict(n).then(ok => { if (ok) clickRunBtn(); });
+    }, true);
     /* 面板里 Ctrl+Enter 直接绑在 #promptBox 上走 runCurrent()，不经过按钮，
-       同样补一个 capture 前置钩子（面板打开时 dock 隐藏，这里只看 state.panelId）。 */
+       同样补一个 capture 前置钩子（面板打开时 dock 隐藏，这里只看 state.panelId）。
+       有冲突时拦下确认，确认后改走 #runBtn（同一条 runCurrent 入口）。 */
     const fullBox = document.getElementById('promptBox');
     if (fullBox) {
       fullBox.addEventListener('keydown', e => {
@@ -5517,6 +7439,11 @@ non_diegetic_music:
         const s = st();
         const n = s && s.panelId ? (s.nodes || []).find(x => x.id === s.panelId) : null;
         if (n) autofillFromPromptCard(n);
+        const ab = window.__ab;
+        if (!n || !ab || !ab.imageRefConflict || !ab.imageRefConflict(n)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        confirmRefConflict(n).then(ok => { if (ok) clickRunBtn(); });
       }, true);
     }
 
@@ -5565,6 +7492,9 @@ non_diegetic_music:
     paintParams,
     setLarge, isLarge: () => ndState.large,
     refListOf, paintRefStrip, previewRef, closePreview, insertRefToPrompt, thumbUrl,
+    removeDockRef, replaceDockRef, openRefReplace, closeRefReplace,
+    openMention, closeMention, mentionState: () => mention,
+    paintRefConflict, confirmRefConflict,
     host: () => ndState.host,
     promptTa: () => dock.querySelector('.nd-prompt'),
     /* 新节点默认渠道 / 随机可用清单：验收直接喂假节点与假探测结果，不真建画布 */

@@ -1,0 +1,15 @@
+const assert = require('node:assert/strict');
+const {reviewPrompt,bindingHtml}=require('../static/js/canvas-longform-workbench.js');
+assert.equal(reviewPrompt('He thinks to himself: <d>[Chinese] hello</d>',0).length,1);
+assert.equal(reviewPrompt('Her lips closed: <d>word</d>',0).length,1);
+assert.equal(reviewPrompt('He says: <d>hello</d>',0).length,0);
+assert.equal(reviewPrompt('He whispers aloud: <d>hello</d>',0).length,0);
+assert.equal(reviewPrompt('Thoughts, no spoken words.',0).length,0);
+assert.equal(reviewPrompt('Picture 3 defines a room',2).length,1);
+assert.equal(reviewPrompt('<Picture 1> to Picture 2',2).length,0);
+assert.equal(reviewPrompt('Picture 0',1).length,1);
+assert.equal(reviewPrompt('He thinks to himself, lips shut: <d>hello</d>; Picture 8.',3).length,2);
+const h=bindingHtml({id:'n'},['node:p'],['node:p'],[{id:'p',type:'image'}],[{from:'p',to:'n'}],String);
+assert.match(h,/本段 1 图 · 节点引用 1 · 公共 1 图 \/ 入线 1/);
+assert.match(bindingHtml({id:'n'},[],['node:deleted'],[],[],String),/节点引用 0/);
+console.log('PASS: speech contradictions, local reference slots, deleted references, binding counts');

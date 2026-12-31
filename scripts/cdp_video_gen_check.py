@@ -105,7 +105,7 @@ MODEL_SNAP = """(() => {
     derivedRows:qa('[data-param="megapixels"],[data-param="aspect_ratio"]').length,
     kernelRes:(q('select[data-param="resolution"]')||{}).value||'',
     kernelDur:(q('[data-param="duration_seconds"]')||{}).value||'',
-    slots:qa('.slot-up').map(z=>({accept:z.dataset.accept||'',has:z.classList.contains('has-file')})),
+    slots:qa('.slot-up').map(z=>({accept:z.dataset.accept||z.dataset.bucket||'',has:z.classList.contains('has-file')})),
     videoCards:qa('.res-grid.video-grid .res-video-card').length,
     idxBadges:qa('.res-video-card .res-index').length,
     zoomBtns:qa('.res-video-card [data-zoom]').length,
@@ -196,7 +196,7 @@ def check_app(page, base: str, outdir: Path, i2v: bool) -> None:
         src = outdir / "cdp-vref.png"
         src.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(64))
         ok = page.eval("""(() => {
-          const zone=document.querySelector('.slot-up[data-accept="images"]');
+          const zone=document.querySelector('.slot-up[data-accept="images"], .slot-up[data-bucket="images"]');
           const input=zone&&zone.parentNode.querySelector('input[type=file]');
           if(!input) return 'no-input';
           const dt=new DataTransfer();

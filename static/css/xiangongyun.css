@@ -1,0 +1,447 @@
+/* 云端 GPU（仙宫云）：整页 + 设置弹窗 iframe ?embed=1 共用一份。
+   颜色一律走 shell.css 令牌，纸白 / 深色主题都能直接用；类名 xgy- 前缀自成一套。 */
+.xgy-body {
+  padding: 22px 26px 40px; max-width: 920px; width: 100%; margin: 0 auto;
+  flex: 1; min-height: 0; overflow-y: auto;
+}
+html[data-embed="1"] .xgy-body { padding: 4px 0 24px; flex: none; overflow: visible; }
+/* 嵌入模式只被 /comfy-simple 的合并区用：外层已有顶栏与「重新检测」，
+   这里再出一排「全部 ComfyUI 端点 / 刷新状态」是重复按钮，隐掉省高度。 */
+html[data-embed="1"] .topbar { display: none; }
+
+.xgy-sec {
+  border: 1px solid var(--line); background: var(--card); border-radius: var(--r);
+  padding: 15px 18px; margin-bottom: 12px;
+}
+.xgy-sec-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
+.xgy-sec-head h3 { font-size: 13px; font-weight: 600; color: var(--text); margin: 0 0 4px; }
+.xgy-sec-head p { font-size: 11.5px; line-height: 1.6; color: var(--text3); margin: 0; max-width: 640px; }
+.xgy-sub { font-size: 12px; font-weight: 600; color: var(--text); margin: 14px 0 8px; }
+.xgy-sub span { display: inline-block; margin-left: 8px; font-size: 11px; font-weight: 400; color: var(--text3); }
+.xgy-note { font-size: 11.5px; color: var(--text3); line-height: 1.65; margin: 10px 0 0; }
+.xgy-empty { font-size: 12px; color: var(--text3); line-height: 1.7; padding: 4px 0; }
+.xgy-badge {
+  flex: none; font-size: 10.5px; padding: 2px 9px; border-radius: 20px;
+  border: 1px solid var(--line2); color: var(--text3); white-space: nowrap;
+}
+.xgy-badge.ok { color: var(--tone-ok); border-color: var(--ok); }
+.xgy-badge.bad { color: var(--tone-danger); border-color: var(--danger); }
+.xgy-badge.warn { color: var(--tone-warn); }
+.xgy-badge.live { color: var(--tone-accent); border-color: var(--accent); background: var(--accent-soft); }
+
+/* ---------------- 顶部状态卡 ---------------- */
+.xgy-status { border-color: var(--accent); background: var(--accent-soft); }
+.xgy-status h2 { font-size: 15px; font-weight: 600; color: var(--text); margin: 0 0 7px; }
+.xgy-status p { font-size: 12px; line-height: 1.7; color: var(--text2); margin: 0 0 8px; max-width: 680px; }
+.xgy-steps { display: grid; gap: 6px; margin: 10px 0 12px; font-size: 12px; color: var(--text2); line-height: 1.6; }
+.xgy-steps b { color: var(--text); font-weight: 600; }
+.xgy-link { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.xgy-token-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.xgy-token-row input {
+  flex: 1; min-width: 220px; height: 34px; padding: 0 11px; border-radius: 9px;
+  border: 1px solid var(--line2); background: var(--card); color: var(--text);
+  font-size: 12.5px; font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+.xgy-token-row input:focus { outline: none; border-color: var(--accent); }
+.xgy-balance-row { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+.xgy-balance b { font-size: 24px; font-weight: 600; color: var(--text); }
+.xgy-balance b.warn { color: var(--tone-warn); }
+.xgy-balance span { display: block; font-size: 11px; color: var(--text3); margin-top: 2px; }
+.xgy-status-meta { display: grid; gap: 4px; font-size: 12px; color: var(--text2); }
+.xgy-status-meta code {
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px;
+  background: var(--card2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px;
+}
+.xgy-status-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+/* 状态卡读配置失败时的原因行：网关 HTML 故障页 / 401 / 超时原文收干净再贴出来 */
+.xgy-err-reason {
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px;
+  background: var(--card2); border: 1px solid var(--line); border-radius: 6px;
+  padding: 1px 7px; word-break: break-word;
+}
+
+/* ---------------- 表单 ---------------- */
+.xgy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-top: 12px; }
+.xgy-field { display: grid; gap: 6px; align-content: start; font-size: 12px; color: var(--text2); }
+.xgy-field > span { font-weight: 500; color: var(--text); }
+.xgy-field small { font-size: 11px; color: var(--text3); line-height: 1.55; }
+.xgy-field.xgy-wide { grid-column: span 2; }
+.xgy-field input[type="text"], .xgy-field input[type="number"], .xgy-field input[type="password"],
+.xgy-field input[type="email"], .xgy-field input[type="url"], .xgy-field input[type="datetime-local"],
+.xgy-field select {
+  height: 32px; padding: 0 10px; border-radius: 9px; width: 100%;
+  border: 1px solid var(--line); background: var(--card2); color: var(--text); font-size: 12.5px;
+}
+.xgy-field input:focus, .xgy-field select:focus { outline: none; border-color: var(--accent); }
+.xgy-field input.xgy-invalid { border-color: var(--danger); }
+.xgy-idrow { display: flex; align-items: center; gap: 8px; }
+.xgy-idrow input { flex: 1; min-width: 0; }
+.xgy-idrow .btn { flex: none; height: 32px; white-space: nowrap; }
+.xgy-field small.xgy-probe-ok { color: var(--tone-ok); }
+.xgy-field small.xgy-probe-err { color: var(--tone-danger); }
+.xgy-form-err {
+  font-size: 12px; color: var(--tone-danger); border: 1px solid var(--danger);
+  border-radius: 9px; padding: 8px 12px; margin: 12px 0 0; line-height: 1.6;
+}
+.xgy-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+.xgy-grab-btn { height: 36px; padding: 0 20px; font-size: 13px; font-weight: 600; }
+.xgy-actions-note { margin: 0; flex: 1; min-width: 220px; }
+.xgy-advanced { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.xgy-advanced summary { cursor: pointer; font-size: 12.5px; color: var(--text2); }
+.xgy-advanced summary:hover { color: var(--text); }
+
+/* 开关：与设置弹窗 .st-switch 同形，颜色走 shell 令牌 */
+.xgy-switch-row { display: flex; align-items: center; gap: 11px; margin-top: 14px; cursor: pointer; }
+.xgy-switch-row > span:last-child b { display: block; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.xgy-switch-row > span:last-child small { display: block; margin-top: 2px; font-size: 11px; color: var(--text3); line-height: 1.55; }
+.xgy-switch { position: relative; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; flex: none; }
+/* input 铺满整个开关（含轨道）：点轨道就是点 input 本身。以前 input 0×0、
+   父级又不是 label，通知「启用」开关鼠标点不动（QA 2026-12-18 P1）。 */
+.xgy-switch input {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  opacity: 0; margin: 0; cursor: pointer;
+}
+.xgy-switch-label { font-size: 12px; color: var(--text2); padding: 4px 2px; }
+.xgy-switch-track {
+  width: 46px; height: 24px; border-radius: 999px; border: 1px solid var(--line2);
+  background: var(--card2); display: inline-flex; align-items: center; padding: 2px;
+  transition: background .15s, border-color .15s;
+}
+.xgy-switch-track i {
+  width: 18px; height: 18px; border-radius: 50%; background: var(--text3);
+  transition: transform .15s, background .15s;
+}
+.xgy-switch input:checked + .xgy-switch-track { background: var(--accent-soft); border-color: var(--accent); }
+.xgy-switch input:checked + .xgy-switch-track i { transform: translateX(22px); background: var(--accent); }
+.xgy-switch input:focus-visible + .xgy-switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------------- GPU 优先级 ---------------- */
+.xgy-presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.xgy-presets:empty { display: none; }
+.xgy-field .xgy-presets { margin-bottom: 0; }
+.xgy-presets .btn.is-on { border-color: var(--accent); color: var(--accent); background: var(--card2); }
+.xgy-gpu-list { display: grid; gap: 8px; }
+.xgy-gpu-row {
+  display: flex; align-items: center; gap: 11px; padding: 9px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card2);
+}
+.xgy-gpu-row.on { border-color: var(--accent); background: var(--accent-soft); }
+.xgy-gpu-row input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); flex: none; }
+.xgy-gpu-rank {
+  flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 11px; color: var(--text3); border: 1px solid var(--line2);
+}
+.xgy-gpu-row.on .xgy-gpu-rank { color: var(--st-on-accent); border-color: var(--accent); }
+.xgy-gpu-main { flex: 1; min-width: 0; }
+.xgy-gpu-main b { display: block; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.xgy-gpu-main span { display: block; margin-top: 1px; font-size: 11px; color: var(--text3); }
+.xgy-gpu-price { flex: none; font-size: 12px; color: var(--text2); white-space: nowrap; }
+.xgy-gpu-price b { color: var(--text); font-weight: 600; }
+.xgy-gpu-move { display: flex; gap: 4px; flex: none; }
+.xgy-gpu-move button {
+  width: 26px; height: 26px; border-radius: 7px; border: 1px solid var(--line2);
+  color: var(--text2); font-size: 12px; display: grid; place-items: center;
+}
+.xgy-gpu-move button:hover:not([disabled]) { color: var(--text); background: var(--st-wash); }
+.xgy-gpu-move button[disabled] { opacity: .35; cursor: not-allowed; }
+
+/* ---------------- 当前任务 ---------------- */
+.xgy-job {
+  border: 1px solid var(--line); background: var(--card2); border-radius: 10px;
+  padding: 12px 14px; margin-bottom: 4px;
+}
+.xgy-job.live { border-color: var(--accent); }
+.xgy-job.bad { border-color: var(--danger); }
+.xgy-job-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.xgy-job-head b { font-size: 13px; font-weight: 600; color: var(--text); }
+.xgy-job-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
+.xgy-job-stats div {
+  display: flex; flex-direction: column; gap: 2px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--card); padding: 8px 10px;
+}
+.xgy-job-stats b { font-size: 15px; font-weight: 600; color: var(--text); }
+.xgy-job-stats span { font-size: 10.5px; color: var(--text3); }
+.xgy-job-err { font-size: 12px; color: var(--tone-danger); line-height: 1.6; margin: 10px 0 0; word-break: break-word; }
+.xgy-job-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
+.xgy-job-acts .xgy-sep { width: 1px; height: 20px; background: var(--line2); margin: 0 2px; }
+.xgy-schedule { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; font-size: 12px; color: var(--text2); }
+.xgy-schedule input {
+  height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--card); color: var(--text); font-size: 12px;
+}
+.xgy-schedule input:focus { outline: none; border-color: var(--accent); }
+
+/* 镜像列表（拉取后点选填入） */
+.xgy-images { display: grid; gap: 6px; margin-top: 12px; }
+.xgy-image-row {
+  display: flex; align-items: center; gap: 10px; text-align: left; width: 100%;
+  border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; background: var(--card2);
+  font-size: 12px; color: var(--text2);
+}
+.xgy-image-row:hover { border-color: var(--accent); color: var(--text); }
+.xgy-image-row b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xgy-image-row code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; color: var(--text3); word-break: break-all; }
+
+/* ---------------- 通知渠道 ---------------- */
+.xgy-notify-add { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.xgy-notify-add[hidden] { display: none; }
+.xgy-notify-add select {
+  height: 32px; padding: 0 10px; border-radius: 8px; min-width: 170px;
+  border: 1px solid var(--line); background: var(--card2); color: var(--text); font-size: 12px;
+}
+.xgy-notify-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.xgy-notify-card { border: 1px solid var(--line); background: var(--card2); border-radius: 10px; padding: 13px 14px; }
+.xgy-notify-card.on { border-color: var(--accent); }
+.xgy-notify-head { display: flex; align-items: center; gap: 10px; }
+.xgy-notify-head b { flex: 1; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.xgy-notify-desc { font-size: 11px; color: var(--text3); line-height: 1.6; margin: 7px 0 0; }
+.xgy-notify-card .xgy-grid { grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.xgy-notify-card .xgy-field.xgy-wide { grid-column: 1 / -1; }
+.xgy-notify-card .xgy-field input { background: var(--card); }
+.xgy-notify-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.xgy-notify-result { font-size: 11.5px; line-height: 1.6; margin: 9px 0 0; color: var(--text2); word-break: break-word; }
+.xgy-notify-result.ok { color: var(--tone-ok); }
+.xgy-notify-result.bad { color: var(--tone-danger); }
+
+/* ---------------- 实例 / 通知记录 ---------------- */
+.xgy-instances-sec.has-live {
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 6%, var(--card));
+}
+.xgy-instances-sec h3 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.xgy-inst-head-acts, .xgy-grab-head-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; }
+.xgy-inst-head-acts a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+.xgy-grab-collapsed {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin-top: 8px; padding: 10px 12px; border-radius: 10px;
+  border: 1px dashed var(--line2); background: var(--card2);
+  font-size: 12px; color: var(--text2);
+}
+.xgy-grab-collapsed[hidden], #xgyGrabFormBody[hidden], #xgyNotifyBody[hidden], #xgyJobPanel[hidden] { display: none; }
+.xgy-grab-collapsed.is-success {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+  background: color-mix(in srgb, var(--ok) 7%, var(--card2));
+  color: var(--text);
+}
+#xgyInstJob:empty { display: none; }
+#xgyInstJob { margin-top: 12px; }
+.xgy-sec-head-toggle { align-items: center; margin-bottom: 0; }
+.xgy-fold-sec.is-open .xgy-sec-head-toggle { margin-bottom: 12px; }
+.xgy-fold-sec h3 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.xgy-fold-sub {
+  margin-top: 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card2); padding: 10px 12px;
+}
+.xgy-fold-sub summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text); list-style: none;
+}
+.xgy-fold-sub summary::-webkit-details-marker { display: none; }
+.xgy-fold-sub summary::after { content: '▾'; font-size: 11px; color: var(--text3); margin-left: auto; transition: transform .15s; }
+.xgy-fold-sub[open] summary::after { transform: rotate(180deg); }
+.xgy-fold-sub summary small { font-size: 11px; font-weight: 400; color: var(--text3); }
+.xgy-fold-sub[open] summary { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.xgy-log-fold { padding: 14px 18px; }
+.xgy-log-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  cursor: pointer; list-style: none;
+}
+.xgy-log-summary::-webkit-details-marker { display: none; }
+.xgy-log-summary::after { content: '展开 ▾'; flex: none; font-size: 11.5px; color: var(--text2); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line2); }
+.xgy-log-fold[open] .xgy-log-summary::after { content: '收起 ▴'; }
+.xgy-log-summary h3 { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text); margin: 0 0 3px; }
+.xgy-log-summary p { font-size: 11.5px; color: var(--text3); margin: 0; }
+.xgy-log-fold[open] .xgy-log-summary { margin-bottom: 12px; }
+.xgy-inst-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--text3); }
+.xgy-inst-dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
+.xgy-inst-dot.warn { background: var(--tone-warn); }
+.xgy-table { display: grid; gap: 8px; }
+.xgy-inst-row, .xgy-log-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 13px; background: var(--card2);
+  font-size: 12px; color: var(--text2);
+}
+.xgy-inst-row.is-running { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.xgy-inst-row b, .xgy-log-row b { color: var(--text); font-weight: 600; }
+.xgy-inst-row code, .xgy-log-row code {
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; color: var(--text3); word-break: break-all;
+}
+.xgy-row-sub { flex-basis: 100%; font-size: 11px; color: var(--text3); line-height: 1.6; word-break: break-word; }
+.xgy-inst-link { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--accent); text-decoration: none; white-space: nowrap; }
+.xgy-inst-link:hover { text-decoration: underline; }
+
+/* 轻提示走全局 TingyinDOM.toast 队列（canvas-dialog.css），本页不再自带单槽 */
+.xgy-dirty-note { font-size: 11.5px; color: var(--tone-warn); white-space: nowrap; }
+
+@media (max-width: 820px) {
+  .xgy-body { padding: 16px 14px 30px; }
+  .xgy-field.xgy-wide { grid-column: span 1; }
+  .xgy-status-acts { margin-left: 0; }
+  .xgy-gpu-price { display: none; }
+}
+
+/* 余额保密：眼睛按钮负责展示区金额打码；设置表单里的输入框不打码——
+   #xgyBudget / #xgyBalanceWarn 曾被打成圆点，本人也看不见自己填的是什么
+   （2026-12-23 用户截图反馈），金额输入框保持明文。 */
+.xgy-eye {
+  border: 0; background: transparent; cursor: pointer; font-size: 15px;
+  line-height: 1; padding: 4px 6px; border-radius: 8px; vertical-align: middle;
+}
+.xgy-eye:hover { background: var(--card2); }
+.xgy-balance [data-bal-amount], .xgy-job-stats [data-bal-amount] {
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+
+/* 仙宫云单独页分区导航（2026-12-24）：一页内跳状态/抢卡/GPU/预算销毁/通知/实例，
+   换行全显不横滑截断；移动端大触控。 */
+.xgy-jump{display:flex;flex-wrap:wrap;gap:8px;padding:14px 26px 0;max-width:920px;width:100%;margin:0 auto}
+.xgy-jump a{display:inline-flex;align-items:center;min-height:38px;padding:8px 16px;border-radius:999px;
+  border:1px solid var(--line2);background:var(--card);color:var(--text2);font-size:13px;text-decoration:none}
+.xgy-jump a:hover{color:var(--text);border-color:var(--accent)}
+html[data-embed="1"] .xgy-jump{padding:10px 0 0}
+@media (max-width:820px){
+  .xgy-jump{padding:12px 14px 0}
+  .xgy-jump a{min-height:44px;font-size:14px;flex:1 1 30%;justify-content:center}
+  .xgy-field input[type="text"],.xgy-field input[type="number"],.xgy-field input[type="password"],
+  .xgy-field input[type="email"],.xgy-field input[type="url"],.xgy-field select{height:46px;font-size:15px}
+  .xgy-gpu-row{min-height:56px}
+  .xgy-gpu-move button{width:44px;height:44px}
+  .xgy-grab-btn{height:52px;width:100%;font-size:15px}
+  .xgy-notify-grid{grid-template-columns:1fr}
+}
+
+/* ---------------- 官方风格部署面板（2026-12-28 对齐仙宫云控制台） ---------------- */
+.xgy-card {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+  padding: 14px 16px; margin-top: 12px;
+}
+#xgyGrabFormBody > .xgy-card:first-child { margin-top: 0; }
+.xgy-card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.xgy-card-head h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
+.xgy-card-head span { font-size: 11.5px; color: var(--text3); }
+
+/* GPU 型号：2 列卡片（对齐官方选卡样式），保留勾选 + 优先级上下移 */
+.xgy-gpu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.xgy-gpu-card {
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card2);
+  padding: 10px 12px; display: grid; gap: 8px; min-width: 0;
+}
+.xgy-gpu-card.on { border-color: var(--accent); background: var(--accent-soft); }
+.xgy-gpu-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.xgy-gpu-pick { display: flex; align-items: center; gap: 8px; cursor: pointer; min-width: 0; flex: 1; }
+.xgy-gpu-pick input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); flex: none; margin: 0; }
+.xgy-gpu-name { font-size: 12.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xgy-gpu-order {
+  flex: none; font-size: 10.5px; color: var(--text3); padding: 2px 7px; border-radius: 999px;
+  border: 1px solid var(--line2); white-space: nowrap; line-height: 1.4;
+}
+.xgy-gpu-card.on .xgy-gpu-order { color: var(--tone-accent); border-color: var(--accent); }
+.xgy-gpu-bot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.xgy-gpu-price { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.xgy-gpu-price i { font-style: normal; font-weight: 400; font-size: 11px; color: var(--text3); margin-left: 1px; }
+.xgy-gpu-fee { font-size: 11px; color: var(--text3); white-space: nowrap; }
+.xgy-gpu-bot .xgy-gpu-move { margin-left: auto; }
+
+/* 镜像卡：当前镜像（图标 / 名称 + 类型 / 镜像费），更换入口在下方 details */
+.xgy-image-card {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card2); padding: 10px 12px;
+}
+.xgy-image-card:empty { display: none; }
+.xgy-image-ico {
+  width: 36px; height: 36px; border-radius: 50%; flex: none; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--tone-accent); font-size: 14px; font-weight: 600;
+  border: 1px solid var(--line2);
+}
+.xgy-image-meta { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.xgy-image-meta b { font-size: 12.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xgy-image-meta span { font-size: 11px; color: var(--text3); }
+.xgy-image-fee { flex: none; text-align: right; display: grid; gap: 1px; }
+.xgy-image-fee b { font-size: 13px; font-weight: 600; color: var(--text); }
+.xgy-image-fee span { font-size: 10.5px; color: var(--text3); }
+/* 内置镜像选择卡（在「更换镜像」details 里） */
+.xgy-image-picks { display: flex; gap: 8px; flex-wrap: wrap; }
+.xgy-image-pick {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left;
+  border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px;
+  background: var(--card); color: var(--text2); cursor: pointer; font-size: 12px;
+}
+.xgy-image-pick:hover { border-color: var(--accent); }
+.xgy-image-pick.is-on { border-color: var(--accent); background: var(--accent-soft); }
+.xgy-image-pick b { color: var(--text); font-weight: 600; font-size: 12.5px; }
+.xgy-image-pick small { color: var(--text3); font-size: 11px; }
+
+/* 实例配置：左标签 + 右控件行（官方表单样式） */
+.xgy-cfg-row { display: flex; align-items: flex-start; gap: 14px; padding: 10px 0; border-top: 1px solid var(--line); }
+.xgy-cfg-row.xgy-cfg-first { border-top: 0; padding-top: 2px; }
+.xgy-cfg-label { flex: none; width: 64px; font-size: 12px; color: var(--text2); padding-top: 5px; }
+.xgy-cfg-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.xgy-cfg-body small { flex-basis: 100%; font-size: 11px; color: var(--text3); line-height: 1.55; }
+.xgy-cfg-unit { font-size: 11.5px; color: var(--text3); }
+.xgy-static { font-size: 12px; color: var(--text2); }
+.xgy-inline-check { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text2); cursor: pointer; }
+.xgy-num-sm, .xgy-mount-input {
+  height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--card2); color: var(--text); font-size: 12px;
+}
+.xgy-num-sm { width: 88px; }
+.xgy-mount-input { width: 170px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.xgy-num-sm:focus, .xgy-mount-input:focus { outline: none; border-color: var(--accent); }
+.xgy-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.xgy-chip {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 30px;
+  padding: 0 12px; border-radius: 8px; border: 1px solid var(--line2);
+  background: var(--card2); color: var(--text2); font-size: 12px; line-height: 1;
+}
+button.xgy-chip { cursor: pointer; }
+button.xgy-chip:hover { border-color: var(--accent); color: var(--text); }
+.xgy-chip.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--tone-accent); font-weight: 600; }
+.xgy-chip.is-off { opacity: .45; }
+
+/* 底部结算条：按量计费 + 余额 | 合计 ¥/时（基础 × 数量 + 镜像 × 1）| 主按钮 */
+.xgy-checkout {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  margin-top: 14px; padding: 12px 16px; border: 1px solid var(--line2);
+  border-radius: 12px; background: var(--card2);
+}
+.xgy-checkout-main { flex: 1; min-width: 190px; display: grid; gap: 4px; }
+.xgy-checkout-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text2); }
+.xgy-checkout-line b { font-size: 13px; color: var(--text); }
+.xgy-checkout-sub { font-size: 11px; color: var(--text3); }
+.xgy-checkout-total { flex: none; text-align: right; display: grid; gap: 2px; }
+.xgy-checkout-total > div b { font-size: 20px; font-weight: 600; color: var(--text); }
+.xgy-checkout-total > div span { font-size: 11px; color: var(--text3); margin-left: 3px; }
+.xgy-checkout-total small { font-size: 11px; color: var(--text3); }
+.xgy-checkout-acts { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* 现有实例卡（官方实例列表卡样式：头部状态 + 配置信息格） */
+.xgy-inst-cards { display: grid; gap: 10px; }
+.xgy-inst-card {
+  border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  background: var(--card2); display: grid; gap: 10px;
+  font-size: 12px; color: var(--text2);
+}
+.xgy-inst-card.is-running { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.xgy-inst-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.xgy-inst-head b { font-size: 13px; font-weight: 600; color: var(--text); }
+.xgy-inst-head .xgy-inst-link { margin-left: auto; }
+.xgy-inst-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.xgy-inst-kv {
+  display: grid; gap: 2px; padding: 7px 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--card); min-width: 0;
+}
+.xgy-inst-kv i { font-style: normal; font-size: 10.5px; color: var(--text3); }
+.xgy-inst-kv span, .xgy-inst-kv code { font-size: 12px; color: var(--text); word-break: break-all; }
+.xgy-inst-kv code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
+.xgy-inst-card .xgy-row-sub { color: var(--text3); }
+
+@media (max-width: 820px) {
+  .xgy-gpu-grid { grid-template-columns: 1fr; }
+  .xgy-cfg-row { flex-direction: column; gap: 6px; }
+  .xgy-cfg-label { width: auto; padding-top: 0; }
+  .xgy-checkout-total { text-align: left; }
+  .xgy-checkout-acts { width: 100%; }
+  .xgy-chip { min-height: 40px; }
+  .xgy-num-sm, .xgy-mount-input { height: 42px; font-size: 14px; }
+}

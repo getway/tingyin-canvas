@@ -34,7 +34,7 @@
     pending: '未开始', running: '跑着', done: '完成',
     failed: '失败', skipped: '跳过', stale: '上游变了',
   };
-  const KIND_LABEL = { text: '文本', image: '图像', video: '视频', compose: '合成' };
+  const KIND_LABEL = { text: '文本', image: '图像', video: '视频', audio: '音频', compose: '合成' };
 
   /* 过程行的样式与图标。后端只给 kind，前台只认这张表 ——
      新增一种事件（比如 image 的进度百分比）时加一行就够。 */
@@ -65,9 +65,15 @@
   let lastRun = null;
   let gateKey = '';
   let expanded = {};           // step_id -> true，展开看产物
-  let products = {};           // step_id -> {key, text}：产物正文缓存，轮询不再是每次重拉
+  let products = {};           // step_id -> {key, html, items, batch, text, kind, name}
+  let gateState = null;        // 当前闸门的解析态（{sid, name, fullText, batch, items, selected, prompts, edited}）
+  let placedBySlot = {};       // slot（如 P1 / V1 / A1）-> 画布 node_id，用于跨步自动连线
+  let placedByStep = {};       // step_id -> [node_id, ...]，用于 compose 自动接上游视频
   let lastDelta = null;        // { step, node }：连续 delta 合并成一块
   let follow = true;
+  let lastNoticeKey = '';
+  let hasNoticeBaseline = false;
+  let bgTimer = 0;
 
   // ---------------------------------------------------------------- 工具
 
@@ -192,7 +198,16 @@
     });
     el.steps.addEventListener('click', onStepClick);
     el.gate.addEventListener('click', onGateClick);
+    el.gate.addEventListener('change', onGateChange);
+    el.gate.addEventListener('input', onGateInput);
     el.foot.addEventListener('click', onFootClick);
+    el.panel.addEventListener('mousedown', () => { el.panel.style.zIndex = '121'; });
+    document.addEventListener('mousedown', (e) => {
+      if (!el.panel || el.panel.hidden) return;
+      if (e.target && e.target.closest && e.target.closest('.ga-win')) {
+        el.panel.style.zIndex = '';
+      }
+    });
   }
 
   // ---------------------------------------------------------------- 开合
@@ -212,14 +227,20 @@
     // 时若只置 visible，就会有两个循环同时轮询，请求翻倍、过程行还会重复。
     seq += 1;
     clearTimeout(timer);
+    clearTimeout(bgTimer);
     if (switching) {
       offset = 0;
       lastRun = null;
       gateKey = '';
+      gateState = null;
       lastDelta = null;
       follow = true;
       expanded = {};
       products = {};
+      placedBySlot = {};
+      placedByStep = {};
+      lastNoticeKey = '';
+      hasNoticeBaseline = false;
       el.live.innerHTML = '<div class="prp-idle">连接中…</div>';
       el.gate.hidden = true;
       el.gate.innerHTML = '';
@@ -232,6 +253,24 @@
     if (el.panel) el.panel.hidden = true;
     if (el.runbar) el.runbar.classList.remove('is-open');
     clearTimeout(timer);
+    scheduleBgPoll();
+  }
+
+  function scheduleBgPoll() {
+    clearTimeout(bgTimer);
+    if (visible || !runId || !lastRun || lastRun.status !== 'running') return;
+    const rid = runId;
+    bgTimer = setTimeout(async () => {
+      if (visible || rid !== runId) return;
+      try {
+        const data = await get('/pipeline-runs/' + encodeURIComponent(rid));
+        if (visible || rid !== runId || !data || !data.run) return;
+        lastRun = data.run;
+        paintBadge(data.run);
+        emitAssistantNotice(data.run);
+        if (data.run.status === 'running') scheduleBgPoll();
+      } catch (_) { /* 后台轮询失败静默忽略，下次点开面板再恢复 */ }
+    }, 1800);
   }
 
   function reopen() {
@@ -329,6 +368,40 @@
     renderGate(run);
     renderFoot(run);
     paintBadge(run);
+    emitAssistantNotice(run);
+  }
+
+  function emitAssistantNotice(run) {
+    if (!run || !run.id) return;
+    const steps = run.steps || [];
+    const done = steps.filter((s) => s.status === 'done').length;
+    const total = Number(run.total) || steps.length;
+    const wait = run.waiting_step && typeof run.waiting_step === 'object' ? run.waiting_step : null;
+    const failed = steps.find((s) => s.status === 'failed') || null;
+    const status = String(run.status || '');
+    const key = [run.id, status, wait ? (wait.id + ':' + wait.waiting) : '', done, run.error || ''].join('|');
+    if (!hasNoticeBaseline) {
+      lastNoticeKey = key;
+      hasNoticeBaseline = true;
+      return;
+    }
+    if (key === lastNoticeKey) return;
+    lastNoticeKey = key;
+    if (status !== 'awaiting' && status !== 'done' && status !== 'failed') return;
+    window.dispatchEvent(new CustomEvent('tingyin:pipeline-update', {
+      detail: {
+        key: key,
+        runId: String(run.id),
+        canvasId: String(run.canvas_id || canvasIdNow() || ''),
+        pipelineName: String(run.pipeline_name || run.pipeline_id || '流水线'),
+        status: status,
+        waitingStep: wait ? { id: wait.id, name: wait.name, waiting: wait.waiting } : null,
+        failedStep: failed ? { id: failed.id, name: failed.name } : null,
+        done: done,
+        total: total,
+        error: String(run.error || (failed && failed.error) || ''),
+      },
+    }));
   }
 
   function renderSteps(run) {
@@ -355,13 +428,125 @@
           + '" title="只跑这一步">跑这步</button>' : '',
         '  <span class="prp-st-caret">' + (open ? '▾' : '▸') + '</span>',
         open ? '  <div class="prp-st-body" data-body="' + esc(s.id) + '">'
-          + (products[s.id] || '<div class="prp-idle">加载产物…</div>') + '</div>' : '',
+          + ((products[s.id] && products[s.id].html) || '<div class="prp-idle">加载产物…</div>') + '</div>' : '',
         '</li>',
       ].join('');
     });
     el.steps.innerHTML = rows.join('') || '<li class="prp-idle">这个执行没有步骤</li>';
     el.steps.scrollTop = keep;
     (run.steps || []).forEach((s) => { if (expanded[s.id]) ensureProduct(s); });
+  }
+
+  /* 解析上游文本步里的最后一个 ```tingyin-batch``` JSON 数组块。 */
+  function parseBatchBlock(text) {
+    const raw = String(text || '');
+    const rx = /```tingyin-batch\s*([\s\S]*?)```/gi;
+    let match = null;
+    let found = null;
+    while ((match = rx.exec(raw)) !== null) {
+      try {
+        const parsed = JSON.parse(match[1].trim());
+        if (Array.isArray(parsed) && parsed.length) {
+          const items = parsed.filter((x) => x && typeof x === 'object' && String(x.prompt || '').trim());
+          if (items.length) {
+            found = { items: items, start: match.index, end: match.index + match[0].length };
+          }
+        }
+      } catch (_) { /* 忽略格式不合法的块 */ }
+    }
+    return found;
+  }
+
+  function rebuildBatchText(fullText, batchInfo, nextItems) {
+    if (!batchInfo) return fullText;
+    const block = '```tingyin-batch\n' + JSON.stringify(nextItems, null, 2) + '\n```';
+    return fullText.slice(0, batchInfo.start) + block + fullText.slice(batchInfo.end);
+  }
+
+  function summarizeMarkdown(text) {
+    const raw = String(text || '').trim();
+    const lines = raw.split(/\r?\n/);
+    const sections = [];
+    let cur = null;
+    lines.forEach((ln) => {
+      const h = ln.match(/^#{1,3}\s+(.+)$/);
+      if (h) {
+        if (cur) sections.push(cur);
+        cur = { title: h[1].replace(/[*`]/g, '').trim(), lines: [] };
+      } else if (cur) {
+        cur.lines.push(ln);
+      } else if (ln.trim()) {
+        cur = { title: '概览', lines: [ln] };
+      }
+    });
+    if (cur) sections.push(cur);
+    const pending = [];
+    sections.forEach((sec) => {
+      const body = sec.lines.join('\n').trim();
+      sec.body = body;
+      const rows = sec.lines.filter((l) => /^\|[^-]/.test(l.trim())).length;
+      const bullets = sec.lines.filter((l) => /^[-*•\d]+[.)\s]/.test(l.trim())).length;
+      sec.meta = rows > 1 ? ((rows - 1) + ' 行') : (bullets ? (bullets + ' 条') : (sizeText(body.length)));
+      if (/待确认|确认卡|闸门/.test(sec.title)) {
+        sec.lines.forEach((l) => {
+          const clean = l.replace(/^[-*\d.)\s]+/, '').replace(/\*\*/g, '').trim();
+          if (clean && pending.length < 5) pending.push(clean);
+        });
+      }
+    });
+    return { sections: sections.slice(0, 8), pending: pending };
+  }
+
+  function inferDraftNodeType(sid, items) {
+    if (lastRun && Array.isArray(lastRun.steps)) {
+      const idx = lastRun.steps.findIndex((s) => s.id === sid);
+      for (let i = idx + 1; i < lastRun.steps.length; i += 1) {
+        const k = String(lastRun.steps[i].kind || '');
+        if (k === 'image' || k === 'video' || k === 'audio') return k;
+      }
+    }
+    const firstSlot = String((items && items[0] && items[0].slot) || '').toUpperCase();
+    if (firstSlot.startsWith('P')) return 'image';
+    if (firstSlot.startsWith('A')) return 'audio';
+    return 'video';
+  }
+
+  function draftTypeLabel(nodeType) {
+    if (nodeType === 'image') return '生图节点';
+    if (nodeType === 'audio') return '音频节点';
+    return '视频节点';
+  }
+
+  function batchCardHtml(it, idx, interactive, checked) {
+    const slot = String(it.slot || it.id || ('#' + (idx + 1))).trim();
+    const title = String(it.name || it.id || ('第 ' + (idx + 1) + ' 项')).trim();
+    const prompt = String(it.prompt || '').trim();
+    const tags = [];
+    if (it.aspect) tags.push('<span class="prp-pill">' + esc(it.aspect) + '</span>');
+    if (it.duration) tags.push('<span class="prp-pill">' + esc(it.duration) + 's</span>');
+    if (Array.isArray(it.ref_slots) && it.ref_slots.length) {
+      tags.push('<span class="prp-pill is-ref">参考 ' + esc(it.ref_slots.join(',')) + '</span>');
+    }
+    const isImg = /^P/i.test(slot);
+    const isAud = /^A/i.test(slot);
+    const slotCls = isImg ? 'is-img' : (isAud ? 'is-aud' : 'is-vid');
+    return '<div class="prp-bcard' + (checked === false ? ' is-off' : '') + '" data-bcard="' + idx + '">'
+      + '<div class="prp-bcard-h">'
+      + (interactive
+        ? '<label class="prp-bcheck"><input type="checkbox" data-bidx="' + idx + '"'
+          + (checked !== false ? ' checked' : '') + '></label>'
+        : '')
+      + '<span class="prp-bslot ' + slotCls + '">' + esc(slot) + '</span>'
+      + '<b class="prp-bname" title="' + esc(title) + '">' + esc(title) + '</b>'
+      + '<span class="prp-btags">' + tags.join('') + '</span>'
+      + '</div>'
+      + (interactive
+        ? '<details class="prp-bprompt"><summary>' + esc(prompt.slice(0, 88))
+          + (prompt.length > 88 ? '…' : '') + '</summary>'
+          + '<textarea class="prp-bta" data-bprompt="' + idx + '" rows="3" spellcheck="false">'
+          + esc(prompt) + '</textarea></details>'
+        : '<p class="prp-bprev">' + esc(prompt.slice(0, 96)) + (prompt.length > 96 ? '…' : '') + '</p>')
+      + '</div>';
   }
 
   /* 产物按「状态 + 字数 + 第几次」认版本：这三个没变就不用重拉。
@@ -373,38 +558,74 @@
     const sid = s.id;
     get('/pipeline-runs/' + encodeURIComponent(runId) + '/step/' + encodeURIComponent(sid))
       .then((data) => {
-        products[sid] = { key: key, html: productHtml(data) };
+        const art = data.artifacts && typeof data.artifacts === 'object' ? data.artifacts : {};
+        const items = Array.isArray(art.items) ? art.items.filter((it) => it && it.url) : [];
+        const text = String(data.text || '');
+        const batch = items.length ? null : parseBatchBlock(text);
+        products[sid] = {
+          key: key, html: productHtml(data, sid, batch),
+          items: items, batch: batch, text: text,
+          kind: s.kind || '', name: s.name || sid,
+        };
         const box = el.steps.querySelector('[data-body="' + sid + '"]');
         if (box) box.innerHTML = products[sid].html;
       })
       .catch((err) => {
-        products[sid] = { key: key, html: '<div class="prp-st-err">' + esc(err.message) + '</div>' };
+        products[sid] = {
+          key: key, html: '<div class="prp-st-err">' + esc(err.message) + '</div>',
+          items: [], batch: null, text: '', kind: s.kind || '', name: s.name || sid,
+        };
       });
   }
 
-  /* 产物渲染：生成类（图/视频/音频）给缩略图和「放上画布」，文本类给正文。
-     没有「放上画布」这一下，用户看到图之后还要手动存盘、再拖进画布 ——
-     跑到这里等于白跑一趟。落地走 __cagent 的 asset 通道，不直接改节点树。 */
-  function productHtml(data) {
+  /* 产物渲染：生成类给缩略图+批量落画布；带 tingyin-batch 的文本步给卡片+一键建画布节点；
+     普通长文本步给结构化提要+放成画布笔记卡，告别纯文本墙。 */
+  function productHtml(data, sid, batch) {
     const art = data.artifacts && typeof data.artifacts === 'object' ? data.artifacts : {};
     const items = Array.isArray(art.items) ? art.items.filter((it) => it && it.url) : [];
     const body = data.text || (items.length ? '' : (data.artifacts ? JSON.stringify(data.artifacts, null, 2) : ''));
     let html = '';
     if (data.error) html += '<div class="prp-st-err">' + esc(data.error) + '</div>';
     if (items.length) {
-      html += '<div class="prp-thumbs">' + items.map(thumbHtml).join('') + '</div>';
+      html += '<div class="prp-batch-bar"><span>共 ' + items.length + ' 项产物</span>'
+        + '<button class="prp-chip is-accent" data-act="to-canvas-all" data-step="' + esc(sid || '')
+        + '">整步批量落画布（' + items.length + ' 项）</button></div>';
+      html += '<div class="prp-thumbs">' + items.map((it, idx) => thumbHtml(it, sid, idx)).join('') + '</div>';
+    } else if (batch && batch.items.length) {
+      const nt = inferDraftNodeType(sid, batch.items);
+      html += '<div class="prp-batch-bar"><span>拆出 ' + batch.items.length + ' 个' + draftTypeLabel(nt) + '</span>'
+        + '<button class="prp-chip is-accent" data-act="draft-to-canvas" data-step="' + esc(sid || '')
+        + '">同步为画布节点（' + batch.items.length + ' 个）</button></div>';
+      html += '<div class="prp-bcards">'
+        + batch.items.map((it, idx) => batchCardHtml(it, idx, false, true)).join('')
+        + '</div>';
+      html += '<details class="prp-raw-fold"><summary>查看完整原文（' + sizeText(body.length) + '）</summary>'
+        + '<pre>' + esc(body) + '</pre></details>';
     } else if (body) {
-      html += '<pre>' + esc(body) + '</pre>';
+      const sum = summarizeMarkdown(body);
+      html += '<div class="prp-batch-bar"><span>' + sum.sections.length + ' 个章节 · ' + sizeText(body.length) + '</span>'
+        + '<button class="prp-chip is-accent" data-act="note-to-canvas" data-step="' + esc(sid || '')
+        + '">放成画布笔记卡</button></div>';
+      if (sum.sections.length) {
+        html += '<div class="prp-secs">' + sum.sections.map((sec) =>
+          '<details class="prp-sec"><summary><b>' + esc(sec.title) + '</b><em>' + esc(sec.meta) + '</em></summary>'
+          + '<pre>' + esc(sec.body.slice(0, 1200)) + (sec.body.length > 1200 ? '\n…' : '') + '</pre></details>'
+        ).join('') + '</div>';
+      } else {
+        html += '<pre>' + esc(body) + '</pre>';
+      }
     }
     return html || '<div class="prp-idle">（这一步还没有产物）</div>';
   }
 
-  function thumbHtml(item) {
+  function thumbHtml(item, sid, idx) {
     const url = String(item.url || '');
     const kind = String(item.kind || 'image');
-    const name = String(item.name || url.split('/').pop() || '产');
+    const slot = String(item.slot || '').trim();
+    const rawName = String(item.name || url.split('/').pop() || '产');
+    const displayName = (slot ? '[' + slot + '] ' : '') + rawName;
     const safe = esc(url);
-    const label = esc(name);
+    const label = esc(displayName);
     let media = '';
     if (kind === 'video') {
       media = '<video src="' + safe + '" controls preload="metadata" playsinline></video>';
@@ -417,7 +638,8 @@
     return '<figure class="prp-thumb">' + media
       + '<figcaption><span title="' + label + '">' + label + '</span>'
       + '<button class="prp-chip" data-act="to-canvas" data-url="' + safe
-      + '" data-kind="' + esc(kind) + '" data-name="' + label + '">放上画布</button>'
+      + '" data-kind="' + esc(kind) + '" data-name="' + label
+      + '" data-step="' + esc(sid || '') + '" data-idx="' + idx + '">放上画布</button>'
       + '</figcaption></figure>';
   }
 
@@ -427,8 +649,10 @@
     const wait = run.waiting_step;
     if (!wait) {
       gateKey = '';
+      gateState = null;
       el.gate.hidden = true;
       el.gate.innerHTML = '';
+      if (el.panel) el.panel.classList.remove('has-gate');
       return;
     }
     const step = (run.steps || []).find((s) => s.id === wait.id) || {};
@@ -436,12 +660,14 @@
     if (key === gateKey) return;        // 同一道闸：不重建，别把用户改到一半的输入冲掉
     gateKey = key;
     el.gate.hidden = false;
+    if (el.panel) el.panel.classList.add('has-gate');
 
     const noteText = step.gate_note || '';
     const params = step.params && Object.keys(step.params).length
       ? JSON.stringify(step.params, null, 2) : '{}';
 
     if (wait.waiting === 'params') {
+      gateState = null;
       el.gate.innerHTML = [
         '<div class="prp-gate-card">',
         '  <b>「' + esc(step.name || wait.name) + '」跑之前先定参数</b>',
@@ -461,44 +687,192 @@
       return;
     }
 
-    // result 闸：产物已经出来了，决定留不留、要不要重跑
-    const prev = step.preview || '';
+    // result 闸：先拉完整产物再按类型渲染可视化卡片（媒体网格 / 批量勾选卡 / 章节提要）
+    gateState = { sid: step.id, name: step.name || wait.name || step.id, kind: step.kind || '', key: key };
     el.gate.innerHTML = [
       '<div class="prp-gate-card">',
-      '  <b>「' + esc(step.name || wait.name) + '」跑完了，看要不要留</b>',
+      '  <b>「' + esc(step.name || wait.name) + '」跑完了，请验收</b>',
       noteText ? '  <p class="prp-gate-note">' + esc(noteText) + '</p>' : '',
       step.status === 'stale'
         ? '  <p class="prp-gate-hint">上游改过了，这份产物可能已经过期。</p>' : '',
-      '  <textarea class="prp-json prp-json-big" data-field="artifacts" spellcheck="false">'
-        + esc(prev) + '</textarea>',
+      '  <div class="prp-idle">正在整理可视化预览…</div>',
+      '</div>',
+    ].join('');
+    loadVisualGate(step, key);
+  }
+
+  function loadVisualGate(step, myKey) {
+    get('/pipeline-runs/' + encodeURIComponent(runId) + '/step/' + encodeURIComponent(step.id))
+      .then((data) => {
+        if (myKey !== gateKey || !el.gate || el.gate.hidden) return;
+        renderResultGateBody(step, data);
+      })
+      .catch(() => {
+        if (myKey !== gateKey || !el.gate || el.gate.hidden) return;
+        renderResultGateBody(step, { text: step.preview || '', artifacts: {} });
+      });
+  }
+
+  function renderResultGateBody(step, data) {
+    const art = data.artifacts && typeof data.artifacts === 'object' ? data.artifacts : {};
+    const items = Array.isArray(art.items) ? art.items.filter((it) => it && it.url) : [];
+    const fullText = String(data.text || step.preview || '');
+    const batch = items.length ? null : parseBatchBlock(fullText);
+    const noteText = step.gate_note || '';
+    const staleHtml = step.status === 'stale'
+      ? '<p class="prp-gate-hint">上游改过了，这份产物可能已经过期。</p>' : '';
+
+    gateState = {
+      sid: step.id, name: step.name || step.id, kind: step.kind || '',
+      key: gateKey, fullText: fullText, batch: batch, items: items,
+      selected: batch ? batch.items.map(() => true) : [],
+      prompts: batch ? batch.items.map((it) => String(it.prompt || '')) : [],
+      dirty: false,
+    };
+
+    // 模式 A：媒体产物（图/视频/音频/合成）——直接展示可视化缩略图 + 一键落画布
+    if (items.length) {
+      el.gate.innerHTML = [
+        '<div class="prp-gate-card">',
+        '  <div class="prp-gate-h"><b>「' + esc(step.name || step.id) + '」出片 ' + items.length + ' 项</b>',
+        '    <button class="prp-chip is-accent" data-act="gate-drop-media">落画布（' + items.length + ' 个）</button></div>',
+        noteText ? '  <p class="prp-gate-note">' + esc(noteText) + '</p>' : '',
+        staleHtml,
+        '  <div class="prp-thumbs prp-gate-media">' + items.map((it, idx) => thumbHtml(it, step.id, idx)).join('') + '</div>',
+        '  <div class="prp-gate-acts">',
+        '    <button class="prp-btn is-primary" data-act="approve-result">用它们，继续往下</button>',
+        step.status === 'stale' ? '    <button class="prp-btn" data-act="keep">沿用旧的，别重跑</button>' : '',
+        '    <button class="prp-btn is-danger" data-act="rerun">重跑这一步</button>',
+        '  </div>',
+        '</div>',
+      ].join('');
+      return;
+    }
+
+    // 模式 B：含 tingyin-batch —— 可勾选资产/分镜卡片 + 一键生成画布交互节点
+    if (batch && batch.items.length) {
+      const nt = inferDraftNodeType(step.id, batch.items);
+      const n = batch.items.length;
+      const sum = summarizeMarkdown(fullText);
+      const pendingHtml = sum.pending.length
+        ? '<div class="prp-gate-warn"><b>待拍板提醒</b><ul>'
+          + sum.pending.map((p) => '<li>' + esc(p) + '</li>').join('') + '</ul></div>'
+        : '';
+      el.gate.innerHTML = [
+        '<div class="prp-gate-card">',
+        '  <div class="prp-gate-h"><b>「' + esc(step.name || step.id) + '」已拆出 ' + n + ' 项</b>',
+        '    <span class="prp-gate-tools">',
+        '      <button class="prp-chip" data-act="batch-all">全选</button>',
+        '      <button class="prp-chip" data-act="batch-inv">反选</button>',
+        '      <button class="prp-chip" data-act="toggle-raw">原文</button>',
+        '    </span></div>',
+        noteText ? '  <p class="prp-gate-note">' + esc(noteText) + '</p>' : '',
+        staleHtml,
+        pendingHtml,
+        '  <div class="prp-bcards prp-gate-scroll">'
+          + batch.items.map((it, idx) => batchCardHtml(it, idx, true, true)).join('')
+          + '</div>',
+        '  <textarea class="prp-json prp-json-big" data-field="artifacts" spellcheck="false" hidden>'
+          + esc(fullText) + '</textarea>',
+        '  <div class="prp-gate-acts">',
+        '    <button class="prp-btn is-primary" data-act="approve-result" data-role="go-btn">用已选（' + n + ' 项），继续往下</button>',
+        '    <button class="prp-btn is-soft" data-act="gate-drop-draft" data-role="drop-btn">生成 ' + n + ' 个' + draftTypeLabel(nt) + '到画布</button>',
+        step.status === 'stale' ? '    <button class="prp-btn" data-act="keep">沿用旧的</button>' : '',
+        '    <button class="prp-btn is-danger" data-act="rerun">重跑</button>',
+        '  </div>',
+        '</div>',
+      ].join('');
+      const box = el.gate.querySelector('[data-field="artifacts"]');
+      if (box) bindArtifactBox(box, fullText);
+      gateState.nodeType = nt;
+      return;
+    }
+
+    // 模式 C：普通长文本步（剧本节拍 / 分镜大纲）—— 结构化章节折叠 + 放成画布笔记卡
+    const sum = summarizeMarkdown(fullText);
+    const pendingHtml = sum.pending.length
+      ? '<div class="prp-gate-warn"><b>待拍板项</b><ul>'
+        + sum.pending.map((p) => '<li>' + esc(p) + '</li>').join('') + '</ul></div>'
+      : '';
+    const secsHtml = sum.sections.length
+      ? '<div class="prp-secs prp-gate-scroll">' + sum.sections.map((sec, idx) =>
+        '<details class="prp-sec"' + (idx === 0 ? ' open' : '') + '><summary><b>'
+        + esc(sec.title) + '</b><em>' + esc(sec.meta) + '</em></summary>'
+        + '<pre>' + esc(sec.body.slice(0, 900)) + (sec.body.length > 900 ? '\n…（点右上「编辑原文」看全文）' : '') + '</pre></details>'
+      ).join('') + '</div>'
+      : '<pre class="prp-gate-scroll">' + esc(fullText.slice(0, 1200)) + '</pre>';
+    el.gate.innerHTML = [
+      '<div class="prp-gate-card">',
+      '  <div class="prp-gate-h"><b>「' + esc(step.name || step.id) + '」跑完了（' + sizeText(fullText.length) + '）</b>',
+      '    <button class="prp-chip" data-act="toggle-raw">编辑原文</button></div>',
+      noteText ? '  <p class="prp-gate-note">' + esc(noteText) + '</p>' : '',
+      staleHtml,
+      pendingHtml,
+      secsHtml,
+      '  <textarea class="prp-json prp-json-big" data-field="artifacts" spellcheck="false" hidden>'
+        + esc(fullText) + '</textarea>',
       '  <div class="prp-gate-acts">',
       '    <button class="prp-btn is-primary" data-act="approve-result">用它，继续往下</button>',
-      step.status === 'stale' ? '    <button class="prp-btn" data-act="keep">沿用旧的，别重跑</button>' : '',
-      '    <button class="prp-btn is-danger" data-act="rerun">不要，重跑这一步</button>',
+      '    <button class="prp-btn is-soft" data-act="gate-drop-note">放成画布笔记卡</button>',
+      step.status === 'stale' ? '    <button class="prp-btn" data-act="keep">沿用旧的</button>' : '',
+      '    <button class="prp-btn is-danger" data-act="rerun">重跑</button>',
       '  </div>',
       '</div>',
     ].join('');
     const box = el.gate.querySelector('[data-field="artifacts"]');
-    if (box) bindArtifactBox(box, prev);
-    // 产物比预览长：异步补全文再让人改。直接拿 6000 字的预览当编辑底稿，
-    // 用户改完一提交，后面几万字就没了 —— 这是会真丢内容的坑。
-    if (box && Number(step.chars || 0) > prev.length) loadFullArtifact(step.id, box);
+    if (box) bindArtifactBox(box, fullText);
+  }
+
+  function syncGateCounts() {
+    if (!gateState || !gateState.batch) return;
+    const cnt = gateState.selected.filter(Boolean).length;
+    const goBtn = el.gate.querySelector('[data-role="go-btn"]');
+    const dropBtn = el.gate.querySelector('[data-role="drop-btn"]');
+    if (goBtn) {
+      goBtn.textContent = '用已选（' + cnt + ' 项），继续往下';
+      goBtn.disabled = cnt === 0;
+    }
+    if (dropBtn) {
+      dropBtn.textContent = '生成 ' + cnt + ' 个' + draftTypeLabel(gateState.nodeType || 'image') + '到画布';
+      dropBtn.disabled = cnt === 0;
+    }
+  }
+
+  function onGateChange(ev) {
+    const cb = ev.target && ev.target.closest && ev.target.closest('[data-bidx]');
+    if (!cb || !gateState || !gateState.batch) return;
+    const i = Number(cb.getAttribute('data-bidx'));
+    gateState.selected[i] = !!cb.checked;
+    gateState.dirty = true;
+    const card = cb.closest('[data-bcard]');
+    if (card) card.classList.toggle('is-off', !cb.checked);
+    syncGateCounts();
+  }
+
+  function onGateInput(ev) {
+    const ta = ev.target && ev.target.closest && ev.target.closest('[data-bprompt]');
+    if (!ta || !gateState || !gateState.batch) return;
+    const i = Number(ta.getAttribute('data-bprompt'));
+    gateState.prompts[i] = ta.value;
+    gateState.dirty = true;
+  }
+
+  function selectedBatchItems() {
+    if (!gateState || !gateState.batch) return [];
+    const out = [];
+    gateState.batch.items.forEach((it, i) => {
+      if (!gateState.selected[i]) return;
+      const copy = Object.assign({}, it);
+      const edited = String(gateState.prompts[i] || '').trim();
+      if (edited) copy.prompt = edited;
+      out.push(copy);
+    });
+    return out;
   }
 
   function bindArtifactBox(box, base) {
     box.dataset.base = base;
     box.addEventListener('input', () => { box.dataset.touched = '1'; });
-  }
-
-  function loadFullArtifact(sid, box) {
-    get('/pipeline-runs/' + encodeURIComponent(runId) + '/step/' + encodeURIComponent(sid))
-      .then((data) => {
-        const full = data.text || '';
-        if (!box.isConnected || box.dataset.touched === '1') return;
-        box.value = full;                 // 没动过才补，别把正在输入的内容冲掉
-        box.dataset.base = full;
-      })
-      .catch(() => {});
   }
 
   // ---------------------------------------------------------------- 渲染：底部动作
@@ -587,7 +961,223 @@
     if (!inside && typeof h3.focusNode === 'function') h3.focusNode(id);
   }
 
+  function computeRowBase() {
+    const nodes = (window.__h3 && window.__h3.state && window.__h3.state.nodes) || [];
+    if (!nodes.length) return { x: 120, y: 120 };
+    let minX = Infinity;
+    let maxY = -Infinity;
+    nodes.forEach((n) => {
+      const nx = Number(n.x || 0);
+      const ny = Number(n.y || 0) + Number(n.h || 260);
+      if (nx < minX) minX = nx;
+      if (ny > maxY) maxY = ny;
+    });
+    return { x: Number.isFinite(minX) ? Math.round(minX) : 120, y: Math.round(maxY + 120) };
+  }
+
+  async function autoWireItem(cg, sid, item, nodeId, stepKind) {
+    if (!nodeId) return 0;
+    const slot = String((item && item.slot) || '').trim().toUpperCase();
+    if (slot) placedBySlot[slot] = nodeId;
+    if (sid) {
+      if (!placedByStep[sid]) placedByStep[sid] = [];
+      if (placedByStep[sid].indexOf(nodeId) < 0) placedByStep[sid].push(nodeId);
+    }
+    const sources = [];
+    const refSlots = item && Array.isArray(item.ref_slots) ? item.ref_slots : [];
+    refSlots.forEach((rk) => {
+      const fid = placedBySlot[String(rk || '').trim().toUpperCase()];
+      if (fid && fid !== nodeId && sources.indexOf(fid) < 0) sources.push(fid);
+    });
+    if (!sources.length && stepKind === 'compose' && lastRun && Array.isArray(lastRun.steps)) {
+      const idx = lastRun.steps.findIndex((s) => s.id === sid);
+      for (let i = idx - 1; i >= 0; i -= 1) {
+        const up = lastRun.steps[i];
+        const upIds = placedByStep[up.id] || [];
+        if (up.kind === 'video' && upIds.length) {
+          upIds.forEach((fid) => {
+            if (fid !== nodeId && sources.indexOf(fid) < 0) sources.push(fid);
+          });
+          break;
+        }
+      }
+    }
+    let wired = 0;
+    for (let i = 0; i < sources.length; i += 1) {
+      try {
+        await cg.runTool('node.connect', { from: sources[i], to: nodeId });
+        wired += 1;
+      } catch (_) { /* 单个连线失败不打断其余落地 */ }
+    }
+    return wired;
+  }
+
+  async function dropMediaItemsToCanvas(sid, items, stepName, stepKind, btn) {
+    const cg = window.__cagent;
+    if (!cg || typeof cg.runTool !== 'function') {
+      note('当前页没有画布能力，去画布页再放', true);
+      return;
+    }
+    if (!items || !items.length) { note('这一步没有可落画布的产物', true); return; }
+    const origText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '落画布中…'; }
+    const base = computeRowBase();
+    const cols = 4;
+    const created = [];
+    let wired = 0;
+    try {
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i];
+        const slot = String(it.slot || '').trim();
+        const name = (slot ? '[' + slot + '] ' : '') + String(it.name || it.url.split('/').pop() || '产物');
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const res = await cg.runTool('node.create', {
+          node_type: 'asset',
+          materials: [it.url],
+          kind: it.kind || 'image',
+          name: name,
+          x: base.x + col * 390,
+          y: base.y + row * 340,
+        });
+        if (res && res.type === 'prompt') {
+          if (btn) { btn.disabled = false; btn.textContent = origText; }
+          note('这张画布不支持素材卡，产物在 /media 下，可手动拖入', true);
+          return;
+        }
+        if (res && res.node_id) {
+          created.push(res.node_id);
+          wired += await autoWireItem(cg, sid, it, res.node_id, stepKind || '');
+        }
+      }
+      if (created.length >= 2) {
+        try {
+          await cg.runTool('node.group', { node_ids: created, name: (stepName || sid) + '（' + created.length + '）' });
+        } catch (_) { /* 分组失败不阻断 */ }
+      }
+      if (btn) btn.textContent = '已落 ' + created.length + ' 个';
+      if (created.length) revealNode(created[0]);
+      note('已批量落画布：' + created.length + ' 个节点' + (wired ? '，自动连线 ' + wired + ' 条' : ''));
+      close();
+    } catch (err) {
+      if (btn) { btn.disabled = false; btn.textContent = origText; }
+      note(err.message, true);
+    }
+  }
+
+  async function dropStepToCanvas(sid, btn) {
+    const box = products[sid];
+    const items = (box && box.items) || [];
+    return dropMediaItemsToCanvas(sid, items, (box && box.name) || sid, (box && box.kind) || '', btn);
+  }
+
+  async function dropBatchDraftToCanvas(sid, items, stepName, btn) {
+    const cg = window.__cagent;
+    if (!cg || typeof cg.runTool !== 'function') {
+      note('当前页没有画布能力，去画布页再建节点', true);
+      return;
+    }
+    if (!items || !items.length) { note('至少勾选 1 项才能生成画布节点', true); return; }
+    const origText = btn ? btn.textContent : '';
+    const nodeType = inferDraftNodeType(sid, items);
+    if (btn) { btn.disabled = true; btn.textContent = '建节点中…'; }
+    const base = computeRowBase();
+    const cols = 4;
+    const created = [];
+    let wired = 0;
+    try {
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i];
+        const slot = String(it.slot || '').trim();
+        const name = (slot ? '[' + slot + '] ' : '') + String(it.name || it.id || ('项 ' + (i + 1)));
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const res = await cg.runTool('node.create', {
+          node_type: nodeType,
+          text: String(it.prompt || ''),
+          name: name,
+          x: base.x + col * 390,
+          y: base.y + row * 370,
+        });
+        if (res && res.node_id) {
+          created.push(res.node_id);
+          const pArgs = { node_id: res.node_id };
+          let hasParam = false;
+          if (it.aspect) { pArgs.aspectRatio = String(it.aspect); hasParam = true; }
+          if (it.duration) { pArgs.duration = Number(it.duration); hasParam = true; }
+          if (hasParam) {
+            try { await cg.runTool('node.set_params', pArgs); } catch (_) { /* 参数不匹配不阻断 */ }
+          }
+          wired += await autoWireItem(cg, sid, it, res.node_id, nodeType);
+        }
+      }
+      if (created.length >= 2) {
+        try {
+          await cg.runTool('node.group', { node_ids: created, name: (stepName || sid) + '（' + created.length + '）' });
+        } catch (_) { /* 分组失败不阻断 */ }
+      }
+      if (btn) { btn.disabled = false; btn.textContent = '已生成 ' + created.length + ' 个节点'; }
+      if (created.length) revealNode(created[0]);
+      note('已在画布生成 ' + created.length + ' 个交互' + draftTypeLabel(nodeType)
+        + (wired ? '，自动连线 ' + wired + ' 条' : '') + '，可直接在画布微调或点生成');
+      close();
+    } catch (err) {
+      if (btn) { btn.disabled = false; btn.textContent = origText; }
+      note(err.message, true);
+    }
+  }
+
+  async function dropNoteToCanvas(sid, title, text, btn) {
+    const cg = window.__cagent;
+    if (!cg || typeof cg.runTool !== 'function') {
+      note('当前页没有画布能力，去画布页再放', true);
+      return;
+    }
+    const origText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '写入画布…'; }
+    const base = computeRowBase();
+    try {
+      const res = await cg.runTool('node.create', {
+        node_type: 'prompt',
+        name: String(title || sid).slice(0, 24),
+        text: String(text || '').slice(0, 3600),
+        x: base.x,
+        y: base.y,
+      });
+      if (btn) { btn.disabled = false; btn.textContent = '已放上画布'; }
+      if (res && res.node_id) revealNode(res.node_id);
+      note('已把「' + (title || sid) + '」放成画布笔记卡');
+      close();
+    } catch (err) {
+      if (btn) { btn.disabled = false; btn.textContent = origText; }
+      note(err.message, true);
+    }
+  }
+
   function onStepClick(e) {
+    const toAll = e.target.closest('[data-act="to-canvas-all"]');
+    if (toAll) {
+      e.stopPropagation();
+      dropStepToCanvas(toAll.getAttribute('data-step') || '', toAll);
+      return;
+    }
+    const draftAll = e.target.closest('[data-act="draft-to-canvas"]');
+    if (draftAll) {
+      e.stopPropagation();
+      const sid = draftAll.getAttribute('data-step') || '';
+      const box = products[sid];
+      const items = (box && box.batch && box.batch.items) || [];
+      dropBatchDraftToCanvas(sid, items, (box && box.name) || sid, draftAll);
+      return;
+    }
+    const noteBtn = e.target.closest('[data-act="note-to-canvas"]');
+    if (noteBtn) {
+      e.stopPropagation();
+      const sid = noteBtn.getAttribute('data-step') || '';
+      const box = products[sid] || {};
+      dropNoteToCanvas(sid, box.name || sid, box.text || '', noteBtn);
+      return;
+    }
     const toCanvas = e.target.closest('[data-act="to-canvas"]');
     if (toCanvas) {
       e.stopPropagation();
@@ -597,28 +1187,26 @@
         return;
       }
       const url = toCanvas.getAttribute('data-url');
+      const sid = toCanvas.getAttribute('data-step') || '';
+      const idx = Number(toCanvas.getAttribute('data-idx') || -1);
+      const box = products[sid] || {};
+      const item = (box.items && idx >= 0) ? box.items[idx] : null;
       toCanvas.disabled = true;
-      // 走画布自己的 asset 通道（node.create → addAssetNode）：
-      // 面板不认识节点结构，也不该认识 —— 它只递一次「这个文件要上画布」。
       cg.runTool('node.create', {
         node_type: 'asset', materials: [url],
         kind: toCanvas.getAttribute('data-kind') || 'image',
         name: toCanvas.getAttribute('data-name') || '',
-      }).then((res) => {
+      }).then(async (res) => {
         if (res && res.type === 'prompt') {
-          // 画布不支持素材卡时会退化成空提示词节点 —— 那等于什么都没放，
-          // 不如明说，别让用户以为已经落地了。
           toCanvas.disabled = false;
           note('这张画布不支持素材卡，产物在 /media 下，可手动拖入', true);
           return;
         }
+        const wired = await autoWireItem(cg, sid, item, res && res.node_id, box.kind || '');
         toCanvas.textContent = '已放上';
         revealNode(res && res.node_id);
-        note('已放上画布' + (res && res.node_id ? '：' + res.node_id : ''));
-        /* 面板 430px 宽，浮在画布右上 —— 新节点多半正好在它底下，
-           用户点完「放上画布」只看到一块被挡住的边，等于没放。
-           落地是这一步的终点：收起面板，让人直接看见节点；
-           还要看过程就点顶栏那条，状态没丢。 */
+        note('已放上画布' + (res && res.node_id ? '：' + res.node_id : '')
+          + (wired ? '（自动连线 ' + wired + ' 条）' : ''));
         close();
       }).catch((err) => {
         toCanvas.disabled = false;
@@ -661,15 +1249,18 @@
 
   function readArtifactEdits(step) {
     const box = el.gate.querySelector('[data-field="artifacts"]');
+    // 如果用户在可视化勾选卡里删减或改了单卡提示词，且没有直接改过原始 textarea，
+    // 自动把勾选后的条目重拼回 tingyin-batch 代码块提交给下一步。
+    if (gateState && gateState.batch && gateState.dirty && !(box && box.dataset.touched === '1')) {
+      const picked = selectedBatchItems();
+      if (!picked.length) throw new Error('至少勾选 1 项再继续');
+      return { artifacts: { text: rebuildBatchText(gateState.fullText, gateState.batch, picked) } };
+    }
     if (!box) return null;
     const text = box.value;
     if (!text.trim()) return null;
-    // 比的是「框里最初的内容」，不是轮询拿到的预览：产物长于预览时，
-    // 框里已经被补齐成全文，拿预览比会把「没改」误判成「改了」。
     const base = box.dataset.base != null ? box.dataset.base : '';
     if (text === base) return null;         // 没改就别覆盖产物
-    // 只改正文：产物里可能还有 provider / model / chars 之类的元数据，
-    // 用一段裸文本整体替换会把它们抹掉（后端按 `{text}` 单字段做合并）。
     return { artifacts: { text } };
   }
 
@@ -677,6 +1268,43 @@
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
     const act = btn.getAttribute('data-act');
+    if (act === 'toggle-raw') {
+      const box = el.gate.querySelector('[data-field="artifacts"]');
+      if (box) {
+        box.hidden = !box.hidden;
+        btn.textContent = box.hidden ? '原文' : '收起原文';
+        if (!box.hidden) box.focus();
+      }
+      return;
+    }
+    if (act === 'batch-all' || act === 'batch-inv') {
+      if (!gateState || !gateState.batch) return;
+      const cbs = el.gate.querySelectorAll('[data-bidx]');
+      cbs.forEach((cb) => {
+        cb.checked = act === 'batch-all' ? true : !cb.checked;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      return;
+    }
+    if (act === 'gate-drop-draft') {
+      if (!gateState || !gateState.batch) return;
+      dropBatchDraftToCanvas(gateState.sid, selectedBatchItems(), gateState.name, btn);
+      return;
+    }
+    if (act === 'gate-drop-media') {
+      if (!gateState || !gateState.items.length) return;
+      dropMediaItemsToCanvas(gateState.sid, gateState.items, gateState.name, gateState.kind, btn);
+      return;
+    }
+    if (act === 'gate-drop-note') {
+      if (!gateState) return;
+      dropNoteToCanvas(gateState.sid, gateState.name, gateState.fullText || '', btn);
+      return;
+    }
+    if (act === 'to-canvas') {
+      onStepClick(e);
+      return;
+    }
     const step = (lastRun && lastRun.waiting_step) || null;
     if (!step) return;
     if (act === 'rerun') {
@@ -796,7 +1424,10 @@
         const run = (data.runs || [])[0];
         if (!run) return;
         runId = String(run.id);
+        lastRun = run;
         paintBadge(run);
+        emitAssistantNotice(run);
+        if (run.status === 'running') scheduleBgPoll();
       })
       .catch(() => {});
   }

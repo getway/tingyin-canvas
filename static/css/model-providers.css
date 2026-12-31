@@ -219,3 +219,32 @@ html[data-embed="1"] .mp-body { flex: none; overflow: visible; }
 .mp-adv > summary::before { content: '▸ '; color: var(--text3); }
 .mp-adv[open] > summary::before { content: '▾ '; }
 .mp-adv[open] > summary { color: var(--text); }
+
+/* ---- 任务F：默认模型 / 分段测试 / 失效清理 / 采纳筛选 ---- */
+.mp-defaults { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center;
+  margin:0 0 12px; padding:10px 12px; border:1px solid var(--line2);
+  border-radius:10px; background:var(--card); font-size:12px; }
+.mp-default-slot { display:inline-flex; gap:6px; align-items:center; color:var(--text2); }
+.mp-default-slot select { max-width:230px; padding:5px 7px; font:inherit; font-size:11.5px;
+  color:var(--text); background:var(--card2, var(--card)); border:1px solid var(--line2);
+  border-radius:7px; }
+.mp-stages, .mp-stale { margin:10px 0 0; padding:10px 12px; border:1px solid var(--line2);
+  border-radius:10px; font-size:11.5px; display:grid; gap:5px; }
+.mp-stale { border-color:var(--danger); color:var(--text2); }
+.mp-stale .mp-adopt-acts { display:flex; gap:8px; }
+.mp-stage { display:flex; gap:8px; align-items:baseline; color:var(--text2); }
+.mp-stage i { font-style:normal; width:14px; text-align:center; }
+.mp-stage.is-ok i { color:var(--ok); } .mp-stage.is-bad i { color:var(--danger); }
+.mp-stage.is-wait i { color:var(--text3); }
+.mp-model.is-stale { opacity:.65; outline:1px dashed var(--danger); outline-offset:-1px; }
+.mp-adopt-find { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:8px 0; }
+.mp-adopt-find .mp-adopt-q { flex:1 1 220px; }
+.mp-adopt-caps { display:inline-flex; flex-wrap:wrap; gap:5px; }
+.mp-adopt-row[hidden] { display:none !important; }
+.mp-adopt-main { flex:1 1 0; }
+/* 「其余未声明用途的裸名」折叠条：把几百个只有目录名的型号收在重点后面，
+   按钮放在重点行与折叠行之间，不带边框以免看起来像又一条型号。 */
+.mp-adopt-more { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:6px 2px; }
+.mp-adopt-more .btn { padding:3px 9px; font-size:11px; height:26px; }
+.mp-adopt-more .mp-hint { margin:0; }
+.mp-adopt-row[data-rest="1"] .mp-adopt-main code { color:var(--text3); }

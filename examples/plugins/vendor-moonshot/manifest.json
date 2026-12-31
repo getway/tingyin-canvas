@@ -1,0 +1,197 @@
+{
+  "format": "storyboard-channel-plugin",
+  "version": 2,
+  "id": "official.vendor-moonshot",
+  "appid": "official.vendor-moonshot",
+  "name": "月之暗面 Kimi",
+  "vendor": "official",
+  "description": "Kimi 对话（OpenAI 兼容）。国内/国际站 Key 不互通，Kimi Code 订阅端点勿混。预置按公开契约，未用真实 Key 实测。",
+  "profile": "vendor",
+  "profile_version": 1,
+  "protocol": "rest",
+  "capabilities": [
+    "text"
+  ],
+  "entry": "ui/index.html",
+  "permissions": [
+    "config.read",
+    "gen.models.read"
+  ],
+  "registration": {
+    "key_env": ""
+  },
+  "paths": {
+    "data": "data",
+    "config": "user-config"
+  },
+  "settings": [
+    {
+      "key": "base",
+      "label": "接口地址",
+      "type": "url",
+      "required": true,
+      "default": "https://api.moonshot.cn/v1",
+      "hint": "地址带 /v1（国内 cn / 国际 ai 两站 Key 不互通）"
+    },
+    {
+      "key": "token_env",
+      "label": "Key 环境变量名",
+      "type": "text",
+      "hint": "只写变量名（如 MOONSHOT_API_KEY），密钥值写在 .env；包内不含任何 Key"
+    },
+    {
+      "key": "timeout",
+      "label": "超时（秒）",
+      "type": "number",
+      "default": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "只读目录探测",
+      "protocol": "rest",
+      "endpoint": "/models"
+    }
+  ],
+  "defaults": {
+    "base": "https://api.moonshot.cn/v1"
+  },
+  "inject": {
+    "models": false,
+    "workflows": false,
+    "group": "外部 API"
+  },
+  "vendor_preset": {
+    "id": "moonshot",
+    "label": "月之暗面 Kimi",
+    "abbr": "Kimi",
+    "tone": "info",
+    "desc": "Kimi 长上下文对话，OpenAI 兼容。",
+    "policy_id": "openai-compatible",
+    "protocols": {
+      "text": "moonshot-chat"
+    },
+    "probe": {
+      "path": "/models"
+    },
+    "domains": [
+      "text"
+    ],
+    "auth": {
+      "mode": "header",
+      "header": "Authorization",
+      "prefix": "Bearer "
+    },
+    "console": "https://platform.moonshot.cn",
+    "signup": "https://platform.moonshot.cn",
+    "docs": "https://platform.moonshot.cn/docs",
+    "note": "国内站 api.moonshot.cn 与国际站 api.moonshot.ai 的 Key 不互通；Kimi Code 订阅端点与按量 API 分开，配错会额外计费或 404。视觉是看图理解、不是生图，本包只声明对话。",
+    "sites": [
+      {
+        "id": "cn",
+        "label": "国内站",
+        "base": "https://api.moonshot.cn/v1"
+      },
+      {
+        "id": "intl",
+        "label": "国际站",
+        "base": "https://api.moonshot.ai/v1"
+      }
+    ],
+    "models": [
+      {
+        "name": "kimi-k2-0711-preview",
+        "label": "kimi-k2-0711-preview",
+        "capability": "text",
+        "protocol": "moonshot-chat"
+      },
+      {
+        "name": "moonshot-v1-128k",
+        "label": "moonshot-v1-128k",
+        "capability": "text",
+        "protocol": "moonshot-chat"
+      }
+    ]
+  },
+  "contracts": {
+    "moonshot-chat": {
+      "label": "Kimi 对话（OpenAI 兼容）",
+      "capability": "text",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/chat/completions",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model": "{{params.model}}",
+            "messages": "{{params.messages}}",
+            "stream": false
+          }
+        },
+        "response": {
+          "mode": "text",
+          "text": "choices[0].message.content",
+          "error": "error.message"
+        }
+      },
+      "params": {}
+    }
+  },
+  "models": [
+    {
+      "id": "moonshot/kimi-k2-0711-preview",
+      "label": "kimi-k2-0711-preview",
+      "description": "Kimi K2 对话",
+      "uses": [
+        "chat"
+      ],
+      "kinds": [
+        "text"
+      ],
+      "outputs": [
+        "text"
+      ],
+      "capabilities": {
+        "ops": [
+          "text.chat"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "moonshot-chat",
+      "billing": "credits",
+      "vendor": "moonshot",
+      "vendor_label": "月之暗面 Kimi"
+    },
+    {
+      "id": "moonshot/moonshot-v1-128k",
+      "label": "moonshot-v1-128k",
+      "description": "Moonshot v1 128K 长上下文",
+      "uses": [
+        "chat"
+      ],
+      "kinds": [
+        "text"
+      ],
+      "outputs": [
+        "text"
+      ],
+      "capabilities": {
+        "ops": [
+          "text.chat"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "moonshot-chat",
+      "billing": "credits",
+      "vendor": "moonshot",
+      "vendor_label": "月之暗面 Kimi"
+    }
+  ],
+  "release_version": "0.3.0"
+}

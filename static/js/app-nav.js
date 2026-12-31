@@ -96,6 +96,9 @@
 
   function currentId(path) {
     path = (path || location.pathname).replace(/\.html$/, '').replace(/\/$/, '') || '/';
+    // /static/<page>.html 是同一页的别名出口（app/main.py static_page），
+    // 高亮判据按页面本身走，别让别名落到兜底的「全部画布」。
+    if (path.indexOf('/static/') === 0) path = path.slice('/static'.length);
     // 主页：/ 与 /home 都算。必须排在最前——它和其它规则没有前缀冲突，
     // 但放在最后会被默认的 'canvas' 兜走，侧栏就永远高亮不出「主页」。
     if (path === '/' || path === '/home') return 'home';
@@ -108,12 +111,20 @@
     if (path.indexOf('/plugins') === 0) return 'plugins';
     if (path.indexOf('/settings') === 0 || path.indexOf('/model-providers') === 0 ||
         path.indexOf('/pipelines') === 0 ||
-        path.indexOf('/channels') === 0 || path.indexOf('/doubao') === 0 ||
+        path.indexOf('/channels') === 0 || path.indexOf('/ext/') === 0 ||
+        path.indexOf('/doubao') === 0 || path.indexOf('/internal') === 0 ||
         path.indexOf('/plugin-roots') === 0 || path.indexOf('/workflow-exchange') === 0 ||
         path.indexOf('/workflow-hub') === 0 || path.indexOf('/param-panel') === 0 ||
         /* 执行端（/comfy-simple）也是设置里的入口页，自己打开时归「设置」，
            别落到兜底的「全部画布」上（那会让侧栏指着不相干的一项）。 */
-        path.indexOf('/comfy-simple') === 0) {
+        path.indexOf('/comfy-simple') === 0 ||
+        /* 云端 GPU（/xiangongyun）同理：设置弹窗的入口页，高亮「设置」，
+           别落到兜底的「全部画布」（QA 2026-12-18）。 */
+        path.indexOf('/xiangongyun') === 0 || path.indexOf('/lightcc') === 0) {
+      return 'settings';
+    }
+    var extNav = window.__extUI && window.__extUI.manifest && window.__extUI.manifest().nav_prefixes;
+    if (Array.isArray(extNav) && extNav.some(function (p) { return p && path.indexOf(p) === 0; })) {
       return 'settings';
     }
     if (path.indexOf('/asset-manager') === 0 || path.indexOf('/assets') === 0) return 'assets';
@@ -153,10 +164,41 @@
       items.forEach(function (item) { html += itemHtml(item, active); });
     });
     host.innerHTML = html;
+    appendExtNav(host, active, skipActive);
     host.setAttribute('data-nav-rendered', '1');
     document.dispatchEvent(new CustomEvent('appnav:render', {
       detail: { edition: 'full', active: active }
     }));
+  }
+
+  function appendExtNav(host, active, skipActive) {
+    var ui = window.__extUI;
+    var list = (ui && typeof ui.navItems === 'function') ? ui.navItems() : [];
+    if (!list.length || host.querySelector('[data-ext-nav-group]')) return;
+    var grouped = {};
+    list.forEach(function (it) {
+      if (!it || !it.id || !it.href) return;
+      if (skipActive && it.id === active) return;
+      var g = String(it.group || '扩展');
+      (grouped[g] = grouped[g] || []).push(it);
+    });
+    Object.keys(grouped).forEach(function (gName) {
+      var wrap = document.createElement('div');
+      wrap.setAttribute('data-ext-nav-group', gName);
+      var out = '<div class="side-group">' + esc(gName) + '</div>';
+      grouped[gName].forEach(function (it) { out += itemHtml(it, active); });
+      wrap.innerHTML = out;
+      host.appendChild(wrap);
+    });
+  }
+
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('extui:ready', function () {
+      var host = document.getElementById('appNav');
+      if (host && host.getAttribute('data-nav-rendered') === '1') {
+        appendExtNav(host, currentId(), host.getAttribute('data-hide-current') === '1');
+      }
+    });
   }
 
   // 配置台把设置 / 互通 / 参数页嵌进插件管理页的 iframe：?embed=1 时

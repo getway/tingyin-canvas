@@ -167,7 +167,7 @@ class ReportStateTests(unittest.TestCase):
 
     def test_unknown_app_falls_back_to_all_capabilities(self):
         out = self._report(False, None, {}, app="builtin/h3-not-a-thing")
-        self.assertEqual(len(out["capabilities"]), 5)
+        self.assertEqual(len(out["capabilities"]), 6)
 
     def test_spec_rows_are_complete(self):
         weights = h3_setup.spec().get("weights") or {}

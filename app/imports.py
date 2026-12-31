@@ -83,10 +83,11 @@ def submit_json(entries: list[tuple[str, Optional[dict]]], project: str = "",
 
 def submit_package(zip_path: Path, filename: str, project: str = "",
                    project_mode: str = "keep", job_id: str = "",
-                   total_bytes: int = 0) -> dict:
+                   total_bytes: int = 0, retry_of: str = "") -> dict:
     job = job_store.create("import", job_id=job_id, sources=[filename], project=project,
                            project_mode=transfer.normalize_project_mode(project_mode),
-                           total_bytes=int(total_bytes or 0), stage="queue")
+                           total_bytes=int(total_bytes or 0), stage="queue",
+                           package_path=Path(zip_path).name, retry_of=retry_of)
     threading.Thread(target=_run_package,
                      args=(job["id"], Path(zip_path), job["project"], job["project_mode"]),
                      daemon=True).start()
@@ -180,7 +181,7 @@ def _run_package(job_id: str, zip_path: Path, project: str = "",
             error = ("包里没有可导入的画布：没找到 canvases/*.json，也没有 "
                      "canvas.json + resources-manifest.json")
         else:
-            status = "partial" if failed else "succeeded"
+            status = "partial" if (failed or result.get("partial")) else "succeeded"
             error = ""
         job_store.finish(
             job_id, status, stage="finalize",
@@ -191,6 +192,13 @@ def _run_package(job_id: str, zip_path: Path, project: str = "",
             total_bytes=int(result.get("bytes") or current.get("total_bytes") or 0),
             done_bytes=int(result.get("bytes") or current.get("done_bytes") or 0),
             source_project=str(result.get("source_project") or ""),
+            missing=int(result.get("missing") or 0),
+            missing_refs=list(result.get("missing_refs") or [])[:50],
+            failed_assets=list(result.get("failed_assets") or [])[:50],
+            conflicts=list(result.get("conflicts") or [])[:50],
+            warnings=list(result.get("warnings") or [])[:20],
+            skipped_entries=list(result.get("skipped_entries") or [])[:50],
+            assets_skipped=int(result.get("assets_skipped") or 0),
             current="", items=items, error=error,
         )
     except transfer.ImportCancelled:
@@ -199,8 +207,13 @@ def _run_package(job_id: str, zip_path: Path, project: str = "",
         job_store.finish(job_id, "failed", stage="finalize", current="",
                          error=str(getattr(exc, "detail", None) or exc))
     finally:
+        # 包保留在上传目录（init 清理一天前的）：记录里可一键重试，不用重新上传
         try:
-            zip_path.unlink(missing_ok=True)
+            retained = config.IMPORT_UPLOAD_DIR / f"retry-{job_id}.zip"
+            if zip_path.is_file() and zip_path.resolve() != retained.resolve():
+                zip_path.replace(retained)
+            if retained.is_file():
+                job_store.patch(job_id, package_path=retained.name)
         except OSError:
             pass
 
@@ -216,7 +229,26 @@ def list_jobs(active_only: bool = False, limit: int = 50, include_items: bool = 
                                include_items=include_items)
 
 
+def retry(job_id: str) -> Optional[dict]:
+    """用保留的上传包重新导入（冲突/缺失处理后重试；画布生成新 id 不覆盖）。"""
+    job = job_store.get(job_id)
+    if not job or job.get("kind") != "import":
+        return None
+    name = Path(str(job.get("package_path") or "")).name
+    package = config.IMPORT_UPLOAD_DIR / name if name else None
+    if not package or not package.is_file():
+        return None
+    sources = job.get("sources") or ["package.zip"]
+    return submit_package(package, str(sources[0]), project=str(job.get("project") or ""),
+                          project_mode=str(job.get("project_mode") or "keep"),
+                          total_bytes=package.stat().st_size, retry_of=job_id)
+
+
 def remove(job_id: str) -> bool:
+    job = job_store.get(job_id) or {}
+    name = Path(str(job.get("package_path") or "")).name
+    if name.startswith("retry-"):
+        (config.IMPORT_UPLOAD_DIR / name).unlink(missing_ok=True)
     return job_store.remove(job_id)
 
 

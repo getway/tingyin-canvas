@@ -6,8 +6,9 @@
 视频不同——浏览器编码不了，只能落到 ffmpeg。音频同理：WebAudio 能解能播，
 但重新编码回文件只能靠 ffmpeg，而裁剪本来就该是「原样搬采样」而不是重编码。
 
-依赖口径与 `app/media.py` 一致：系统 PATH 里的 ffmpeg / ffprobe，找不到就返回
-None，由路由回 501 并在页面上明确提示，不静默降级。
+依赖口径与 `app/media.py` 一致：ffmpeg / ffprobe 统一走 `app/procutil.py`
+（集成目录 / 自动安装目录 / 常见安装位 / PATH），找不到就返回 None，由路由回
+501 并在页面上明确提示，不静默降级。
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from . import diag
+from . import diag, procutil
 
 # 尾帧：精确 seek 到 duration 常常输出 0 字节（末帧不可解码），逐步往回收
 TAIL_EPSILONS = (0.05, 0.1, 0.2, 0.5, 1.0)
@@ -27,16 +28,16 @@ MIN_PNG_BYTES = 64
 
 
 def ffmpeg_exe() -> Optional[str]:
-    return shutil.which("ffmpeg")
+    return procutil.ffmpeg_exe()
 
 
 def ffprobe_exe() -> Optional[str]:
-    return shutil.which("ffprobe")
+    return procutil.ffprobe_exe()
 
 
 def _run(cmd: list[str], timeout: float = 60.0):
     try:
-        return subprocess.run(cmd, capture_output=True, timeout=timeout)
+        return procutil.run_hidden(cmd, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         diag.note("media_tools.run", exc, cmd[0] if cmd else "")
         return None
@@ -271,3 +272,80 @@ def trim_audio(source: Path, start: float, end: float) -> Optional[Path]:
     except OSError:
         pass
     return None
+
+
+def _norm_clip(ff: str, src: Path, dst: Path, w: int, h: int, fps: float) -> bool:
+    vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+          f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:.3f},format=yuv420p")
+    cmd = [ff, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src)]
+    if has_audio(src):
+        cmd += ["-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+                "-movflags", "+faststart", str(dst)]
+    else:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-vf", vf, "-shortest", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+                "-movflags", "+faststart", str(dst)]
+    proc = _run(cmd, 300)
+    return proc is not None and proc.returncode == 0 and dst.is_file() and dst.stat().st_size > 0
+
+
+def concat_videos(sources: list[Path], dst: Path) -> Optional[Path]:
+    """按顺序拼接多段视频到 `dst`（原子落盘）。单段直接拷贝；多段统一规格后 concat 滤镜拼接。"""
+    clips = [Path(p) for p in sources if Path(p).is_file()]
+    if not clips:
+        return None
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if len(clips) == 1:
+        fd, tmp = tempfile.mkstemp(dir=str(dst.parent), prefix=".concat-", suffix=".mp4")
+        os.close(fd)
+        try:
+            shutil.copy2(clips[0], tmp)
+            os.replace(tmp, dst)
+            return dst
+        except OSError:
+            Path(tmp).unlink(missing_ok=True)
+            return None
+    ff = ffmpeg_exe()
+    if not ff:
+        return None
+    w, h = probe_size(clips[0])
+    w, h = (w - (w % 2)) or 1280, (h - (h % 2)) or 720
+    fps = probe_fps(clips[0]) or 24.0
+    with tempfile.TemporaryDirectory(prefix="ty_concat_") as tdir:
+        base = Path(tdir)
+        norms: list[Path] = []
+        for idx, src in enumerate(clips):
+            out_i = base / f"seg_{idx:03d}.mp4"
+            if not _norm_clip(ff, src, out_i, w, h, fps):
+                return None
+            norms.append(out_i)
+        merged = base / "merged.mp4"
+        n = len(norms)
+        chain = "".join(f"[{i}:v][{i}:a]" for i in range(n)) + f"concat=n={n}:v=1:a=1[v][a]"
+        cmd = [ff, "-hide_banner", "-loglevel", "error", "-y"]
+        for p in norms:
+            cmd += ["-i", str(p)]
+        cmd += ["-filter_complex", chain, "-map", "[v]", "-map", "[a]",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(merged)]
+        proc = _run(cmd, 420)
+        if proc is None or proc.returncode != 0 or not merged.is_file() or merged.stat().st_size == 0:
+            lst = base / "list.txt"
+            lst.write_text("\n".join(f"file '{p.name}'" for p in norms), encoding="utf-8")
+            proc2 = _run([ff, "-hide_banner", "-loglevel", "error", "-y",
+                          "-f", "concat", "-safe", "0", "-i", str(lst),
+                          "-c", "copy", str(merged)], 240)
+            if proc2 is None or proc2.returncode != 0 or not merged.is_file():
+                return None
+        fd, tmp = tempfile.mkstemp(dir=str(dst.parent), prefix=".concat-", suffix=".mp4")
+        os.close(fd)
+        try:
+            shutil.copy2(merged, tmp)
+            os.replace(tmp, dst)
+            return dst
+        except OSError:
+            Path(tmp).unlink(missing_ok=True)
+            return None

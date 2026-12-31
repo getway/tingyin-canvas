@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
 <title>AI 应用</title>
 <link rel="stylesheet" href="/static/css/shell.css">
@@ -148,6 +148,10 @@
       <label class="ap-field"><span>应用名称</span><input id="edLabel" type="text" maxlength="60"></label>
       <label class="ap-field"><span>说明（它解决什么问题）</span><textarea id="edDesc" rows="3" maxlength="300" placeholder="比如：电商白底图一键生成，冷色调专业布光"></textarea></label>
       <label class="ap-field"><span>分类标签（逗号分隔，二级分组）</span><input id="edTags" type="text" placeholder="文生图, 海报, 电商"></label>
+      <div class="ap-field"><span>上画布节点</span>
+        <div class="ap-done-check"><label><input type="checkbox" id="edCanvas" checked><span>允许在画布的模型选择里出现</span></label></div>
+        <small class="ap-hint">关掉后只是从画布节点的模型下拉里摘掉，应用库与按 id 直接调用不受影响。</small>
+      </div>
       <div class="ap-field"><span>自定义封面 / 效果展示图</span>
         <div class="ap-cover-row">
           <div class="ap-cover-preview" id="edCoverPreview"><span>无封面</span></div>

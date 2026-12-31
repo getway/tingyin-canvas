@@ -1,0 +1,24 @@
+{
+ "base": "https://queue.fal.run",
+ "timeout": 60,
+ "note": "出厂配置：不含任何 Key。用户填的 Key 存在连接记录里，按凭据引用存，不落这个文件。",
+ "model_count": 4,
+ "models": {
+  "fal-ai/flux/dev": {
+   "capability": "image",
+   "protocol": "fal-flux-dev"
+  },
+  "fal-ai/flux/schnell": {
+   "capability": "image",
+   "protocol": "fal-flux-schnell"
+  },
+  "fal-ai/kling-video/v1/standard/text-to-video": {
+   "capability": "video",
+   "protocol": "fal-kling-t2v"
+  },
+  "fal-ai/minimax/video-01": {
+   "capability": "video",
+   "protocol": "fal-minimax-video"
+  }
+ }
+}

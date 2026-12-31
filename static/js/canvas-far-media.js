@@ -18,7 +18,7 @@
  *      已有大图的节点降到 96，模糊底衬 .h3-fit-bg 直接关掉（它不 lazy，每张卡
  *      都发请求，而 cover 铺满的小图已经给了色调），audio 只改 preload=none；
  *      原值/高清值都记在 data-fm-* 里。
- *   3. 近景：交给 IntersectionObserver，进入视口（含 600px 预取边距）才恢复高清 ——
+ *   3. 近景：交给 IntersectionObserver，进入画布预取范围才恢复高清 ——
  *      不回到「一次性全量挂载」；缩放跨阈值只做一次切换，不进 rAF 循环。
  *
  * 不读不写 state、不拦事件、不调 render/renderWires，不新增路由。
@@ -57,6 +57,7 @@
       return { stripped: stats.stripped, restored: stats.restored, skipped: stats.skipped, thin: thin };
     },
     isThin: function () { return thin; },
+    restoreNear: function (el) { if (!thin && !settleTimer) restoreNode(el); },
     /* 排障口：放大到近景后手动补一次「视口内还挂着的 96」 */
     restoreInViewport: function () { restoreInViewport(true); },
   };
@@ -90,7 +91,42 @@
   }
 
   /* 同一张卡快速跨档时，保留上一帧直到目标图可绘制。尤其是 video：
-     直接改 poster 会先清掉旧封面。反向缩放、换素材、悬停看原图都能使旧请求失效。 */
+     直接改 poster 会先清掉旧封面。反向缩放、换素材、悬停看原图都能使旧请求失效。
+     并发限流 6 路：大画布跨阈值一次扫 400+ 卡若全量 new Image() 会把浏览器连接池打爆
+     （net::ERR_INSUFFICIENT_RESOURCES）。 */
+  var SWAP_CONCURRENCY = 6;
+  var swapQueue = [];
+  var swapInFlight = 0;
+
+  function drainSwapQueue() {
+    while (swapInFlight < SWAP_CONCURRENCY && swapQueue.length) {
+      var job = swapQueue.shift();
+      if (!job || swaps.get(job.el) !== job.probe || !job.el.isConnected) continue;
+      swapInFlight++;
+      (function (j) {
+        var settled = false;
+        var guard = setTimeout(done, 12000);
+        function done() {
+          if (settled) return;
+          settled = true;
+          clearTimeout(guard);
+          swapInFlight = Math.max(0, swapInFlight - 1);
+          drainSwapQueue();
+        }
+        function onOk() { done(); j.commit(); }
+        function onErr() { done(); j.failed(); }
+        if (j.probe.decode) {
+          j.probe.src = j.url;
+          j.probe.decode().then(onOk, onErr);
+        } else {
+          j.probe.onload = onOk;
+          j.probe.onerror = onErr;
+          j.probe.src = j.url;
+        }
+      })(job);
+    }
+  }
+
   function swapPreview(el, attr, url) {
     var old = el.getAttribute(attr);
     swaps.delete(el);
@@ -111,14 +147,8 @@
     function failed() {
       if (swaps.get(el) === probe) swaps.delete(el);
     }
-    if (probe.decode) {
-      probe.src = url;
-      probe.decode().then(commit, failed);
-    } else {
-      probe.onload = commit;
-      probe.onerror = failed;
-      probe.src = url;
-    }
+    swapQueue.push({ el: el, url: url, probe: probe, commit: commit, failed: failed });
+    drainSwapQueue();
   }
 
   function hold(el, kind) {
@@ -231,6 +261,9 @@
     var now = Date.now();
     if (!force && now - lastRestore < 900) return;   /* 连续缩放跨阈值时别每帧全扫 */
     lastRestore = now;
+    // 大画布直接复用可见节点集合。读取隐藏卡片内部的 rect 会强制布局整棵子树。
+    var pv = window.__perfVirtual;
+    if (pv && pv.forEachNearby && pv.forEachNearby(restoreNode)) return;
     var held = l.querySelectorAll('[' + HELD + ']');
     var visible = new Set();
     for (var i = 0; i < held.length; i++) {
@@ -425,7 +458,9 @@
       settle();
     }
 
-    io = new IntersectionObserver(onIntersect, { rootMargin: '600px' });
+    io = new IntersectionObserver(onIntersect, {
+      root: document.getElementById('board'), rootMargin: '200px'
+    });
     lastScale = scaleNow();
     check();
     if (!thin) observeAll();

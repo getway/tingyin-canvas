@@ -274,8 +274,8 @@
     0
    ],
    "latent_image": [
-    "910",
-    2
+    "9001",
+    0
    ]
   },
   "_meta": {
@@ -387,8 +387,8 @@
     0
    ],
    "latent": [
-    "9001",
-    0
+    "136",
+    1
    ],
    "context_length": "22",
    "context_frames": [
@@ -426,8 +426,8 @@
   "class_type": "MiniMaxH3AudioLock",
   "inputs": {
    "av_latent": [
-    "136",
-    1
+    "910",
+    2
    ],
    "audio": [
     "9060",

@@ -1,56 +1,97 @@
-/* AI 助手页（/pipelines）。
+/* 流程编排页（/pipelines）。
  *
- * 这一页回答两个问题：**助手是谁**（用哪个模型、能改画布到什么程度）、
- * **它按什么配方干活**（流程 = 有序步骤 + 步骤挂的提示词模板）。
- *
- * 流程那一半：每一步挂三个可换的旋钮——技能（提示词配方）、厂商、模型。
- * 留空 = 跟全局默认走，全局也空 = 按能力自动挑。
- *
- * 流程区交互只做一件事：**改完即存**。用户来这儿就是为了换一家厂商试试，
- * 多一步确认就多一份「我到底存没存」的疑惑。因此每次 change 立刻 PUT 整条流程，
- * 回来后重渲染，屏幕上的值永远等于磁盘上的值。
- *
- * 助手区相反：模型 / 名称 / 提示词 / 能力位是一整套配置，攒着等「保存助手」
- * 一起提交——分开存容易存出「新模型配旧提示词」这种半套状态。
+ * 定位：管「一条多步流水线怎么编排」——每步选能力类型、绑规则（短配方或已安装技能包）、
+ * 选对应能力的引擎（text 选 AI 助手，image/video 按能力选生成模型）、配确认闸门与上游参考传递。
+ * 助手管理已收敛到「设置 → AI 助手」，本页顶部只留紧凑状态条与直达入口，不再维护第二套表单。
  */
 (function () {
   'use strict';
 
   var API = '/api';
-  var state = { data: null, draftSkill: null, busy: false, open: {}, orig: {} };
+  var CAP_LABELS = { text: '文本', image: '图像', video: '视频', audio: '音频', compose: '合成' };
+  var RUN_LABELS = {
+    pending: '待开始', running: '运行中', awaiting: '待确认',
+    paused: '已暂停', done: '已完成', failed: '失败', cancelled: '已取消'
+  };
+  var state = {
+    data: null, runs: [], draftSkill: null, busy: false,
+    open: {}, orig: {}, tab: 'packs', presetCat: 'all'
+  };
 
   function esc(v) { return window.TingyinDOM.esc(v); }
   function $(id) { return document.getElementById(id); }
+  function safeUrl(u) {
+    var s = String(u || '').trim();
+    return /^https:\/\//i.test(s) ? s : '';
+  }
+  function shortRepo(u) {
+    return String(u || '').replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
+  }
   function flash(text, bad) {
     var el = $('plSaved');
     if (!el) return;
     el.textContent = text || '';
     el.className = 'pl-saved' + (bad ? ' bad' : '');
     clearTimeout(flash.timer);
-    flash.timer = setTimeout(function () { el.textContent = ''; }, 2600);
+    flash.timer = setTimeout(function () { el.textContent = ''; }, 2800);
+  }
+  function openSettings(tab) {
+    var m = window.SettingsModal;
+    if (m && typeof m.open === 'function') { m.open(tab); return; }
+    location.href = '/settings?tab=' + encodeURIComponent(tab);
   }
 
   function findPipe(id) {
     return ((state.data && state.data.pipelines) || []).filter(function (p) { return p.id === id; })[0];
   }
   function engines() { return (state.data && state.data.engines) || []; }
-  function providerIds() {
+  function chatAgents() { return (state.data && state.data.chat_agents) || []; }
+  function skillPacks() { return (state.data && state.data.skill_packs) || []; }
+  function runners() { return (state.data && state.data.runners) || []; }
+  function packById(pid) {
+    return skillPacks().filter(function (p) { return p.id === pid; })[0] || null;
+  }
+
+  function providerIds(cap) {
     var seen = {}, out = [];
     engines().forEach(function (e) {
+      if (cap && e.capability !== cap) return;
       if (!e.provider || seen[e.provider]) return;
       seen[e.provider] = 1;
       out.push({ id: e.provider, label: e.provider_label || e.provider });
     });
     return out;
   }
-  function modelsOf(pid) {
-    return engines().filter(function (e) { return !pid || e.provider === pid; });
+  function modelsOf(pid, cap) {
+    return engines().filter(function (e) {
+      if (cap && e.capability !== cap) return false;
+      return !pid || e.provider === pid;
+    }).map(function (e) {
+      return { id: e.model || e.id || '', label: e.label || e.model || e.id || '' };
+    });
+  }
+  function agentById(aid) {
+    return chatAgents().filter(function (a) { return a.id === aid; })[0] || null;
+  }
+
+  function attrHtml(attr, compact) {
+    if (!attr || !attr.label) return '';
+    var cls = attr.origin === 'third_party' ? 'pl-badge third' : 'pl-badge';
+    var url = safeUrl(attr.url);
+    var parts = ['<span class="' + cls + '">' + esc(attr.label) + '</span>'];
+    if (attr.license) parts.push('<span class="pl-badge">' + esc(attr.license) + '</span>');
+    if (!compact && attr.author && attr.origin === 'third_party') {
+      parts.push('<span>作者：' + esc(attr.author) + '</span>');
+    }
+    if (url) {
+      parts.push('<a class="pl-src-link" href="' + esc(url) + '" target="_blank" rel="noopener"'
+        + ' title="' + esc(url) + '">' + esc(compact ? '来源 ↗' : shortRepo(url) + ' ↗') + '</a>');
+    }
+    return '<span class="pl-attr">' + parts.join('') + '</span>';
   }
 
   /* ------------------------------------------------------------ 技能卡状态 */
 
-  /* 这个技能被几个步骤引用。0 引用不是错，但要写出来：助手只按「步骤引用的技能」
-     执行，没挂上去的配方它只会看到名字。 */
   function refCount(sid) {
     var n = 0;
     ((state.data && state.data.pipelines) || []).forEach(function (pipe) {
@@ -59,7 +100,6 @@
     return n;
   }
 
-  /* 额度来自后端（GET /api/agents/pipelines 的 limits），页面不另存一份。 */
   function limitOf(key) {
     var limits = (state.data && state.data.limits) || {};
     return Number(limits[key] || 0);
@@ -90,8 +130,6 @@
     };
   }
 
-  /* 「改了没存」用值与磁盘那份比对来判断，不靠事件标记：
-     用户来回删改成原样，标记会留在「未保存」上，一直骗自己。 */
   function isDirty(box) {
     var old = state.orig[box.getAttribute('data-skill')]
       || { name: '', prompt: '', auto: false, targets: [] };
@@ -115,7 +153,6 @@
     if (hint) hint.textContent = hintOf(fieldsOf(box).prompt.length);
   }
 
-  /* 改名后步骤里的下拉还挂着旧标签，会显示成「选了一个不存在的东西」。就地改字。 */
   function renameInOptions(id, name) {
     Array.prototype.forEach.call(
       document.querySelectorAll('#plDefSkill, select[data-role="skill"]'),
@@ -126,187 +163,7 @@
       });
   }
 
-  /* ------------------------------------------------------------ 助手配置 */
-
-  /* 这一块是 2026-11-23 从画布面板的齿轮里搬出来的「主入口」：用户要在同一页
-     看到「助手用哪个模型」和「它按什么配方干活」。数据只走 /api/agents，
-     不在这里另存一份——画布面板的齿轮仍是同一份配置的高级编辑（温度、Key、测连接）。
-
-     模型下拉只列 `model_options`（后端按「对话用途」筛过）。生成模型一个都不出现：
-     生图和助手本来就是两套脑子，混在一个下拉里选错只会换来一句 400。 */
-  var agentState = { agents: [], id: '' };
-
-  function agentById(id) {
-    return agentState.agents.filter(function (a) { return a.id === id; })[0] || null;
-  }
-  function agentNow() { return agentById(agentState.id); }
-
-  function agentModelOptions(agent) {
-    return (agent && agent.model_options) || [];
-  }
-
-  function loadAgents() {
-    return fetch(API + '/agents')
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        agentState.agents = (d.agents || []).filter(function (a) { return a && a.id; });
-        if (!agentById(agentState.id)) {
-          agentState.id = (agentState.agents[0] || {}).id || '';
-        }
-        fillAgentSelect();
-        fillAgentFields();
-        return agentState.agents;
-      })
-      .catch(function (e) { flash('助手配置读取失败：' + (e && e.message || e), true); });
-  }
-
-  function fillAgentSelect() {
-    var sel = $('plAgentSel');
-    if (!sel) return;
-    sel.innerHTML = agentState.agents.length
-      ? agentState.agents.map(function (a) {
-        return '<option value="' + esc(a.id) + '"' +
-          (a.id === agentState.id ? ' selected' : '') + '>' + esc(a.name || a.id) + '</option>';
-      }).join('')
-      : '<option value="">（还没有助手，点「新建助手」）</option>';
-  }
-
-  /* 模型那一行下面挂一句实话：这个模型到底能吃什么。用户勾了「图片」才说能看图，
-     没勾就明说「图片只给文件名」——不然他会传一张图进去，然后等一句「我没看到图」。 */
-  function fillAgentNote() {
-    var note = $('plAgentNote');
-    if (!note) return;
-    var a = agentNow();
-    if (!a) {
-      note.className = 'pl-note';
-      note.textContent = '还没有助手：点右上角「新建助手」，会自动挂上第一个对话模型。';
-      return;
-    }
-    var sel = $('plAgentModel');
-    var want = sel ? sel.value : '';
-    var row = agentModelOptions(a).filter(function (m) {
-      return String(m.id || m.name) === String(want);
-    })[0];
-    if (!row) {
-      note.className = 'pl-note warn';
-      note.textContent = '这条连接下还没有对话模型：到「设置 → 模型接入」给模型勾上「对话」用途。';
-      return;
-    }
-    var can = (row.domains_label || []).join('、') || '文字';
-    note.className = 'pl-note' + (row.vision ? '' : ' warn');
-    note.textContent = '这个模型能吃：' + can
-      + (row.vision ? '　能看图，导入的图片会直接发给它。'
-        : '　看不了图，图片只把文件名和尺寸写进提示词。')
-      // 窗口按「已保存的那个模型」算：下拉里刚换成别的模型时后端还没算过它，
-      // 先不显示别人的窗口数字，免得用户照着错的预算去传稿子。
-      + (String(want) === String(a.model_ref || '') ? ctxLine(a.context) : '');
-  }
-
-  /* 上下文窗口那一行：窗口多大、预算多少字、这个数字从哪来。
-     不写这句，用户只会看到「稿子被截断」，却不知道该去模型接入里核对窗口。 */
-  function ctxLine(ctx) {
-    if (!ctx || !ctx.window) return '';
-    var chars = Number(ctx.budget_chars || 0);
-    var text = chars >= 10000 ? Math.round(chars / 1000) + ' 千字' : chars + ' 字';
-    var origin = ctx.source === 'model' ? '你在模型接入里填的'
-      : ctx.source === 'family' ? ctx.source_note
-        : '认不出这个模型，按 32000 估';
-    return '　窗口 ' + (ctx.window_text || ctx.window) + ' token（' + origin
-      + '）→ 本轮可读约 ' + text + '。';
-  }
-
-  function fillAgentFields() {
-    var a = agentNow();
-    var rows = agentModelOptions(a);
-    var names = ['plAgentName', 'plAgentModel', 'plAgentPrompt', 'plAgentCtx',
-      'plCapRead', 'plCapWrite', 'plCapDelete'];
-    if (!a) {
-      names.forEach(function (id) { if ($(id)) $(id).value = ''; });
-      if ($('plAgentModel')) $('plAgentModel').innerHTML = '<option value="">（无）</option>';
-      fillAgentNote();
-      return;
-    }
-    $('plAgentName').value = a.name || '';
-    $('plAgentModel').innerHTML = rows.length
-      ? rows.map(function (m) {
-        var tags = (m.domains || []).map(function (k) {
-          return { text: '文', image: '图', video: '视', audio: '音' }[k] || '';
-        }).filter(Boolean).join('');
-        var head = m.label && m.label !== m.name ? m.name + '（' + m.label + '）' : m.name;
-        return '<option value="' + esc(m.id || m.name) + '"' +
-          (String(a.model_ref || '') === String(m.id || m.name) ? ' selected' : '') + '>' +
-          esc(head + (tags ? ' · ' + tags : '')) + '</option>';
-      }).join('')
-      : '<option value="">（这条连接下没有对话模型）</option>';
-    $('plCapRead').checked = !!(a.capabilities || {}).read;
-    $('plCapWrite').checked = !!(a.capabilities || {}).write;
-    $('plCapDelete').checked = !!(a.capabilities || {}).delete;
-    $('plAgentPrompt').value = a.system_prompt || '';
-    // 0 显示成空：留空＝跟随模型窗口。占位符显示自动算出来的字数，
-    // 用户一眼看到「不填就是这么多」，也就不会再手填一个更小的值。
-    var chars = Number((a.context || {}).budget_chars || 0);
-    $('plAgentCtx').value = Number(a.max_context_chars || 0) || '';
-    $('plAgentCtx').placeholder = chars ? String(chars) : '0';
-    fillAgentNote();
-  }
-
-  function saveAgent() {
-    var a = agentNow();
-    if (!a) { flash('先新建一个助手', true); return Promise.resolve(null); }
-    var model = $('plAgentModel').value;
-    var caps = { read: $('plCapRead').checked, write: $('plCapWrite').checked,
-      delete: $('plCapDelete').checked };
-    var payload = {
-      name: ($('plAgentName').value || '').trim() || a.name || '新助手',
-      model_ref: model,
-      system_prompt: $('plAgentPrompt').value || '',
-      max_context_chars: Math.max(0, Number($('plAgentCtx').value || 0) || 0),
-      capabilities: caps
-    };
-    return send('PUT', API + '/agents/' + encodeURIComponent(a.id), payload)
-      .then(function () {
-        // 重读一遍：模型换了之后 `model_options` 与派生字段都要跟着变，
-        // 就地 merge 会把「刚存的模型」和「旧的能吃什么」留在同一屏上。
-        return loadAgents();
-      })
-      .then(function () { flash('助手已保存'); })
-      .catch(function (e) { flash('没保存：' + e.message, true); });
-  }
-
-  /* 新建：先找「模型接入」里第一个对话模型，直接关联好，用户不必先去别处点一遍。 */
-  function createAgent() {
-    return fetch(API + '/model-providers')
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        var provs = (d.providers || []).filter(function (p) { return p.enabled !== false; });
-        var hit = null;
-        (d.models || []).some(function (m) {
-          if (m.enabled === false) return false;
-          if ((m.uses || []).indexOf('chat') < 0) return false;
-          var owner = provs.filter(function (p) { return p.id === m.provider; })[0];
-          if (!owner) return false;
-          hit = { provider: owner.id, model: m.id };
-          return true;
-        });
-        if (!hit) {
-          flash('先到「设置 → 模型接入」登记一个对话模型（给模型勾上「对话」用途）', true);
-          return null;
-        }
-        return send('POST', API + '/agents', {
-          name: '新助手', provider_ref: hit.provider, model_ref: hit.model,
-          system_prompt: '', capabilities: { read: true, write: true, delete: false }
-        });
-      })
-      .then(function (res) {
-        var saved = (res && res.agent) || {};
-        if (!saved.id) return null;
-        agentState.id = saved.id;
-        return loadAgents().then(function () { flash('已新建「' + saved.name + '」'); });
-      })
-      .catch(function (e) { flash('没建成：' + (e && e.message || e), true); });
-  }
-
-  /* ---------------------------------------------------------------- 渲染 */
+  /* ------------------------------------------------------------ 渲染助手 */
 
   function optionList(rows, cur, emptyLabel) {
     var h = '<option value=""' + (cur ? '' : ' selected') + '>' + esc(emptyLabel) + '</option>';
@@ -318,43 +175,293 @@
     return h;
   }
 
-  function stepRow(pipe, step) {
+  function skillPackSelectHtml(cur) {
+    var key = cur && cur.pack ? (cur.pack + ':' + (cur.path || '')) : '';
+    var html = '<option value=""' + (key ? '' : ' selected') + '>不绑技能包</option>';
+    var matched = !key;
+    skillPacks().forEach(function (p) {
+      var attr = p.attribution || {};
+      var groupLabel = p.id + (attr.label ? '（' + attr.label + '）' : '');
+      html += '<optgroup label="' + esc(groupLabel) + '">';
+      (p.options || []).forEach(function (opt) {
+        var val = opt.pack + ':' + opt.path;
+        if (val === key) matched = true;
+        html += '<option value="' + esc(val) + '"' + (val === key ? ' selected' : '') + '>'
+          + esc(opt.name || opt.path) + '</option>';
+      });
+      html += '</optgroup>';
+    });
+    if (!matched && key) {
+      html += '<option value="' + esc(key) + '" selected>' + esc(key + '（包未安装）') + '</option>';
+    }
+    return html;
+  }
+
+  function refsFromOptions(steps, curIndex, curVal) {
+    var rows = [{ id: 'upstream', label: '全部上游产物' }];
+    for (var i = 0; i < curIndex; i++) {
+      var s = steps[i];
+      if (s.capability === 'image' || s.capability === 'video' || s.capability === 'audio') {
+        rows.push({ id: s.id, label: '仅引用：' + (s.name || s.id) });
+      }
+    }
+    return optionList(rows, curVal, '不传上游参考');
+  }
+
+  function renderStatusBar() {
+    var bar = $('plAgentBar');
+    if (!bar) return;
+    var agents = chatAgents();
+    var rks = runners();
+    var first = agents[0];
+    var agentText = first
+      ? '<b>' + esc(first.name) + '</b>'
+        + (first.model_ref ? ' · ' + esc(first.model_ref) : '')
+        + (agents.length > 1 ? '（共 ' + agents.length + ' 个助手）' : '')
+      : '<span class="pl-badge warn">未配置对话助手</span>';
+    var runnerText = rks.length
+      ? rks.map(function (k) { return CAP_LABELS[k] || k; }).join(' / ')
+      : '未检测到';
+    var packs = skillPacks();
+    var thirdCount = packs.filter(function (p) {
+      return (p.attribution || {}).origin === 'third_party';
+    }).length;
+    bar.innerHTML = ''
+      + '<span class="pl-status-item">默认对话助手：' + agentText + '</span>'
+      + '<span class="pl-status-sep">|</span>'
+      + '<span class="pl-status-item">可自动执行：<b>' + esc(runnerText) + '</b></span>'
+      + '<span class="pl-status-sep">|</span>'
+      + '<span class="pl-status-item">技能包：<b>' + packs.length + '</b> 个'
+      + (thirdCount ? '（含 ' + thirdCount + ' 个第三方开源）' : '') + '</span>';
+  }
+
+  function renderPresets() {
+    var box = $('plPresets');
+    var catBox = $('plPresetCats');
+    if (!box) return;
+    var allRows = (state.data && state.data.presets) || [];
+    var cats = (state.data && state.data.preset_categories) || [];
+    if (catBox) {
+      catBox.innerHTML = cats.map(function (c) {
+        var n = c.id === 'all' ? allRows.length
+          : allRows.filter(function (r) { return r.category === c.id; }).length;
+        if (c.id !== 'all' && !n) return '';
+        return '<button class="pl-cat-pill' + (state.presetCat === c.id ? ' is-active' : '') + '"'
+          + ' type="button" data-pcat="' + esc(c.id) + '">' + esc(c.name || c.id) + ' ' + n + '</button>';
+      }).join('');
+    }
+    var rows = state.presetCat === 'all' ? allRows
+      : allRows.filter(function (r) { return r.category === state.presetCat; });
+    if (!rows.length) {
+      box.innerHTML = '<div class="pl-empty">该分类下暂无预设模板</div>';
+      return;
+    }
+    box.innerHTML = rows.map(function (pr) {
+      var btn = pr.available
+        ? '<button class="btn ' + (pr.installed ? 'ghost' : 'primary') + ' sm" type="button"'
+          + ' data-act="apply-preset" data-preset="' + esc(pr.id) + '">'
+          + (pr.installed ? '重置此模板' : '一键套用') + '</button>'
+        : '<button class="btn ghost sm" type="button" data-act="open-packs">先装 ' + esc(pr.requires_pack) + '</button>';
+      var tags = '<span class="pl-preset-tags">'
+        + (pr.mode_tag ? '<span class="pl-badge">' + esc(pr.mode_tag) + '</span>' : '')
+        + '<span class="pl-preset-steps">' + esc(pr.steps_count) + ' 步</span></span>';
+      return '<div class="pl-preset">'
+        + '<div class="pl-preset-h"><b>' + esc(pr.name) + '</b>' + tags + '</div>'
+        + '<p class="pl-preset-desc">' + esc(pr.desc) + '</p>'
+        + '<div class="pl-preset-foot">'
+        + attrHtml(pr.attribution, true)
+        + btn
+        + '</div></div>';
+    }).join('');
+  }
+
+  function stepRow(pipe, step, idx, total) {
+    var cap = step.capability || 'text';
     var res = step.resolved || {};
     var pid = step.provider || '';
-    var hint = '跟全局默认';
-    if (res.model) hint = res.source === 'step' ? '本步指定' : (res.source === 'global' ? '全局默认' : '自动挑选');
-    return '<div class="pl-step" data-step="' + esc(step.id) + '" data-name="' + esc(step.name) + '"'
-      + ' data-cap="' + esc(step.capability || '') + '">'
-      + '<label class="pl-on"><input type="checkbox" data-role="enabled"' + (step.enabled === false ? '' : ' checked') + '></label>'
-      + '<div class="pl-step-name"><b>' + esc(step.name || step.id) + '</b>'
-      + '<span class="pl-step-id">' + esc(step.id) + (step.capability ? ' · ' + esc(step.capability) : '') + '</span></div>'
-      + '<label class="pl-step-field"><span>技能</span><select data-role="skill">'
+    var rks = runners();
+    var canAuto = !rks.length ? (cap !== 'compose') : (rks.indexOf(cap) >= 0);
+    var gate = step.gate || {};
+    var sp = step.skill_pack || {};
+    var spPack = sp.pack ? packById(sp.pack) : null;
+    var spAttr = spPack ? (spPack.attribution || {}) : {};
+    var refsFrom = (step.params && step.params.refs_from) || '';
+
+    var engineCols = '';
+    if (cap === 'compose') {
+      engineCols = '<div class="pl-step-compose-note">内置拼接（ffmpeg） · 自动按序拼接上游视频成片</div>';
+    } else if (cap === 'text') {
+      var agRows = chatAgents().map(function (a) { return { id: a.id, label: a.name }; });
+      var ag = agentById(pid);
+      var agModels = ag ? (ag.models || []).map(function (m) { return { id: m, label: m }; }) : [];
+      engineCols = ''
+        + '<label class="pl-step-field"><span>助手</span><select data-role="provider">'
+        + optionList(agRows, pid, '自动选默认助手')
+        + '</select></label>'
+        + '<label class="pl-step-field"><span>模型</span><select data-role="model">'
+        + optionList(agModels, step.model, pid ? '助手默认模型' : '跟助手默认')
+        + '</select></label>';
+    } else {
+      var hint = res.model
+        ? (res.source === 'step' ? '本步指定' : (res.source === 'global' ? '全局默认' : '自动挑选'))
+        : '自动挑选';
+      engineCols = ''
+        + '<label class="pl-step-field"><span>厂商</span><select data-role="provider">'
+        + optionList(providerIds(cap), pid, hint)
+        + '</select></label>'
+        + '<label class="pl-step-field"><span>模型</span><select data-role="model">'
+        + optionList(modelsOf(pid, cap), step.model, pid ? '自动挑' : hint)
+        + '</select></label>';
+    }
+
+    var hintText = (res.model_label || res.model)
+      ? ((res.model_label || res.model) + (res.source_label ? ' · ' + res.source_label : ''))
+      : (cap === 'compose' ? '内置拼接（ffmpeg）' : '未配置');
+
+    var capOpts = ['text', 'image', 'video', 'audio', 'compose'].map(function (k) {
+      return '<option value="' + k + '"' + (k === cap ? ' selected' : '') + '>' + CAP_LABELS[k] + '</option>';
+    }).join('');
+
+    var refsHtml = (cap === 'image' || cap === 'video' || cap === 'audio' || cap === 'compose')
+      ? '<label class="pl-sub-sel"><span>' + (cap === 'compose' ? '拼接来源' : '参考素材')
+        + '</span><select data-role="refs-from">'
+        + refsFromOptions(pipe.steps || [], idx, refsFrom) + '</select></label>'
+      : '';
+    var shotMode = (step.params && step.params.shot_mode) || '';
+    var shotModes = ((state.data && state.data.shot_modes) || []).map(function (m) {
+      return { id: m.id, label: m.name || m.id };
+    });
+    var modeHtml = (cap === 'video')
+      ? '<label class="pl-sub-sel"><span>执行形态</span><select data-role="shot-mode">'
+        + optionList(shotModes, shotMode, '自动识别') + '</select></label>'
+      : '';
+    var thinkMode = (step.params && step.params.thinking) || 'off';
+    var thinkModes = ((state.data && state.data.thinking_modes) || []).map(function (m) {
+      return { id: m.id, label: m.name || m.id };
+    });
+    var thinkHtml = (cap === 'text' && thinkModes.length)
+      ? '<label class="pl-sub-sel" title="推理模型默认关闭深度思考防跑飞；需长链推理时可切换为允许"><span>思考模式</span><select data-role="thinking">'
+        + thinkModes.map(function (m) {
+          return '<option value="' + esc(m.id) + '"' + (m.id === thinkMode ? ' selected' : '') + '>'
+            + esc(m.label) + '</option>';
+        }).join('') + '</select></label>'
+      : '';
+
+    var spLink = (spAttr.origin === 'third_party' && safeUrl(spAttr.url))
+      ? '<a class="pl-src-link" href="' + esc(safeUrl(spAttr.url)) + '" target="_blank" rel="noopener">'
+        + esc((spAttr.license ? spAttr.license + ' · ' : '') + '来源 ↗') + '</a>'
+      : '';
+
+    return '<div class="pl-step' + (step.enabled === false ? ' is-disabled' : '') + '"'
+      + ' data-step="' + esc(step.id) + '">'
+      + '<div class="pl-step-top">'
+      + '<label class="pl-on" title="启用/停用此步"><input type="checkbox" data-role="enabled"'
+      + (step.enabled === false ? '' : ' checked') + '></label>'
+      + '<span class="pl-step-idx' + (canAuto ? '' : ' is-manual') + '"'
+      + ' title="' + (canAuto ? '已接自动执行器' : '需在画布手动完成') + '">' + (idx + 1) + '</span>'
+      + '<input type="text" class="pl-step-name-in" data-role="step-name" maxlength="40"'
+      + ' value="' + esc(step.name || step.id) + '" placeholder="步骤名">'
+      + '<select class="pl-step-cap" data-role="cap">' + capOpts + '</select>'
+      + engineCols
+      + '<div class="pl-step-ops">'
+      + '<span class="pl-step-hint' + (res.source === 'none' && cap !== 'compose' ? ' bad' : '') + '"'
+      + ' title="' + esc(hintText) + '">' + esc(hintText) + '</span>'
+      + '<button class="pl-icon-btn" type="button" data-act="step-up" title="上移"'
+      + (idx === 0 ? ' disabled' : '') + '>↑</button>'
+      + '<button class="pl-icon-btn" type="button" data-act="step-down" title="下移"'
+      + (idx === total - 1 ? ' disabled' : '') + '>↓</button>'
+      + '<button class="pl-icon-btn danger" type="button" data-act="step-del" title="删除此步"'
+      + (total <= 1 ? ' disabled' : '') + '>×</button>'
+      + '</div></div>'
+      + '<div class="pl-step-bot">'
+      + '<label class="pl-sub-sel"><span>短配方</span><select data-role="skill">'
       + optionList(((state.data && state.data.skills) || []).map(function (s) {
         return { id: s.id, label: s.name || s.id };
       }), step.skill, '不指定')
       + '</select></label>'
-      + '<label class="pl-step-field"><span>厂商</span><select data-role="provider">'
-      + optionList(providerIds(), pid, hint)
+      + '<label class="pl-sub-sel"><span>技能包规则</span><select data-role="skill-pack">'
+      + skillPackSelectHtml(sp)
       + '</select></label>'
-      + '<label class="pl-step-field"><span>模型</span><select data-role="model">'
-      + optionList(modelsOf(pid), step.model, pid ? '自动挑' : hint)
-      + '</select></label>'
-      + '<span class="pl-step-hint' + (res.source === 'none' ? ' bad' : '') + '">'
-      + esc(res.model ? (res.model_label || res.model) + ' · ' + (res.source_label || '') : '未配置')
-      + '</span></div>';
+      + spLink
+      + thinkHtml
+      + refsHtml
+      + modeHtml
+      + '<div class="pl-gate-pills">'
+      + '<label class="pl-gate-pill" title="运行这一步之前停下确认参数"><input type="checkbox" data-role="gate-before"'
+      + (gate.before ? ' checked' : '') + '> 跑前确认</label>'
+      + '<label class="pl-gate-pill" title="跑完这一步后停下验收产物"><input type="checkbox" data-role="gate-after"'
+      + (gate.after ? ' checked' : '') + '> 跑后确认</label>'
+      + '</div>'
+      + '</div></div>';
+  }
+
+  function runsDrawerHtml(pipeId) {
+    var list = (state.runs || []).filter(function (r) { return r.pipeline_id === pipeId; }).slice(0, 5);
+    if (!list.length) return '';
+    var items = list.map(function (r) {
+      var done = (r.counts && r.counts.done) || 0;
+      var st = RUN_LABELS[r.status] || r.status;
+      var t = r.updated_at ? new Date(r.updated_at * 1000).toLocaleString('zh-CN', { hour12: false }) : '';
+      var href = r.canvas_id ? '/h3/' + encodeURIComponent(r.canvas_id) : '/';
+      return '<div class="pl-run-row">'
+        + '<span class="pl-badge">' + esc(st) + '</span>'
+        + '<span>' + done + ' / ' + (r.total || 0) + ' 步</span>'
+        + '<span class="pl-step-id">' + esc(t) + '</span>'
+        + (r.error ? '<span class="pl-badge warn">' + esc(String(r.error).slice(0, 50)) + '</span>' : '')
+        + '<a href="' + esc(href) + '">打开画布 →</a>'
+        + '</div>';
+    }).join('');
+    return '<details class="pl-runs"><summary>最近执行记录（' + list.length + ' 条）</summary>'
+      + '<div class="pl-runs-list">' + items + '</div></details>';
   }
 
   function pipelineCard(pipe) {
-    var steps = (pipe.steps || []).map(function (s) { return stepRow(pipe, s); }).join('');
+    var stepsArr = pipe.steps || [];
+    var steps = stepsArr.map(function (s, i) { return stepRow(pipe, s, i, stepsArr.length); }).join('');
     return '<div class="pl-card" data-pipe="' + esc(pipe.id) + '">'
-      + '<div class="pl-card-h"><div><h4>' + esc(pipe.name || pipe.id) + '</h4>'
-      + '<p>' + esc(pipe.desc || '') + '</p></div>'
-      + '<button class="btn ghost sm" type="button" data-act="add-step" data-pipe="' + esc(pipe.id) + '">加一步</button>'
+      + '<div class="pl-card-h">'
+      + '<div class="pl-card-meta">'
+      + '<div class="pl-card-title-row">'
+      + '<input type="text" class="pl-pipe-name" data-role="pipe-name" maxlength="40" value="' + esc(pipe.name || pipe.id) + '">'
+      + '<span class="pl-pipe-id">' + esc(pipe.id) + '</span></div>'
+      + '<input type="text" class="pl-pipe-desc" data-role="pipe-desc" maxlength="200"'
+      + ' value="' + esc(pipe.desc || '') + '" placeholder="一句话说明这条流程做什么">'
+      + '</div>'
+      + '<div class="pl-card-acts">'
+      + '<button class="btn ghost sm" type="button" data-act="add-step" data-pipe="' + esc(pipe.id) + '">＋ 加一步</button>'
       + '<button class="btn ghost sm danger" type="button" data-act="del-pipe" data-pipe="' + esc(pipe.id) + '">删除</button>'
-      + '</div><div class="pl-steps">' + steps + '</div></div>';
+      + '</div></div>'
+      + '<div class="pl-steps">' + steps + '</div>'
+      + runsDrawerHtml(pipe.id)
+      + '</div>';
   }
 
-  /* 卡片摘要上的徽章：不展开也看得出「会不会自动生效、管哪种载体」。 */
+  function renderPacksPane() {
+    var box = $('plPacksPane');
+    if (!box) return;
+    var packs = skillPacks();
+    $('plPackCount').textContent = String(packs.length);
+    if (!packs.length) {
+      box.innerHTML = '<div class="pl-empty">尚未安装任何技能包。点击右上角「安装 / 更新技能包」装入。</div>';
+      return;
+    }
+    box.innerHTML = packs.map(function (p) {
+      var sk = (p.skills || [])[0] || {};
+      var ver = sk.version ? ' v' + sk.version : '';
+      var attr = p.attribution || {};
+      var canSync = /^https:\/\/(?:github|gitee|gitcode)\.com\//i.test(String(attr.url || ''));
+      return '<div class="pl-pack">'
+        + '<div class="pl-pack-h"><b>' + esc(p.id) + esc(ver) + '</b>'
+        + '<span class="pl-pack-meta">' + (p.skills_count || 0) + ' 个技能 · ' + (p.files || 0) + ' 个文件</span>'
+        + (canSync ? '<button class="btn ghost sm" type="button" data-act="update-pack" data-pack="' + esc(p.id) + '">更新</button>' : '')
+        + '</div>'
+        + attrHtml(attr, false)
+        + (sk.desc ? '<p class="pl-pack-desc">' + esc(sk.desc) + '</p>' : '')
+        + '<p class="pl-pack-entry">入口：<code>' + esc(p.entry || '—') + '</code></p>'
+        + '</div>';
+    }).join('');
+  }
+
   function tagsOf(skill) {
     var out = [];
     if (skill.auto === true) out.push('<span class="pl-tag auto">自动内嵌</span>');
@@ -425,9 +532,6 @@
       + '</div></div>';
   }
 
-  /* 重绘前先把「改了还没存」的正文捞出来，画完再贴回去。
-     不捞的话，去上面动一个下拉（会整页重载）就把正在写的配方冲掉了——
-     用户不知道是「重绘」干的，只会觉得这框根本存不住。 */
   function pendingEdits() {
     var out = {};
     Array.prototype.forEach.call(
@@ -456,7 +560,6 @@
     });
   }
 
-  /* 顶部概览：不用滚到页面底部也能知道哪几条在自动生效。 */
   function renderAutoBrief() {
     var el = $('plAutoBrief');
     if (!el) return;
@@ -470,14 +573,25 @@
     });
     var parts = [];
     if (!rows.length) {
-      parts.push('<span class="pl-auto-empty">还没有自动内嵌技能：画布提示词框目前只用通用写法。</span>');
+      parts.push('<span class="pl-auto-empty">还没有自动内嵌配方：画布提示词框目前用通用写法。</span>');
     } else {
       parts.push('<b>自动内嵌</b>');
       if (by.h3.length) parts.push('<span>视频 → ' + esc(by.h3.join('、')) + '</span>');
       if (by.image.length) parts.push('<span>图片 → ' + esc(by.image.join('、')) + '</span>');
     }
-    parts.push('<button class="btn ghost sm" type="button" data-act="goto-skills">管理技能 ↓</button>');
+    parts.push('<button class="btn ghost sm" type="button" data-act="goto-skills">管理短配方 ↓</button>');
     el.innerHTML = parts.join('');
+  }
+
+  function applyTab() {
+    var isPacks = state.tab === 'packs';
+    $('plPacksPane').hidden = !isPacks;
+    $('plSkillsPane').hidden = isPacks;
+    $('plPackActs').hidden = !isPacks;
+    $('plSkillActs').hidden = isPacks;
+    Array.prototype.forEach.call(document.querySelectorAll('.pl-tab'), function (btn) {
+      btn.classList.toggle('is-active', btn.getAttribute('data-tab') === state.tab);
+    });
   }
 
   function render() {
@@ -485,18 +599,28 @@
     if (!d) return;
     var pending = $('plSkills').children.length ? pendingEdits() : {};
     $('plCount').textContent = (d.pipelines || []).length + ' 条流程 · '
-      + (d.skills || []).length + ' 个技能';
+      + skillPacks().length + ' 个技能包 · ' + (d.skills || []).length + ' 条短配方';
+    $('plSkillCount').textContent = String((d.skills || []).length);
+
+    renderStatusBar();
+    renderPresets();
 
     $('plDefSkill').innerHTML = optionList((d.skills || []).map(function (s) {
       return { id: s.id, label: s.name || s.id };
     }), d.defaults.skill, '不指定');
-    $('plDefProvider').innerHTML = optionList(providerIds(), d.defaults.provider, '自动挑一个可用厂商');
-    $('plDefModel').innerHTML = optionList(modelsOf(d.defaults.provider), d.defaults.model,
+    $('plDefProvider').innerHTML = optionList(providerIds(''), d.defaults.provider, '自动挑一个可用厂商');
+    $('plDefModel').innerHTML = optionList(modelsOf(d.defaults.provider, ''), d.defaults.model,
       d.defaults.provider ? '自动挑' : '先选厂商');
+    var defSum = [];
+    if (d.defaults.provider) defSum.push('厂商：' + d.defaults.provider);
+    if (d.defaults.model) defSum.push('模型：' + d.defaults.model);
+    if (d.defaults.skill) defSum.push('技能：' + d.defaults.skill);
+    $('plDefSummary').textContent = defSum.length ? defSum.join(' · ') : '当前全部跟随自动挑选';
 
     $('plList').innerHTML = (d.pipelines || []).map(pipelineCard).join('')
-      || '<div class="pl-empty">还没有流程。点右上角「新增流程」。</div>';
-    // 磁盘那份留底：判断「改了没存」、点「撤销改动」都回到这里
+      || '<div class="pl-empty">还没有流程。可从上方一键套用全流程模板，或点「新增空流程」。</div>';
+
+    renderPacksPane();
     state.orig = {};
     (d.skills || []).forEach(function (s) {
       state.orig[s.id] = { name: s.name || s.id, prompt: s.prompt || '',
@@ -505,9 +629,10 @@
     $('plSkills').innerHTML = (d.skills || []).map(skillCard).join('') + draftSkillCard();
     restoreEdits(pending);
     renderAutoBrief();
+    applyTab();
   }
 
-  /* ---------------------------------------------------------------- 读写 */
+  /* ------------------------------------------------------------ 读写 */
 
   function load() {
     return fetch(API + '/agents/pipelines')
@@ -515,6 +640,17 @@
       .then(function (d) { state.data = d; render(); })
       .catch(function (e) { flash('读取失败：' + (e && e.message || e), true); });
   }
+
+  function loadRuns() {
+    return fetch(API + '/pipeline-runs?limit=30')
+      .then(function (r) { return r.ok ? r.json() : { runs: [] }; })
+      .then(function (d) {
+        state.runs = (d && d.runs) || [];
+        if (state.data) render();
+      })
+      .catch(function () {});
+  }
+
   function send(method, url, body) {
     if (state.busy) return Promise.reject(new Error('上一次还没存完'));
     state.busy = true;
@@ -533,8 +669,16 @@
     });
   }
 
-  /* 从 DOM 读回整条流程：屏幕上看到什么就存什么。
-     每个 select 都是受控值，不存在「页面改了但 payload 没跟上」的中间态。 */
+  function parsePackVal(val) {
+    var s = String(val || '').trim();
+    if (!s || s.indexOf(':') < 0) return null;
+    var idx = s.indexOf(':');
+    var pack = s.slice(0, idx);
+    var path = s.slice(idx + 1);
+    return pack ? { pack: pack, path: path } : null;
+  }
+
+  /* 从 DOM 读回整条流程，同时保留 gate.note / gate.groups 与 params 其他字段。 */
   function collect(pipeId) {
     var pipe = findPipe(pipeId);
     var card = document.querySelector('[data-pipe="' + pipeId + '"]');
@@ -545,22 +689,68 @@
     Array.prototype.forEach.call(card.querySelectorAll('[data-step]'), function (row) {
       var id = row.getAttribute('data-step');
       var prev = old[id] || {};
-      steps.push({
+      var capEl = row.querySelector('[data-role="cap"]');
+      var cap = capEl ? capEl.value : (prev.capability || 'text');
+      var nameEl = row.querySelector('[data-role="step-name"]');
+      var provEl = row.querySelector('[data-role="provider"]');
+      var modEl = row.querySelector('[data-role="model"]');
+      var spEl = row.querySelector('[data-role="skill-pack"]');
+      var refsEl = row.querySelector('[data-role="refs-from"]');
+      var modeEl = row.querySelector('[data-role="shot-mode"]');
+      var thinkEl = row.querySelector('[data-role="thinking"]');
+      var gbEl = row.querySelector('[data-role="gate-before"]');
+      var gaEl = row.querySelector('[data-role="gate-after"]');
+
+      var params = Object.assign({}, prev.params || {});
+      if (refsEl) {
+        if (refsEl.value) params.refs_from = refsEl.value;
+        else delete params.refs_from;
+      }
+      if (modeEl) {
+        if (modeEl.value) params.shot_mode = modeEl.value;
+        else delete params.shot_mode;
+      } else if (cap !== 'video' && cap !== 'text') {
+        delete params.shot_mode;
+      }
+      if (thinkEl) {
+        if (thinkEl.value) params.thinking = thinkEl.value;
+        else delete params.thinking;
+      } else if (cap !== 'text') {
+        delete params.thinking;
+      }
+      var prevGate = prev.gate || {};
+      var stepObj = {
         id: id,
-        name: row.getAttribute('data-name') || id,
-        capability: row.getAttribute('data-cap') || '',
+        name: ((nameEl && nameEl.value) || '').trim() || prev.name || id,
+        capability: cap,
         enabled: row.querySelector('[data-role="enabled"]').checked,
         skill: row.querySelector('[data-role="skill"]').value,
-        provider: row.querySelector('[data-role="provider"]').value,
-        model: row.querySelector('[data-role="model"]').value,
-        params: prev.params || {}
-      });
+        provider: cap === 'compose' ? '' : (provEl ? provEl.value : ''),
+        model: cap === 'compose' ? '' : (modEl ? modEl.value : ''),
+        params: params,
+        gate: {
+          before: !!(gbEl && gbEl.checked),
+          after: !!(gaEl && gaEl.checked),
+          note: prevGate.note || '',
+          groups: prevGate.groups || []
+        }
+      };
+      var spObj = parsePackVal(spEl ? spEl.value : '');
+      if (spObj) stepObj.skill_pack = spObj;
+      steps.push(stepObj);
     });
-    return { id: pipe.id, name: pipe.name, desc: pipe.desc, steps: steps };
+    var pnameEl = card.querySelector('[data-role="pipe-name"]');
+    var pdescEl = card.querySelector('[data-role="pipe-desc"]');
+    return {
+      id: pipe.id,
+      name: ((pnameEl && pnameEl.value) || '').trim() || pipe.name || pipe.id,
+      desc: (pdescEl ? pdescEl.value : (pipe.desc || '')).trim(),
+      steps: steps
+    };
   }
 
-  function savePipeline(pipeId) {
-    var payload = collect(pipeId);
+  function savePipeline(pipeId, overridePayload) {
+    var payload = overridePayload || collect(pipeId);
     if (!payload) return;
     return send('PUT', API + '/agents/pipelines', payload)
       .then(function () { flash('已保存'); return load(); })
@@ -568,24 +758,53 @@
   }
 
   function addStep(pipeId) {
-    var pipe = findPipe(pipeId);
-    if (!pipe) return;
-    var steps = [];
-    (pipe.steps || []).forEach(function (s) {
-      steps.push({ id: s.id, name: s.name, skill: s.skill, capability: s.capability,
-        provider: s.provider, model: s.model, params: s.params || {}, enabled: s.enabled });
-    });
-    var n = steps.length + 1;
+    var payload = collect(pipeId);
+    if (!payload) return;
+    var n = payload.steps.length + 1;
     var id = 'step' + n;
-    while (steps.some(function (s) { return s.id === id; })) { n += 1; id = 'step' + n; }
-    steps.push({ id: id, name: '新步骤 ' + n, skill: '', capability: '', provider: '', model: '' });
-    send('PUT', API + '/agents/pipelines',
-      { id: pipe.id, name: pipe.name, desc: pipe.desc, steps: steps })
-      .then(load)
-      .catch(function (e) { flash('没保存：' + e.message, true); });
+    while (payload.steps.some(function (s) { return s.id === id; })) { n += 1; id = 'step' + n; }
+    payload.steps.push({
+      id: id, name: '新步骤 ' + n, skill: '', capability: 'text',
+      provider: '', model: '', params: {}, gate: { before: false, after: false, note: '', groups: [] },
+      enabled: true
+    });
+    savePipeline(pipeId, payload);
   }
 
-  /* ---------------------------------------------------------------- 事件 */
+  function moveStep(pipeId, stepId, delta) {
+    var payload = collect(pipeId);
+    if (!payload) return;
+    var idx = -1;
+    payload.steps.forEach(function (s, i) { if (s.id === stepId) idx = i; });
+    var target = idx + delta;
+    if (idx < 0 || target < 0 || target >= payload.steps.length) return;
+    var tmp = payload.steps[idx];
+    payload.steps[idx] = payload.steps[target];
+    payload.steps[target] = tmp;
+    savePipeline(pipeId, payload);
+  }
+
+  function removeStep(pipeId, stepId) {
+    var payload = collect(pipeId);
+    if (!payload || payload.steps.length <= 1) return;
+    payload.steps = payload.steps.filter(function (s) { return s.id !== stepId; });
+    savePipeline(pipeId, payload);
+  }
+
+  function applyPreset(presetId) {
+    send('POST', API + '/agents/pipelines/presets', { preset_id: presetId, replace: true })
+      .then(function (res) {
+        var name = (res.pipeline && res.pipeline.name) || presetId;
+        flash('已套用「' + name + '」');
+        return load().then(function () {
+          var card = document.querySelector('[data-pipe="' + presetId + '"]');
+          if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+      })
+      .catch(function (e) { flash(e.message, true); });
+  }
+
+  /* ------------------------------------------------------------ 技能保存 */
 
   function onDefaultChange() {
     send('PUT', API + '/agents/pipelines/defaults', {
@@ -610,13 +829,8 @@
       .catch(function (e) { flash('没保存：' + e.message, true); });
   }
 
-  /* 一个技能一次提交：显示名 + 正文走同一个 PUT。
-     存完就地改 DOM（标题、下拉里的标签、状态角标），不整页重绘——
-     重绘会把光标、滚动位置、展开状态一起丢掉，用户会以为页面在跟他抢。 */
   function saveSkillBox(box, attempt) {
     if (!box) return Promise.resolve(null);
-    // 失焦自动存和「点保存」会挨在一起触发（点按钮先失焦）：让后一次等前一次写完再走，
-    // 直接拒掉的话会弹一句「上一次还没存完」，用户看到红字以为没存上。
     if (state.busy) {
       if ((attempt || 0) < 12) {
         return new Promise(function (done) { setTimeout(done, 120); })
@@ -671,8 +885,6 @@
     flash('已还原到上次保存的内容');
   }
 
-  /* 技能导入 / 内置安装：都写进同一份技能库，成功后整页重读，
-     避免「导入完了但下拉里还是没有」的半刷新状态。 */
   function installBuiltins() {
     send('POST', API + '/prompt-skills/install').then(function (res) {
       var n = (res.added || []).length;
@@ -698,6 +910,8 @@
       .catch(function (e) { flash('导入失败：' + e.message, true); });
   }
 
+  /* ------------------------------------------------------------ 事件绑定 */
+
   function bind() {
     var fileEl = $('plSkillFile');
     if (fileEl) fileEl.addEventListener('change', function () {
@@ -709,42 +923,89 @@
     $('plDefProvider').addEventListener('change', onDefaultChange);
     $('plDefModel').addEventListener('change', onDefaultChange);
 
-    // 助手这一块：换助手 = 整个表单跟着换；换模型只改下面那句「能吃啥」，
-    // 不当场保存——模型和提示词通常是一起改的，分开存会存出半套配置。
-    if ($('plAgentSel')) {
-      $('plAgentSel').addEventListener('change', function () {
-        agentState.id = this.value;
-        fillAgentFields();
-      });
-    }
-    if ($('plAgentModel')) {
-      $('plAgentModel').addEventListener('change', fillAgentNote);
-    }
-
     document.addEventListener('change', function (e) {
-      var sel = e.target.closest && e.target.closest('select[data-role]');
-      if (!sel) return;
-      var card = sel.closest('[data-pipe]');
+      var el = e.target;
+      var card = el.closest && el.closest('[data-pipe]');
       if (!card) return;
-      var role = sel.getAttribute('data-role');
-      if (role === 'provider') {
-        /* 换厂商后原来的模型 id 大概率不存在了：先清空再存，否则会留下一对
-           「厂商 A + 模型 B」的组合，页面上还会显示成裸 id。 */
-        var row = sel.closest('[data-step]');
-        var modelSel = row && row.querySelector('[data-role="model"]');
-        if (modelSel) modelSel.value = '';
+      var role = el.getAttribute && el.getAttribute('data-role');
+      if (!role) return;
+      if (role === 'cap') {
+        var row = el.closest('[data-step]');
+        var prov = row && row.querySelector('[data-role="provider"]');
+        var mod = row && row.querySelector('[data-role="model"]');
+        if (prov) prov.value = '';
+        if (mod) mod.value = '';
+      } else if (role === 'provider') {
+        var row2 = el.closest('[data-step]');
+        var mod2 = row2 && row2.querySelector('[data-role="model"]');
+        if (mod2) mod2.value = '';
       }
       savePipeline(card.getAttribute('data-pipe'));
     });
 
     document.addEventListener('click', function (e) {
+      var pcatBtn = e.target.closest && e.target.closest('[data-pcat]');
+      if (pcatBtn) {
+        state.presetCat = pcatBtn.getAttribute('data-pcat') || 'all';
+        renderPresets();
+        return;
+      }
+      var tabBtn = e.target.closest && e.target.closest('.pl-tab');
+      if (tabBtn) {
+        state.tab = tabBtn.getAttribute('data-tab') || 'packs';
+        applyTab();
+        return;
+      }
       var btn = e.target.closest && e.target.closest('[data-act]');
       if (!btn) return;
       var act = btn.getAttribute('data-act');
-      var pid = btn.getAttribute('data-pipe');
-      if (act === 'agent-new') { createAgent(); return; }
-      if (act === 'agent-save') { saveAgent(); return; }
+      var card = btn.closest('[data-pipe]');
+      var pid = btn.getAttribute('data-pipe') || (card && card.getAttribute('data-pipe'));
+      var stepRowEl = btn.closest('[data-step]');
+      var sid = stepRowEl && stepRowEl.getAttribute('data-step');
+
+      if (act === 'open-agents') { openSettings('pipelines'); return; }
+      if (act === 'open-packs') { openSettings('skills'); return; }
+      if (act === 'update-pack') {
+        var upId = btn.getAttribute('data-pack');
+        if (!upId) return;
+        btn.disabled = true;
+        btn.textContent = '更新中…';
+        send('POST', API + '/prompt-skills/packs/' + encodeURIComponent(upId) + '/update', {})
+          .then(function (res) {
+            flash('「' + upId + '」' + ((res && res.message) || '已更新'));
+            return load();
+          })
+          .catch(function (err) {
+            btn.disabled = false;
+            btn.textContent = '更新';
+            flash('更新失败：' + err.message, true);
+          });
+        return;
+      }
+      if (act === 'update-all-packs') {
+        btn.disabled = true;
+        btn.textContent = '更新中…';
+        send('POST', API + '/prompt-skills/packs/update-all', {})
+          .then(function (res) {
+            var ok = (res && res.updated) || [];
+            var bad = (res && res.failed) || [];
+            var changed = ok.filter(function (x) { return x.changed; }).length;
+            flash(ok.length || bad.length
+              ? ('同步完成：' + ok.length + ' 个成功' + (changed ? '（' + changed + ' 个有新版本）' : '')
+                 + (bad.length ? '，' + bad.length + ' 个失败' : ''))
+              : '没有可从外部更新的技能包', bad.length > 0 && !ok.length);
+            return load();
+          })
+          .catch(function (err) { flash('批量更新失败：' + err.message, true); })
+          .then(function () { btn.disabled = false; btn.textContent = '全部更新外部包'; });
+        return;
+      }
+      if (act === 'apply-preset') { applyPreset(btn.getAttribute('data-preset')); return; }
       if (act === 'add-step') { addStep(pid); return; }
+      if (act === 'step-up') { moveStep(pid, sid, -1); return; }
+      if (act === 'step-down') { moveStep(pid, sid, 1); return; }
+      if (act === 'step-del') { removeStep(pid, sid); return; }
       if (act === 'del-pipe') {
         send('DELETE', API + '/agents/pipelines?pipeline_id=' + encodeURIComponent(pid))
           .then(function () { flash('已删除'); return load(); })
@@ -752,23 +1013,22 @@
         return;
       }
       if (act === 'goto-skills') {
-        var target = $('plSkills');
+        state.tab = 'skills';
+        applyTab();
+        var target = $('plLibSec');
         if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
         return;
       }
       if (act === 'install-skills') { installBuiltins(); return; }
-      if (act === 'upload-skill') {
-        var fi = $('plSkillFile'); if (fi) fi.click();
-        return;
-      }
-      if (act === 'add-skill') { state.draftSkill = {}; render(); return; }
+      if (act === 'upload-skill') { var fi = $('plSkillFile'); if (fi) fi.click(); return; }
+      if (act === 'add-skill') { state.tab = 'skills'; state.draftSkill = {}; render(); return; }
       if (act === 'cancel-skill') { state.draftSkill = null; render(); return; }
       if (act === 'save-skill') { saveDraftSkill(); return; }
       if (act === 'save-skill-body') { saveSkillBox(btn.closest('.pl-skill')); return; }
       if (act === 'revert-skill') { revertSkillBox(btn.closest('.pl-skill')); return; }
       if (act === 'del-skill') {
-        var sid = btn.getAttribute('data-skill');
-        send('DELETE', API + '/agents/pipelines/skills?skill_id=' + encodeURIComponent(sid))
+        var delSid = btn.getAttribute('data-skill');
+        send('DELETE', API + '/agents/pipelines/skills?skill_id=' + encodeURIComponent(delSid))
           .then(function () { flash('已删除（引用它的步骤已解绑）'); return load(); })
           .catch(function (err) { flash('没删掉：' + err.message, true); });
         return;
@@ -777,11 +1037,25 @@
         send('POST', API + '/agents/pipelines/reset')
           .then(function () { flash('已恢复内置'); return load(); })
           .catch(function (err) { flash('没恢复：' + err.message, true); });
+        return;
+      }
+      if (act === 'add-pipeline') {
+        var n = ((state.data && state.data.pipelines) || []).length + 1;
+        var nid = 'flow' + n;
+        var ids = ((state.data && state.data.pipelines) || []).map(function (p) { return p.id; });
+        while (ids.indexOf(nid) >= 0) { n += 1; nid = 'flow' + n; }
+        send('PUT', API + '/agents/pipelines', {
+          id: nid, name: '新流程 ' + n, desc: '',
+          steps: [
+            { id: 'extract', name: '提取资产', capability: 'text', skill: '', gate: { after: true } },
+            { id: 'art', name: '资产参考图', capability: 'image', skill: '', gate: { after: true } },
+            { id: 'clip', name: '镜头视频', capability: 'video', skill: '', params: { refs_from: 'art' }, gate: { before: true } }
+          ]
+        }).then(function () { flash('已新建流程'); return load(); })
+          .catch(function (err) { flash('没建成：' + err.message, true); });
       }
     });
 
-    // 技能卡：输入就标「未保存」；保存按钮、Ctrl+S、点到卡外、收起卡片都会存。
-    // 自动存只对「真的改了」的卡触发——每点开又点走都写一遍盘，是把磁盘当草稿纸。
     document.addEventListener('input', function (e) {
       var box = e.target.closest && e.target.closest('.pl-skill:not(.draft)');
       if (!box || !e.target.matches('[data-role="name"], [data-role="prompt"]')) return;
@@ -797,45 +1071,42 @@
       if (isDirty(box)) saveSkillBox(box);
     });
 
-    // details 的展开状态不落在 DOM 之外的地方，重绘一次就全忘了；记在 state 里带回去
     document.addEventListener('toggle', function (e) {
       var box = e.target;
       if (!box || !box.classList || !box.classList.contains('pl-skill')) return;
       var id = box.getAttribute('data-skill');
       state.open[id] = !!box.open;
-      // 收起来等于「这卡我看完了」：有改动就顺手存掉，别让它烂在文本框里
       if (!box.open && !box.classList.contains('draft') && isDirty(box)) saveSkillBox(box);
     }, true);
 
     document.addEventListener('blur', function (e) {
       var box = e.target.closest && e.target.closest('.pl-skill:not(.draft)');
       if (!box || !e.target.matches('[data-role="name"], [data-role="prompt"]')) return;
-      // 焦点还在这一张卡里（点保存/撤销/删除、或去点摘要）：交给那个动作处理，
-      // 否则「点撤销」会先被自动存一遍，撤销就变成空操作。
       var next = e.relatedTarget;
       if (next && next.closest && next.closest('.pl-skill') === box) return;
       if (isDirty(box)) saveSkillBox(box);
     }, true);
+  }
 
-    document.querySelector('[data-act="add-pipeline"]').addEventListener('click', function () {
-      var n = ((state.data && state.data.pipelines) || []).length + 1;
-      var id = 'flow' + n;
-      var ids = ((state.data && state.data.pipelines) || []).map(function (p) { return p.id; });
-      while (ids.indexOf(id) >= 0) { n += 1; id = 'flow' + n; }
-      send('PUT', API + '/agents/pipelines', {
-        id: id, name: '新流程 ' + n, desc: '',
-        steps: [
-          { id: 'extract', name: '提取资产', capability: 'text', skill: '' },
-          { id: 'art', name: '资产图', capability: 'image', skill: '' },
-          { id: 'clip', name: '镜头视频', capability: 'video', skill: '' }
-        ]
-      }).then(function () { flash('已新建流程'); return load(); })
-        .catch(function (e) { flash('没建成：' + e.message, true); });
-    });
+  function checkEngine() {
+    var dot = $('engineDot');
+    var txt = $('engineText');
+    if (!dot || !txt) return;
+    fetch(API + '/status', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        var ok = !!(d && (d.comfy_ok || d.comfy_connected || d.online));
+        dot.className = 'dot ' + (ok ? 'ok' : 'off');
+        txt.textContent = ok ? 'ComfyUI 已连接' : '本机未连接（可用云端）';
+      })
+      .catch(function () {
+        dot.className = 'dot off';
+        txt.textContent = '执行端状态未读到';
+      });
   }
 
   bind();
   load();
-  // 助手配置单独一条请求：流程读失败不该让它一起空着（两块数据互不依赖）
-  loadAgents();
+  loadRuns();
+  checkEngine();
 })();

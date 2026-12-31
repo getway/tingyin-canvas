@@ -41,8 +41,8 @@ git push --force origin dev        # 强推：公共库历史里不许留内部�
 `pre-push` 会替你再查一遍：树里有内部路径、或**这段历史**里出现过内部路径，都会拒推
 （`ALLOW_ORIGIN_INTERNAL=1` 只给重写历史那一次用，并在提交信息里写明理由）。
 
-> **别用 `git push origin dev` 直接推开发分支**：`dev` 带 `app/doubao/` 等内部模块，推上去等于公开实现。
-> 反向也一样 —— 内部版功能不要往公共库的树里补，补了 `--check` 当场红。
+> `dev` 现在是单主干：豆包 / 网页助手等内部能力在独立扩展仓 `tingyin-ext`，不在主干树里；
+> 发布仍按上面的导出流程打干净树，并用 `scripts/oss_export.py --check --ref dev` 验无私有扩展残留。
 
 ---
 

@@ -129,7 +129,9 @@ class ConfigError(ValueError):
 
 
 def path():
-    return config.DATA_DIR / "auth.json"
+    # 与 `setup_guard.path()` 同一条口径：向导里改过数据目录后，账号要落到
+    # 重启后真正会读的那份 auth.json，否则「配完重启就要求重新设密码」。
+    return config.pending_data_dir() / "auth.json"
 
 
 def _now() -> int:
@@ -349,6 +351,22 @@ def check_any(authorization: str, api_key: str) -> bool:
     return check_api_key(api_key)
 
 
+def has_credentials() -> bool:
+    """这台部署有没有**任何**可用凭据（管理员密码或 API Key）。
+
+    首次设置的免鉴权只该在「一个都没有」时成立。`setup.json` 丢了（换数据目录、
+    从备份恢复只带回一半数据、手动 reset）会让这台部署重新显示「未完成设置」；
+    那时若还免鉴权，任何拿到地址的人一条 `POST /api/setup/account` 就能把管理员
+    密码改掉（实测确认过），原密码随即失效——「没设置完」不等于「没有钥匙」。
+    """
+    if view()["has_password"]:
+        return True
+    try:
+        return bool(keys_view().get("keys"))
+    except (OSError, ValueError):
+        return True        # 读不出来就当有凭据：宁可要求登录，也不敞开
+
+
 def keys_view() -> dict[str, Any]:
     """管理接口的读视图：只回指纹（前 8 位摘要），不回明文、不回完整摘要。"""
     cfg = _load()
@@ -513,25 +531,24 @@ def update(payload: dict[str, Any]) -> dict[str, Any]:
 
         if "enabled" in payload:
             cfg["enabled"] = _bool(payload["enabled"], "鉴权开关")
+            if not cfg["enabled"] and getattr(config, "AUTH_REQUIRED", False):
+                raise ConfigError(
+                    "这台部署通过 SIMPLE_AUTH_REQUIRED=1 强制开启访问鉴权，不能关闭；"
+                    "忘了密码时用 SIMPLE_AUTH_DISABLED=1 重启自救")
 
         if cfg["enabled"] and not (cfg["username"] and cfg["hash"] and cfg["salt"]):
             raise ConfigError("开启鉴权前先填好用户名和密码")
-        cfg["created_at"] = cfg["created_at"] or _now()
-        cfg["updated_at"] = _now()
+        cfg["created_at"], cfg["updated_at"] = cfg["created_at"] or _now(), _now()
         try:
             _atomic(cfg)
         except OSError as exc:
             raise ConfigError(f"写不进 {path()}：{exc}") from exc
-        forget_ok()      # 密码/用户/开关动了，旧头的结论立刻作废
+        forget_ok()
         return cfg
 
-
 def reset() -> None:
-    """删掉配置文件 = 回到出厂（关闭、无凭据）。给「全忘了」的兜底留个入口。"""
-    file = path()
+    """删掉配置文件 = 回到出厂（关闭、无凭据）。"""
     with _LOCK:
-        try:
-            file.unlink()
-        except (OSError, SystemExit):     # 跑在带删除钩子的沙箱里时 unlink 会抛 SystemExit
-            pass
+        try: path().unlink()
+        except (OSError, SystemExit): pass
         forget_ok()

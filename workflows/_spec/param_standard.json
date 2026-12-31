@@ -63,11 +63,21 @@
     "video": {
       "basis": "short",
       "label": "分辨率",
-      "note": "对外档位按短边口径；mp 是本地 H3 的落地档位，1.0MP 在 H3 的 32 网格上是 768p，标成 720p+ 而不是假称 1080p。",
+      "note": "id 是稳定键（厂商契约/旧画布沿用 480p / 720p / 720p+ / 1080p，不改名）；mp 是本地 H3 的落地档位。六档 = 0.4 / 0.7 / 1.0 / 1.5 / 1.8 / 2.0 MP；界面显示的档名走 mp_labels（分辨率参照表：H3 ResolutionSelector multiple=32 在 16:9 下的真实输出）：480P(864×480)、640P(1152×640)、768P(1376×768)、928P(1664×928)、1024P(1824×1024)、1088P(1920×1088)，不再把 0.7MP 叫 720p、1.5MP 叫 1080p。",
+      "mp_labels": {
+        "0.4": "480P · 864×480",
+        "0.7": "640P · 1152×640",
+        "1.0": "768P · 1376×768",
+        "1.5": "928P · 1664×928",
+        "1.8": "1024P · 1824×1024",
+        "2.0": "1088P · 1920×1088"
+      },
       "options": [
         {"id": "480p", "edge": 480, "mp": 0.4, "label": "480p · 短边 480"},
         {"id": "720p", "edge": 720, "mp": 0.7, "aliases": {"1.0": "720p+"}, "label": "720p · 短边 720"},
-        {"id": "1080p", "edge": 1080, "mp": 1.5, "label": "1080p · 短边 1080"}
+        {"id": "1080p", "edge": 1080, "mp": 1.5, "label": "1080p · 短边 1080"},
+        {"id": "1024p", "edge": 1024, "mp": 1.8, "label": "1024p · 短边 1024"},
+        {"id": "1088p", "edge": 1088, "mp": 2.0, "label": "1088p · 短边 1088"}
       ]
     }
   },
@@ -109,7 +119,7 @@
         {"id": "size", "label": "输出尺寸", "type": "wh", "group": "size", "derived": true,
          "maps": ["width", "height", "aspect_ratio", "megapixels"], "convert": "ratio_tier_to_wh"},
         {"id": "duration", "label": "时长", "type": "int", "group": "time", "default": 5,
-         "min": 1, "max": 30, "unit": "秒", "options": [5, 10, 15],
+         "min": 1, "unit": "秒", "options": [5, 10, 15],
          "maps": ["duration_seconds", "total_frames", "fps"], "convert": "seconds_frames"},
         {"id": "count", "label": "条数", "type": "int", "group": "output", "default": 1,
          "min": 1, "max": 4, "options": [1, 2, 4],

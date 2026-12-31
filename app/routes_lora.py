@@ -16,7 +16,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import gen_catalog, lora_inject, lora_lib, workflows
+from . import config, gen_catalog, lora_inject, lora_lib, workflows
 
 router = APIRouter()
 
@@ -31,10 +31,16 @@ def lora_builtin(model: str = ""):
     """
     if not model.strip():
         raise HTTPException(status_code=400, detail="缺少 model")
-    entry = gen_catalog.model(model.strip())
-    if not entry:
-        raise HTTPException(status_code=404, detail=f"未知的模型：{model}")
-    workflow_name = str(entry.get("workflow") or "")
+    raw_model = model.strip()
+    entry = gen_catalog.model(raw_model)
+    workflow_name = str((entry or {}).get("workflow") or "")
+    if not workflow_name:
+        # 也认工作流路径（长视频节点按首段模板问自带 LoRA：canvas/WF-13-...json）
+        try:
+            workflows.load(raw_model)
+        except Exception as exc:  # noqa: BLE001 - 不认识就按 404 报
+            raise HTTPException(status_code=404, detail=f"未知的模型：{model}") from exc
+        workflow_name = raw_model
     if not workflow_name:
         return {"model": model, "items": []}
     try:
@@ -48,10 +54,13 @@ def lora_builtin(model: str = ""):
 
 
 @router.get("/api/lora/options")
-def lora_options(fresh: bool = False):
-    """LoRA 候选。`fresh=1` 跳过 60 秒缓存（用户刚往目录里丢了新文件时用）。"""
+def lora_options(fresh: bool = False, channel: str = ""):
+    """LoRA 候选。`fresh=1` 跳过缓存；`channel=` 按该渠道的执行端枚举
+    （远程渠道问远程机器的清单，不回落本机地址）。"""
     try:
-        return lora_lib.library(fresh=bool(fresh))
+        return lora_lib.library(fresh=bool(fresh), channel=channel)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - 目录不可读不该让整个页面白屏
         raise HTTPException(status_code=500, detail=f"扫描 LoRA 目录失败：{exc}") from exc
 

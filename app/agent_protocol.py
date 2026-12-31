@@ -97,6 +97,19 @@ def embed_event(event: dict[str, Any]) -> str:
 _EMBED_RX = re.compile(re.escape(EMBED_OPEN) + r"(.*?)" + re.escape(EMBED_CLOSE), re.DOTALL)
 
 
+def unpack_events(raw: str) -> list[dict[str, Any]]:
+    """提取混合流中所有合法的结构化信封事件（供流水线面板读取思考进度）。"""
+    out: list[dict[str, Any]] = []
+    for hit in _EMBED_RX.finditer(str(raw or "")):
+        try:
+            obj = json.loads(hit.group(1))
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
 def plain_text(raw: str) -> str:
     """把「正文 + 信封」的混合流还原成正文：只留 ``type=text`` 的增量。
 
@@ -138,14 +151,15 @@ ALIASES = {
 }
 
 LABELS = {
-    "canvas.stats": "读取画布统计", "node.list": "列出节点", "node.get": "读取节点",
+    "canvas.stats": "读取画布统计", "canvas.create": "新建画布",
+    "node.list": "列出节点", "node.get": "读取节点",
     "asset.search": "搜索资产", "prompt.set": "替换提示词", "prompt.append": "追加提示词",
     "node.create": "新建节点", "node.move": "移动节点", "node.rename": "重命名节点",
     "node.connect": "连接节点", "node.focus": "聚焦节点",
     "node.generate": "触发生成", "node.delete": "删除节点",
     "node.set_params": "改生成参数", "node.copy": "复制节点",
     "node.generate_many": "批量生成",     "flow.batch": "批量建镜头",
-    "node.group": "编组节点", "assets.save": "存入资产库",
+    "node.group": "编组节点", "assets.save": "存入资产库", "node.mount": "产物挂回画布",
     "media.op": "图片旋转翻转", "media.crop": "裁剪图片",
     "media.frame": "视频截帧", "media.interpolate": "视频插帧",
     "media.upscale": "分辨率放大",
@@ -165,18 +179,18 @@ LABELS = {
     "generation_submit": "提交生成任务",
     "task_get": "查任务详情",
     "task_list": "列最近任务",
-    "task_cancel": "取消任务",
+    "task_cancel": "取消任务", "skill_search": "检索技能",
 }
 
 # 画布工具（点号协议名）：这类工具在**浏览器内存**里执行（__cagent.runTool），
 # 服务端只负责把它们转成 step 事件下发，不自己执行。与前端 global-agent.js 的
 # CANVAS_TOOLS、canvas-agent.js 的 runTool case 三处对齐。
 CANVAS_TOOLS = frozenset({
-    "canvas.stats", "node.list", "node.get", "asset.search",
+    "canvas.stats", "canvas.create", "node.list", "node.get", "asset.search",
     "prompt.set", "prompt.append", "sys.check",
     "node.create", "node.move", "node.rename", "node.connect", "node.focus",
     "node.generate", "node.delete", "node.set_params", "node.copy",
-    "node.generate_many", "node.group", "flow.batch", "assets.save",
+    "node.generate_many", "node.group", "flow.batch", "assets.save", "node.mount",
     "media.op", "media.crop", "media.frame", "media.interpolate", "media.upscale",
     "h3.lint", "pipeline.start", "pipeline.status", "pipeline.confirm",
     "skill.files", "skill.read",
@@ -185,7 +199,8 @@ CANVAS_TOOLS = frozenset({
 # function calling 下模型可能用下划线名（live_spec 口径，如 node_create），
 # 或自然语言别名（ALIASES）。统一归一到点号协议名，前后端只认一种。
 _TOOL_ALIAS_UNDERSCORE = {
-    "canvas_stats": "canvas.stats", "node_list": "node.list", "node_get": "node.get",
+    "canvas_stats": "canvas.stats", "canvas_create": "canvas.create",
+    "node_list": "node.list", "node_get": "node.get",
     "asset_search": "asset.search", "prompt_set": "prompt.set", "prompt_append": "prompt.append",
     "sys_check": "sys.check", "node_create": "node.create", "node_move": "node.move",
     "node_rename": "node.rename", "node_connect": "node.connect", "node_focus": "node.focus",
@@ -193,11 +208,13 @@ _TOOL_ALIAS_UNDERSCORE = {
     "node_set_params": "node.set_params", "node_copy": "node.copy",
     "node_generate_many": "node.generate_many", "node_group": "node.group",
     "flow_batch": "flow.batch", "assets_save": "assets.save",
+    "node_mount": "node.mount",
     "media_op": "media.op", "media_crop": "media.crop", "media_frame": "media.frame",
     "media_interpolate": "media.interpolate", "media_upscale": "media.upscale",
-    "h3_lint": "h3.lint",
+    "h3_lint": "h3.lint", "ui_ask": "ui.ask",
     "pipeline_start": "pipeline.start", "pipeline_status": "pipeline.status",
     "pipeline_confirm": "pipeline.confirm",
+    "skill_files": "skill.files", "skill_read": "skill.read",
     "link_nodes": "node.connect", "node_create_many": "node.create",
     "node_update": "node.set_params", "node_resize": "node.move",
     "node_select": "node.focus", "flow_create": "flow.batch",
@@ -211,6 +228,12 @@ def normalize_tool_name(name: str) -> str:
         return ALIASES[name]
     if name in _TOOL_ALIAS_UNDERSCORE:
         return _TOOL_ALIAS_UNDERSCORE[name]
+    if "_" in name:
+        # 兜底：以后在 TOOL_ARGS 加了新的点号工具但漏登记 _TOOL_ALIAS_UNDERSCORE，
+        # 下发时 _wire_tools 换成下划线，回包照样能映回点号协议名，不再误报「没有这个工具」。
+        for dotted in TOOL_ARGS:
+            if "." in dotted and dotted.replace(".", "_") == name:
+                return dotted
     return name
 
 
@@ -361,6 +384,8 @@ def _brief_batch(args: dict[str, Any]) -> str:
 # 摘要只回答一个问题：这一步在动什么。细节留给执行结果和执行后的字段卡。
 BRIEFS = {
     "canvas.stats": lambda a: "统计节点与连线",
+    "canvas.create": lambda a: (f"新建画布「{_short(a.get('title'), 24)}」"
+                                if a.get("title") else "新建空白画布"),
     "node.list": lambda a: "按条件筛选" + (_brief_query(a) or ""),
     "node.get": lambda a: "读取一个节点的详情",
     "asset.search": lambda a: "搜索素材" + (_brief_query(a) or ""),
@@ -379,6 +404,8 @@ BRIEFS = {
     "flow.batch": _brief_batch,
     "node.group": lambda a: f"把 {len(a.get('node_ids') or []) or 1} 个节点归到「{_short(a.get('name'), 14)}」",
     "assets.save": lambda a: "把节点产物存进资产库",
+    "node.mount": lambda a: (f"把任务 {_short(a.get('task_id'), 16)} 的产物挂回画布"
+                             if a.get("task_id") else "把产物挂回画布节点"),
     "h3.lint": lambda a: f"机检 {len(str(a.get('text') or ''))} 字",
     "pipeline.start": lambda a: (f"跑「{_short(a.get('pipeline_id'), 18)}」"
                                  + (f"到「{_short(a.get('stop_after'), 12)}」止"
@@ -410,13 +437,14 @@ def label_of(name: str) -> str:
 # 名字和参数全靠猜 —— 猜错就报「未支持的工具」，用户看到的就是「一问就错」。
 TOOL_ARGS = {
     "canvas.stats": "",
+    "canvas.create": "title?, project?",
     "node.list": "query?, type?, limit?",
     "node.get": "node_id?",
     "asset.search": "query!, kind?, limit?",
     "prompt.set": "node_id?, text!",
     "prompt.append": "node_id?, text!",
-    "node.create": "node_type? | type_id?, text?, name?, x?, y?, connect_from?, materials?",
-    "node.move": "node_id? | node_ids?, x?, y?, dx?, dy?",
+    "node.create": "node_type? | type_id?, text?, name?, x?, y?, connect_from?, materials?, nodes?",
+    "node.move": "node_id? | node_ids?, x?, y?, dx?, dy?, nodes?",
     "node.rename": "node_id?, name!",
     "node.connect": "from!, to!",
     "node.focus": "node_id?",
@@ -425,9 +453,10 @@ TOOL_ARGS = {
     "node.set_params": "node_id? | node_ids!, params!",
     "node.copy": "node_id? | node_ids?, count?, dx?, dy?",
     "node.group": "node_id? | node_ids!, name?",
-    "node.generate_many": "node_id? | node_ids!",
-    "flow.batch": "shots!, stages?",
-    "assets.save": "node_id? | node_ids!",
+    "node.generate_many": "node_id? | node_ids!, wait?",
+    "flow.batch": "shots!, stages?, reference_ids?, auto_run?, wait?, x?, y?",
+    "assets.save": "node_id? | node_ids!, tags?",
+    "node.mount": "node_id?, task_id? | url?, prompt?, name?",
     "media.op": "node_id?, op!",
     "media.crop": "node_id?, rect!",
     "media.frame": "node_id?, at?, seconds?",
@@ -453,6 +482,7 @@ _KNOWN_TOOLS = frozenset(
 
 TOOL_USAGE = {
     "canvas.stats": "画布概况：节点数 / 连线数 / 类型分布 / 当前选中",
+    "canvas.create": "新建一台画布（返回 canvas_id 与 /h3/<id>）。当前页面没有画布、需要新建画布继续建节点或生成时直接调它；在非画布页调用后，页面会带着当前对话自动切进新画布继续执行",
     "node.list": "按关键字或类型检索节点，返回 id 与名称",
     "node.get": "读一个节点的完整参数、提示词、上游输入与下游去向",
     "asset.search": "在资产库按关键字搜图片 / 视频",
@@ -465,12 +495,17 @@ TOOL_USAGE = {
     "node.focus": "选中并聚焦到该节点",
     "node.generate": "触发该节点生成；要等产物就显式 wait:true",
     "node.delete": "从画布删除节点（连带它的连线）",
-    "node.set_params": "改生成参数（模型 / 时长 / 画幅 / seed 等）",
+    "node.set_params": "改生成参数：params 只认 model / aspectRatio / duration / seed / megapixels / resolution / imgCount / imgLong，别的键会被忽略",
     "node.copy": "复制节点，可指定份数与偏移",
     "node.group": "把若干节点归到一组",
     "node.generate_many": "多个节点一次性排队生成",
-    "flow.batch": "按镜头清单批量建节点（一次最多 24 个镜头）",
+    "flow.batch": "按镜头清单批量建节点（一次最多 24 个镜头；shots 每项 {prompt 必填, name, duration, aspectRatio}；stages=[\"image\",\"video\"] 为首帧+成片两段，缺省只建视频；reference_ids 连到每个镜头；auto_run=true 立即开跑并等产物）",
     "assets.save": "把节点产物存入资产库",
+    "node.mount": "把服务端统一提交（generation_submit）产出的结果挂回画布节点："
+                  "task_id 给任务号（从任务账本取产物与提示词快照），或 url 直接给产物地址；"
+                  "node_id 省略时用账本记录的节点 / 当前选中节点，都没有就新建节点。"
+                  "**凡是用 generation_submit 提交并在 task_get 已 succeeded 的任务，"
+                  "都必须调它把产物挂回画布**；只回一句「已出片」不算交付",
     "media.op": "图片旋转 / 翻转：op 取 rot-l / rot-r / flip-h / flip-v，"
                 "产物落新节点，原图不动",
     "media.crop": "按矩形裁剪图片：rect = { x, y, w, h }（原图像素坐标），产物落新节点",
@@ -549,108 +584,45 @@ def ask_event(args: dict[str, Any], seq: int = 1) -> dict[str, Any]:
 
 def protocol_doc(groups: dict[str, str] | None = None, *, native: bool = False,
                  dual: bool = False) -> str:
-    """给模型看的工具协议说明。
+    """给模型看的工具协议说明：**按本轮有没有 native tools 二选一**。
 
     `groups` 就是 `agent_store.TOOL_GROUPS`（工具名 → read/write/delete），传进来
     只用来分组展示与过滤，避免协议层自己再存一份权限表。不传则全部按 unknown 列出。
-    返回值会被拼进系统提示，所以保持紧凑：一行一个工具，不铺长句。
 
-    `native=True`：这一轮工具已经作为函数下发（原生 function calling）。此时
-    **必须**去掉「只输出 ```agent-tool 围栏」那句——留着会让模型既发函数调用
-    又发围栏，同一个动作执行两遍；照抄围栏名的还会去调一个不存在的 `agent-tool`。
-
-    `dual=True`：上下文在 provider 决定「本轮到底有没有 tools」之前就拼好了，
-    所以不能二选一写死。此时写一份**条件式**说明：有 tools 就函数调用，没有才用
-    围栏；同时明确禁止在正文里贴 JSON 代码块/裸 JSON。2026-11-23 的现场就是
-    两份相反指令同时进系统提示，模型折中成 ```json 工具块，前端原样显示成花括号。
+    - `native=True`：工具已作为函数下发，只发函数调用说明。函数名是点号协议名
+      的下划线版（`node.create` → `node_create`，严格网关不收点号）；正文里
+      不许再出现围栏 / JSON 工具块。
+    - `native=False`：没有 tools 参数，只发 ```agent-tool 围栏说明（点号名）。
+    - `dual=True` 是旧调用方的兼容参数：条件式 dual 版已废弃（模型会在两套
+      指令之间摇摆、折中成 ```json 块），传了按 native 版处理。调用方应在
+      拼上下文时就按接法决定 native 与否（routes_agent），上游中途拒 tools 时
+      由 provider 把 native 版整段换成 fence 版再重发（openai_http）。
     """
+    if dual:
+        native = True
     groups = groups or {}
     order = ("read", "write", "delete")
     title = {"read": "读取（直接执行）", "write": "写入（需用户确认）",
              "delete": "删除（需用户确认）"}
-    if dual:
-        lines = [
-            "【工具调用规则】本轮工具若已作为函数（tools）下发，就**直接发起函数调用**；"
-            "只有明确没有 tools 参数时，才输出一个 ```agent-tool 围栏写 JSON。",
-            "**任何情况下都不要**在正文里贴 ```json 代码块或裸 JSON 形式的工具调用"
-            "（例如 `{\"tool\": \"node.get\", \"args\": {}}`）——那不会被执行，用户只会"
-            "看到一堆花括号，助手也不会接着往下做。",
-            "硬规则：",
-            "1. 工具名只能取下面列出的（函数调用取函数清单里的名字），写了清单外的会被直接拒。",
-            "2. 不确定节点 id 就先 canvas.stats / node.list 拿真实 id，不要凭记忆猜。",
-            "3. 同一个工具报错后不要原样重试，先换手段（改参数或先读再写）。",
-            "4. 一轮最多 4 个动作；参数里 name! 必填，name? 可省"
-            "（省略时默认作用于当前选中节点）。",
-            "5. 开跑前要用户拍板（勾哪些资产、什么风格/画幅、用哪个厂商/模型）时，"
-            "调 ui.ask 出一张确认卡（无 tools 时用 agent-tool 围栏），"
-            "等收到「【已确认的选择】」再动手；不要边做边回头问。",
-            "6. 生成会花钱：第一次调 node.generate / node.generate_many /"
-            " flow.batch(auto_run) / generation_submit / pipeline.start 之前，必须先用"
-            " ui.ask 让用户确认「模型 + 画幅/时长」。模型选项写节点当前模型"
-            "（node.get 返回的 model）与上下文里的「可用图片模型」，文生图节点只列"
-            "不带 [编辑] 的模型；用户在本轮已明确指定模型和画幅时才可直接开跑。",
-            "备用协议示例（仅本轮没有 tools 时用）：",
-            '```agent-tool\n{"tool": "node.get", "args": {"node_id": "img_xxxx"}}\n```',
-            "可用工具：",
-        ]
-    elif native:
-        lines = [
-            "【画布工具】下面这些工具已经作为函数（tools）直接提供：要做动作就直接发起"
-            "函数调用。**不要**再输出 ```agent-tool 代码块——那是给不支持函数调用的"
-            "运行环境准备的备用协议，当前不适用；也不要发明 `agent-tool` 这个函数名。",
-            "硬规则：",
-            "1. 工具名只能取下面列出的（也就是函数清单里的名字），写了清单外的会被直接拒。",
-            "2. 不确定节点 id 就先 canvas.stats / node.list 拿真实 id，不要凭记忆猜。",
-            "3. 同一个工具报错后不要原样重试，先换手段（改参数或先读再写）。",
-            "4. 一轮最多 4 个动作；参数里 name! 必填，name? 可省"
-            "（省略时默认作用于当前选中节点）。",
-            "5. 开跑前要用户拍板（勾哪些资产、什么风格/画幅、用哪个厂商/模型）时，"
-            "调 ui.ask 出一张确认卡，等收到「【已确认的选择】」再动手；不要边做边回头问。",
-            "6. 生成会花钱：第一次调 node.generate / node.generate_many /"
-            " flow.batch(auto_run) / generation_submit / pipeline.start 之前，必须先用"
-            " ui.ask 让用户确认「模型 + 画幅/时长」。模型选项写节点当前模型"
-            "（node.get 返回的 model）与上下文里的「可用图片模型」，文生图节点只列"
-            "不带 [编辑] 的模型；用户在本轮已明确指定模型和画幅时才可直接开跑。",
-            "可用工具：",
-        ]
-    else:
-        lines = [
-            "【画布工具协议】要在画布上做动作时，**只**输出一个 ```agent-tool 围栏，内容是 JSON：",
-            '```agent-tool\n{"tool": "node.get", "args": {"node_id": "img_xxxx"}}\n```',
-            "硬规则：",
-            "1. 工具名只能取下面列出的；写了清单外的名字会直接被拒，不要自行发明。",
-            "2. 不确定节点 id 就先 node.list / canvas.stats 拿真实 id，不要凭记忆猜。",
-            "3. 同一个工具报错后不要原样重试，先换手段（改参数或先读再写）。",
-            "4. 一轮最多 4 个工具块；参数里 name! 表示必填，name? 表示可省"
-            "（省略时默认作用于当前选中节点）。",
-            "5. 开跑前要用户拍板（勾哪些资产、什么风格/画幅、用哪个厂商/模型）时，"
-            "先发 ui.ask 出一张确认卡，等收到「【已确认的选择】」再动手；不要边做边回头问。",
-            "6. 生成会花钱：第一次调 node.generate / node.generate_many /"
-            " flow.batch(auto_run) / generation_submit / pipeline.start 之前，必须先用"
-            " ui.ask 让用户确认「模型 + 画幅/时长」。模型选项写节点当前模型"
-            "（node.get 返回的 model）与上下文里的「可用图片模型」，文生图节点只列"
-            "不带 [编辑] 的模型；用户在本轮已明确指定模型和画幅时才可直接开跑。",
-            "   ui.ask 示例：",
-            '```agent-tool\n{"tool": "ui.ask", "args": {"title": "开始生成前确认", '
-            '"note": "已从剧本提取到 6 项资产", "submit": "确认，开始生成", "groups": ['
-            '{"key": "assets", "label": "本次生成哪些资产", "multi": true, "options": '
-            '[{"value": "role:su", "label": "角色·苏冷衿", "desc": "人物四视图", "checked": true}]}, '
-            '{"key": "ratio", "label": "画幅", "multi": false, "options": '
-            '[{"value": "1:1", "label": "1:1 1024×1024", "checked": true}]}]}}\n```',
-            "可用工具：",
-        ]
+    from .agent_protocol_doc import FENCE_HEADER, NATIVE_HEADER
+    lines = list(NATIVE_HEADER if native else FENCE_HEADER)
     buckets: dict[str, list[str]] = {key: [] for key in order}
     for name in sorted(TOOL_ARGS):
         bucket = str(groups.get(name) or "")
         if bucket not in buckets:
             continue        # 没有权限分组的名字不下发：模型看到就会去调，然后被拦
-        buckets[bucket].append(f"  - {name}({TOOL_ARGS[name]})：{TOOL_USAGE.get(name, '')}")
+        shown = name.replace(".", "_") if native else name
+        usage = TOOL_USAGE.get(name, "")
+        if native:
+            # 说明文字里引用的点号名同步换成函数名，免得模型照抄点号去调
+            for dotted in TOOL_ARGS:
+                usage = usage.replace(dotted, dotted.replace(".", "_"))
+        buckets[bucket].append(f"  - {shown}({TOOL_ARGS[name]})：{usage}")
     for key in order:
         if buckets[key]:
             lines.append(f"{title[key]}：")
             lines.extend(buckets[key])
     return "\n".join(lines)
-
 
 def text_event(chunk: str) -> dict[str, Any]:
     """正文增量：新前端读 `delta`，老前端读 `choices`，一帧两用。"""

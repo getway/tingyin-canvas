@@ -1,0 +1,20 @@
+{
+ "base": "https://openrouter.ai/api/v1",
+ "timeout": 60,
+ "note": "出厂配置：不含任何 Key。用户填的 Key 存在连接记录里，按凭据引用存，不落这个文件。",
+ "model_count": 3,
+ "models": {
+  "openai/gpt-4o-mini": {
+   "capability": "text",
+   "protocol": "openrouter-chat"
+  },
+  "anthropic/claude-sonnet-4": {
+   "capability": "text",
+   "protocol": "openrouter-chat"
+  },
+  "google/gemini-2.5-flash-image": {
+   "capability": "image",
+   "protocol": "openrouter-image"
+  }
+ }
+}

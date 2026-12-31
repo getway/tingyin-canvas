@@ -18,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config
+from . import config, longform_plan
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +40,8 @@ def _normalize(data: dict) -> dict:
     nodes = [n for n in nodes if isinstance(n, dict) and n.get("type")]
     if not nodes:
         return dict(EMPTY)
+    # 长视频节点复制只带导演稿：剥离 job/成片等运行态，粘贴出来是干净的新任务
+    nodes = [longform_plan.sanitize_clip_node(dict(n)) for n in nodes]
     connections = data.get("connections")
     connections = [c for c in connections if isinstance(c, dict)] if isinstance(connections, list) else []
     anchor = str(data.get("anchor") or nodes[0].get("id") or "")

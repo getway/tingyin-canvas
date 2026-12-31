@@ -1,5 +1,5 @@
 /* -*- coding: utf-8 -*- */
-/* 画布节点的自定义 LoRA 选择器（最多 3 路串联）。
+/* 画布节点的自定义 LoRA 选择器（最多 5 路串联）。
  *
  * 为什么在补丁层、而不是改基线的 renderPopover：
  * `h3-canvas.js` 是与完整版共用的基线（AGENTS R3），默认不动。LoRA 只是「参数区
@@ -16,13 +16,15 @@
 (() => {
   'use strict';
 
-  var MAX_LORAS = 3;
+  var MAX_LORAS = 5;   /* 2026-12-27: 3 → 5（动作类 LoRA 常要成套叠，留足余量） */
 
-  /* 能挂 LoRA 的节点：生成类的图 / 视频 / 自定义节点。语音（TTS）与提示词节点
-     没有扩散模型权重，挂上去只会让整条链多一个没人用的节点。 */
-  var LORA_TYPES = ['image', 'minimax', 'video', 'custom'];
+  /* 所有节点都能挂额外 LoRA（2026-12-22 用户：「对所有节点增加 lora」）：
+     不再按 type / nodeKind 白名单挡 —— 语音、提示词、文本、素材、自定义工具节点
+     都保留入口（画布 JSON 里统一存 node.loras，提交/导出不丢）。真正跑起来有没有
+     扩散权重由执行端判：带 model 链的模板注入，没有的记 skipped 不炸任务。 */
 
-  var options = null;      // /api/lora/options 的结果缓存
+  var options = null;      // /api/lora/options 的结果缓存（按渠道）
+  var optionsChannel = null;
   var loading = null;
   var loadFailed = '';
   var mountedKey = '';     // popover 本次注入对应的签名（节点 + 已选值）
@@ -37,6 +39,12 @@
      顺手清旧字段（基线那条右键「设为默认」动不了），所以这里按「模型键变了」兜一刀。 */
   function modelKeyOf(node) {
     if (!node) return '';
+    if (String(node.type) === 'longform') {
+      var lf = window.__longform;
+      var rec = lf && typeof lf.recipeOf === 'function' ? lf.recipeOf(node.recipeId) : null;
+      return 'lf:' + String(node.recipeId || '') + '|' +
+        String(node.firstWorkflow || (rec && rec.first_workflow) || '');
+    }
     if (node.imageModel) return 'image:' + node.imageModel;
     if (node.workflow) return 'wf:' + node.workflow;
     if (node.customModel && node.customModel.id) return 'custom:' + node.customModel.id;
@@ -60,14 +68,12 @@
   }
 
   function canLora(node) {
-    if (!node || !node.type) return false;
-    if (LORA_TYPES.indexOf(String(node.type)) < 0) return false;
-    var kind = canvasApi() && canvasApi().nodeKindOf ? canvasApi().nodeKindOf(node) : 'gen';
-    if (kind === 'asset') return false;
+    if (!node || !node.id) return false;
     /* 「这个节点跑的是谁」只有 canvas-model-menu 认得（customModel / workflow /
        imageModel 三处反查同一口径）：豆包 / 厂商连接的模型没有本地权重，挂 LoRA
-       是假的——后端 400 说清，但入口都不该给。判不到（__cmm 未装载 / 模型目录
-       没到）按允许处理，别把本地模板的入口挡掉。 */
+       是假的——后端 400 说清，入口也不给。判不到（__cmm 未装载 / 模型目录没到）
+       按允许处理，别把本地模板的入口挡掉。其余节点类型（语音 / 提示词 / 文本 /
+       素材 / 自定义节点）一律保留入口。 */
     try {
       var cmm = window.__cmm;
       if (cmm && typeof cmm.loraAllowed === 'function' && !cmm.loraAllowed(node)) {
@@ -85,8 +91,11 @@
       if (!item) return;
       var name = String(item.name || item.lora || '');
       if (!name) return;
-      out.push({ name: name, strength: Number(item.strength || 0.8),
-                 node: String(item.node || '') });
+      /* 提交形状与后端契约一致：{name, strength}，模板自带行才多带 node。
+         空 node 不落键，免得后端把普通追加行误认成「调自带强度」。 */
+      var row = { name: name, strength: Number(item.strength || 0.8) };
+      if (item.node) row.node = String(item.node);
+      out.push(row);
     });
     if (!out.length && node.loraName) {
       out.push({ name: String(node.loraName), strength: Number(node.loraStrength || 0.8) });
@@ -98,9 +107,24 @@
      口径与 modelKeyOf 一致：customModel / workflow / imageModel 三处反查。 */
   function modelIdOf(node) {
     if (!node) return '';
+    if (String(node.type) === 'longform') {
+      if (node.firstWorkflow) return String(node.firstWorkflow);
+      var lf = window.__longform;
+      var rec = lf && typeof lf.recipeOf === 'function' ? lf.recipeOf(node.recipeId) : null;
+      return rec && rec.first_workflow ? String(rec.first_workflow) : '';
+    }
     if (node.customModel && node.customModel.id) return String(node.customModel.id);
     if (node.workflow) return String(node.workflow);
-    if (node.type === 'image' && node.imageModel) return String(node.imageModel);
+    if (node.imageModel) return String(node.imageModel);
+    /* 其余节点类型（语音 / 视频 default workflow 等）问统一菜单要它此刻真正
+       会跑的那条目录条目，拿「模板自带 LoRA」清单用。 */
+    try {
+      var cmm = window.__cmm;
+      if (cmm && typeof cmm.modelForNode === 'function') {
+        var m = cmm.modelForNode(node);
+        if (m && m.id) return String(m.id);
+      }
+    } catch (err) { /* 判定失败按没有模型处理 */ }
     return '';
   }
 
@@ -111,7 +135,7 @@
 
   function builtinOf(node) {
     var mid = modelIdOf(node);
-    if (!mid || mid.indexOf('custom/') < 0 && mid.indexOf('builtin/') < 0) return [];
+    if (!mid) return [];
     if (builtinCache.has(mid)) return builtinCache.get(mid);
     builtinCache.set(mid, []);           // 先占位，避免重入风暴
     fetch('/api/lora/builtin?model=' + encodeURIComponent(mid))
@@ -158,11 +182,21 @@
     return extra;
   }
 
-  function loadOptions() {
-    if (options) return Promise.resolve(options);
-    if (loading) return loading;
-    loading = fetch('/api/lora/options').then(function (res) { return res.json(); })
+  /* 清单跟随渠道：节点钉了渠道就问那条渠道的机器（远程渠道有自己的 LoRA 库），
+     没钉就跟随全局默认。以前不带渠道、后端回落本机地址，远程用户选择器恒空。 */
+  function channelOf(node) {
+    return String((node && node.channelId) || '').trim();
+  }
+
+  function loadOptions(node) {
+    var channel = channelOf(node);
+    if (options && optionsChannel === channel) return Promise.resolve(options);
+    if (loading && optionsChannel === channel) return loading;
+    optionsChannel = channel;
+    var url = '/api/lora/options' + (channel ? '?channel=' + encodeURIComponent(channel) : '');
+    loading = fetch(url).then(function (res) { return res.json(); })
       .then(function (data) {
+        if (optionsChannel !== channel) return options;
         options = data && data.items ? data : { groups: [], items: [], total: 0 };
         loadFailed = '';
         return options;
@@ -219,7 +253,10 @@
     if (loadFailed) return '<div class="h3-lora-note">' + esc(loadFailed) + '</div>';
     if (!options) return '<div class="h3-lora-note">正在读 LoRA 清单…</div>';
     if (!options.total) {
-      return '<div class="h3-lora-note">本机一个 LoRA 都没有：到「设置 → ComfyUI」配 LoRA 目录</div>';
+      var remote = options.comfy && options.comfy.remote;
+      return '<div class="h3-lora-note">' + (remote
+        ? '当前渠道的机器上一个 LoRA 都没有（或连不上）：确认远程 ComfyUI 在线且 models/loras 里有文件'
+        : '本机一个 LoRA 都没有：到「设置 → ComfyUI」配 LoRA 目录') + '</div>';
     }
     return '';
   }
@@ -252,6 +289,7 @@
 
   /* 「现在跑的是哪套权重」。换模型 = 换一套权重，旧 LoRA 不属于新模板：留着它会 */
   function html(node) {
+    loadOptions(node);
     var rows = lorasOf(node);
     return builtinHtml(node) +
       '<div class="h3-pop-sec" data-lora-block>' +
@@ -259,6 +297,14 @@
       '<div data-lora-rows>' + rowsHtml(node) + '</div>' +
       '<button type="button" class="h3-lora-add" data-lora-add' +
       (rows.length >= MAX_LORAS ? ' hidden' : '') + '>＋ 添加 LoRA</button>' +
+      (node && String(node.type) === 'longform'
+        ? '<div class="h3-lora-note">作用于整条长视频的全部分段（含重烧段）；改完重烧才生效</div>'
+        : '') +
+      (node && String(node.type) !== 'longform' &&
+       ['image', 'minimax', 'video', 'custom'].indexOf(String(node.type)) < 0
+        ? '<div class="h3-lora-note">该节点会保存 LoRA 并随提交/导出带上；'
+          + '模板没有扩散权重或节点不参与生成时不生效</div>'
+        : '') +
       notesHtml() +
       '</div>';
   }
@@ -364,7 +410,7 @@
      不能整块重画（用户可能正在调强度）。 */
   function paintOptions(host) {
     if (!host) return;
-    if (options) {
+    if (options && optionsChannel === channelOf(host.__loraNode)) {
       Array.prototype.forEach.call(host.querySelectorAll('[data-lora-name]'), function (sel) {
         var picked = sel.value;
         sel.innerHTML = optionHtml(picked);
@@ -373,7 +419,7 @@
       if (note && options.total) note.remove();
       return;
     }
-    loadOptions().then(function () {
+    loadOptions(host.__loraNode).then(function () {
       if (!host.isConnected) return;
       Array.prototype.forEach.call(host.querySelectorAll('[data-lora-name]'), function (sel) {
         var picked = sel.value;
@@ -436,7 +482,7 @@
     if (!canLora(node)) return;
     if (guardModelChange(node)) { mountedKey = ''; }
     if (mountedKey === keyOf(node) && el.querySelector('[data-lora-block]')) return;
-    loadOptions();
+    loadOptions(node);
     injectPopover(node);
   }
 

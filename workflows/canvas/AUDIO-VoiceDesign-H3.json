@@ -1,0 +1,96 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": { "unet_name": "model-weights-3.safetensors", "weight_dtype": "default" },
+    "_meta": { "title": "H3 ref2va 底模" }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": { "clip_name": "model-continuum-clip.safetensors", "type": "minimax", "device": "default" },
+    "_meta": { "title": "H3 文本编码器（Qwen3-VL）" }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": { "vae_name": "model-vae-2.safetensors" },
+    "_meta": { "title": "H3 视频 VAE" }
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "inputs": { "vae_name": "model-vae-1.safetensors" },
+    "_meta": { "title": "H3 音频 VAE" }
+  },
+  "5": {
+    "class_type": "MiniMaxH3VoiceProfileT8",
+    "inputs": {
+      "voice_mode": "described_voice",
+      "speaker_id": "speaker_1",
+      "voice_description": "22岁中国女性，音调中偏高，音色清亮偏冷带一点气声，句尾轻微沙哑，吐字清晰略松弛，语速自然、句间有细微停顿，近距离贴麦收音，标准普通话",
+      "language": "Chinese",
+      "rights_confirmed": true,
+      "reference_start_seconds": 0.0,
+      "reference_duration_seconds": 0.0,
+      "highpass_60hz": true,
+      "peak_limit_minus_3_dbfs": true
+    },
+    "_meta": { "title": "音色描述 → 声纹画像" }
+  },
+  "6": {
+    "class_type": "MiniMaxH3SpeechPlanT8",
+    "inputs": {
+      "voice_profile": ["5", 0],
+      "text": "大家好，写一段音色描述，就能生成属于这个声音的试音。",
+      "language": "Chinese",
+      "acting_direction": "natural, conversational, clear diction, friendly and steady",
+      "emotion": "neutral",
+      "emotion_intensity": 0.5,
+      "space": "studio",
+      "chunking": "single_segment",
+      "target_units": 30,
+      "max_units": 36
+    },
+    "_meta": { "title": "台词 → 语音规划" }
+  },
+  "7": {
+    "class_type": "MiniMaxH3SpeechStudioT8",
+    "inputs": {
+      "model": ["1", 0],
+      "clip": ["2", 0],
+      "video_vae": ["3", 0],
+      "audio_vae": ["4", 0],
+      "voice_profile": ["5", 0],
+      "speech_plan": ["6", 0],
+      "segment_index": 0,
+      "seed": 8801,
+      "render_seconds": 8.5,
+      "resolution": 32,
+      "steps": 20,
+      "sampler_name": "res_multistep",
+      "scheduler": "simple",
+      "shift_video": 12.0,
+      "shift_audio": 3.0,
+      "trim_mode": "conservative_energy",
+      "verify_mode": "off",
+      "asr_model_directory": "",
+      "asr_language": "auto",
+      "min_similarity": 0.85,
+      "unload_asr_after_verify": true,
+      "speaker_check_mode": "off",
+      "speaker_model_directory": "",
+      "min_speaker_similarity": 0.86,
+      "unload_speaker_after_verify": true,
+      "peak_limit_dbfs": -1.0,
+      "release_policy": "clear_execution_cache"
+    },
+    "_meta": { "title": "语音合成渲染（8.5 秒试音）" }
+  },
+  "8": {
+    "class_type": "VAEDecodeAudio",
+    "inputs": { "samples": ["7", 3], "vae": ["4", 0] },
+    "_meta": { "title": "解码音频" }
+  },
+  "9": {
+    "class_type": "SaveAudioMP3",
+    "inputs": { "audio": ["8", 0], "filename_prefix": "audio/VoiceDesign-H3", "quality": "V0" },
+    "_meta": { "title": "保存试音 MP3" }
+  }
+}

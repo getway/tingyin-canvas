@@ -1,133 +1,276 @@
-/* AI 流程配置页。配色一律走 shell.css 的变量，六套主题自动跟随。 */
+/* 流程编排页（/pipelines）。配色一律走 shell.css 变量，全主题自动跟随。 */
 
-/* shell 是 height:100vh + overflow:hidden；这里必须自己成为滚动容器，
-   否则页面一超过一屏，底部的技能库就被直接裁掉、怎么滚都看不到。 */
 .pl-body {
   flex: 1; min-height: 0; overflow: auto;
-  padding: 18px 22px 60px; max-width: 1180px;
+  padding: 16px 22px 120px; max-width: 1220px;
 }
-.pl-intro { margin-bottom: 20px; }
-.pl-intro h2 { margin: 0 0 6px; font-size: 17px; font-weight: 600; }
-.pl-intro p { margin: 0; font-size: 12.5px; line-height: 1.75; color: var(--text2); max-width: 760px; }
 
 .pl-saved { font-size: 12px; color: var(--ok); margin-right: 8px; }
 .pl-saved.bad { color: var(--danger); }
 
-.pl-sec { margin-top: 22px; }
+.pl-sec { margin-top: 20px; }
 .pl-sec-head {
   display: flex; align-items: flex-end; justify-content: space-between;
-  gap: 12px; margin-bottom: 10px;
+  gap: 12px; margin-bottom: 10px; flex-wrap: wrap;
 }
 .pl-sec-head h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
 .pl-sec-head p { margin: 3px 0 0; font-size: 11.5px; color: var(--text3); }
-.pl-sec-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.pl-sec-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; padding-right: 84px; }
 
-/* ------------------------------------------------------------ 全局默认 */
-.pl-defaults {
-  display: flex; flex-wrap: wrap; gap: 10px;
-  padding: 12px 14px; border-radius: 10px;
+/* ------------------------------------------------------------ 顶部状态条 */
+.pl-status-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
+  padding: 10px 14px; border-radius: 10px;
   border: 1px solid var(--line); background: var(--card);
+  font-size: 12px; color: var(--text2);
 }
-.pl-field { display: flex; flex-direction: column; gap: 5px; min-width: 190px; flex: 1; }
-.pl-field > span { font-size: 11px; color: var(--text3); }
+.pl-status-lead { color: var(--text3); }
+.pl-status-item { display: inline-flex; align-items: center; gap: 6px; }
+.pl-status-item b { color: var(--text); font-weight: 600; }
+.pl-status-sep { color: var(--line2); }
+.pl-status-bar .pl-status-right { margin-left: auto; display: inline-flex; gap: 6px; }
 
-/* ---------------------------------------------------------------- 助手
-   一块「两列网格」：名称 / 助手在下拉那一行、模型独占一行（长模型名要能展开），
-   能力位与提示词各占一整行。不做成卡片流，是因为这四项是一套配置，
-   视觉上分开会让用户以为可以只存其中一项。 */
-.pl-agent {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px; padding: 14px 16px; border-radius: 10px;
+/* ------------------------------------------------------------ 一键预设 */
+.pl-cat-pills { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.pl-cat-pill {
+  padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--card); color: var(--text2); font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.pl-cat-pill.is-active {
+  border-color: var(--accent); background: var(--accent-soft); color: var(--st-on-accent);
+}
+.pl-presets {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 11px;
+}
+.pl-preset-tags { display: inline-flex; gap: 4px; flex: none; }
+.pl-preset {
+  display: flex; flex-direction: column; gap: 7px;
+  padding: 12px 13px; border-radius: 10px;
   border: 1px solid var(--line); background: var(--card);
+  transition: border-color .15s ease;
 }
-.pl-agent .pl-field.wide { grid-column: 1 / -1; }
-.pl-agent-acts { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; }
-.pl-agent-acts .btn { flex: none; }
-.pl-caps { display: flex; flex-wrap: wrap; gap: 14px; padding-top: 3px; }
-.pl-caps label {
-  display: inline-flex; align-items: center; gap: 5px;
-  font-size: 12px; color: var(--text); cursor: pointer;
+.pl-preset:hover { border-color: var(--line2); }
+.pl-preset-h { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.pl-preset-h b { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.35; }
+.pl-preset-steps {
+  flex: none; font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+  background: var(--pill); color: var(--text2);
 }
-.pl-caps input { width: auto; margin: 0; accent-color: var(--accent); }
-/* 「这个模型能吃啥」那半句：能看图是常态就灰着，看不了图才点黄——后者会真的
-   影响结果（图片不会发出去），得让人看见。 */
-.pl-note { font-size: 11.5px; line-height: 1.6; color: var(--text3); }
-.pl-note.warn { color: var(--warn, #c98a00); }
-
-@media (max-width: 720px) {
-  .pl-agent { grid-template-columns: minmax(0, 1fr); }
+.pl-preset-desc { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--text3); flex: 1; }
+.pl-preset-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--line);
 }
 
-/* 不带 type 的 input 默认也是文本框，浏览器给的是纯白底——在深色主题里就是
-   一块白板配浅色字（2026-11-23 CDP 实测：名字框看得见边框、看不见字）。
-   所以选择器同时覆盖 `input:not([type])`。数字框同理：`input[type=number]`
-   浏览器默认也是白底，漏掉它就会在深色主题里露出一块白板（上下文预算那一格）。 */
+/* 来源与开源归属徽章（第三方技能包统一样式） */
+.pl-attr {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px;
+  font-size: 11px; color: var(--text3); min-width: 0;
+}
+.pl-badge {
+  display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px;
+  font-size: 10px; line-height: 1.5; white-space: nowrap;
+  background: var(--pill); color: var(--text2);
+}
+.pl-badge.third { background: var(--accent-soft); color: var(--st-on-accent); }
+.pl-badge.ok { color: var(--ok); }
+.pl-badge.warn { color: var(--warn, #c98a00); }
+.pl-src-link {
+  color: var(--accent); text-decoration: none; font-size: 11px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px;
+}
+.pl-src-link:hover { text-decoration: underline; }
+
+/* 表单基线（兼容深/浅全部主题） */
 select, input[type="text"], input[type="number"], input:not([type]), textarea {
   font: inherit; font-size: 12px; color: var(--text);
   background: var(--card2); border: 1px solid var(--line2);
-  border-radius: 7px; padding: 6px 8px; width: 100%; box-sizing: border-box;
+  border-radius: 7px; padding: 5px 8px; width: 100%; box-sizing: border-box;
 }
 select:focus, input:focus, textarea:focus { outline: none; border-color: var(--accent); }
 textarea { resize: vertical; line-height: 1.6; font-family: inherit; }
 
-/* ---------------------------------------------------------------- 流程 */
-.pl-list { display: flex; flex-direction: column; gap: 12px; }
+/* ------------------------------------------------------------ 流程卡 */
+.pl-list { display: flex; flex-direction: column; gap: 14px; }
 .pl-card {
-  border: 1px solid var(--line); border-radius: 11px;
+  border: 1px solid var(--line); border-radius: 12px;
   background: var(--card); overflow: hidden;
 }
 .pl-card-h {
-  display: flex; align-items: center; gap: 8px;
-  padding: 11px 13px; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 11px 14px; border-bottom: 1px solid var(--line);
 }
-.pl-card-h > div:first-child { flex: 1; min-width: 0; }
-.pl-card-h h4 { margin: 0; font-size: 13px; font-weight: 600; }
-.pl-card-h p { margin: 3px 0 0; font-size: 11.5px; color: var(--text3); }
+.pl-card-meta { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 4px; }
+.pl-card-title-row { display: flex; align-items: center; gap: 8px; }
+.pl-pipe-name {
+  font-size: 13.5px; font-weight: 600; padding: 3px 7px;
+  max-width: 260px; background: transparent; border-color: transparent;
+}
+.pl-pipe-name:hover, .pl-pipe-name:focus { background: var(--card2); border-color: var(--line2); }
+.pl-pipe-id { font-size: 10.5px; color: var(--text3); font-family: monospace; }
+.pl-pipe-desc {
+  font-size: 11.5px; color: var(--text2); padding: 2px 7px;
+  background: transparent; border-color: transparent;
+}
+.pl-pipe-desc:hover, .pl-pipe-desc:focus { background: var(--card2); border-color: var(--line2); }
+.pl-card-acts { display: flex; gap: 6px; flex-wrap: wrap; }
 
-.pl-steps { padding: 6px 8px 8px; }
+/* 步骤列表 */
+.pl-steps { padding: 4px 10px 8px; }
 .pl-step {
-  display: grid; grid-template-columns: 22px minmax(110px, 1.2fr) repeat(3, minmax(120px, 1fr)) auto;
-  align-items: center; gap: 8px; padding: 7px 6px; border-radius: 7px;
+  padding: 9px 6px; display: flex; flex-direction: column; gap: 7px;
 }
-.pl-step + .pl-step { border-top: 1px solid var(--line); border-radius: 0; }
-.pl-step:hover { background: var(--st-wash); }
+.pl-step + .pl-step { border-top: 1px solid var(--line); }
+.pl-step.is-disabled { opacity: .55; }
+.pl-step-top {
+  display: grid;
+  grid-template-columns: 20px 26px minmax(135px, 1.1fr) 86px minmax(120px, 1fr) minmax(130px, 1fr) auto;
+  align-items: center; gap: 7px;
+}
+.pl-step-bot {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+  padding-left: 53px;
+}
 .pl-on { display: flex; align-items: center; justify-content: center; }
-.pl-on input { width: auto; margin: 0; accent-color: var(--accent); }
-.pl-step-name { min-width: 0; }
-.pl-step-name b { display: block; font-size: 12.5px; font-weight: 500; }
-.pl-step-id { display: block; font-size: 10.5px; color: var(--text3); margin-top: 1px; }
+.pl-on input { width: auto; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.pl-step-idx {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; background: var(--pill); color: var(--text2);
+  position: relative;
+}
+.pl-step-idx::after {
+  content: ''; position: absolute; right: -1px; bottom: -1px;
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--ok); border: 1.5px solid var(--card);
+}
+.pl-step-idx.is-manual::after { background: var(--warn, #c98a00); }
+
+.pl-step-name-in { font-weight: 500; padding: 4px 7px; font-size: 12px; }
+.pl-step-cap { padding: 4px 6px; font-size: 11.5px; }
 .pl-step-field { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .pl-step-field > span { font-size: 10.5px; color: var(--text3); flex: none; }
 .pl-step-field select { padding: 4px 6px; font-size: 11.5px; }
+.pl-step-compose-note {
+  grid-column: span 2; font-size: 11.5px; color: var(--text3);
+  padding: 4px 9px; border-radius: 7px; background: var(--card2); border: 1px dashed var(--line2);
+}
+
+.pl-step-ops { display: inline-flex; align-items: center; gap: 3px; justify-self: end; }
 .pl-step-hint {
-  font-size: 10.5px; color: var(--text3); justify-self: end;
-  max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10.5px; color: var(--text3); margin-right: 4px;
+  max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .pl-step-hint.bad { color: var(--danger); }
-
-.pl-empty, .pl-skills:empty::after {
-  content: '暂无'; display: block; padding: 14px; font-size: 12px; color: var(--text3);
+.pl-icon-btn {
+  width: 24px; height: 24px; padding: 0; display: inline-flex; align-items: center;
+  justify-content: center; border-radius: 6px; border: 1px solid var(--line);
+  background: transparent; color: var(--text2); cursor: pointer; font-size: 12px;
 }
+.pl-icon-btn:hover { background: var(--card2); color: var(--text); }
+.pl-icon-btn:disabled { opacity: .35; cursor: default; }
+.pl-icon-btn.danger:hover { color: var(--danger); border-color: var(--danger); }
 
-/* ---------------------------------------------------------------- 技能 */
+.pl-sub-sel { display: inline-flex; align-items: center; gap: 5px; }
+.pl-sub-sel > span { font-size: 10.5px; color: var(--text3); white-space: nowrap; }
+.pl-sub-sel select { width: auto; max-width: 230px; padding: 3px 6px; font-size: 11px; }
+
+.pl-gate-pills { display: inline-flex; align-items: center; gap: 10px; }
+.pl-gate-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--text2); cursor: pointer; white-space: nowrap;
+}
+.pl-gate-pill input { width: auto; margin: 0; accent-color: var(--accent); }
+
+/* 最近执行记录折叠条 */
+.pl-runs {
+  border-top: 1px solid var(--line); padding: 8px 14px;
+  background: var(--card2); font-size: 11.5px; color: var(--text2);
+}
+.pl-runs summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; }
+.pl-runs summary::-webkit-details-marker { display: none; }
+.pl-runs-list { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.pl-run-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 5px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--line);
+}
+.pl-run-row a { color: var(--accent); text-decoration: none; margin-left: auto; }
+.pl-run-row a:hover { text-decoration: underline; }
+
+/* ------------------------------------------------------------ 折叠卡（全局默认） */
+.pl-fold {
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card); padding: 10px 14px;
+}
+.pl-fold summary {
+  cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+}
+.pl-fold summary::-webkit-details-marker { display: none; }
+.pl-fold summary b { font-size: 13px; font-weight: 600; }
+.pl-fold-sub { font-size: 11.5px; color: var(--text3); }
+.pl-fold-body { margin-top: 10px; }
+
+.pl-defaults { display: flex; flex-wrap: wrap; gap: 10px; }
+.pl-field { display: flex; flex-direction: column; gap: 5px; min-width: 190px; flex: 1; }
+.pl-field > span { font-size: 11px; color: var(--text3); }
+
+.pl-auto-brief {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  margin-top: 10px; padding: 9px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--card2);
+  font-size: 11.5px; color: var(--text2);
+}
+.pl-auto-brief b { font-size: 12px; color: var(--text); }
+.pl-auto-brief .pl-auto-empty { color: var(--text3); }
+.pl-auto-brief .btn { margin-left: auto; }
+
+/* ------------------------------------------------------------ 底部 Tabs（技能包 / 短配方） */
+.pl-tabs { display: inline-flex; gap: 6px; }
+.pl-tab {
+  padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--card); color: var(--text2); font: inherit; font-size: 12.5px;
+  font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+}
+.pl-tab.is-active {
+  border-color: var(--accent); background: var(--accent-soft); color: var(--st-on-accent);
+}
+.pl-tab-n { font-size: 11px; opacity: .8; }
+.pl-pane-hint { margin: 0 0 10px; font-size: 11.5px; color: var(--text3); }
+
+/* 技能包卡片网 */
+.pl-packs {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 10px;
+}
+.pl-pack {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 13px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--card);
+}
+.pl-pack-h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.pl-pack-h b { font-size: 13px; font-weight: 600; }
+.pl-pack-meta { font-size: 11px; color: var(--text3); margin-left: auto; }
+.pl-pack-desc { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--text2); }
+.pl-pack-entry { margin: 0; font-size: 11px; color: var(--text3); }
+
+/* 短配方技能卡 */
 .pl-skills { display: flex; flex-direction: column; gap: 8px; }
 .pl-skill {
   border: 1px solid var(--line); border-radius: 9px;
   background: var(--card); padding: 9px 12px;
 }
 .pl-skill summary {
-  display: flex; align-items: baseline; gap: 8px;
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
   cursor: pointer; list-style: none;
 }
 .pl-skill summary::-webkit-details-marker { display: none; }
 .pl-skill summary b { font-size: 12.5px; font-weight: 500; }
-/* 被几个步骤引用是「这个技能会不会真被用上」的直接答案：0 引用的配方
-   助手只在名单里看到名字，正文不会进上下文。 */
+.pl-step-id { font-size: 10.5px; color: var(--text3); }
 .pl-skill-ref { font-size: 10.5px; color: var(--text3); }
 .pl-skill-ref.bad { color: var(--accent); }
 .pl-skill-state { margin-left: auto; font-size: 10.5px; color: var(--accent); }
 .pl-skill.is-dirty { border-color: var(--accent); }
-/* 自动内嵌的一眼可读：不展开卡片也能看出这条会不会被自动用、管哪几种载体。 */
 .pl-tags { display: inline-flex; flex-wrap: wrap; gap: 5px; }
 .pl-tag {
   font-size: 10px; line-height: 1.5; padding: 1px 6px; border-radius: 999px;
@@ -147,17 +290,6 @@ textarea { resize: vertical; line-height: 1.6; font-family: inherit; }
 .pl-skill-auto input { width: auto; margin: 0; accent-color: var(--accent); }
 .pl-auto-targets { display: inline-flex; gap: 12px; }
 .pl-auto-note { flex: 1 1 100%; font-size: 10.5px; color: var(--text3); }
-/* 页面顶部的自动内嵌概览：用户不用滚到底就知道当前哪几条在自动生效。 */
-.pl-auto-brief {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
-  margin-top: 10px; padding: 10px 13px; border-radius: 10px;
-  border: 1px solid var(--line); background: var(--card);
-  font-size: 11.5px; color: var(--text2);
-}
-.pl-auto-brief b { font-size: 12px; color: var(--text); }
-.pl-auto-brief .pl-auto-empty { color: var(--text3); }
-.pl-auto-brief .btn { margin-left: auto; }
-
 .pl-skill-name { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .pl-skill-name > span { flex: none; font-size: 10.5px; color: var(--text3); }
 .pl-skill-name input { max-width: 240px; }
@@ -168,11 +300,14 @@ textarea { resize: vertical; line-height: 1.6; font-family: inherit; }
 .pl-draft-row { display: flex; gap: 8px; }
 .pl-draft-row input { flex: 1; }
 
+.pl-empty { padding: 16px; font-size: 12px; color: var(--text3); text-align: center;
+  border: 1px dashed var(--line); border-radius: 10px; }
+
 .btn.sm { padding: 4px 9px; font-size: 11.5px; }
 .btn.danger { color: var(--danger); }
 .btn.danger:hover { border-color: var(--danger); }
 
-@media (max-width: 900px) {
-  .pl-step { grid-template-columns: 22px 1fr; row-gap: 6px; }
-  .pl-step-hint { justify-self: start; max-width: none; }
+@media (max-width: 980px) {
+  .pl-step-top { grid-template-columns: 20px 26px 1fr 86px; }
+  .pl-step-bot { padding-left: 0; }
 }

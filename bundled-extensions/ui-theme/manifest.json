@@ -1,0 +1,18 @@
+{
+  "core_min": "0.3.0",
+  "data_subdir": "ui-theme",
+  "deps": [],
+  "description": "多套主题外观、桌面宠物助理、动效与自定义工作台组件，停用后自动回退原版界面。",
+  "entry": "ui_theme_ext:register",
+  "ext_api": 2,
+  "id": "ui-theme",
+  "name": "新版 UI（内置）",
+  "sub_features": [
+    "theme",
+    "pet",
+    "perf",
+    "widgets"
+  ],
+  "tier": "official",
+  "version": "0.3.26"
+}

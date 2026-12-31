@@ -299,9 +299,14 @@ def _clean(item: Any) -> Optional[dict]:
         "pinned": {"rev": str(item.get("rev") or "builtin")},
     }
     for key in ("purpose", "tags", "billing", "cover", "default", "recommended",
-                "prompt_ref_style", "tool"):
+                "prompt_ref_style", "tool", "modes", "examples"):
         if item.get(key) not in (None, "", [], {}):
             row[key] = item[key]
+    # 出厂停用（`enabled: false`）：条目仍在目录与仓库里（文件不做软删），
+    # 但工具入口候选、运行按钮一律当它没启用（`tool_links._accepts` 认这个字段）。
+    # 用户想启用就在 data/gen_catalog.json 按同 id 覆盖 `enabled: true`。
+    if item.get("enabled") is False:
+        row["enabled"] = False
     # 旧 id 兼容：条目合并/改名后，老画布绑定与历史任务里存的还是旧 id，
     # 解析（gen_catalog.model 的 aliases 通道）靠这份清单认回同一条目。
     aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]

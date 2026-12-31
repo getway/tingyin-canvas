@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
-from . import skill_packs
+from . import film_lab, skill_pack_sync, skill_packs
 
 router = APIRouter(tags=["skill-packs"])
 
@@ -33,7 +33,10 @@ def list_packs():
     """已装的包 + 源目录候选。源路径由后端枚举，界面只做下拉。"""
     return {"packs": skill_packs.list_packs(),
             "source_root": str(skill_packs.source_root()),
-            "sources": skill_packs.list_sources()}
+            "sources": skill_packs.list_sources() + [
+                {"name": "听音导演全流程（内置自研）", "path": "builtin:tingyin-director"},
+                {"name": "视频工坊（内置）", "path": film_lab.SOURCE},
+                {"name": "补镜导演（内置）", "path": "builtin:ty-shot-bridge"}]}
 
 
 @router.post("/api/prompt-skills/packs")
@@ -70,6 +73,39 @@ async def upload_pack(file: UploadFile = File(...),
     except skill_packs.PackError as exc:
         raise _err(exc) from exc
     return {"ok": True, "pack": pack}
+
+
+@router.post("/api/prompt-skills/packs/remote")
+def install_remote_pack(payload: dict = Body(default={})):
+    """从外部 GitHub / Gitee / GitCode 链接拉取并安装：`{url, pack_id?, replace?}`。"""
+    body = payload if isinstance(payload, dict) else {}
+    try:
+        return skill_pack_sync.install_from_url(
+            str(body.get("url") or ""),
+            str(body.get("pack_id") or ""),
+            bool(body.get("replace")),
+        )
+    except skill_packs.PackError as exc:
+        raise _err(exc) from exc
+
+
+@router.post("/api/prompt-skills/packs/update-all")
+def update_all_packs():
+    """批量更新全部已安装的外部 GitHub 技能包。"""
+    try:
+        return skill_pack_sync.update_all()
+    except skill_packs.PackError as exc:
+        raise _err(exc) from exc
+
+
+@router.post("/api/prompt-skills/packs/{pack_id}/update")
+def update_one_pack(pack_id: str, payload: dict = Body(default={})):
+    """一键更新单个已安装的外部 GitHub 技能包（含 laoli 等第三方包）。"""
+    body = payload if isinstance(payload, dict) else {}
+    try:
+        return skill_pack_sync.update_pack(pack_id, str(body.get("url") or ""))
+    except skill_packs.PackError as exc:
+        raise _err(exc) from exc
 
 
 @router.delete("/api/prompt-skills/packs/{pack_id}")

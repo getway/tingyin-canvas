@@ -273,18 +273,25 @@
      只剩 0.26px，还叠着低透明度，屏幕上直接没了。所以按当前 scale 反向放大线宽；
      同时把整层线压淡一点（fade），否则几百条线又会糊成一堵墙。两件事必须一起做。
      **原味主题一律不碰**，它每一像素都得跟上游一致。 */
+  let lastScaleKey = '';
   function applyScale() {
     // 缩放补偿只影响连线，不要使顶栏、节点树和全部媒体卡继承每帧变化的变量。
+    // 平移时 world.style.transform 每帧改 translate 但缩放不变，做键比对避免每帧重算 3000+ SVG path 样式。
     const wires = layer();
     if (!wires) return;
     const st = wires.style;
     if (S.theme === 'default') {
+      if (lastScaleKey === 'default') return;
+      lastScaleKey = 'default';
       st.removeProperty('--h3w-fade');
       st.removeProperty('--h3w-w');
       st.removeProperty('--h3w-glow');
       return;
     }
     const z = currentZoom();
+    const key = S.theme + '|' + z.toFixed(3) + '|' + S.wire.width + '|' + S.wire.glow + '|' + (S.wire.color || '');
+    if (key === lastScaleKey) return;
+    lastScaleKey = key;
     const k = Math.max(z, 0.34);            // 补偿上限，再放大会显得线在飘
     st.setProperty('--h3w-fade', String(Math.max(0.68, Math.min(1, z / 0.6)).toFixed(3)));
     st.setProperty('--h3w-w', (S.wire.width / k).toFixed(2) + 'px');
@@ -356,14 +363,16 @@
 
   /* -------------------------------- 面板 -------------------------------- */
 
-  function themeCard(t) {
-    const on = t.key === S.theme ? ' on' : '';
+  function themeCard(t, pcur) {
+    /* 插件主题（内部版）生效时主干皮肤不标勾，勾落在对应的内部主题上 */
+    const on = (t.internal ? pcur === t.key : (!pcur && t.key === S.theme)) ? ' on' : '';
+    const soft = t.soft || t.accent || '#888';
     return '<button class="ct-tcard' + on + '" data-theme="' + t.key + '" title="' + t.label + ' · ' + t.hint + '">'
       + '<span class="ct-swatch" style="background:' + t.bg + '">'
-      + '<u style="background:' + t.soft + '"></u>'
-      + '<i style="background:' + t.soft + '"></i>'
+      + '<u style="background:' + soft + '"></u>'
+      + '<i style="background:' + soft + '"></i>'
       + '<s style="background:' + t.accent + '"></s></span>'
-      + '<span class="ct-tname">' + t.label + '<em>' + t.hint + '</em></span></button>';
+      + '<span class="ct-tname">' + t.label + '<em>' + (t.internal ? '内部版 · ' + t.hint : t.hint) + '</em></span></button>';
   }
 
   function segHtml(list, cur, field) {
@@ -414,7 +423,13 @@
   function mark() {
     if (!panel) return;
     const html = $('#ctThemes', panel);
-    if (html) html.innerHTML = THEMES.map(themeCard).join('');
+    if (html) {
+      const list = (REGISTRY && typeof REGISTRY.panelThemes === 'function')
+        ? REGISTRY.panelThemes() : THEMES;
+      const pcur = (REGISTRY && typeof REGISTRY.pluginTheme === 'function')
+        ? REGISTRY.pluginTheme() : '';
+      html.innerHTML = list.map((t) => themeCard(t, pcur)).join('');
+    }
     const sh = $('#ctShape', panel);
     if (sh) sh.innerHTML = segHtml(SHAPES, S.wire.shape, 'shape');
     const da = $('#ctDash', panel);
@@ -451,7 +466,16 @@
     panel.addEventListener('click', (e) => {
       const el = e.target && e.target.closest ? e.target.closest('[data-theme],[data-shape],[data-dash],[data-color],[data-act]') : null;
       if (!el) return;
-      if (el.dataset.theme) { setTheme(el.dataset.theme); return; }
+      if (el.dataset.theme) {
+        const key = el.dataset.theme;
+        /* 内部主题：交给 UI 主题插件套主题（先落兼容的主干皮肤） */
+        if (REGISTRY && typeof REGISTRY.pickInternal === 'function'
+            && REGISTRY.pickInternal(key, (base) => setTheme(base))) { mark(); return; }
+        setTheme(key);
+        /* 主干皮肤：若当前被插件主题盖着，让插件回 original，主干皮肤才真正生效 */
+        if (REGISTRY && typeof REGISTRY.yieldToPlugin === 'function') REGISTRY.yieldToPlugin();
+        return;
+      }
       if (el.dataset.shape) { setWire({ shape: el.dataset.shape }); return; }
       if (el.dataset.dash) { setWire({ dash: el.dataset.dash }); return; }
       if (el.dataset.color !== undefined) { setColor(el.dataset.color || ''); return; }
@@ -462,6 +486,7 @@
         S.theme = d.theme;
         S.wire = d.wire;
         save(); apply(); mark();
+        if (REGISTRY && typeof REGISTRY.yieldToPlugin === 'function') REGISTRY.yieldToPlugin();
       }
     });
     const w = $('#ctWidth', panel);

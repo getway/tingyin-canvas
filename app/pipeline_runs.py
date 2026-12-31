@@ -48,7 +48,7 @@ RUN_ID_RE = re.compile(r"^run_[a-z0-9]{6,32}$")
 RUN_STATES = ("pending", "running", "awaiting", "paused", "done", "failed", "cancelled")
 # 步级状态：只描述执行进度，不描述等待。
 STEP_STATES = ("pending", "running", "done", "failed", "skipped", "stale")
-KIND_LABEL = {"text": "文本", "image": "图像", "video": "视频", "compose": "合成"}
+KIND_LABEL = {"text": "文本", "image": "图像", "video": "视频", "audio": "音频", "compose": "合成"}
 
 MAX_LOG = 240          # 事件流上限：再长前端也不会读完，只是把 JSON 撑大
 MAX_ARTIFACT_CHARS = 200_000   # 单步产物上限，挡住模型偶尔把整篇剧本回显
@@ -221,14 +221,7 @@ def _new_id() -> str:
 
 def create(pipeline_id: str, canvas_id: str = "", gates: dict | None = None,
            source: str = "") -> dict:
-    """按流程配置生成一个 run。步骤从配置复制一份快照——
-
-    为什么不引用配置：用户在跑的过程中改设置页，不应该改变正在跑的这次的定义。
-    快照也让「这次到底按什么规格跑的」永远可查。
-
-    `source` 是这一趟的原始输入（剧本正文）。它必须落在 run 里，
-    不能只留在前端输入框：跑完回头看「当时喂进去的是什么」是唯一的复盘依据。
-    """
+    """按流程配置生成一个 run 快照，同时保留原始输入 `source` 供复盘。"""
     from . import agent_pipelines
 
     if not str(canvas_id or "").strip():
@@ -252,47 +245,32 @@ def create(pipeline_id: str, canvas_id: str = "", gates: dict | None = None,
         gate = raw.get("gate") if isinstance(raw.get("gate"), dict) else {}
         pick = overrides.get(sid) if isinstance(overrides.get(sid), dict) else {}
         steps.append({
-            "id": sid,
-            "name": str(raw.get("name") or sid),
+            "id": sid, "name": str(raw.get("name") or sid),
             "kind": str(raw.get("capability") or "text"),
             "skill": str(raw.get("skill") or ""),
+            "skill_pack": copy.deepcopy(raw.get("skill_pack") or {}),
             "provider": str((raw.get("resolved") or {}).get("provider") or ""),
             "model": str((raw.get("resolved") or {}).get("model") or ""),
-            # 配置层已把 when 归一成 before / after 两个布尔，这里只允许建 run 时临时覆盖
-            # （「这次全程无人值守」是合理的临时决定，不该逼用户去改配置）。
             "gate_before": bool(pick.get("before", gate.get("before") is True)),
             "gate_after": bool(pick.get("after", gate.get("after") is True)),
             "gate": {"note": str(gate.get("note") or ""),
                      "groups": copy.deepcopy(gate.get("groups") or [])},
             "params": copy.deepcopy(raw.get("params") or {}),
-            "status": "pending",
-            "waiting": "",
-            "params_confirmed": False,
-            "result_confirmed": False,
-            "artifacts": None,
-            "attempt": 0,
-            "error": "",
-            "started_at": 0,
-            "ended_at": 0,
+            "status": "pending", "waiting": "",
+            "params_confirmed": False, "result_confirmed": False,
+            "artifacts": None, "attempt": 0, "error": "",
+            "started_at": 0, "ended_at": 0,
         })
     if not steps:
         raise PipelineError("这个流程的步骤全部停用了")
 
     run = {
-        "version": VERSION,
-        "id": _new_id(),
-        "pipeline_id": str(pipeline_id),
+        "version": VERSION, "id": _new_id(), "pipeline_id": str(pipeline_id),
         "pipeline_name": str(pipe.get("name") or pipeline_id),
-        "canvas_id": str(canvas_id),
-        "source": str(source or "")[:MAX_SOURCE],
-        "status": "pending",
-        "cursor": 0,
-        "stop_after": None,
-        "steps": steps,
-        "log": [],
-        "error": "",
-        "created_at": _now(),
-        "updated_at": _now(),
+        "canvas_id": str(canvas_id), "source": str(source or "")[:MAX_SOURCE],
+        "status": "pending", "cursor": 0, "stop_after": None,
+        "steps": steps, "log": [], "error": "",
+        "created_at": _now(), "updated_at": _now(),
     }
     _log(run, "create", f"建立执行：{run['pipeline_name']}（{len(steps)} 步）")
     return save(run)
@@ -456,14 +434,7 @@ def _spawn(run_id: str) -> None:
 
 def start(run_id: str, from_step: str = "", only_step: str = "",
           stop_after: str = "") -> dict:
-    """把 run 推到 running 并唤醒执行线程。
-
-    * 不传任何参数 = 从当前游标接着跑到底；
-    * `from_step` = 从这一步开始（这一步必须是 pending / stale / failed，否则拒绝，
-      否则「重跑」会变成「跳过」）；
-    * `only_step` = 只跑这一步就停；
-    * `stop_after` = 跑到这一步结束后停。
-    """
+    """把 run 推到 running 并唤醒执行线程（支持 from_step / only_step / stop_after）。"""
     run = load(run_id)
     if run["status"] == "running":
         raise PipelineError("这个执行正在跑，等它停或先取消", 409)
@@ -472,7 +443,6 @@ def start(run_id: str, from_step: str = "", only_step: str = "",
 
     steps = run["steps"]
     index = {str(s.get("id")): i for i, s in enumerate(steps)}
-
     if from_step:
         if from_step not in index:
             raise PipelineError(f"没有这一步：{from_step}", 404)
@@ -481,24 +451,19 @@ def start(run_id: str, from_step: str = "", only_step: str = "",
         if step["status"] == "done" and not step.get("waiting"):
             raise PipelineError(f"「{step['name']}」已经完成；要重跑请显式重跑这一步", 409)
         run["cursor"] = idx
-        # 从这一步重跑，意味着之前的确认对它不再成立
-        step["params_confirmed"] = False
-        step["result_confirmed"] = False
-        step["waiting"] = ""
+        step["params_confirmed"] = step["result_confirmed"] = False
+        step["waiting"] = step["error"] = ""
         if step["status"] in ("done", "failed"):
             step["status"] = "pending"
-        step["error"] = ""
 
     if only_step:
         if only_step not in index:
             raise PipelineError(f"没有这一步：{only_step}", 404)
-        run["cursor"] = index[only_step]
-        run["stop_after"] = index[only_step]
+        run["cursor"] = run["stop_after"] = index[only_step]
         target = steps[index[only_step]]
-        if target["status"] == "done" and not target.get("waiting"):
+        if target["status"] in ("done", "failed") and not target.get("waiting"):
             target["status"] = "pending"
-            target["params_confirmed"] = False
-            target["result_confirmed"] = False
+            target["params_confirmed"] = target["result_confirmed"] = False
         target["error"] = ""
     elif stop_after:
         if stop_after not in index:
@@ -507,13 +472,15 @@ def start(run_id: str, from_step: str = "", only_step: str = "",
     else:
         run["stop_after"] = None
 
-    # 前置确认没过的，先停在闸上，不要悄悄跳过
-    run["status"] = "running"
-    run["error"] = ""
+    cur = steps[run["cursor"]]
+    if cur["status"] == "failed" and not cur.get("waiting"):
+        cur["status"], cur["error"] = "pending", ""
+
+    run["status"], run["error"] = "running", ""
     _CANCEL.discard(run_id)
-    _log(run, "start", f"开始执行，从「{steps[run['cursor']]['name']}」起"
-                       + (f"，到「{steps[run['stop_after']]['name']}」止"
-                          if run.get("stop_after") is not None else ""))
+    tail = (f"，到「{steps[run['stop_after']]['name']}」止"
+            if run.get("stop_after") is not None else "")
+    _log(run, "start", f"开始执行，从「{steps[run['cursor']]['name']}」起{tail}")
     save(run)
     _spawn(run_id)
     return _public(run)

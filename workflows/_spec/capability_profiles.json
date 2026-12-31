@@ -80,6 +80,29 @@
       "verified": "2026-11-16"
     },
     {
+      "id": "h3-i2v-4step",
+      "title": "H3 首帧图生视频（4 步 turbo）",
+      "match": {
+        "workflow": [
+          "h3-04*",
+          "h3-i2v*"
+        ]
+      },
+      "ops": [
+        "video.flf2v",
+        "video.i2v"
+      ],
+      "limits": {
+        "maxImageReferences": 2,
+        "maxVideoReferences": 0,
+        "maxAudioReferences": 0,
+        "minDuration": 1,
+        "maxDuration": 15
+      },
+      "note": "首帧必填、尾帧可选：只给首帧就是图生视频，两帧都给走首尾帧。fl2va 底模 + 4 步 turbo LoRA 的原生链，每段只写一个镜头运动。",
+      "verified": "2026-12-25"
+    },
+    {
       "id": "h3-multiref",
       "title": "H3 多参参考生视频",
       "match": {

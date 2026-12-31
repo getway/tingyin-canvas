@@ -112,8 +112,19 @@ def from_preset(preset_id: str, node: str, input_name: str, default: Any) -> dic
 
 
 def from_user(node: str, input_name: str, default: Any, **extra: Any) -> dict:
-    """用户在 config 里自己写的参数：类型由默认值推断，范围可显式给。"""
-    if isinstance(default, bool):
+    """用户在 config 里自己写的参数：类型由默认值推断，范围可显式给。
+
+    导入映射 / 参数面板可以显式指定控件语义（``type``）：开关、下拉枚举、
+    图片槽这类光看默认值猜不出来（图片槽的默认值只是一个文件名，和普通
+    文本没区别），猜错了前端就摆错控件。显式 type 只认 TYPES 里的，
+    ``switch`` 是前端控件名、落盘统一成 ``bool``。
+    """
+    wanted = str(extra.get("type") or "").strip().lower()
+    if wanted == "switch":
+        wanted = "bool"
+    if wanted in TYPES:
+        kind = wanted
+    elif isinstance(default, bool):
         kind = "bool"
     elif isinstance(default, int):
         kind = "int"
@@ -121,6 +132,13 @@ def from_user(node: str, input_name: str, default: Any, **extra: Any) -> dict:
         kind = "float"
     else:
         kind = "text"
+    if kind == "bool" and not isinstance(default, bool):
+        default = str(default).strip().lower() in ("true", "1", "on", "开")
+    if kind in NUMERIC and isinstance(default, str):
+        try:
+            default = int(default) if kind == "int" else float(default)
+        except ValueError:
+            default = 0 if kind == "int" else 0.0
     entry = {
         "id": str(extra.get("id") or f"c_{re.sub(r'[^a-z0-9]+', '_', str(input_name).lower())}"),
         "node": str(node),
@@ -145,7 +163,13 @@ def from_user(node: str, input_name: str, default: Any, **extra: Any) -> dict:
             entry["step"] = 1
     if extra.get("options"):
         entry["type"] = "enum"
-        entry["options"] = list(extra["options"])
+        entry["options"] = [str(item) for item in extra["options"]]
+        # 枚举默认值必须在 options 里，否则 validate 直接把整条降级固定；
+        # 用户刚改完枚举清单、旧默认值被删掉时，落到第一项并在面板上可见。
+        if entry.get("default") not in entry["options"]:
+            entry["default"] = entry["options"][0]
+    if extra.get("widget"):
+        entry["widget"] = str(extra["widget"])
     return entry
 
 

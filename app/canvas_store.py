@@ -29,7 +29,7 @@ from typing import Any, Iterable
 
 from fastapi import HTTPException
 
-from . import canvas_index, config
+from . import canvas_graph, canvas_index, config
 
 log = logging.getLogger("storyboard.canvas")
 
@@ -181,7 +181,10 @@ def _blank_fields() -> dict:
         "nodes": [],
         "connections": [],
         "logs": [],
-        "settings": {},
+        # h3Tidy：基线载入时对没标过的画布自动 tidyLayout（旧画布首次整理）。
+        # 本机新建的画布从出生就标上——用户摆好的布局刷新时不许被当旧画布重排
+        # （2026-12-18 QA P1）；导入的旧画布不走这里，整理行为不变。
+        "settings": {"h3Tidy": True},
         "viewport": {"x": 0, "y": 0, "s": 1},
     }
 
@@ -554,6 +557,8 @@ def purge_deleted(kind: str = "") -> dict:
 
 def update_meta(canvas_id: str, patch: dict) -> dict:
     canvas = load_canvas(canvas_id)
+    if patch.get("title") is None and patch.get("name") is not None:
+        patch = {**patch, "title": patch["name"]}   # name 是 title 的别名
     for key in ("title", "icon", "owner", "color", "project", "cover"):
         if patch.get(key) is not None:
             value = str(patch.get(key) or "").strip()
@@ -631,6 +636,11 @@ def save_nodes(canvas_id: str, payload: dict) -> dict:
         canvas["logs"] = payload["logs"][-500:]
     if isinstance(payload.get("settings"), dict):
         canvas["settings"] = payload["settings"]
+    # 图结构非法（环路/悬空/自连/重复连线 id）拒绝落盘，不靠前端打开清理
+    try:
+        canvas_graph.validate(canvas.get("nodes"), canvas.get("connections"))
+    except canvas_graph.GraphError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     save_canvas(canvas)
     return canvas
 
@@ -674,6 +684,10 @@ def append_connection(canvas_id: str, conn: dict) -> dict:
             return canvas          # 幂等：重复点回填不该长出两条平行线
     conn = dict(conn)
     conn.setdefault("id", f"c_{uuid.uuid4().hex[:10]}")
+    try:
+        canvas_graph.validate(nodes, conns + [conn])
+    except canvas_graph.GraphError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     conns.append(conn)
     save_canvas(canvas)
     return canvas
@@ -735,6 +749,10 @@ def normalize_import_payload(payload) -> dict:
 
 def import_canvas(payload: dict) -> dict:
     canvas = dict(normalize_import_payload(payload))
+    try:
+        canvas_graph.validate(canvas.get("nodes"), canvas.get("connections"))
+    except canvas_graph.GraphError as exc:
+        raise HTTPException(status_code=400, detail=f"导入画布图结构非法：{exc}") from exc
     canvas["id"] = uuid.uuid4().hex
     canvas.setdefault("title", "导入的画布")
     canvas["title"] = str(canvas["title"])[:80]

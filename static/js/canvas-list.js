@@ -3,7 +3,7 @@
 'use strict';
 
 const $ = s => document.querySelector(s);
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const esc = s => window.TingyinDOM.esc(s);
 const KIND = 'h3';
 /* 「未分组」在 activeProject 里的哨兵值：它不是真实项目名，只用来把缺省分组
    当成一个文件夹入口（顶层给它一张卡，点进去看里面画布）。 */
@@ -23,11 +23,25 @@ const state = {
   view: 'all',
   sort: 'updated',
   layout: 'grid',
+  /* 三态：loaded=false 是「还在读」（不许先画「还没有画布」/0 台），
+     loadError 非空是「读失败」（错误态 + 重试，不许装空）。
+     只有 loaded 且无错且列表真空，才是真空状态。 */
+  loaded: false,
+  loadError: '',
 };
 
 /* 文件夹管理键（重命名 / 删除）的小图标：项目即文件夹，入口现在挂在文件夹标题上。 */
 const ICON_EDIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/></svg>';
 const ICON_DEL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>';
+
+/* 画布卡操作条改成图标键（2026-12-26）：6 枚文字键合计 286px，列宽最小 262px 的网格里
+   会超出卡片左缘，被 .card 的 overflow:hidden 裁掉「打开」；置顶态「取消置顶」更宽。
+   图标键定宽 28px 与文件夹卡的管理键同一口径，文案只留给移动端底栏与 title / aria-label。 */
+const ICON_OPEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 5h6v6"/><path d="M19 5l-8 8"/><path d="M17 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4"/></svg>';
+const ICON_COVER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2.4"/><circle cx="8.5" cy="10" r="1.3"/><path d="M3.5 16.5l4.5-4 3.5 2.6 3.5-3.8 5.5 5.2"/></svg>';
+const ICON_MOVE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+const ICON_PIN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 4h6l-1 5 3 3H7l3-3z"/><path d="M12 12v8"/></svg>';
+const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>';
 
 /* 渐变封面调色板：无缩略图时按画布 id 稳定取一套，仿参考作品库的彩色封面。
    纯装饰配色，不参与任何业务判定；深浅主题都可读。 */
@@ -53,14 +67,8 @@ function describeCanvas(c) {
   return `${shots} 段镜头 · ${nodes} 个节点${c.project ? ' · ' + projectLabel(c.project) : ''}`;
 }
 
-function toast(msg, isErr) {
-  const el = $('#toast');
-  el.textContent = msg;
-  el.classList.toggle('err', !!isErr);
-  el.classList.add('show');
-  clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.remove('show'), isErr ? 4200 : 2000);
-}
+/* 轻提示只有一份实现（lib/dom.js 队列叠加 + aria-live），这里一行转发 */
+function toast(msg, bad, opts) { return window.TingyinDOM.toast(msg, bad, opts); }
 
 async function api(url, opt = {}) { return window.TingyinAPI.getDetail(url, opt); }
 
@@ -100,7 +108,10 @@ async function renameProject(oldName) {
       note: '该文件夹下的画布会一起改到新名字。', okText: '保存'
     })
     : prompt('新文件夹名称', cleanOld);
-  if (newName === null || !String(newName || '').trim()) return;
+  if (newName === null) return;
+  if (!String(newName || '').trim()) {
+    toast(`文件夹名称不能为空，已保留原名「${projectLabel(cleanOld)}」`, true); return;
+  }
   const cleanNew = String(newName).trim();
   if (cleanNew === cleanOld) return;
   if (state.customProjects.includes(cleanNew)) {
@@ -188,16 +199,103 @@ async function moveCanvas(canvas) {
   } catch (err) { toast('移动失败：' + err.message, true); }
 }
 
+/* 加载三态：失败不抛给调用方（各动作的 catch 会重复弹 toast），
+   而是落进 state.loadError 由 renderGrid 画错误态 + 重试；
+   已有旧数据时保留旧列表只挂错误条，不把好数据洗成空。
+   序号防竞态：慢的旧请求回来不许覆盖新一轮结果。 */
+let loadSeq = 0;
 async function load() {
-  const data = await api(`/api/canvases?kind=${KIND}`);
-  state.canvases = Array.isArray(data.canvases) ? data.canvases : [];
-  state.corrupt = Array.isArray(data.corrupt) ? data.corrupt : [];
-  const trash = await api(`/api/canvases/trash?kind=${KIND}`);
-  state.trash = Array.isArray(trash.canvases) ? trash.canvases : [];
+  const seq = ++loadSeq;
+  try {
+    const data = await api(`/api/canvases?kind=${KIND}`);
+    if (seq !== loadSeq) return false;
+    state.canvases = Array.isArray(data.canvases) ? data.canvases : [];
+    state.corrupt = Array.isArray(data.corrupt) ? data.corrupt : [];
+    state.loaded = true;
+    state.loadError = '';
+  } catch (err) {
+    if (seq !== loadSeq) return false;
+    state.loaded = true;
+    state.loadError = err.message || '读取失败';
+    if (state.canvases.length || state.customProjects.length) {
+      toast('画布列表刷新失败：' + state.loadError, true);
+    }
+    renderSide();
+    renderGrid();
+    renderLoadError();
+    return false;
+  }
+  try {
+    const trash = await api(`/api/canvases/trash?kind=${KIND}`);
+    if (seq !== loadSeq) return false;
+    state.trash = Array.isArray(trash.canvases) ? trash.canvases : [];
+    $('#trashCount').textContent = state.trash.length;
+  } catch (err) {
+    /* 回收站读不到只影响它自己的计数：显「—」，不冒充 0 */
+    if (seq === loadSeq) $('#trashCount').textContent = '—';
+  }
   renderSide();
   renderGrid();
   renderCorrupt();
-  $('#trashCount').textContent = state.trash.length;
+  renderLoadError();
+  return true;
+}
+
+/* 错误条：有旧数据时列表照常看，条上说明这次刷新没读到 + 重试；
+   没数据时 renderGrid 的空状态区本身就是错误态，这里不重复挂。 */
+function renderLoadError() {
+  let bar = $('#loadErrorBar');
+  const show = !!state.loadError && state.canvases.length > 0;
+  if (!show) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'loadErrorBar';
+    bar.className = 'ux-error-bar';
+    bar.setAttribute('role', 'alert');
+    const content = $('.content');
+    content.insertBefore(bar, content.firstChild);
+  }
+  bar.innerHTML = `<span>画布列表刷新失败（${esc(state.loadError)}），下面是上次读到的数据。</span>`
+    + '<button class="btn ghost" data-load-retry>重试</button>';
+  bar.querySelector('[data-load-retry]').onclick = () => { load(); };
+}
+
+/* 坏掉的画布文件：说明一句 + 每台一个「从备份修复」。修复走
+   POST /api/canvases/<id>/repair（只对读不出 JSON 的文件动手，好的画布后端会 409）。 */
+function renderCorrupt() {
+  let bar = $('#corruptBar');
+  if (!state.corrupt.length) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'corruptBar';
+    bar.className = 'corrupt-bar';
+    const content = $('.content');
+    content.insertBefore(bar, content.firstChild);
+  }
+  const tip = `有 ${state.corrupt.length} 台画布的文件已损坏，列表里看不到它们`
+    + '（文件还在 data/canvases，修复前不会动它）。';
+  bar.innerHTML = `<span>${esc(tip)}</span>` + state.corrupt.map(row =>
+    `<button class="btn ghost" data-repair="${esc(row.id)}">从备份修复 ${esc(String(row.id).slice(0, 8))}</button>`
+  ).join('');
+  bar.querySelectorAll('[data-repair]').forEach(btn => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await api(`/api/canvases/${encodeURIComponent(btn.dataset.repair)}/repair`, { method: 'POST' });
+        toast('已从备份恢复');
+        await load();
+      } catch (err) {
+        toast('修复失败：' + err.message, true);
+        btn.disabled = false;
+      }
+    };
+  });
 }
 
 /* 坏掉的画布文件：说明一句 + 每台一个「从备份修复」。修复走
@@ -360,12 +458,12 @@ function cardHtml(c) {
         <span>编辑于 ${timeAgo(c.updated_at)}</span>
         <div class="spacer" style="flex:1"></div>
         <div class="card-actions">
-          <button class="btn" data-open="${esc(c.id)}">打开</button>
-          <button class="btn" data-setcover="${esc(c.id)}" title="自选封面图">封面</button>
-          <button class="btn" data-move="${esc(c.id)}" title="移到文件夹">移动</button>
-          <button class="btn" data-pin="${esc(c.id)}" title="置顶">${c.pinned ? '取消置顶' : '置顶'}</button>
-          <button class="btn" data-dup="${esc(c.id)}">复制</button>
-          <button class="btn danger" data-del="${esc(c.id)}">删除</button>
+          <button class="btn" data-open="${esc(c.id)}" title="打开" aria-label="打开">${ICON_OPEN}<span class="act-t">打开</span></button>
+          <button class="btn" data-setcover="${esc(c.id)}" title="自选封面图" aria-label="自选封面图">${ICON_COVER}<span class="act-t">封面</span></button>
+          <button class="btn" data-move="${esc(c.id)}" title="移到文件夹" aria-label="移到文件夹">${ICON_MOVE}<span class="act-t">移动</span></button>
+          <button class="btn${c.pinned ? ' on' : ''}" data-pin="${esc(c.id)}" title="${c.pinned ? '取消置顶' : '置顶'}" aria-label="${c.pinned ? '取消置顶' : '置顶'}">${ICON_PIN}<span class="act-t">${c.pinned ? '取消置顶' : '置顶'}</span></button>
+          <button class="btn" data-dup="${esc(c.id)}" title="复制画布" aria-label="复制画布">${ICON_COPY}<span class="act-t">复制</span></button>
+          <button class="btn danger" data-del="${esc(c.id)}" title="删除画布" aria-label="删除画布">${ICON_DEL}<span class="act-t">删除</span></button>
         </div>
       </div>
     </div>
@@ -392,8 +490,8 @@ function folderCardHtml(g) {
     ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.remove()">`
     : `<div class="folder-card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg></div>`;
   const mgmt = ungrouped ? '' : `<span class="folder-mgmt">
-    <button class="folder-mgmt-btn" data-folder-rename="${esc(g.name)}" title="重命名文件夹">${ICON_EDIT}</button>
-    <button class="folder-mgmt-btn" data-folder-del="${esc(g.name)}" title="删除文件夹（画布移回未分组）">${ICON_DEL}</button>
+    <button class="folder-mgmt-btn" data-folder-rename="${esc(g.name)}" title="重命名文件夹" aria-label="重命名文件夹「${esc(label)}」">${ICON_EDIT}</button>
+    <button class="folder-mgmt-btn" data-folder-del="${esc(g.name)}" title="删除文件夹（画布移回未分组）" aria-label="删除文件夹「${esc(label)}」（画布移回未分组）">${ICON_DEL}</button>
   </span>`;
   const latest = g.canvases.reduce((m, c) => Math.max(m, Number(c.updated_at) || 0), 0);
   const meta = !g.canvases.length ? '空文件夹 · 点击进入' : `${g.canvases.length} 台画布 · 编辑于 ${timeAgo(latest)}`;
@@ -418,26 +516,67 @@ function renderGrid() {
      点进某个文件夹后才显示该文件夹的画布卡。 */
   const atFolderHome = state.view === 'folder' && !state.activeProject;
   const folders = atFolderHome ? folderGroupsForHome() : [];
-  $('#boardCount').textContent = atFolderHome ? `${folders.length} 个文件夹` : `${list.length} 台`;
-  /* 空状态口径跟着视图：文件夹顶层空的是「文件夹」，说「还没有画布」会误导。 */
-  const empty = $('#emptyState');
-  empty.hidden = atFolderHome ? folders.length > 0 : list.length > 0;
-  empty.querySelector('b').textContent = atFolderHome ? '还没有文件夹' : '还没有画布';
-  empty.querySelector('small').textContent = atFolderHome
-    ? '点上方「新建文件夹」，把画布分组'
-    : '新建一块画布，或从旧工程导入';
-  const emptyBtn = $('#emptyCreate');
-  emptyBtn.textContent = atFolderHome ? '新建文件夹' : '新建画布';
-  emptyBtn.onclick = atFolderHome ? () => $('#newFolderBtn').click() : createCanvas;
   const grid = $('#grid');
   /* 文件夹卡的列表形态由 .as-folder.as-list 自己接管，所以 as-list 两种视图都生效。 */
   grid.className = 'grid' + (state.layout === 'list' ? ' as-list' : '') + (atFolderHome ? ' as-folder' : '');
+  const empty = $('#emptyState');
+  const emptyBtn = $('#emptyCreate');
+
+  /* 还在读：计数与空状态都不许抢跑成「0 台 / 还没有画布」 */
+  if (!state.loaded) {
+    $('#boardCount').textContent = '正在读取…';
+    empty.hidden = true;
+    grid.innerHTML = '<div class="ux-loading" role="status">正在读取画布…</div>';
+    return;
+  }
+
+  const shown = atFolderHome ? folders.length : list.length;
+  /* 读失败且手里没数据：计数显「—」，空状态区变错误态带重试，
+     不许装成真空（用户会以为画布全没了）。有旧数据走错误条。 */
+  const failedEmpty = !!state.loadError && shown === 0;
+  $('#boardCount').textContent = failedEmpty ? '—'
+    : atFolderHome ? `${folders.length} 个文件夹` : `${list.length} 台`;
+
+  /* 搜索无结果 ≠ 还没有画布：带上搜索词 + 清除按钮，
+     否则用户搜错字会被告知「还没有画布」以为数据丢了。 */
+  const query = state.search.trim();
+  const searching = !!query && shown === 0 && !failedEmpty;
+
+  empty.hidden = shown > 0;
+  if (failedEmpty) {
+    empty.querySelector('b').textContent = '画布列表没读出来';
+    empty.querySelector('small').textContent = state.loadError + '。画布数据还在，先重试一次。';
+    emptyBtn.textContent = '重试';
+    emptyBtn.onclick = () => { load(); };
+  } else if (searching) {
+    empty.querySelector('b').textContent = `没有找到「${query}」`;
+    empty.querySelector('small').textContent = atFolderHome
+      ? '没有文件夹或画布标题匹配这个词，换个词或清除搜索'
+      : '没有画布标题匹配这个词，换个词或清除搜索';
+    emptyBtn.textContent = '清除搜索';
+    emptyBtn.onclick = () => {
+      state.search = '';
+      const input = $('#searchInput');
+      if (input) { input.value = ''; input.focus(); }
+      renderGrid();
+    };
+  } else {
+    /* 空状态口径跟着视图：文件夹顶层空的是「文件夹」，说「还没有画布」会误导。 */
+    empty.querySelector('b').textContent = atFolderHome ? '还没有文件夹' : '还没有画布';
+    empty.querySelector('small').textContent = atFolderHome
+      ? '点上方「新建文件夹」，把画布分组'
+      : '新建一块画布，或从旧工程导入';
+    emptyBtn.textContent = atFolderHome ? '新建文件夹' : '新建画布';
+    emptyBtn.onclick = atFolderHome ? () => $('#newFolderBtn').click() : createCanvas;
+  }
+
   let html = '';
   if (atFolderHome) {
     html = folders.map(folderCardHtml).join('');
-  } else {
+  } else if (shown > 0) {
     html = newCardHtml() + list.map(cardHtml).join('');
   }
+  /* shown===0 时空状态区已经给了唯一入口，不再叠一张「新建画布」卡 */
   grid.innerHTML = html;
 
   const create = $('#gridCreate');
@@ -487,18 +626,32 @@ function renderGrid() {
   });
   grid.querySelectorAll('[data-del]').forEach(el => {
     el.onclick = async () => {
+      const canvas = state.canvases.find(item => item.id === el.dataset.del);
+      const name = (canvas && canvas.title) || '未命名画布';
       const ok = window.siteConfirm
         ? await window.siteConfirm({
           title: '移入回收站',
-          message: '把这块画布移入回收站？',
+          message: `把画布「${name}」移入回收站？`,
           note: '画布里的素材不会被删除，之后能在回收站恢复。',
           okText: '移入回收站'
         })
-        : confirm('移入回收站？画布里的素材不会被删除。');
+        : confirm(`把画布「${name}」移入回收站？画布里的素材不会被删除。`);
       if (!ok) return;
       try {
         await api(`/api/canvases/${encodeURIComponent(el.dataset.del)}`, { method: 'DELETE' });
-        toast('已移入回收站');
+        toast(`已把「${name}」移入回收站`, false, {
+          action: {
+            label: '撤销',
+            onClick: async () => {
+              try {
+                await api(`/api/canvases/${encodeURIComponent(el.dataset.del)}/restore`,
+                  { method: 'POST' });
+                toast(`已恢复「${name}」`);
+                await load();
+              } catch (err) { toast('恢复失败：' + err.message, true); }
+            },
+          },
+        });
         await load();
       } catch (err) { toast('删除失败：' + err.message, true); }
     };
@@ -531,13 +684,15 @@ function startRename(el) {
   input.focus(); input.select();
   const commit = async () => {
     const value = input.value.trim();
-    if (!value || value === old) { renderGrid(); return; }
+    /* 空名/没改不许静默保留还报「已重命名」（2026-12-18 QA）：如实说。 */
+    if (!value) { toast(`名称不能为空，已保留原名「${old}」`, true); renderGrid(); return; }
+    if (value === old) { renderGrid(); return; }
     try {
       await api(`/api/canvases/${encodeURIComponent(id)}/meta`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: value }),
       });
-      toast('已重命名');
+      toast(`已重命名为「${value}」`);
     } catch (err) { toast('重命名失败：' + err.message, true); }
     await load();
   };
@@ -592,13 +747,15 @@ function renderTrash() {
   });
   box.querySelectorAll('[data-purge]').forEach(el => {
     el.onclick = async () => {
+      const canvas = state.trash.find(item => item.id === el.dataset.purge);
+      const name = (canvas && canvas.title) || '未命名画布';
       const ok = window.siteConfirm
         ? await window.siteConfirm({
           title: '彻底删除画布',
-          message: '这块画布和它的节点会从磁盘移除，无法恢复。',
+          message: `画布「${name}」和它的节点会从磁盘移除，无法恢复。`,
           okText: '彻底删除', danger: true
         })
-        : confirm('彻底删除后不可恢复，确定？');
+        : confirm(`彻底删除画布「${name}」后不可恢复，确定？`);
       if (!ok) return;
       try {
         await api(`/api/canvases/${encodeURIComponent(el.dataset.purge)}/purge`, { method: 'DELETE' });
@@ -782,6 +939,7 @@ function bind() {
       $('#exportMenu').hidden = true;
       $('#exportMoreBtn').setAttribute('aria-expanded', 'false');
       const scope = el.dataset.export;
+      if (scope === 'history') { openHistory(); return; }
       const t = window.__canvasTransfer;
       if (scope === 'project') {
         if (t && state.activeProject) t.exportProject(state.activeProject);
@@ -815,7 +973,17 @@ function bind() {
     if (e.target.id === 'coverModal') closeCoverDialog();
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !$('#coverModal').hidden) closeCoverDialog();
+    if (e.key !== 'Escape') return;
+    if (!$('#coverModal').hidden) { closeCoverDialog(); return; }
+    /* 导入/导出下拉 Esc 关得掉，焦点还给展开它的箭头 */
+    for (const [menu, caret] of [['#importMenu', '#importMoreBtn'], ['#exportMenu', '#exportMoreBtn']]) {
+      if (!$(menu).hidden) {
+        $(menu).hidden = true;
+        $(caret).setAttribute('aria-expanded', 'false');
+        $(caret).focus();
+        return;
+      }
+    }
   });
   $('#historyClose').onclick = () => { $('#historyPanel').hidden = true; };
 }
@@ -866,11 +1034,11 @@ async function resumeActiveImports() {
 
 async function openHistory() {
   try {
-    const data = await api('/api/imports?limit=100&items=true');
-    renderHistory(data.jobs || []);
+    const data = await api('/api/jobs?limit=100&items=true');
+    renderHistory((data.jobs || []).filter(j => j.kind === 'import' || j.kind === 'export'));
     $('#historyPanel').hidden = false;
   } catch (err) {
-    toast('读取导入记录失败：' + err.message, true);
+    toast('读取导入导出记录失败：' + err.message, true);
   }
 }
 
@@ -892,7 +1060,7 @@ function exportAllNow() {
 function renderHistory(jobs) {
   const box = $('#historyList');
   if (!jobs.length) {
-    box.innerHTML = '<div class="empty" style="padding:40px 0"><b>还没有导入记录</b><small>导入画布或全量包后，这里会保留服务端的执行结果</small></div>';
+    box.innerHTML = '<div class="empty" style="padding:40px 0"><b>还没有导入导出记录</b><small>导入/导出后，这里保留时间、画布、素材、缺失与状态，可查看重试</small></div>';
     return;
   }
   box.innerHTML = jobs.map(job => {
@@ -905,16 +1073,22 @@ function renderHistory(jobs) {
         <span style="color:var(--text3);font-size:11px">${timeAgo(job.created_at)}</span>
         <div class="history-actions">
           <button class="btn" data-detail>详情</button>
+          ${['partial','failed','cancelled'].includes(job.status) ? '<button class="btn" data-retry>重试</button>' : ''}
+          ${job.kind === 'export' && ['succeeded','partial'].includes(job.status) ? '<button class="btn" data-download>下载包</button>' : ''}
           <button class="btn danger" data-del>删除记录</button>
         </div>
       </div>
       <div class="history-sub">
-        <span>${esc((job.sources || []).join('、'))}</span>
-        <span>画布 ${job.imported || 0}${job.failed ? ` / 失败 ${job.failed}` : ''}</span>
+        <span>${esc((job.sources || []).join('、') || job.filename || '')}</span>
+        <span>${new Date(job.created_at).toLocaleString()}</span>
+        <span>画布 ${job.kind === 'export' ? (job.canvases || 0) : (job.imported || 0)}${job.failed ? ` / 失败 ${job.failed}` : ''}</span>
         ${job.assets ? `<span>素材 ${job.assets}</span>` : ''}
-        ${job.project ? `<span>目标项目 ${esc(job.project)}</span>` : ''}
+        ${job.missing ? `<span style="color:var(--danger)">缺失 ${job.missing}</span>` : ''}
+        ${(job.failed_assets || []).length ? `<span style="color:var(--danger)">损坏跳过 ${job.failed_assets.length}</span>` : ''}
+        ${(job.conflicts || []).length ? `<span>冲突 ${job.conflicts.length}</span>` : ''}
+        ${job.package_path ? `<span>包 ${esc(job.filename || job.package_path)}</span>` : ''}
+        ${job.project ? `<span>项目 ${esc(job.project)}</span>` : ''}
         ${job.source_project && job.source_project !== job.project ? `<span>包内项目 ${esc(job.source_project)}</span>` : ''}
-        ${job.status === 'running' && job.total ? `<span>${job.processed || 0}/${job.total}</span>` : ''}
         ${job.error ? `<span style="color:var(--danger)">${esc(job.error)}</span>` : ''}
       </div>
       <div class="history-items" hidden>
@@ -923,6 +1097,11 @@ function renderHistory(jobs) {
           <span title="${esc(item.error || item.title || item.name)}">${esc(item.title || item.name)}${item.error ? ' · ' + esc(item.error) : ''}</span>
         </div>`).join('') : '<div><em>—</em><span>没有单项明细</span></div>'}
         ${failedItems.length > 60 ? `<div><em>…</em><span>另外 ${failedItems.length - 60} 条</span></div>` : ''}
+        ${(job.missing_urls || job.missing_refs || []).map(u => `<div><em>缺</em><span>${esc(u)}</span></div>`).join('')}
+        ${(job.failed_assets || []).map(a => `<div><em>坏</em><span>${esc(a.path)} · ${esc(a.error || '')}</span></div>`).join('')}
+        ${(job.conflicts || []).map(a => `<div><em>冲</em><span>${esc(a.path)} · ${esc(a.action || '')}</span></div>`).join('')}
+        ${(job.warnings || []).map(w => `<div><em>!</em><span>${esc(w)}</span></div>`).join('')}
+        ${(job.skipped_entries || []).map(w => `<div><em>跳</em><span>${esc(w)}</span></div>`).join('')}
       </div>
     </div>`;
   }).join('');
@@ -933,18 +1112,31 @@ function renderHistory(jobs) {
       const detail = row.querySelector('.history-items');
       detail.hidden = !detail.hidden;
     };
+    const retryBtn = row.querySelector('[data-retry]');
+    if (retryBtn) retryBtn.onclick = async () => {
+      try {
+        const base = jobs.find(j => j.id === jobId).kind === 'export' ? '/api/exports/' : '/api/imports/';
+        const data = await api(base + encodeURIComponent(jobId) + '/retry', { method: 'POST' });
+        toast('已提交重试');
+        if (window.JobDock && data.job) JobDock.watch(data.job.id, { seed: data.job, onHistory: () => openHistory(), onDone: () => { load(); openHistory(); } });
+        $('#historyPanel').hidden = true;
+      } catch (err) { toast('重试失败：' + err.message, true); }
+    };
+    const dlBtn = row.querySelector('[data-download]');
+    if (dlBtn) dlBtn.onclick = () => { location.href = '/api/exports/' + encodeURIComponent(jobId) + '/download'; };
     row.querySelector('[data-del]').onclick = async () => {
       const ok = window.siteConfirm
         ? await window.siteConfirm({
-          title: '删除导入记录',
-          message: '删除这条导入记录？',
-          note: '只删记录，已经导入的画布与素材不受影响。',
+          title: '删除记录',
+          message: '删除这条导入导出记录？',
+          note: '只删记录，已经导入的画布与素材不受影响；导出包文件会一并删除。',
           okText: '删除记录', danger: true
         })
         : confirm('删除这条导入记录？只会删除记录，不影响已导入的画布与素材。');
       if (!ok) return;
       try {
-        await api('/api/imports/' + encodeURIComponent(jobId), { method: 'DELETE' });
+        const kind = (jobs.find(j => j.id === jobId) || {}).kind;
+        await api((kind === 'export' ? '/api/exports/' : '/api/imports/') + encodeURIComponent(jobId), { method: 'DELETE' });
         await openHistory();
       } catch (err) { toast('删除失败：' + err.message, true); }
     };
@@ -1243,5 +1435,6 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') resetRestoredSearch();
 });
 loadAbout();
-load().then(resumeActiveImports).catch(err => toast('加载失败：' + err.message, true));
+/* load() 自己落错误态不抛错；读成功才去捡未完成的导入任务 */
+load().then(ok => { if (ok) resumeActiveImports(); });
 })();

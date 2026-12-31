@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>可灵 Kling 官方视频插件</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <h1>可灵 Kling 官方视频插件</h1>
+      <p class="sub">快手可灵官方视频：文生/图生（首尾帧），AK/SK 签 JWT 鉴权。</p>
+    </div>
+    <span class="pill" id="state">等待主程序握手…</span>
+  </header>
+  <section class="card">
+    <h2>这个包装了什么</h2>
+    <table class="tbl"><tbody>
+      <tr><th>厂商</th><td>可灵 Kling（<code>kling</code>）</td></tr>
+      <tr><th>站点</th><td>国内 <code>https://api-beijing.klingai.com</code> · 全球 <code>https://api-singapore.klingai.com</code></td></tr>
+      <tr><th>只读探测</th><td><code>GET /v1/videos/text2video</code>（任务列表，不生成、不扣费）</td></tr>
+      <tr><th>video</th><td><code>kling-v2-1</code> · kling-v2-1 文生视频 · kling-v2-1-t2v</td></tr>
+      <tr><th>video</th><td><code>kling-v2-1-i2v</code> · kling-v2-1 图生视频（首尾帧） · kling-v2-1-i2v</td></tr>
+      <tr><th>video</th><td><code>kling-v2-master</code> · kling-v2-master 文生视频 · kling-v2-master-t2v</td></tr>
+      <tr><th>video</th><td><code>kling-v2-master-i2v</code> · kling-v2-master 图生视频（首尾帧） · kling-v2-master-i2v</td></tr>
+      <tr><th>video</th><td><code>kling-v1-6</code> · kling-v1-6 文生视频 · kling-v1-6-t2v</td></tr>
+      <tr><th>video</th><td><code>kling-v1-6-i2v</code> · kling-v1-6 图生视频（首尾帧） · kling-v1-6-i2v</td></tr>
+      <tr><th>video</th><td><code>kling-v1-5</code> · kling-v1-5 文生视频 · kling-v1-5-t2v</td></tr>
+      <tr><th>video</th><td><code>kling-v1-5-i2v</code> · kling-v1-5 图生视频（首尾帧） · kling-v1-5-i2v</td></tr>
+    </tbody></table>
+    <p class="hint">Key 框填 <code>AK:SK</code>（冒号分隔）：在可灵开放平台创建 Access Key / Secret Key 后拼成一串填进来，运行时自动签 JWT，不要只填其中一个。国内账号选北京站、全球账号选新加坡站。文生与图生是两个型号条目（图生带 <code>-i2v</code> 后缀）：图生第 1 张图是首帧、第 2 张是尾帧（可选）。本包按公开契约编写，未用真实 AK/SK 实测。</p>
+  </section>
+  <section class="card">
+    <h2>出厂配置（包内只读）</h2>
+    <p class="hint">这里显示 <code>config/defaults.json</code> 的内容。它不含任何凭据。</p>
+    <pre id="factory">读取中…</pre>
+    <div class="row"><button type="button" id="btnRefresh">重新读取</button>
+    <span class="src" id="factorySrc"></span></div>
+  </section>
+  <section class="card">
+    <h2>怎么用起来</h2>
+    <ol class="steps">
+      <li>到「模型接入 → 新建连接」，厂商选 <strong>可灵 Kling</strong>，按账号选北京站或新加坡站。</li>
+      <li>Key 框填 <code>AK:SK</code>（冒号分隔），或填存了 AK:SK 的环境变量名。</li>
+      <li>测连接只打只读任务列表端点，不生成、不扣费；能通说明 AK/SK 与站点对上了。</li>
+      <li>勾选预设型号保存后，画布与 AI 应用库就会出现；先小额试一条 5 秒 std。</li>
+    </ol>
+  </section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

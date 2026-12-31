@@ -270,3 +270,11 @@
   .tc-table .c-src, .tc-table .c-cost { display: none; }
   .tc-stat { width: 100%; }
 }
+@media (max-width: 560px) {
+  /* 360/390 宽：统计卡 4 张等分（原 flex+min-width 84px 会把第 4 张挤出屏外），
+     说明文字不再被 min-width:320px 顶宽 */
+  .tc-head-text { min-width: 0; }
+  .tc-stat { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .tc-stat > div { min-width: 0; padding: 8px 4px; }
+  .tc-search { min-width: 0; }
+}

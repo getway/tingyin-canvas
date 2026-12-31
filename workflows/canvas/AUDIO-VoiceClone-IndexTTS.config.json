@@ -1,0 +1,142 @@
+{
+  "spec_version": 2,
+  "title": "音色克隆 · IndexTTS 2.5（参考音色念台词，可调情绪）",
+  "workflow": "canvas/AUDIO-VoiceClone-IndexTTS.json",
+  "profile": "full",
+  "custom_quota": 2,
+  "expose_extra": [],
+  "outputs": {
+    "primary": {
+      "node": "3",
+      "kind": "audio"
+    },
+    "all": [
+      {
+        "node": "3",
+        "kind": "audio"
+      }
+    ],
+    "routes": [
+      {
+        "node": "3",
+        "kind": "audio",
+        "role": "primary",
+        "label": "克隆语音",
+        "stage": 1,
+        "depth": 1,
+        "only": 1
+      }
+    ]
+  },
+  "locked": [
+    {
+      "node": "2",
+      "input": "lang",
+      "value": "ZH",
+      "reason": "试音台词按中文口语调校；多语种台词另行验证，不默认开放"
+    },
+    {
+      "node": "2",
+      "input": "ref_audio_file",
+      "value": "voices/解说.wav",
+      "reason": "下拉音色库只作「不接参考音频」时的兜底；画布链路恒走 audio 输入（节点描述：接入时优先于下拉）"
+    },
+    {
+      "node": "2",
+      "input": "interval_silence",
+      "value": 200,
+      "reason": "分段间隔静音属长文链路细节，试音单段用不上"
+    },
+    {
+      "node": "2",
+      "input": "auto_split",
+      "value": true,
+      "reason": "节点描述：长文本自动按标点拆段规避后半句咬字退化，保持开启是保真基线"
+    },
+    {
+      "node": "2",
+      "input": "max_chars",
+      "value": 22,
+      "reason": "拆段粒度属长文链路细节，节点默认 22 字是实测咬字稳定点"
+    },
+    {
+      "node": "2",
+      "input": "emo_alpha",
+      "value": 1.0,
+      "reason": "情绪强度随 emotion_mode 一起走，mode=none 时不生效，保持默认"
+    },
+    {
+      "node": "3",
+      "input": "filename_prefix",
+      "value": "audio/VoiceClone-IndexTTS",
+      "reason": "输出解析依赖固定设置"
+    },
+    {
+      "node": "3",
+      "input": "quality",
+      "value": "320k",
+      "reason": "语音要二次进视频/克隆链路，中间产物不压码率"
+    }
+  ],
+  "standard": [
+    {
+      "var": "source_audio",
+      "node": "1",
+      "input": "audio",
+      "scale": {
+        "kind": "identity"
+      },
+      "kind": "slot",
+      "required": true,
+      "slot": {
+        "kind": "audio",
+        "loader": "LoadAudio",
+        "index": 0,
+        "node_input": "audio"
+      }
+    },
+    {
+      "var": "prompt",
+      "node": "2",
+      "input": "text",
+      "scale": {
+        "kind": "identity"
+      }
+    }
+  ],
+  "custom": [
+    {
+      "id": "c_emotion_mode",
+      "node": "2",
+      "input": "emotion_mode",
+      "type": "enum",
+      "label": "情绪控制",
+      "default": "none",
+      "options": ["none", "vector", "text"],
+      "reason": "IndexTTS 2.5 的独门能力：vector 模式开 8 维情绪滑杆、text 模式按描述控制语气；不控制音色本体，标准变量表没有对应量纲"
+    },
+    {
+      "id": "c_emo_text",
+      "node": "2",
+      "input": "emo_text",
+      "type": "text",
+      "label": "情绪描述",
+      "default": "",
+      "reason": "emotion_mode=text 时的语气描述词，与台词语义不同，标准变量表没有第二个文本槽"
+    },
+    {
+      "id": "c_duration_factor",
+      "node": "2",
+      "input": "duration_factor",
+      "type": "float",
+      "label": "语速倍率",
+      "default": 1.0,
+      "min": 0.5,
+      "max": 2.0,
+      "step": 0.05,
+      "reason": "克隆语音相对参考音色的语速缩放是显式听感选择，标准时长量纲（duration_seconds）语义是视频时长，不混用"
+    }
+  ],
+  "fields": [],
+  "mini_cards": {}
+}

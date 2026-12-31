@@ -127,11 +127,13 @@
     var box = img.closest('.h3-media');
     if (!fit || !box) return null;
     var cssW = box.offsetWidth || 0;
-    var px = box.getBoundingClientRect().width || 0;
+    var cssH = box.offsetHeight || 0;
+    var rect = box.getBoundingClientRect();
+    var px = Math.max(rect.width || 0, rect.height || 0);   /* 档位限长边：竖卡按高要档 */
     if (!cssW || !px) return null;
     return {
       src: previewUrl(full, fit.forPx(px)),
-      lg: previewUrl(full, fit.forCard(cssW, 1)),
+      lg: previewUrl(full, fit.forCard(Math.max(cssW, cssH), 1)),
     };
   }
 

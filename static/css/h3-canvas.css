@@ -317,8 +317,18 @@ svg{width:16px;height:16px;flex:none}
   border-top-color:#fff;animation:h3spin .8s linear infinite}
 @keyframes h3spin{to{transform:rotate(360deg)}}
 
+/* 提示词预览默认折叠（2026-12-25 用户：生成节点框里提示词文字太多占满节点）：
+   只显 2 行 + 省略，点「展开全文」才看全文；编辑仍走选中后的 dock/面板。
+   颜色全走语义变量，九主题靠 --h3-* 映射跟随，不硬编码浅色字。 */
 .h3-node-text{padding:10px 12px;font-size:12px;line-height:1.65;color:var(--h3-text-2);
-  max-height:180px;overflow:hidden;white-space:pre-wrap;word-break:break-word}
+  white-space:pre-wrap;word-break:break-word}
+/* clamp 放内层：外层带 padding 时 Chromium 的 line-clamp 会让第 3 行半露出来 */
+.h3-node-text-in{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.h3-node-text.open{max-height:300px;overflow-y:auto}
+.h3-node-text.open .h3-node-text-in{display:block;-webkit-line-clamp:unset;overflow:visible}
+.h3-prompt-fold{display:block;width:100%;padding:5px 12px 8px;border:0;background:transparent;
+  color:var(--h3-accent);font-size:11.5px;font-family:inherit;text-align:left;cursor:pointer}
+.h3-prompt-fold:hover{text-decoration:underline}
 
 /* ---------------- 浮动面板 ---------------- */
 .h3-panel{
@@ -498,6 +508,28 @@ svg{width:16px;height:16px;flex:none}
   text-overflow:ellipsis;cursor:pointer;
 }
 .h3-select:hover{background:var(--h3-pill-hi);color:var(--h3-text)}
+
+/* 音色示例菜单（音色设计类音频节点 examples.prompts：填入 / 复制） */
+.vx-pop{width:340px;max-height:380px;overflow:auto}
+.vx-head{display:flex;flex-direction:column;gap:2px;margin-bottom:10px}
+.vx-head b{font-size:12px;color:var(--h3-text)}
+.vx-head span{font-size:10.5px;color:var(--h3-text-3)}
+.vx-row{display:grid;grid-template-columns:1fr auto;gap:6px;margin-bottom:6px}
+.vx-item{
+  text-align:left;cursor:pointer;border:1px solid var(--h3-line-2);border-radius:9px;
+  background:var(--h3-pill);padding:8px 10px;color:var(--h3-text-2);transition:.14s;
+}
+.vx-item:hover{background:var(--h3-pill-hi);color:var(--h3-text);border-color:rgba(255,255,255,.18)}
+.vx-item b{display:block;font-size:11.5px;color:var(--h3-text);margin-bottom:2px}
+.vx-item span{
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  font-size:10.5px;line-height:1.5;color:var(--h3-text-3);
+}
+.vx-copy{
+  align-self:stretch;border:1px solid var(--h3-line-2);border-radius:9px;background:var(--h3-pill);
+  color:var(--h3-text-3);font-size:10.5px;padding:0 10px;cursor:pointer;white-space:nowrap;transition:.14s;
+}
+.vx-copy:hover{color:var(--h3-text);background:var(--h3-pill-hi)}
 .h3-select:disabled{opacity:.45;cursor:not-allowed}
 .h3-select + .h3-select{margin-top:5px}
 .h3-select option{background:var(--h3-panel);color:var(--h3-text)}

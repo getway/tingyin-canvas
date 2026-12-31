@@ -18,12 +18,13 @@ from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from . import (channel_plugins, comfy, config, export_params, external_api, gen_api,
-               gen_standard, param_studio, plugin_roots, preview_frames, snapshot_audit,
-               snapshots, tasks, workflow_build, workflow_exchange, workflow_import,
+               gen_standard, param_presets, param_studio, plugin_roots, preview_frames,
+               snapshot_audit, routes_native, snapshots, tasks, workflow_build,
+               workflow_exchange, workflow_import, workflow_model_map,
                workflow_spec, workflow_to_ui, workflows)
 
 router = APIRouter()
-
+router.include_router(routes_native.router)
 
 # ------------------------------- 外部 API 模型 -------------------------------
 
@@ -85,7 +86,7 @@ def gen_providers():
 @router.get("/api/gen/models")
 def gen_models(kind: str = "", provider: str = "", tag: str = "", detail: bool = False,
                capability: str = "", source_kind: str = "", billing: str = "",
-               purpose: str = "", include_hidden: bool = False):
+               purpose: str = "", include_hidden: bool = False, canvas: bool = False):
     """模型能力目录：带统一分类 / 来源 / 计费 / 用途元数据，支持按四者筛选。
 
     `include_hidden=1` 连「界面上隐藏」的内置一起返回：体检/回归脚本要覆盖全量，
@@ -94,7 +95,7 @@ def gen_models(kind: str = "", provider: str = "", tag: str = "", detail: bool =
     return gen_api.models(kind=kind, provider=provider, tag=tag, detail=detail,
                           capability=capability, source_kind=source_kind,
                           billing=billing, purpose=purpose,
-                          include_hidden=include_hidden)
+                          include_hidden=include_hidden, canvas=canvas)
 
 
 @router.get("/api/gen/models/presets")
@@ -211,6 +212,53 @@ def imported_workflows():
     return {"models": rows, "total": len(rows), "broken": workflow_import.catalog_unused()}
 
 
+@router.post("/api/gen/models/{model_id:path}/duplicate")
+def duplicate_imported_model(model_id: str, payload: dict = Body(default={})):
+    """复制模板：工作流+契约独立副本，默认下线（见 workflow_import.duplicate_model）。"""
+    try:
+        return workflow_import.duplicate_model(
+            model_id, title=str(payload.get("title") or ""))
+    except workflow_import.ImportFailure as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/gen/models/{model_id:path}/trial")
+def trial_imported_model(model_id: str, payload: dict = Body(default={})):
+    """试运行小样：小尺寸组装+模型映射体检，不提交生成、不占执行端。"""
+    try:
+        return workflow_import.trial_sample(
+            model_id, params=payload.get("params") or {},
+            inventory=payload.get("inventory"))
+    except workflow_import.ImportFailure as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# ------------------------------- 用户参数预设 -------------------------------
+
+@router.get("/api/gen/param-presets")
+def list_param_presets(model_id: str = ""):
+    return {"model_id": model_id, "presets": param_presets.list_presets(model_id)}
+
+
+@router.post("/api/gen/param-presets")
+def save_param_preset(payload: dict = Body(default={})):
+    try:
+        return param_presets.save_preset(
+            str(payload.get("model_id") or ""), str(payload.get("name") or ""),
+            payload.get("params") or {})
+    except param_presets.PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/api/gen/param-presets")
+def delete_param_preset(payload: dict = Body(default={})):
+    try:
+        return param_presets.delete_preset(
+            str(payload.get("model_id") or ""), str(payload.get("name") or ""))
+    except param_presets.PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 # ---------------------------------------------------------------- 与 ComfyUI 编辑器互通
 # 为什么走 query/body 而不是 `/api/workflows/{name:path}/comfy/...`：`path` 转换器会把
 # 后面整段都吃进 name（`a/b.json/comfy/status`），路由永远匹配不上。工作流名本来就可能
@@ -279,6 +327,52 @@ def workflow_comfy_sync(payload: dict = Body(default={})):
         raise HTTPException(status_code=502, detail=f"从 ComfyUI 读取失败：{exc}")
 
 
+@router.post("/api/gen/workflows/comfy/sync-preview")
+def workflow_comfy_sync_preview(payload: dict = Body(default={})):
+    """同步前差异预览（只读）：ComfyUI 那份 vs 画布模板逐节点 diff。
+
+    document 给了就按粘贴的 JSON 比（跨域/鉴权挡住 userdata 时的替代路径），
+    没给就读 ComfyUI userdata 里保存的那份。"""
+    from . import comfy, workflow_bridge
+    name = str(payload.get("name") or "")
+    if not name:
+        raise HTTPException(status_code=400, detail="缺少 name")
+    try:
+        return workflow_bridge.preview_sync(name, payload.get("document"))
+    except workflow_import.ImportFailure as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except comfy.ComfyError as exc:
+        raise HTTPException(status_code=502, detail=f"从 ComfyUI 读取失败：{exc}")
+
+
+@router.post("/api/gen/workflows/comfy/sync-apply")
+def workflow_comfy_sync_apply(payload: dict = Body(default={})):
+    """确认差异后应用同步；应用前自动快照，返回 backup_id 可回滚。"""
+    from . import comfy, workflow_bridge
+    name = str(payload.get("name") or "")
+    if not name:
+        raise HTTPException(status_code=400, detail="缺少 name")
+    try:
+        return workflow_bridge.apply_sync(name, payload.get("document"))
+    except workflow_import.ImportFailure as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except comfy.ComfyError as exc:
+        raise HTTPException(status_code=502, detail=f"从 ComfyUI 读取失败：{exc}")
+
+
+@router.post("/api/gen/workflows/comfy/sync-rollback")
+def workflow_comfy_sync_rollback(payload: dict = Body(default={})):
+    """回滚一次已应用的同步（写回应用前的工作流+契约快照）。"""
+    from . import workflow_bridge
+    backup_id = str(payload.get("backup_id") or "")
+    if not backup_id:
+        raise HTTPException(status_code=400, detail="缺少 backup_id")
+    try:
+        return workflow_bridge.rollback_sync(backup_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.delete("/api/gen/models/{model_id:path}")
 def remove_imported_model(model_id: str, purge: bool = False):
     """撤下导入的模型。默认只摘目录登记，工作流文件保留。"""
@@ -326,11 +420,47 @@ def exchange_sources():
 def exchange_analyze(payload: dict = Body(default={})):
     """同一份分析给两种用户看：summary（小白） + expert（高级自定义）。"""
     try:
-        return workflow_exchange.analyze(_exchange_document(payload),
-                                         profile=str(payload.get("profile") or ""))
+        return workflow_exchange.analyze(
+            _exchange_document(payload),
+            profile=str(payload.get("profile") or ""),
+            inventory=payload.get("inventory"))
     except (workflow_exchange.ExchangeError, ValueError) as exc:
         # 契约违规是 SpecError（ValueError 子类）：属于「这份文件得改」，不是服务故障，
         # 一律翻成 400，页面能把原因原样显示出来，而不是一个光的「请求失败（500）」。
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/workflow-exchange/model-map/match")
+def exchange_model_map_match(payload: dict = Body(default={})):
+    """模型占位映射核对：工作流模型名 × 已连 ComfyUI 清单（或注入的 mock 清单）。"""
+    try:
+        ref = payload.get("ref") or payload.get("source")
+        if isinstance(ref, dict) and ref.get("kind"):
+            doc, _meta = workflow_exchange.source_document(ref)
+            workflow = workflow_import.parse_document(doc)[0]
+        else:
+            workflow = workflow_import.parse_document(_exchange_document(payload))[0]
+        return workflow_model_map.match(
+            workflow, inventory=payload.get("inventory"),
+            endpoint_id=str(payload.get("endpoint_id") or ""))
+    except (workflow_exchange.ExchangeError, workflow_import.ImportFailure,
+            workflow_model_map.ModelMapError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/workflow-exchange/model-map/save")
+def exchange_model_map_save(payload: dict = Body(default={})):
+    """保存映射到端点改名表（data/model_maps.json），不动默认表与工作流文件。"""
+    try:
+        workflow = None
+        if payload.get("workflow") is not None or payload.get("data") is not None:
+            workflow = workflow_import.parse_document(_exchange_document(payload))[0]
+        return workflow_model_map.save(
+            payload.get("mapping") or {},
+            endpoint_id=str(payload.get("endpoint_id") or ""),
+            inventory=payload.get("inventory"), workflow=workflow)
+    except (workflow_exchange.ExchangeError, workflow_import.ImportFailure,
+            workflow_model_map.ModelMapError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
@@ -353,6 +483,8 @@ def exchange_apply_mapping(payload: dict = Body(default={})):
         design = {
             "fields": payload.get("fields") or {},
             "order": payload.get("order") or [],
+            "groups": payload.get("groups") or [],
+            "custom_quota": payload.get("custom_quota"),
         }
         meta = {
             "workflow": str((payload.get("contract") or {}).get("workflow") or "imported/preview.json"),
@@ -806,10 +938,13 @@ def comfy_options(class_type: str, input_name: str):
 
 @router.get("/api/comfy-status")
 def comfy_status():
-    current = channel_plugins.resolve()
-    return {"online": comfy.online(), "url": current["base"],
-            "channel_id": current["id"], "channel_name": current["name"],
-            "generation": bool(config.GENERATION_ENABLED)}
+    # 按实际派单的默认渠道探活（app_exec.dispatch_status），不再只看插件
+    # 默认地址（本机 8188）——默认渠道是远程机时旧口径恒报离线，误导助手
+    # 与界面。返回形状兼容旧字段，另带逐台 targets。
+    from . import app_exec
+    status = app_exec.dispatch_status()
+    status.setdefault("generation", bool(config.GENERATION_ENABLED))
+    return status
 
 
 # ------------------------------- 跑片快照 -------------------------------
@@ -828,8 +963,7 @@ def snapshots_manifest(canvas_id: str = "", node_id: str = ""):
 
 
 @router.get("/api/snapshots/audit")
-def snapshots_audit(canvas_id: str = "", include_failed: bool = True,
-                    format: str = "json"):
+def snapshots_audit(canvas_id: str = "", include_failed: bool = True, format: str = "json"):
     """核验清单。`format=md` 给人读，默认 JSON 给脚本消费。"""
     if str(format).lower() in ("md", "markdown"):
         return {"markdown": snapshot_audit.audit_markdown(canvas_id, include_failed)}
@@ -843,16 +977,13 @@ def get_snapshot(snapshot_id: str):
         raise HTTPException(status_code=404, detail="快照不存在")
     return {"snapshot": row}
 
-
 @router.get("/api/snapshots/{snapshot_id}/workflow")
 def get_snapshot_workflow(snapshot_id: str):
     return {"workflow": snapshots.get_workflow(snapshot_id)}
 
-
 @router.get("/api/snapshots/{snapshot_id}/verify")
 def verify_snapshot(snapshot_id: str):
     return snapshots.verify(snapshot_id)
-
 
 @router.post("/api/snapshots/{snapshot_id}/rerun")
 def rerun_snapshot(snapshot_id: str, payload: Optional[dict] = Body(default={})):

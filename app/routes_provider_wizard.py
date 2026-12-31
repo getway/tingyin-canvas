@@ -42,15 +42,18 @@ def _bad(exc: Exception) -> None:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def guess_capability(name: str, policy_id: str = "", endpoints=()) -> str:
+def guess_capability(name: str, policy_id: str = "", endpoints=(),
+                     modalities=()) -> str:
     """推导型号能力。**分类器只有一份**（`capability.guess_capability`）。
 
     以前这里自带走一份 `CAP_HINTS`，与目录采纳那份的判定不一致：同一个
     `vidu2.5-pro-fast` 在弹窗里是视频、落盘后变图片，两边都不报错。现在统一：
-    上游端点类型 → 连接领域 → 策略分组（对话 / 生成）兜底，型号名只做显示。
+    上游端点 → 上游模态 → 型号名强语义 → 连接领域 → 策略分组兜底
+    （2026-12-23：只认端点时没报端点的目录整表同一个标签）。
     """
     group = vendor_catalog.group_of(policy_id)
-    return capability.guess_capability(endpoints=endpoints, group=group)
+    return capability.guess_capability(endpoints=endpoints, group=group,
+                                       name=name, modalities=modalities)
 
 
 def _clean_base(value: Any) -> str:
@@ -66,7 +69,14 @@ def _draft(payload: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
     `vendor_id` 是「厂商预设」的可选来源：表单里没填的地址 / 认证 / 策略按预设补，
     填了的一律以表单为准（用户改了地址就按他改的发）。预设缺失不影响自定义接口。
     """
-    vendor = vendor_catalog.get(str(payload.get("vendor_id") or "")) or {}
+    vendor_id = str(payload.get("vendor_id") or "").strip()
+    vendor = vendor_catalog.get(vendor_id) or {}
+    if vendor_id and not vendor:
+        # 未知 vendor_id 不许冒充厂商建连接：此前按 generic-rest 落一条
+        # id 同名的连接、型号全套 /v1/generate，用户以为装了这家插件。
+        raise provider_store.StoreError(
+            f"厂商 {vendor_id} 不在预设清单里（插件没装或已停用）。"
+            "先到插件页安装/启用对应厂商插件，或改用「自定义接口」手填地址")
     site = vendor_catalog.site_of(vendor, str(payload.get("site_id") or ""))
     base = _clean_base(payload.get("base") or site.get("base") or "")
     # 从助手补齐的草稿自带 agent_id：那条通道就是 OpenAI 兼容的 base_url + api_key，
@@ -81,7 +91,10 @@ def _draft(payload: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
     auth = payload.get("auth") if isinstance(payload.get("auth"), dict) else {}
     if not auth and vendor:
         auth = dict(vendor.get("auth") or {})
-    mode = str(auth.get("mode") or ("none" if not key else "header")).strip().lower()
+    # 没填 Key 不许自动变 none：那会绕过 commit 的「需要 API Key」检查，
+    # 落一条免鉴权连接（2026-12-23 P1-4）。默认 header，Key 后补也认；
+    # 真免 Key 的策略/厂商预设在 commit 处按声明放行。
+    mode = str(auth.get("mode") or "header").strip().lower()
     if mode not in provider_store.VALID_AUTH_MODES:
         raise provider_store.StoreError("认证方式只能是 header / query / none")
     draft = {
@@ -152,7 +165,16 @@ def _probe_path(payload: dict[str, Any], draft: dict[str, Any], policy_id: str) 
     return provider_policies.probe_path(policy_id, str(draft.get("probe_path") or ""))
 
 
-def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, Any]]:
+MODEL_ROW_LIMIT = 60
+
+
+def _model_rows_meta(payload: dict[str, Any], policy_id: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """勾选行 → 落盘行 + 明示信息（截断 / 改名 / 重复）。
+
+    以前三件事全静默：slug 撞名后者覆盖前者（count 还报 2）、超过 60 个
+    直接截掉、重复行无声丢弃（2026-12-23 P1-3）。现在撞名改名加后缀，
+    截断与重复逐条回报，count 只报真落盘数。
+    """
     raw = payload.get("models")
     if not isinstance(raw, list) or not raw:
         raise provider_store.StoreError("至少启用一个模型再添加厂商")
@@ -163,19 +185,41 @@ def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, 
     declared = vendor_catalog.declared_models(vendor_id) if vendor_id else {}
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for row in raw[:60]:
+    taken_slugs: list[str] = []
+    info: dict[str, Any] = {"requested": 0, "truncated": [], "renamed": [],
+                            "duplicates": []}
+    for row in raw:
         if not isinstance(row, dict):
             continue
         # 厂商型号名区分大小写（a2afans 的 `Image 2.5 Sunburst` 写成小写就是另一个
         # 型号，上游会 404）。所以：**登记 id 小写规范化，协议里的真实名字原样保留**。
         real = str(row.get("name") or "").strip()
-        if not real or real.lower() in seen:
+        if not real:
             continue
-        safe = re.sub(r"[^a-z0-9._-]+", "-", real.lower()).strip("-")[:100]
-        if not safe:
-            raise provider_store.StoreError(f"模型 ID 不合法：{real}")
-        cap = str(row.get("capability") or guess_capability(
-            real, policy_id, row.get("endpoints") or ())).strip()
+        info["requested"] += 1
+        if real.lower() in seen:
+            info["duplicates"].append(real)
+            continue
+        if len(out) >= MODEL_ROW_LIMIT:
+            info["truncated"].append(real)
+            continue
+        # slug 与目录采纳同一口径（capability.slug，40 字上限）；撞名加 -2/-3
+        # 改名，绝不覆盖已勾选的另一条（`A B` 与 `A-B` 是两个型号）。
+        naive = capability.slug(real)
+        safe = capability.unique_slug(real, taken_slugs)
+        if safe != naive:
+            info["renamed"].append({"name": real, "from": naive, "to": safe})
+        hit = declared.get(real.lower()) or {}
+        cap = str(row.get("capability") or "").strip().lower()
+        if cap not in provider_store.VALID_CAPABILITIES:
+            # 声明能力优先于猜：目录行没带 capability 时按厂商声明定，
+            # 再退到端点/模态/名字启发。
+            kinds_hint = [str(x).strip().lower() for x in (hit.get("kinds") or [])]
+            cap = (str(hit.get("capability") or "").strip().lower()
+                   or (kinds_hint[0] if kinds_hint else "")
+                   or guess_capability(real, policy_id, row.get("endpoints") or (),
+                                       row.get("output_modalities")
+                                       or row.get("modality") or ()))
         if cap not in provider_store.VALID_CAPABILITIES:
             raise provider_store.StoreError(f"模型能力不合法：{cap}")
         # 两轴标准（2026-11-26）：用途 + 能力。没给就按分类推，绝不留空让它在
@@ -185,13 +229,13 @@ def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, 
         uses = domains.normalize_uses(row.get("uses")) or domains.uses_of(
             {"capability": cap, "kinds": kinds})
         seen.add(real.lower())
+        taken_slugs.append(safe)
         item = {"name": safe, "real": real,
                 "label": str(row.get("label") or real).strip()[:80],
                 "capability": cap, "kinds": kinds, "uses": uses,
                 # 能处理的模态：对话模型勾「图片」＝能看图，助手读图判定读它；
                 # 生成用途下它同时是产物，连接按领域筛选也读这份汇总。
                 "domains": kinds}
-        hit = declared.get(real.lower()) or {}
         hit_caps = hit.get("capabilities") or {}
         hit_ops = ops_def.normalize(hit_caps.get("ops"))
         if hit_ops:
@@ -201,10 +245,23 @@ def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, 
                                        for key in ("maxImageReferences", "maxVideoReferences",
                                                    "durations", "roles")
                                        if key in hit_caps}}
+        # 型号级协议随行带到 commit（声明 protocol/contract），与采纳同口径。
+        proto_name = str(row.get("protocol") or hit.get("protocol")
+                         or hit.get("contract") or "").strip()
+        if proto_name:
+            item["protocol_name"] = proto_name
+        if isinstance(hit.get("params"), dict) and hit["params"]:
+            item["declared_params"] = hit["params"]
         out.append(item)
     if not out:
         raise provider_store.StoreError("没有可启用的模型")
-    return out
+    info["accepted"] = len(out)
+    info["truncated_count"] = len(info["truncated"])
+    return out, info
+
+
+def _model_rows(payload: dict[str, Any], policy_id: str = "") -> list[dict[str, Any]]:
+    return _model_rows_meta(payload, policy_id)[0]
 
 
 @router.post("/api/provider-wizard/test")
@@ -237,12 +294,25 @@ def wizard_catalog(payload: dict = Body(default={})):
     result.pop("raw", None)
     if not result.get("ok"):
         return {"ok": False, "reason": result.get("reason") or "拉取失败", "models": []}
-    names = [str(m).strip() for m in (result.get("models") or []) if str(m).strip()][:200]
-    models = vendor_catalog.classify(names, group=vendor_catalog.group_of(policy_id),
-                                     metas=result.get("meta") or {})
+    all_names = [str(m).strip() for m in (result.get("models") or []) if str(m).strip()]
+    vendor_id = str(payload.get("vendor_id") or "").strip().lower()
+    hints = vendor_catalog.declared_models(vendor_id) if vendor_id else {}
+    rows = vendor_catalog.rank_chat_models(
+        vendor_catalog.classify(all_names, group=vendor_catalog.group_of(policy_id),
+                                metas=result.get("meta") or {}, hints=hints)
+    )
+    # 侧重：声明过用途的型号排最前，其余按对话推荐序；只展示前 200 个也不挤掉声明型号
+    rows.sort(key=lambda row: 0 if row.get("declared") else 1)
+    recommended = vendor_catalog.pick_latest_chat(rows)
+    models = rows[:200]  # 列表只展示前 200 个；all_names 原样回传，建连接时据此记完整目录
+    truncated = len(rows) - len(models)
     return {"ok": True, "status": result.get("status"),
             "latency_ms": result.get("latency_ms"), "policy_id": policy_id,
-            "models": models, "count": len(models)}
+            "models": models, "all_names": all_names, "count": len(models),
+            "total": len(all_names), "total_count": len(all_names),
+            "truncated": truncated > 0, "truncated_count": truncated,
+            "warning": (f"目录共 {len(all_names)} 个型号，列表只显示前 200 个（声明过用途的优先），其余 {truncated} 个未显示（仍记入目录，可手填型号名添加）" if truncated > 0 else ""),
+            "recommended_chat": recommended}
 
 
 @router.post("/api/provider-wizard/commit")
@@ -255,8 +325,15 @@ def wizard_commit(payload: dict = Body(default={})):
     """
     try:
         draft, key, policy_id = _draft(payload)
-        rows = _model_rows(payload, policy_id)
-        if not key and policy_id not in NO_KEY_POLICIES and draft["auth"]["mode"] != "none":
+        rows, rows_info = _model_rows_meta(payload, policy_id)
+        # 无 Key 放行只认声明：免 Key 策略（本地/通用）、厂商预设 auth=none、
+        # 或声明了环境变量名。表单把 mode 改成 none 不能绕过（P1-4）。
+        preset_auth = ((vendor_catalog.get(str(payload.get("vendor_id") or "")) or {})
+                       .get("auth") or {})
+        key_optional = (policy_id in NO_KEY_POLICIES
+                        or str(preset_auth.get("mode") or "") == "none"
+                        or bool(str(draft["auth"].get("env") or "").strip()))
+        if not key and not key_optional:
             raise provider_store.StoreError("这个协议需要 API Key")
         vendor_id = str(payload.get("vendor_id") or "").strip().lower()
         if vendor_id:
@@ -293,7 +370,15 @@ def wizard_commit(payload: dict = Body(default={})):
         for row in rows:
             starter = model_protocol.starter_contract(
                 policy_id, row["real"], draft,
-                capability=row["capability"], preset=by_model.get(row["real"], ""))
+                capability=row["capability"],
+                preset=(row.get("protocol_name") or by_model.get(row["real"], "")))
+            # 声明参数档位覆盖 starter 通用声明（与采纳同口径）
+            if isinstance(row.get("declared_params"), dict):
+                merged_params = dict(starter.get("params") or {})
+                for pkey, decl in row["declared_params"].items():
+                    if isinstance(decl, dict):
+                        merged_params[str(pkey)] = decl
+                starter["params"] = merged_params
             record = {
                 # id 走规范化 slug；name 留厂商真实型号名（`Qwen/Qwen3-8B` 这种带 / 的
                 # 名字进不了 id，但上游只认它，所以两者必须分开存）。
@@ -309,12 +394,12 @@ def wizard_commit(payload: dict = Body(default={})):
             if row.get("capabilities"):   # 厂商按文档声明的动作，原样落盘
                 record["capabilities"] = row["capabilities"]
             provider_store.upsert_model(record)
-        # 目录来源如实标注：内置候选 / 手工登记的型号不能冒充「厂商目录已验证」
         all_ids = [str(m.get("name") or m.get("id") or "")
                    for m in (payload.get("catalog") or []) if isinstance(m, dict)]
-        all_ids = [name for name in all_ids if name][:200]
+        all_ids = list(dict.fromkeys(name for name in all_ids if name))
         if str(payload.get("catalog_source") or "") == "remote" and all_ids:
-            provider_store.record_catalog(pid, all_ids, source="remote")
+            cat_note = "" if str((provider_policies.get(policy_id).get("catalog") or {}).get("source") or "") == "remote" else "清单来自厂商目录接口，这家未声明官方目录，未列出的型号可手动填写"
+            provider_store.record_catalog(pid, all_ids, source="remote", warning=cat_note)
         else:
             provider_store.record_catalog(
                 pid, [r["real"] for r in rows], source="static_unverified",
@@ -322,6 +407,23 @@ def wizard_commit(payload: dict = Body(default={})):
                         or "型号来自内置预设或手工登记，尚未向厂商验证权限")
     except ERRORS as exc:
         _bad(exc)
+    warnings = []
+    if rows_info["truncated_count"]:
+        warnings.append(
+            f"勾选了 {rows_info['requested']} 个型号，单次最多添加 "
+            f"{MODEL_ROW_LIMIT} 个，其余 {rows_info['truncated_count']} 个未添加"
+            "（建好后到连接里「拉目录」继续采纳）")
+    if rows_info["renamed"]:
+        warnings.append("型号 id 撞名已改名：" + "、".join(
+            f"{r['name']} → {r['to']}" for r in rows_info["renamed"][:5]))
+    if rows_info["duplicates"]:
+        warnings.append(f"重复勾选已跳过 {len(rows_info['duplicates'])} 个")
     return {"ok": True, "provider": provider_store.public_provider(
                 provider_store.provider_of(pid) or {}),
-            "models": provider_store.models(pid), "count": len(rows)}
+            "models": provider_store.models(pid), "count": len(rows),
+            "requested_count": rows_info["requested"],
+            "truncated": rows_info["truncated"],
+            "truncated_count": rows_info["truncated_count"],
+            "renamed": rows_info["renamed"],
+            "duplicates": rows_info["duplicates"],
+            "warning": "；".join(warnings)}

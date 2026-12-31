@@ -1,0 +1,16 @@
+{
+ "base": "https://api.moonshot.cn/v1",
+ "timeout": 60,
+ "note": "出厂配置：不含任何 Key。用户填的 Key 存在连接记录里，按凭据引用存，不落这个文件。",
+ "model_count": 2,
+ "models": {
+  "kimi-k2-0711-preview": {
+   "capability": "text",
+   "protocol": "moonshot-chat"
+  },
+  "moonshot-v1-128k": {
+   "capability": "text",
+   "protocol": "moonshot-chat"
+  }
+ }
+}

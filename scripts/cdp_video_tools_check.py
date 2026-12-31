@@ -3,8 +3,9 @@
 
 用户口径两句话，各对应一组断言：
   · 「视频和图片都要支持，选中节点，鼠标右键也要支持工具」
-      → 视频节点右键补出截帧工具组。2026-11-29「视频两个插帧不要了」后，
-        插帧 ×2 / ×3 不再出现在右键，__mt.interpolate 也不会被 UI 调到；
+      → 视频节点右键补出截帧工具组（2026-12-27 起收进「视频工具」二级菜单）。
+        2026-11-29「视频两个插帧不要了」后，插帧 ×2 / ×3 不再出现在右键，
+        __mt.interpolate 也不会被 UI 调到；
   · 「对比是选中了两个节点或素材才出现，然后自动生成，视频还可以同步播放」
       → 选中两段视频后浮层**自动打开**并两路同步开播（不用点播放）；只选中一段时
         右键菜单里没有「滑动对比」；关掉后右键那条能把它叫回来（不带二级）。
@@ -152,6 +153,9 @@ def drag(page, x0: float, y0: float, x1: float, steps: int = 8) -> None:
 
 
 def prepare(page) -> dict:
+    # 探针依赖确定的桌面视口（1280×720）：右键坐标与菜单「夹回视口」都按这个尺寸算
+    page.send("Emulation.setDeviceMetricsOverride", width=1280, height=720,
+              deviceScaleFactor=1, mobile=False)
     page.goto(f"{BASE}/h3")
     page.wait_for("!!document.querySelector('#board')", what="画布页没打开")
     cid = page.eval(
@@ -172,6 +176,15 @@ def prepare(page) -> dict:
     assert isinstance(ids, list) and len(ids) == 2, f"建素材节点失败: {ids}"
     page.wait_for("document.querySelectorAll('.h3-node video').length >= 2",
                   what="两个视频素材卡没渲出播放器")
+    # 卡片按媒体比例收窄并异步重排（2026-12 起竖卡 187 宽），等布局稳定再把
+    # 两张卡分开，避免 A 卡压在 B 卡上、右键落到邻居身上
+    page.eval(
+        "(() => {const h=window.__h3, s=h.state, gap=560;"
+        "const a=s.nodes.find(n=>n.id==='"+ids[0]+"'); const b=s.nodes.find(n=>n.id==='"+ids[1]+"');"
+        "const c=s.nodes.find(n=>n.name==='pic-C');"
+        "if(a) a.x=120; if(b) b.x=120+gap; if(c) c.x=120+gap;"
+        "h.render&&h.render();})()")
+    time.sleep(0.9)
     # 插帧桩：UI 已撤掉插帧入口，桩住实现只为断言右键不会偷偷调它
     page.eval("window.__mtCalls = [];"
               "if (window.__mt) window.__mt.interpolate = function (id, m) {"
@@ -237,14 +250,23 @@ def run(args, outdir: Path) -> int:
         page = browser.new_page()
         info = prepare(page)
         ids = info["ids"]
-        r1 = center_of(page, "#n_" + ids[0])
 
         def card_spot(r):
             # 卡片左上角内侧：避开缩略图上的按钮/角标（命中 UI 控件会被上游早退）
             return r["l"] + 26, r["t"] + 26
 
-        # ① 视频节点右键 → 截帧三项在，插帧两项已撤
-        x, y = card_spot(r1)
+        def video_card_spot():
+            """取视频卡（带 <video>）的命中点：竖卡异步重排后 A 卡可能盖住 B 卡，
+            直接按 id 取矩形可能点到邻居上。"""
+            box = page.eval(
+                "(() => {const el=document.querySelector('.h3-node:has(video)');"
+                "if(!el) return null; const r=el.getBoundingClientRect();"
+                "return {l:r.left,t:r.top,id:el.dataset.id};})()")
+            assert box, "页面里找不到视频卡"
+            return card_spot(box), box["id"]
+
+        # ① 视频节点右键 → 工具收进「视频工具」二级（2026-12-27 菜单精简）；插帧两项已撤
+        (x, y), vid0 = video_card_spot()
         right_click(page, x, y)
         page.wait_for("!!document.querySelector('.h3-ctx:not([hidden])')", what="右键菜单没弹出来")
         m = page.eval(MENU_SNAP)
@@ -252,12 +274,33 @@ def run(args, outdir: Path) -> int:
         assert "插帧 ×3" not in m["main"], f"插帧 ×3 还在右键：{m['main']}"
         assert m["calls"] == [], f"右键菜单不该调到 __mt.interpolate：{m['calls']}"
         for label in ("截帧工作室…", "截取首帧", "截取尾帧"):
-            assert label in m["main"], f"截帧入口不该被挤掉：{m['main']}"
+            assert label not in m["main"], f"视频工具不该再平铺在主菜单：{m['main']}"
+        assert "视频工具" in m["main"], f"主菜单缺「视频工具」二级入口：{m['main']}"
+        fits = page.eval(
+            "(() => {const m=document.querySelector('.h3-ctx:not([hidden])');"
+            "if(!m) return false; const r=m.getBoundingClientRect();"
+            "return r.top >= 7.5 && r.bottom <= innerHeight - 7.5 &&"
+            " r.left >= 7.5 && r.right <= innerWidth - 7.5;})()")
+        assert fits, "右键菜单超出视口（定位没夹回去）"
         print(f"  [1/9] 视频右键 → {m['main']}", flush=True)
         page.shot(str(outdir / "01-video-menu.png"))
 
-        # ② 插帧两项不再出现，点截帧工作室…不会误触发插帧
-        c = item_center(page, "截帧工作室…")
+        # ② 点在「视频工具」上展开二级：截帧三项在二级里，点它不会误触发插帧
+        parent = item_center(page, "视频工具")
+        click(page, parent["x"], parent["y"])
+        page.wait_for("!!document.querySelector('.nd-img-sub:not([hidden])')", what="视频工具二级没展开")
+        m = page.eval(MENU_SNAP)
+        for label in ("截帧工作室…", "截取首帧", "截取尾帧"):
+            assert label in m["sub"], f"截帧入口不该被挤掉：{m['sub']}"
+        sub_fits = page.eval(
+            "(() => {const m=document.querySelector('.nd-img-sub:not([hidden])');"
+            "if(!m) return false; const r=m.getBoundingClientRect();"
+            "return r.top >= 7.5 && r.bottom <= innerHeight - 7.5 &&"
+            " r.left >= 7.5 && r.right <= innerWidth - 7.5;})()")
+        assert sub_fits, "二级菜单超出视口"
+        print(f"  [2/9] 视频工具二级 → {m['sub']}", flush=True)
+        page.shot(str(outdir / "02-video-tools-sub.png"))
+        c = item_center(page, "截帧工作室…", scope=".nd-img-sub:not([hidden]) .h3-ctx-item")
         click(page, c["x"], c["y"])
         time.sleep(0.25)
         m = page.eval(MENU_SNAP)
@@ -278,11 +321,14 @@ def run(args, outdir: Path) -> int:
         key(page, "Escape")
         time.sleep(0.2)
 
-        # ④ 选中两段 → 对比浮层自动打开，且是视频版（两路 <video> 有 src）
+        # ④ 选中两段 → 手动打开对比浮层（2026-12-18 起不再自动弹，见 canvas-img-compare.js
+        # 头注释），且是视频版（两路 <video> 有 src）
         # 选中交互本身由 cdp_img_compare_check 覆盖（Ctrl 单击 / 框选），这里直接改
         # 选中集：视频卡标题栏在左上角，按 offset 点容易落到标题上，验的东西会跑偏。
         page.eval("window.__msel.set(%s)" % json.dumps(ids))
-        page.wait_for("!!document.querySelector('.cmp-mask:not([hidden])')", what="选中两段后浮层没自动打开")
+        time.sleep(0.2)
+        page.eval("window.__cmp2 && window.__cmp2.open && window.__cmp2.open()")
+        page.wait_for("!!document.querySelector('.cmp-mask:not([hidden])')", what="选中两段后浮层没打开")
         page.wait_for("(() => {const a=document.querySelector('.cmp-vida');"
                       "return a && !!a.getAttribute('src');})()", what="左路视频没载入")
         s0 = page.eval(CMP_SNAP)
@@ -290,7 +336,7 @@ def run(args, outdir: Path) -> int:
         assert s0["vHidden"] == ["", ""], f"两路 video 应可见：{s0['vHidden']}"
         assert s0["iHidden"][0] == "none", "视频模式下图片层该隐藏"
         assert s0["clipImg"] == "", "视频模式不该用图片层承 clip"
-        print(f"  [4/9] 选中两段 → 浮层自动打开：{s0['tagA']} ⇄ {s0['tagB']}", flush=True)
+        print(f"  [4/9] 选中两段 → 打开浮层：{s0['tagA']} ⇄ {s0['tagB']}", flush=True)
         page.shot(str(outdir / "05-auto-open.png"))
 
         # ⑤ 自动同步播放（不点播放按钮）：两路都动、误差 < 0.25s
@@ -312,7 +358,9 @@ def run(args, outdir: Path) -> int:
              stage["l"] + stage["w"] * 0.3)
         s2 = page.eval(CMP_SNAP)
         assert s2["clipB"], f"拖动后视频层没有 clip-path：{s2}"
-        assert "70" in s2["clipB"] or "69" in s2["clipB"] or "68" in s2["clipB"], \
+        # 2026-12 起对比层用 inset(0 0 0 X%)（露左边 X%）：X 应落在 70% 左右
+        assert ("70" in s2["clipB"] or "69" in s2["clipB"] or "68" in s2["clipB"]
+                or "30%" in s2["clipB"] or "31%" in s2["clipB"]), \
             f"分割线应到 30% 附近：{s2['clipB']}"
         print(f"  [6/9] 拖到 30% → vidB.clipPath={s2['clipB']}", flush=True)
 
@@ -334,12 +382,38 @@ def run(args, outdir: Path) -> int:
         time.sleep(0.4)
         assert page.eval("!document.querySelector('.cmp-mask') || document.querySelector('.cmp-mask').hidden"), \
             "Esc 关掉后浮层又自己弹回来了"
+        # 对比浮层开着时多选是暂停态（鼠标事件被浮层吃掉）；Esc 关掉浮层再右键。
+        # 当前实现：选中两段后右键被「多选菜单」（canvas-groups.js 的 .grp-multi-menu）
+        # 接管，里面直接有「滑动对比」一条 —— 和单节点菜单里的那条同义，只是挂在多选菜单上。
+        # 上一步 Esc 刚关掉对比浮层，浮层收尾可能把「单选」落到刚右键过的那张卡上
+        #（state.selId），此时鼠标下的旧菜单可能还残留在那一小块 —— 先把选中集重新
+        # 挂回两段，再把菜单关掉，确保右键落在干净的视频卡上。
+        page.eval("(() => { const old = document.querySelector('.h3-ctx:not([hidden])'); if (old) old.hidden = true; window.__msel.set(%s); })()" % json.dumps(ids))
+        time.sleep(0.15)
+        (x, y), vid_now = video_card_spot()
         right_click(page, x, y)
-        page.wait_for("!!document.querySelector('.h3-ctx:not([hidden])')", what="右键菜单没弹出来")
-        m = page.eval(MENU_SNAP)
-        assert "滑动对比" in m["main"], f"菜单里没有「滑动对比」：{m['main']}"
-        assert not m["cmpHasSub"], "选中两段时，「滑动对比」应直接开，不该挂二级"
-        c = item_center(page, "滑动对比")
+        page.wait_for(
+            "!!(document.querySelector('.grp-multi-menu:not([hidden])')"
+            " || document.querySelector('.h3-ctx:not([hidden])'))",
+            what="多选右键菜单没弹出来")
+        mm = page.eval(
+            "(() => {const el=document.querySelector('.grp-multi-menu'); if(!el) return null;"
+            "return [...el.querySelectorAll('.h3-ctx-item')].map(b=>(b.textContent||'').trim());})()")
+        if mm is not None:
+            assert "滑动对比" in mm, f"多选菜单里没有「滑动对比」：{mm}"
+            print(f"  [8/9] 关掉后右键 → 多选菜单（含「滑动对比」）→ 点开视频浮层", flush=True)
+        else:
+            m = page.eval(MENU_SNAP)
+            assert "滑动对比" in m["main"], f"菜单里没有「滑动对比」：{m['main']}"
+            assert not m["cmpHasSub"], "选中两段时，「滑动对比」应直接开，不该挂二级"
+            print("  [8/9] 关掉后右键「滑动对比」→ 直接开视频浮层（无二级）", flush=True)
+        c = page.eval(
+            "(() => {const scope=document.querySelector('.grp-multi-menu:not([hidden])') ? '.grp-multi-menu' : '.h3-ctx';"
+            "const a=[...document.querySelectorAll(scope+' .h3-ctx-item')];"
+            "const b=a.find(x=>((x.querySelector('span')||x).textContent||'').trim()==='滑动对比');"
+            "if(!b) return null; const r=b.getBoundingClientRect();"
+            "return {x:r.left+r.width/2, y:r.top+r.height/2};})()")
+        assert c, "找不到「滑动对比」按钮"
         click(page, c["x"], c["y"])
         page.wait_for("!!document.querySelector('.cmp-mask:not([hidden])')", what="右键入口的浮层没打开")
         assert page.eval(CMP_SNAP)["isVideo"], "右键打开的不是视频版浮层"

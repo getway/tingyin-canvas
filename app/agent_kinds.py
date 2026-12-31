@@ -28,6 +28,19 @@ IMAGE_KINDS = ("image", "img", "picture", "photo")
 VIDEO_KINDS = ("video", "movie", "clip")
 AUDIO_KINDS = ("audio", "voice", "sound", "music")
 
+# 模型名里出现这些片段的，按「能看图」处理（无上游 input_modalities 时的启发式兜底）。
+# 放在叶子模块里，`agent_vision` 与 `vendor_catalog` 共用同一份口径，避免两套判断或循环导入。
+VISION_HINTS = (
+    "vision", "vl-", "-vl", "-4o", "4.1", "omni", "flash", "gemini",
+    "glm-4v", "glm-5v", "llava", "pixtral", "minicpm-v", "internvl", "step-1v",
+)
+
+
+def is_vision_name(name: str) -> bool:
+    """按模型名启发式判断是否支持图片输入。"""
+    low = str(name or "").strip().lower()
+    return bool(low) and any(hint in low for hint in VISION_HINTS)
+
 
 def kind_of(item: dict[str, Any]) -> str:
     """这条附件到底是什么。前端给的 `kind` 优先，缺了才按后缀猜。

@@ -26,11 +26,12 @@
   if (window.__canvasActivity) return;
 
   var LIST_MS = 3000;      // 面板开着时的刷新间隔（有任务在跑就更快）
-  var BADGE_MS = 15000;    // 关着时只刷新胶囊上的数字
+  var BADGE_MS = 15000;    // 有任务在跑时刷新胶囊数字的间隔（空闲翻倍，见 ready）
   var API = '/api/task-center/tasks';
 
   var state = { rows: [], summary: null, filter: 'all', total: 0, timer: 0, busy: false };
   var pill = null, panel = null, listEl = null, tabsEl = null, sumEl = null, openAt = 0;
+  var hostMode = '';
 
   function $(id) { return document.getElementById(id); }
   function esc(v) { return window.TingyinDOM.escNoQuote(v); }
@@ -183,7 +184,7 @@
       + '.h3-act-kv span{color:var(--text3,#6f6f7a);}'
       + '.h3-act-kv b{font-weight:500;color:var(--text,#ececef);word-break:break-all;}'
       + '.h3-act-err{margin:0;padding:8px 10px;border-radius:8px;background:rgba(255,92,92,.12);'
-      + 'color:var(--tone-danger-t,#ffb3b3);font-size:11.5px;white-space:pre-wrap;word-break:break-word;}'
+      + 'color:var(--tone-danger-t,#ffb3b3);font-size:11.5px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all;}'
       + '.h3-act-outs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;}'
       + '.h3-act-out{position:relative;display:block;aspect-ratio:1/1;border-radius:8px;overflow:hidden;'
       + 'background:var(--pill,#212126);text-decoration:none;}'
@@ -207,15 +208,15 @@
       + 'word-break:break-word;max-height:140px;overflow:auto;}'
       + '.h3-act-text + .h3-act-text{margin-top:6px;}'
       + '.h3-act-flow{list-style:none;margin:0;padding:0;font-size:11px;}'
-      + '.h3-act-flow li{display:flex;gap:8px;padding:2px 0;color:var(--text3,#6f6f7a);}'
+      + '.h3-act-flow li{display:flex;align-items:flex-start;gap:8px;min-width:0;padding:3px 0;color:var(--text3,#6f6f7a);}'
       + '.h3-act-flow time{flex:none;font-variant-numeric:tabular-nums;}'
-      + '.h3-act-flow b{font-weight:500;color:var(--text2,#a7a7b0);}'
+      + '.h3-act-flow b{flex:1;min-width:0;font-weight:500;color:var(--text2,#a7a7b0);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all;line-height:1.45;}'
       + '.h3-act-dfoot{display:flex;align-items:center;gap:8px;padding:10px 14px;'
       + 'border-top:1px solid var(--line,rgba(255,255,255,.075));}'
       + '.h3-act-dfoot .spacer{flex:1;}'
-      + '.h3-act-btn{height:27px;padding:0 10px;border-radius:8px;'
+      + '.h3-act-btn{display:inline-flex;align-items:center;justify-content:center;height:27px;padding:0 10px;border-radius:8px;'
       + 'border:1px solid var(--line2,rgba(255,255,255,.13));background:var(--pill,#212126);'
-      + 'color:var(--text,#ececef);font-size:11.5px;cursor:pointer;}'
+      + 'color:var(--text,#ececef);font-size:11.5px;line-height:1;cursor:pointer;text-decoration:none;}'
       + '.h3-act-btn:hover{background:var(--pill-hi,#2c2c33);}'
       + '.h3-act-hint{margin:0;color:var(--text3,#6f6f7a);font-size:11.5px;}';
     var tag = document.createElement('style');
@@ -257,6 +258,7 @@
     if (row.progress_text && isRunning(row)) parts.push(esc(String(row.progress_text).slice(0, 18)));
     var src = String(row.source_label || '');
     if (src) parts.push(esc(src));
+    if (hostMode === 'home' && row.snapshot_label) parts.push(esc(String(row.snapshot_label)));
     return '<button type="button" class="h3-act-row' + cls + '" data-id="' + esc(row.task_id || row.id || '') + '"'
       + ' data-node="' + esc(row.node_id || '') + '" title="' + esc(String(row.error || titleOf(row))) + '">'
       + '<span class="h3-act-thumb">' + thumb + '</span>'
@@ -445,6 +447,7 @@
       ['来源', String(row.source_label || '') + (row.endpoint ? ' · ' + row.endpoint : '')],
       ['模型', shortName(row.name)
         + (row.model_id && row.model_id !== row.name ? '（' + shortName(row.model_id) + '）' : '')],
+      ['触发页面', String(row.snapshot_label || snapOf(data).label || '')],
       ['发起', fullTime(row.created_at)],
       ['开始', fullTime(row.started_at)],
       ['结束', fullTime(row.finished_at)],
@@ -456,6 +459,13 @@
       ['任务号', String(row.task_id || '')],
       ['快照', String(row.snapshot_id || '')]
     ]) + '</div>');
+
+    var snap = snapOf(data);
+    var assoc = [];
+    if (snap.canvas_id || row.canvas_id) assoc.push(['画布', String(row.canvas_id || snap.canvas_id)]);
+    if (row.node_id || snap.node_id) assoc.push(['节点', String(row.node_id || snap.node_id)]);
+    if (row.model_id) assoc.push(['模型应用', String(row.model_id)]);
+    if (assoc.length) secs.push('<div class="h3-act-dsec"><h5>关联</h5>' + kv(assoc) + '</div>');
 
     if (row.error) {
       secs.push('<div class="h3-act-dsec"><h5>报错</h5><div class="h3-act-err">'
@@ -530,7 +540,9 @@
     var cls = isRunning(row) ? ' is-running'
       : (status === 'failed' || status === 'cancelled' ? ' is-fail' : '');
     var thumb = media
-      ? '<img src="' + escA(media.url) + '" alt="" loading="lazy">'
+      ? (media.kind === 'video'
+        ? '<video src="' + escA(media.url) + '" muted playsinline preload="metadata"></video>'
+        : '<img src="' + escA(media.url) + '" alt="" loading="lazy">')
       : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">'
         + '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 15l4.5-4 4 3.5 3-2.5 4.5 4"/></svg>';
     var meta = [];
@@ -547,11 +559,33 @@
       + '<button type="button" class="h3-act-x" title="关闭">×</button></div>';
   }
 
+  function snapOf(data) {
+    var task = (data && data.task) || {};
+    var req = task.request || {};
+    return (req.snapshot && typeof req.snapshot === 'object') ? req.snapshot : {};
+  }
+
+  function modelAppHref(row) {
+    var mid = String((row && row.model_id) || '');
+    if (!mid) return '';
+    var tid = String((row && (row.task_id || row.id)) || '');
+    return '/model-app?id=' + encodeURIComponent(mid)
+      + (tid ? '&task=' + encodeURIComponent(tid) : '')
+      + '&from=' + (hostMode === 'home' ? 'home' : 'activity');
+  }
+
   function footHtml(row) {
     var out = [];
-    if (row.node_id) {
+    if (row.node_id && hostMode !== 'home') {
       out.push('<button type="button" class="h3-act-btn" data-dact="focus" data-node="'
         + escA(row.node_id) + '">在画布定位</button>');
+    } else if (row.canvas_id) {
+      out.push('<a class="h3-act-btn" href="/h3/' + encodeURIComponent(String(row.canvas_id))
+        + '" target="_blank" rel="noopener">在画布打开</a>');
+    }
+    if (row.model_id) {
+      out.push('<a class="h3-act-btn" href="' + escA(modelAppHref(row))
+        + '">在 AI 应用打开</a>');
     }
     if (row.error) {
       out.push('<button type="button" class="h3-act-btn" data-dact="copy-err" data-text="'
@@ -722,12 +756,20 @@
   /* ------------------------------ 挂载 ------------------------------ */
   function mount() {
     var right = document.querySelector('.h3-top-right');
-    if (!right) return false;
+    var home = right ? null : document.getElementById('homeTaskMount');
+    var host = right || home;
+    if (!host) return false;
+    hostMode = right ? 'canvas' : 'home';
     if (!$('h3ActPill')) {
       injectStyle();
       build();
-      /* 放在「帮助联系」左边、消息铃铛左边：先插最前，铃铛脚本稍后 append 也不会打架 */
-      right.insertBefore(pill, right.firstChild);
+      if (right) {
+        /* 放在「帮助联系」左边、消息铃铛左边：先插最前，铃铛脚本稍后 append 也不会打架 */
+        right.insertBefore(pill, right.firstChild);
+      } else {
+        /* 主页复用同一套任务队列与右侧详情抽屉（任务触发页也要有任务关联入口） */
+        host.appendChild(pill);
+      }
     }
     renderPill();
     void load();
@@ -737,9 +779,14 @@
   function ready() {
     if (mount()) {
       /* 关着的时候也要更新胶囊上那个数字，否则用户不知道有新任务跑起来 */
+      var badgeTick = 0;
       setInterval(function () {
         if (document.visibilityState === 'hidden') return;
         if (panel && !panel.hidden) { void load(); return; }
+        /* 空闲降频：没任务在跑时隔一拍（30s）才刷徽标，活跃时保持 15s */
+        badgeTick += 1;
+        var active = state.summary && Number(state.summary.active || 0);
+        if (!active && badgeTick % 2 === 0) return;
         void load();
       }, BADGE_MS);
       return;

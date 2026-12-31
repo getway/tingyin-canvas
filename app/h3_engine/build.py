@@ -124,7 +124,7 @@ def describe(model_id: str) -> dict:
         "exposed": sorted(catalog.exposed(model)),
         "duration": {key: value for key, value in {
             "min_seconds": timing.MIN_SECONDS,
-            "max_seconds": timing.MAX_SECONDS,
+            "max_seconds": None,
             "grid": f"{timing.GRID}k+{timing.FRAME_BASE}",
         }.items()},
     }

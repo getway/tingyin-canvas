@@ -29,15 +29,7 @@
 
   /* ------------------------------- 小工具 ------------------------------- */
 
-  function toast(msg, isErr) {
-    const el = $('#toast');
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.toggle('err', !!isErr);
-    el.classList.add('show');
-    clearTimeout(toast._t);
-    toast._t = setTimeout(() => el.classList.remove('show'), 2200);
-  }
+  const toast = (msg, isErr) => window.TingyinDOM.toast(msg, isErr);
 
   async function api(path, options) { return window.TingyinAPI.strict(path, options); }
 
@@ -130,6 +122,22 @@
     const row = $('#recentRow');
     const sub = $('#recentSub');
     if (!row) return;
+    /* 接口失败 ≠ 还没有画布（2026-12-18 QA）：失败显错误态 + 重试，
+       不许把「读不到」画成「你什么都没有」。 */
+    if (state.canvasesFailed) {
+      if (sub) sub.textContent = '画布读取失败';
+      row.innerHTML = `<div class="empty" style="grid-column:1/-1">
+        <b>画布没读出来</b><small>服务暂时没响应，你的画布还在。点重试再读一次。</small>
+        <button class="rv-new" id="recentRetry" type="button">重试</button></div>`;
+      const retry = $('#recentRetry');
+      if (retry) retry.onclick = async () => {
+        retry.disabled = true;
+        await loadCanvases();
+        state.fuseAll = fuseItems(state.canvases, state.market);
+        renderFuse();
+      };
+      return;
+    }
     if (sub) sub.textContent = list.length ? `${list.length} 台最近打开` : '还没有画布';
 
     const cards = list.slice(0, 8).map(c => {
@@ -244,7 +252,9 @@
       : state.fuseAll.filter(it => it.type === state.filter);
     if (!pool.length) {
       /* 空态按当前筛选说话：筛「画布」时劝人去市集挑配方是错的口径 */
-      const hint = state.filter === 'canvas'
+      const hint = state.canvasesFailed && state.filter !== 'insp'
+        ? ['画布没读出来', '服务暂时没响应，在上方「继续创作」点重试']
+        : state.filter === 'canvas'
         ? ['还没有画布', '新建一台，它会出现在这堵墙上']
         : state.filter === 'insp'
           ? ['市集里还没有带图的样片', '去灵感市集翻一条带样片的配方']
@@ -410,71 +420,263 @@
     });
   }
 
-  /* ------------------------------ 搜索下拉 ------------------------------ */
+  /* 首页全局搜索。画布复用首页列表，功能入口取实际导航与设置，素材和灵感按页查询。 */
+  const scopes = { all:'全部', canvas:'画布', asset:'素材', insp:'灵感', app:'应用', page:'功能' };
+  const kinds = { image:'图片', video:'视频', audio:'音频', text:'文本' };
+  const searchIcons = {
+    canvas:'M4 4h16v16H4zM4 10h16M10 10v10',
+    asset:'M4 4h16v16H4zM4 17l6-6 4 4 2-2 4 4M15 8h1',
+    insp:'M10 3l2.5 6.5L19 12l-6.5 2.5L10 21l-2.5-6.5L1 12l6.5-2.5zM19 2v6m-3-3h6',
+    app:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+    page:'M5 19 19 5M6 5h13v13'
+  };
+  const pageSize = 15;
+  let refreshCanvasResults = () => {};
+  let appsRequest, appsExpire = 0;
 
-  /* 输入即筛：画布按标题、灵感按标题/分类/风格，各取前 5 条。
-     回车仍然直达市集（?q=）—— 首页只负责「一眼找到」，翻全量是市集页的事。 */
-  let matchItems = [];
-  let matchIndex = -1;
-
-  function searchMatches(q) {
-    const key = q.toLowerCase();
-    const hit = s => String(s || '').toLowerCase().includes(key);
-    const canvases = state.canvases.filter(c => hit(c.title)).slice(0, 5).map(c => ({
-      type: 'canvas', kind: '画布', title: c.title,
-      meta: `${c.node_count || 0} 节点 · ${ago(c.updated_at)}`,
-      href: '/h3/' + c.id,
+  function pages() {
+    const entries = Array.from(document.querySelectorAll('#appNav a[data-nav]'), a => ({
+      title:a.getAttribute('aria-label'), href:a.getAttribute('href'), meta:'导航',
+      tab:a.hasAttribute('data-settings-open') ? '' : undefined
     }));
-    const market = state.market
-      .filter(m => hit(m.title) || hit(m.category) || hit(m.style)).slice(0, 5).map(m => ({
-        type: 'insp', kind: '灵感', title: m.title,
-        meta: [m.category, m.style].filter(Boolean).join(' · ') || '提示词配方',
-        href: '/asset-manager.html?tab=market&item=' + encodeURIComponent(m.id),
-      }));
-    return canvases.concat(market);
-  }
-
-  function closeMatches() {
-    const box = $('#homeMatches');
-    const input = $('#heroQ');
-    if (box) box.hidden = true;
-    if (input) {
-      input.setAttribute('aria-expanded', 'false');
-      input.removeAttribute('aria-activedescendant');
+    for (const btn of document.querySelectorAll('#smRoot [data-sm-tab]')) {
+      const tab = btn.dataset.smTab;
+      const title = btn.querySelector('span')?.textContent;
+      if (title && !btn.hidden) entries.push({title, tab, href:'/settings?tab=' + encodeURIComponent(tab), meta:'设置'});
     }
-    matchItems = [];
-    matchIndex = -1;
+    entries.push({title:'首页横幅', tab:'banner', href:'/settings?tab=banner', meta:'设置 · 外观', keywords:'banner 背景'},
+      {title:'灵感市集', href:'/asset-manager.html?tab=market', meta:'素材库', keywords:'提示词 配方'});
+    return entries;
   }
 
-  function paintMatchIndex() {
-    const box = $('#homeMatches');
-    if (!box) return;
-    box.querySelectorAll('.hm-item').forEach((el, i) => {
-      const on = i === matchIndex;
-      el.setAttribute('aria-selected', on ? 'true' : 'false');
-      if (on) {
-        $('#heroQ').setAttribute('aria-activedescendant', el.id);
-        el.scrollIntoView({ block: 'nearest' });
+  function localMatches(rows, q) {
+    if (!q) return rows;
+    const term = q.toLowerCase();
+    const results = [];
+    for (const row of rows) {
+      const name = String(row.title || '').toLowerCase();
+      const score = name === term ? 0 : name.startsWith(term) ? 1 : name.includes(term) ? 2 : 3;
+      if (score < 3 || [row.keywords, row.meta].join(' ').toLowerCase().includes(term)) results.push({...row, score});
+    }
+    return results.sort((a,b) => a.score - b.score);
+  }
+
+  async function searchSource(type, q, offset, limit, signal) {
+    let rows;
+    if (type === 'canvas') {
+      if (state.canvasesFailed) throw new Error('画布读取失败');
+      rows = state.canvases.map(c => ({
+        title:c.title || '画布', href:'/h3/' + encodeURIComponent(c.id),
+        meta:[c.project, (c.node_count || 0) + ' 节点', ago(c.updated_at)].filter(Boolean).join(' · '),
+        cover:thumb(c.cover, 96)
+      }));
+    } else if (type === 'page') {
+      rows = pages().filter(row => q || row.href !== '/');
+    } else if (type === 'app') {
+      // 短时间内输入多个词只取一次应用目录。失败时允许下一次搜索重试。
+      if (!appsRequest || Date.now() >= appsExpire) {
+        appsExpire = Date.now() + 60000;
+        appsRequest = api('/api/apps?scope=all').then(data => (data.groups || []).flatMap(group =>
+          (group.apps || []).map(a => ({
+            title:a.label || a.id, meta:group.name || 'AI 应用',
+            keywords:[a.id, a.description, ...(a.tags || [])].join(' '),
+            href:'/apps?id=' + encodeURIComponent(a.id)
+          })))).catch(err => { appsRequest = null; throw err; });
+      }
+      rows = await appsRequest;
+    } else {
+      const assets = type === 'asset';
+      const path = assets ? '/api/assets?' : '/api/inspirations?source=all&';
+      const data = await api(path + 'q=' + encodeURIComponent(q) + '&offset=' + offset + '&limit=' + limit, {signal});
+      const items = assets ? data.assets : data.items;
+      return { total:Number(data.total) || items.length, rows:items.map(item => assets ? {
+        title:item.name || '未命名素材', href:'/asset-manager.html#asset=' + encodeURIComponent(item.id),
+        meta:[kinds[item.kind] || '素材',item.category,item.prompt].filter(Boolean).join(' · '),
+        cover:['image','video'].includes(item.kind) ? thumb(item.url,96) : ''
+      } : {
+        title:item.title || '灵感配方', href:'/asset-manager.html?tab=market&item=' + encodeURIComponent(item.id),
+        meta:[item.category,item.style,item.summary || item.prompt].filter(Boolean).join(' · ') || '提示词配方',
+        cover:!item.remote && marketCover(item,96)
+      }) };
+    }
+    const matches = localMatches(rows, q);
+    return {rows:matches.slice(offset, offset + limit), total:matches.length};
+  }
+
+  function bindSearch() {
+    const form = $('#heroSearch'), input = $('#heroQ'), panel = $('#homeSearchPanel'), list = $('#homeMatches');
+    const tabs = form.querySelector('.hm-scopes'), clear = form.querySelector('.hm-clear');
+    const status = form.querySelector('[role=status]');
+    let scope = 'all', offset = 0, timer, request, active = -1, entries = [], composing = false;
+    tabs.innerHTML = Object.entries(scopes).map(([id,name]) =>
+      `<button type="button" data-scope="${id}">${name}</button>`).join('');
+
+    function stop() {
+      clearTimeout(timer);
+      request?.abort();
+      request = null;
+    }
+
+    function close() {
+      stop();
+      panel.hidden = true;
+      input.setAttribute('aria-expanded','false');
+      input.removeAttribute('aria-activedescendant');
+      scope = 'all';
+      offset = 0;
+      entries = [];
+      active = -1;
+    }
+
+    function select(index, scroll) {
+      active = index;
+      input.removeAttribute('aria-activedescendant');
+      list.querySelectorAll('[role=option]').forEach((el,i) => {
+        el.setAttribute('aria-selected', String(index === i));
+        if (i !== index) return;
+        input.setAttribute('aria-activedescendant', el.id);
+        if (scroll) el.scrollIntoView({block:'nearest'});
+      });
+    }
+
+    function highlight(value, q) {
+      const text = String(value || '');
+      const i = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+      if (i < 0) return esc(text.slice(0,100));
+      const start = Math.max(0,i - 12);
+      return (start ? '…' : '') + esc(text.slice(start,i)) + '<mark>' +
+        esc(text.slice(i,i+q.length)) + '</mark>' + esc(text.slice(i+q.length,i+q.length+70));
+    }
+
+    function search(now = false) {
+      stop();
+      const signal = (request = new AbortController()).signal;
+      const q = input.value.trim(), all = scope === 'all', idle = all && !q;
+      const types = all ? (idle ? ['canvas','page'] : Object.keys(scopes).slice(1)) : [scope];
+      const groups = new Map(), failed = new Set();
+      const limit = all ? 3 : pageSize;
+      let pending = types.length;
+      panel.hidden = false;
+      clear.hidden = !input.value;
+      form.querySelector('kbd').hidden = !clear.hidden;
+      input.setAttribute('aria-expanded','true');
+      for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.scope === scope));
+      entries = [];
+      active = -1;
+      list.scrollTop = 0;
+
+      function paint() {
+        const selected = entries[active];
+        entries = [];
+        let html = '', total = 0;
+        // 先看标题，最后才是摘要、提示词等正文。组内由各来源维持自己的顺序。
+        const score = type => {
+          const title = String(groups.get(type)?.rows[0]?.title || '').toLowerCase();
+          const key = q.toLowerCase();
+          return !key || title === key ? 0 : title.startsWith(key) ? 1 : title.includes(key) ? 2 : 3;
+        };
+        for (const type of [...types].sort((a,b) => score(a) - score(b))) {
+          const group = groups.get(type);
+          if (!group?.rows.length) continue;
+          total += group.total;
+          const label = idle ? (type === 'page' ? '常用入口' : '最近画布') : scopes[type];
+          html += `<div class="hm-heading" role="presentation">${label}${idle ? '' : ' · ' + num(group.total)}</div>`;
+          for (const row of group.rows) {
+            const index = entries.push(row) - 1;
+            const image = row.cover && /^\/[^/]/.test(row.cover)
+              ? `<img loading="lazy" src="${esc(row.cover)}" alt="">` : '';
+            html += `<a class="hm-item" tabindex="-1" role="option" id="hm-result-${index}" href="${esc(row.href)}">
+              <span class="hm-icon" data-kind="${type}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${searchIcons[type]}"/></svg>${image}</span>
+              <span class="hm-txt"><b>${highlight(row.title,q)}</b><small>${highlight(row.meta,q)}</small></span>
+              <span class="hm-arrow" aria-hidden="true">↵</span></a>`;
+          }
+        }
+        if (!html) html = `<div class="hm-empty">${pending ? '正在搜索…' : failed.size ? '部分内容暂时无法读取' : '没有找到匹配项，试试其他关键词'}</div>`;
+        list.innerHTML = html;
+        list.setAttribute('aria-busy',String(!!pending));
+        const count = all ? num(total) + ' 条结果' : (offset + 1) + '–' + (offset + entries.length) + ' / ' + num(total);
+        status.textContent = pending ? '正在搜索…' : failed.size ? [...failed].join('、') + '读取失败' :
+          idle ? '可搜索名称、标签和提示词' : total ? count + (total > entries.length && all ? ' · 选择分类查看全部' : '') : '无结果';
+        const pager = form.querySelector('.hm-pager');
+        pager.hidden = all || (!offset && total <= limit);
+        pager.firstElementChild.disabled = !offset || !!pending;
+        pager.lastElementChild.disabled = offset + limit >= total || !!pending;
+        select(selected ? entries.indexOf(selected) : -1, !!selected);
+      }
+
+      async function load(type) {
+        try {
+          const result = await searchSource(type,q,offset,limit,signal);
+          if (!signal.aborted) groups.set(type,result);
+        } catch {
+          if (!signal.aborted) failed.add(scopes[type]);
+        }
+        if (!signal.aborted) { pending--; paint(); }
+      }
+      paint();
+      for (const type of types) if (type === 'canvas' || type === 'page') load(type);
+      timer = setTimeout(() => {
+        for (const type of types) if (type !== 'canvas' && type !== 'page') load(type);
+      }, now || !q ? 0 : 230);
+    }
+
+    refreshCanvasResults = () => { if (!panel.hidden && (scope === 'canvas' || scope === 'all')) search(); };
+    list.addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      if (composing) return;
+      if (panel.hidden) { search(true); return; }
+      const target = active >= 0 ? active : 0;
+      if (entries[target] && (active >= 0 || input.value.trim())) list.querySelector('#hm-result-' + target).click();
+      else if (list.getAttribute('aria-busy') === 'true') search(true);
+    });
+    input.addEventListener('focus', () => { if (panel.hidden) search(); });
+    input.addEventListener('compositionstart', () => { composing = true; stop(); });
+    input.addEventListener('compositionend', () => {
+      composing = false;
+      offset = 0;
+      if (document.activeElement === input) search();
+    });
+    input.addEventListener('input', e => {
+      if (composing || e.isComposing) return;
+      offset = 0;
+      search();
+    });
+    form.addEventListener('click', e => {
+      const link = e.target.closest('.hm-item');
+      if (link) {
+        const item = entries[Number(link.id.slice('hm-result-'.length))];
+        close();
+        if (item?.tab !== undefined && window.__settingsModal) {
+          e.preventDefault();
+          input.blur();
+          window.__settingsModal.open(item.tab);
+        }
+        return;
+      }
+      const button = e.target.closest('button');
+      if (button) {
+        if (button === clear) input.value = '';
+        if (button.dataset.scope) scope = button.dataset.scope;
+        offset = button.dataset.step ? Math.max(0, offset + Number(button.dataset.step)*pageSize) : 0;
+        input.focus();
+        search(true);
+      } else if (!panel.contains(e.target)) {
+        input.focus();
+        if (panel.hidden) search();
       }
     });
-  }
-
-  function renderMatches(q) {
-    const box = $('#homeMatches');
-    const input = $('#heroQ');
-    if (!box || !input) return;
-    if (!q) { closeMatches(); return; }
-    input.removeAttribute('aria-activedescendant');
-    matchItems = searchMatches(q);
-    matchIndex = -1;
-    const rows = matchItems.map((m, i) => `<a class="hm-item" id="hm-result-${i}" role="option" aria-selected="false" data-i="${i}" href="${esc(m.href)}">
-        <span class="hm-kind ${m.type === 'canvas' ? 'is-canvas' : 'is-insp'}">${m.kind}</span>
-        <span class="hm-txt"><b>${esc(m.title)}</b><small>${esc(m.meta)}</small></span>
-      </a>`).join('');
-    box.innerHTML = rows +
-      `<a class="hm-all" href="/asset-manager.html?tab=market&q=${encodeURIComponent(q)}">在灵感市集里搜「${esc(q)}」 →</a>`;
-    box.hidden = false;
-    input.setAttribute('aria-expanded', 'true');
+    form.addEventListener('keydown', e => {
+      if (composing || e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') { e.preventDefault(); close(); input.blur(); return; }
+      if (e.target !== input || !['ArrowDown','ArrowUp'].includes(e.key)) return;
+      e.preventDefault();
+      if (panel.hidden) search(true);
+      if (entries.length) select(active < 0 ? (e.key === 'ArrowUp' ? entries.length-1 : 0) :
+        (active + (e.key === 'ArrowDown' ? 1 : -1) + entries.length) % entries.length, true);
+    });
+    document.addEventListener('pointerdown', e => { if (!form.contains(e.target)) close(); });
+    document.addEventListener('focusin', e => { if (!form.contains(e.target)) close(); });
   }
 
   /* --------------------------- 最近项目翻页 --------------------------- */
@@ -506,12 +708,16 @@
   async function loadCanvases() {
     try {
       const data = await api('/api/canvases');
+      state.canvasesFailed = false;
       state.canvases = (data.canvases || []).filter(c => !c.deleted_at);
       setStat('stCanvas', num(state.canvases.length));
     } catch {
+      state.canvasesFailed = true;
+      setStat('stCanvas', '—');
       toast('暂时无法读取最近画布', true);
     }
     renderRecent(state.canvases);
+    refreshCanvasResults();
   }
 
   function showTotal() {
@@ -575,13 +781,15 @@
       setStat('stAsset', num(stats.value.assets ?? total));
     }
     const crumb = $('#crumbCount');
-    if (crumb) crumb.textContent = `${state.canvases.length} 台画布 · ${num(state.totalInsp)} 条灵感`;
+    if (crumb) crumb.textContent = state.canvasesFailed ? '画布读取失败 · 点刷新重试' : `${state.canvases.length} 台画布 · ${num(state.totalInsp)} 条灵感`;
 
     /* 版本 */
     if (edition.status === 'fulfilled') {
-      const v = edition.value.version || '';
-      const ver = $('#appVersion'); if (ver) ver.textContent = 'v' + v;
-      const foot = $('#footVer'); if (foot) foot.textContent = 'v' + v;
+      const v = String(edition.value.version || '').trim().replace(/^v/i, '');
+      if (v) {
+        const ver = $('#appVersion'); if (ver) ver.textContent = 'v' + v;
+        const foot = $('#footVer'); if (foot) foot.textContent = 'v' + v;
+      }
     }
   }
 
@@ -610,30 +818,7 @@
       }).observe($('#fuseGrid'));
     }
 
-    /* 搜索：输入即筛（画布 + 灵感），回车直达市集（?q=）；选中某条就直奔那条。 */
-    const input = $('#heroQ');
-    $('#heroSearch').addEventListener('submit', e => {
-      e.preventDefault();
-      const picked = matchIndex >= 0 ? matchItems[matchIndex] : null;
-      const q = input.value.trim();
-      if (picked) { location.href = picked.href; return; }
-      location.href = '/asset-manager.html?tab=market' + (q ? '&q=' + encodeURIComponent(q) : '');
-    });
-    input.addEventListener('input', () => renderMatches(input.value.trim()));
-    input.addEventListener('focus', () => { if (input.value.trim()) renderMatches(input.value.trim()); });
-    input.addEventListener('keydown', e => {
-      if (e.key === 'Escape') { closeMatches(); return; }
-      if (!matchItems.length) return;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        const step = e.key === 'ArrowDown' ? 1 : -1;
-        matchIndex = (matchIndex + step + matchItems.length) % matchItems.length;
-        paintMatchIndex();
-      }
-    });
-    document.addEventListener('click', e => {
-      if (!e.target.closest('#heroSearch')) closeMatches();
-    });
+    bindSearch();
 
     bindRecentPaging();
 

@@ -2,11 +2,13 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
 <title>资产管理</title>
 <link rel="stylesheet" href="/static/css/shell.css">
 <link rel="stylesheet" href="/static/css/asset-manager.css">
+<link rel="stylesheet" href="/static/css/ux-global.css">
+<link rel="stylesheet" href="/static/css/mobile.css">
 <script src="/static/js/theme-registry.js"></script>
 <script src="/static/js/site-theme.js"></script>
 </head>
@@ -70,7 +72,7 @@
       <div class="spacer"></div>
       <label class="field" style="width:220px" id="searchWrap">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <input id="searchInput" placeholder="搜名称 / 标签 / 提示词" autocomplete="off">
+        <input id="searchInput" placeholder="搜名称 / 标签 / 提示词" autocomplete="off" aria-label="搜名称、标签或提示词">
       </label>
       <button class="btn ghost" id="emptyTrashBtn" hidden>清空回收站</button>
       <button class="btn primary" id="uploadBtn">
@@ -175,9 +177,18 @@
       </section>
 
       <section id="templateView" hidden>
-        <div class="manual-bar">
-          <b>提示词模板 · 只填描述就能生成</b>
-          <span>选一个模板，填好人物描述（风格可选），一键生成提示词并跳到生图页。模板是只读内置内容，不占资产库配额。</span>
+        <div class="manual-bar tpl-bar">
+          <div class="tpl-bar-info">
+            <b>提示词模板 · 只填描述就能生成</b>
+            <span>选一个模板填好描述即可生成提示词；可删除不常用模板，或从「已删除」中随时恢复。</span>
+          </div>
+          <div class="tpl-bar-actions">
+            <button type="button" class="btn ghost sm" id="tplSelectBtn">批量选择</button>
+            <button type="button" class="btn ghost sm danger-text" id="tplBulkDeleteBtn" hidden>删除所选 (0)</button>
+            <button type="button" class="btn ghost sm" id="tplSelectCancelBtn" hidden>取消</button>
+            <button type="button" class="btn ghost sm" id="tplHiddenToggle" hidden>已删除 (0)</button>
+            <button type="button" class="btn ghost sm" id="tplRestoreAllBtn" hidden>全部恢复</button>
+          </div>
         </div>
         <div class="template-grid" id="templateGrid"></div>
       </section>
@@ -218,6 +229,18 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
+    <div class="tpl-preview-bar" id="tplPreviewBar">
+      <div class="tpl-preview-thumb" id="tplPreviewThumb"><span>暂无预览图</span></div>
+      <div class="tpl-preview-info">
+        <b>效果预览图</b>
+        <small>上传一张示例成片图（支持拖入），卡片列表会同步展示封面，方便快速辨认模板效果。</small>
+        <div class="tpl-preview-acts">
+          <button type="button" class="btn ghost sm" id="tplUploadPreviewBtn">上传预览图</button>
+          <button type="button" class="btn ghost sm danger-text" id="tplClearPreviewBtn" hidden>清除预览图</button>
+          <input type="file" id="tplPreviewFile" accept="image/*" hidden>
+        </div>
+      </div>
+    </div>
     <div class="tpl-body">
       <div class="tpl-fields" id="tplFields"></div>
       <div class="tpl-output">
@@ -228,6 +251,7 @@
       </div>
     </div>
     <div class="tpl-foot">
+      <button class="btn ghost danger-text" id="tplDeleteBtn">删除模板</button>
       <span class="tpl-missing" id="tplMissing"></span>
       <div class="spacer"></div>
       <button class="btn ghost" id="tplCopyPrompt">复制提示词</button>

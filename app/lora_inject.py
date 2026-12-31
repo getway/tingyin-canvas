@@ -11,7 +11,7 @@ lora/samplers），``resource_spec._apply_base_lora`` 照着改。那份声明�
 这里做的是**通用注入**：不管模板长什么样，沿「谁在消费 model」这条线找到供给点，
 在它后面串一个 LoRA 节点，把消费方重接过去。规则定死三条：
 
-1. **最多 3 个**（``MAX_LORAS``）。再多就不是调参而是炼丹，显存也不答应。
+1. **最多 5 个**（``MAX_LORAS``）。动作类 LoRA 常要「武术动作 + 战斗 + 交互 + 动作修复 + 风格」成套上（2026-12-27 用户），3 路放不下；再多就不是调参而是炼丹，显存也不答应。
 2. **只追加、不覆盖模板自带的**。模板里的加速 LoRA（H3 turbo 4step 之类）是跑得动
    的前提，被用户选的 LoRA 换掉就是「任务成功、画面崩」。唯一例外是模型目录自己
    声明了 LoRA 槽（``base_lora``）：那一条是「这个模板留给用户的空位」，第 1 个
@@ -27,7 +27,7 @@ from typing import Any, Optional
 
 from . import lora_lib
 
-MAX_LORAS = 3
+MAX_LORAS = 5
 DEFAULT_STRENGTH = 0.8
 STRENGTH_MIN = 0.0
 STRENGTH_MAX = 2.0
@@ -70,9 +70,14 @@ def collect(node: Optional[dict], payload: Optional[dict] = None) -> list[dict]:
     out: list[dict] = []
     if isinstance(raw, list):
         for item in raw:
+            if isinstance(item, str):
+                # 裸字符串行 = 只给名字、强度吃默认。旧契约直达执行层时
+                # 不经 gen_api._loras_of 归一，这里不认就等于静默丢掉。
+                item = {"name": item}
             if not isinstance(item, dict):
                 continue
-            name = str(item.get("name") or item.get("lora") or "").strip()
+            name = str(item.get("name") or item.get("lora")
+                       or item.get("lora_name") or "").strip()
             if not name:
                 continue
             # node = 模板自带的 LoRA 节点号：这种行不追加权重，只调那条已有节点的
@@ -123,6 +128,23 @@ def _check_names(rows: list[dict]) -> list[dict]:
             "或在 extra_model_paths.yaml 里挂上它所在的目录后重启 ComfyUI")
         raise LoraError("lora_unknown", f"用不了这个 LoRA：{bad[0]}。{reason}",
                         names=bad, hint=reason)
+    return out
+
+
+def validate(rows: list[dict]) -> list[dict]:
+    """把收集后的行归一 + 校验名字（建任务 / 改稿时调用，坏名字当场 400）。
+
+    与 `apply()` 同一口径：带 ``node`` 的行只调模板自带 LoRA 的强度，不加载新权重、
+    不校验名字；其余行过一遍 ComfyUI 清单（离线时放行，提交失败会给出原因）。
+    返回的行顺序与原顺序一致。
+    """
+    norm = [{**row, "strength": _strength(row.get("strength")),
+             "clip": row.get("clip", row.get("clip_strength"))} for row in rows]
+    idx = [i for i, row in enumerate(norm) if not str(row.get("node") or "").strip()]
+    checked = _check_names([norm[i] for i in idx])
+    out = list(norm)
+    for i, row in zip(idx, checked):
+        out[i] = row
     return out
 
 
@@ -332,10 +354,13 @@ def apply(workflow: dict, rows: list[dict], declared: Optional[dict] = None) -> 
         return report
     links = _model_consumers(workflow)
     if not links:
-        raise LoraError(
-            "no_model_chain",
-            "这个工作流里找不到「谁在消费 model」的接线，没法安全地插 LoRA。"
-            "去参数面板把 LoRA 槽绑到一个节点上，或换一个带 UNET/LoRA 加载器的模板")
+        # 没有扩散模型接线（语音 TTS、剪辑合成、纯音频/图像后处理链）：所有节点在
+        # 画布上都能挂 LoRA（2026-12-22 用户），但这类模板没有可插的权重链。
+        # 不炸整个任务 —— 记进 skipped（reason=no_model_chain）让日志可查，照常出片。
+        report["skipped"] = skipped + [
+            {"name": row["name"], "strength": row["strength"],
+             "reason": "no_model_chain"} for row in rows]
+        return report
 
     slot = str((declared or {}).get("lora") or "")
     applied: list[dict] = []

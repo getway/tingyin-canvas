@@ -1,0 +1,525 @@
+{
+  "format": "storyboard-channel-plugin",
+  "version": 2,
+  "id": "official.vendor-fal",
+  "appid": "official.vendor-fal",
+  "name": "fal.ai 媒体聚合",
+  "vendor": "official",
+  "description": "海外媒体聚合：Flux 生图、Kling/MiniMax 生视频，队列式提交+轮询。预置按公开契约，未用真实 Key 实测。",
+  "profile": "vendor",
+  "profile_version": 1,
+  "protocol": "rest",
+  "capabilities": [
+    "image",
+    "video"
+  ],
+  "entry": "ui/index.html",
+  "permissions": [
+    "config.read",
+    "gen.models.read"
+  ],
+  "registration": {
+    "key_env": ""
+  },
+  "paths": {
+    "data": "data",
+    "config": "user-config"
+  },
+  "settings": [
+    {
+      "key": "base",
+      "label": "接口地址",
+      "type": "url",
+      "required": true,
+      "default": "https://queue.fal.run",
+      "hint": "队列站 queue.fal.run；鉴权 Authorization: Key <FAL_KEY>"
+    },
+    {
+      "key": "token_env",
+      "label": "Key 环境变量名",
+      "type": "text",
+      "hint": "只写变量名（如 FAL_KEY），密钥值写在 .env；包内不含任何 Key"
+    },
+    {
+      "key": "timeout",
+      "label": "超时（秒）",
+      "type": "number",
+      "default": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "只读目录探测",
+      "protocol": "rest",
+      "endpoint": "/"
+    }
+  ],
+  "defaults": {
+    "base": "https://queue.fal.run"
+  },
+  "inject": {
+    "models": false,
+    "workflows": false,
+    "group": "外部 API"
+  },
+  "vendor_preset": {
+    "id": "fal",
+    "label": "fal.ai",
+    "abbr": "fal",
+    "tone": "info",
+    "desc": "媒体聚合：Flux / Kling / MiniMax 等一站式，境外支付。",
+    "policy_id": "media-async",
+    "protocols": {},
+    "probe": {
+      "path": "/"
+    },
+    "domains": [
+      "image",
+      "video"
+    ],
+    "auth": {
+      "mode": "header",
+      "header": "Authorization",
+      "prefix": "Key "
+    },
+    "console": "https://fal.ai/dashboard",
+    "signup": "https://fal.ai",
+    "docs": "https://docs.fal.ai",
+    "note": "fal 无统一 /models 目录：预设型号直接勾选，手填型号写 endpoint id（如 fal-ai/flux/dev）并按文档改协议路径。鉴权头是 Authorization: Key <FAL_KEY>，不是 Bearer。",
+    "sites": [
+      {
+        "id": "main",
+        "label": "队列站",
+        "base": "https://queue.fal.run"
+      }
+    ],
+    "models": [
+      {
+        "name": "fal-ai/flux/dev",
+        "label": "fal-ai/flux/dev",
+        "capability": "image",
+        "protocol": "fal-flux-dev"
+      },
+      {
+        "name": "fal-ai/flux/schnell",
+        "label": "fal-ai/flux/schnell",
+        "capability": "image",
+        "protocol": "fal-flux-schnell"
+      },
+      {
+        "name": "fal-ai/kling-video/v1/standard/text-to-video",
+        "label": "fal-ai/kling-video/v1/standard/text-to-video",
+        "capability": "video",
+        "protocol": "fal-kling-t2v"
+      },
+      {
+        "name": "fal-ai/minimax/video-01",
+        "label": "fal-ai/minimax/video-01",
+        "capability": "video",
+        "protocol": "fal-minimax-video"
+      }
+    ]
+  },
+  "contracts": {
+    "fal-flux-dev": {
+      "label": "fal Flux Dev 生图（队列）",
+      "capability": "image",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/fal-ai/flux/dev",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "prompt": "{{prompt}}",
+            "image_size": "{{params.image_size}}",
+            "num_images": "{{params.count}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "request_id",
+          "urls": "images[].url",
+          "error": "detail",
+          "status": {
+            "path": "status",
+            "success": [
+              "COMPLETED"
+            ],
+            "pending": [
+              "IN_QUEUE",
+              "IN_PROGRESS"
+            ],
+            "failed": [
+              "FAILED",
+              "ERROR"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/fal-ai/flux/dev/requests/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "image_size": {
+          "label": "画面尺寸",
+          "type": "select",
+          "default": "landscape_16_9",
+          "options": [
+            {
+              "value": "landscape_16_9",
+              "label": "landscape_16_9"
+            },
+            {
+              "value": "portrait_16_9",
+              "label": "portrait_16_9"
+            },
+            {
+              "value": "square_hd",
+              "label": "square_hd"
+            },
+            {
+              "value": "landscape_4_3",
+              "label": "landscape_4_3"
+            },
+            {
+              "value": "portrait_4_3",
+              "label": "portrait_4_3"
+            }
+          ]
+        },
+        "count": {
+          "label": "出图张数",
+          "type": "int",
+          "default": 1,
+          "min": 1,
+          "max": 4
+        }
+      }
+    },
+    "fal-flux-schnell": {
+      "label": "fal Flux Schnell 生图（队列）",
+      "capability": "image",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/fal-ai/flux/schnell",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "prompt": "{{prompt}}",
+            "image_size": "{{params.image_size}}",
+            "num_images": "{{params.count}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "request_id",
+          "urls": "images[].url",
+          "error": "detail",
+          "status": {
+            "path": "status",
+            "success": [
+              "COMPLETED"
+            ],
+            "pending": [
+              "IN_QUEUE",
+              "IN_PROGRESS"
+            ],
+            "failed": [
+              "FAILED",
+              "ERROR"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/fal-ai/flux/schnell/requests/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "image_size": {
+          "label": "画面尺寸",
+          "type": "select",
+          "default": "landscape_16_9",
+          "options": [
+            {
+              "value": "landscape_16_9",
+              "label": "landscape_16_9"
+            },
+            {
+              "value": "portrait_16_9",
+              "label": "portrait_16_9"
+            },
+            {
+              "value": "square_hd",
+              "label": "square_hd"
+            },
+            {
+              "value": "landscape_4_3",
+              "label": "landscape_4_3"
+            },
+            {
+              "value": "portrait_4_3",
+              "label": "portrait_4_3"
+            }
+          ]
+        },
+        "count": {
+          "label": "出图张数",
+          "type": "int",
+          "default": 1,
+          "min": 1,
+          "max": 4
+        }
+      }
+    },
+    "fal-kling-t2v": {
+      "label": "fal Kling 文生视频（队列）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/fal-ai/kling-video/v1/standard/text-to-video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "prompt": "{{prompt}}",
+            "aspect_ratio": "{{params.aspect_ratio}}",
+            "duration": "{{params.duration}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "request_id",
+          "urls": "video.url",
+          "error": "detail",
+          "status": {
+            "path": "status",
+            "success": [
+              "COMPLETED"
+            ],
+            "pending": [
+              "IN_QUEUE",
+              "IN_PROGRESS"
+            ],
+            "failed": [
+              "FAILED",
+              "ERROR"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/fal-ai/kling-video/v1/standard/text-to-video/requests/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "aspect_ratio": {
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9"
+            },
+            {
+              "value": "9:16"
+            },
+            {
+              "value": "1:1"
+            }
+          ]
+        },
+        "duration": {
+          "type": "text",
+          "default": "",
+          "hint": "秒（字符串，如 5）；留空用型号默认"
+        }
+      }
+    },
+    "fal-minimax-video": {
+      "label": "fal MiniMax 视频（队列）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/fal-ai/minimax/video-01",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "prompt": "{{prompt}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "request_id",
+          "urls": "video.url",
+          "error": "detail",
+          "status": {
+            "path": "status",
+            "success": [
+              "COMPLETED"
+            ],
+            "pending": [
+              "IN_QUEUE",
+              "IN_PROGRESS"
+            ],
+            "failed": [
+              "FAILED",
+              "ERROR"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/fal-ai/minimax/video-01/requests/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {}
+    }
+  },
+  "models": [
+    {
+      "id": "fal/fal-ai-flux-dev",
+      "label": "fal-ai/flux/dev",
+      "description": "Flux Dev 生图",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "image"
+      ],
+      "outputs": [
+        "image"
+      ],
+      "capabilities": {
+        "ops": [
+          "image.t2i"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "fal-flux-dev",
+      "billing": "credits",
+      "vendor": "fal",
+      "vendor_label": "fal.ai"
+    },
+    {
+      "id": "fal/fal-ai-flux-schnell",
+      "label": "fal-ai/flux/schnell",
+      "description": "Flux Schnell 快速生图",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "image"
+      ],
+      "outputs": [
+        "image"
+      ],
+      "capabilities": {
+        "ops": [
+          "image.t2i"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "fal-flux-schnell",
+      "billing": "credits",
+      "vendor": "fal",
+      "vendor_label": "fal.ai"
+    },
+    {
+      "id": "fal/fal-ai-kling-video-v1-standard-text-to-video",
+      "label": "fal-ai/kling-video/v1/standard/text-to-video",
+      "description": "Kling 文生视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "fal-kling-t2v",
+      "billing": "credits",
+      "vendor": "fal",
+      "vendor_label": "fal.ai"
+    },
+    {
+      "id": "fal/fal-ai-minimax-video-01",
+      "label": "fal-ai/minimax/video-01",
+      "description": "MiniMax 海螺视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "fal-minimax-video",
+      "billing": "credits",
+      "vendor": "fal",
+      "vendor_label": "fal.ai"
+    }
+  ],
+  "release_version": "0.3.0"
+}

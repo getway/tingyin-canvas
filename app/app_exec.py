@@ -393,9 +393,17 @@ def resolve_run(model: dict, channel_id: str = "", node_key: str = "") -> list[s
     cid = str(channel_id or "").strip()
     node = str(node_key or "").strip()
     if not cid or cid == AUTO:
+        # 跟随全局：resolve → targets_of → channels.expand("")，
+        # 显式全局默认（远程）只走那条，没表态才全池自动调度。
         return _pin(resolve(model), node)
     if _external_model(str((model or {}).get("id") or "")) is not None:
         return []
+    if cid == channels.ANY:
+        # 随机可用不是渠道，find() 查不到：以前落进「无效渠道回落应用
+        # 配置」，窄接口与旧契约 channel_keys('any') 口径分叉。
+        # 与 expand('any') 同口径：全池启用端点为候选，调度剔离线。
+        return _pin([k for k in channels.expand(cid) if k in valid_keys()],
+                    node)
     try:
         reg = channels.load()
         hit = channels.find(reg, cid)
@@ -432,6 +440,8 @@ def target_of_keys(keys: Any) -> list[dict]:
             if not str(endpoint.get("url") or ""):
                 continue
             target = exec_pool.target_of(endpoint, pool.cfg, pid)
+            target["label"] = str(endpoint.get("label") or "")
+            target["key"] = str(key)
             base = str(target.get("base") or "").rstrip("/")
             if not base or base in seen:
                 continue
@@ -453,13 +463,7 @@ def enabled_keys() -> list[str]:
 
 
 def _note_fallback(cid: str, keys: list[str]) -> None:
-    """显式渠道的节点全被停用时 ``channels.expand`` 会回落本机——留一条痕迹。
-
-    回落本身是既有契约（宁可跑本机也不要整条链路断），但它**静默**：用户在 A
-    渠道上点生成，任务跑到 B 渠道/本机的机器上，界面上没有任何迹象。这里把
-    回落记进 diag，排查「明明选了云却打本机」时至少有一条线头。
-    任何异常都不许影响选机。
-    """
+    """显式渠道的节点全被停用时回落本机，留一条诊断记录。"""
     try:
         ch = channels.find(channels.load(), cid) or {}
         if set(ch.get("nodes") or []) & channels.available_keys():
@@ -467,20 +471,12 @@ def _note_fallback(cid: str, keys: list[str]) -> None:
         from . import diag
         diag.note("channel.fallback",
                   RuntimeError(f"渠道 {cid} 没有可用节点，已回落 {keys}"), detail=cid)
-    except Exception:  # noqa: BLE001 - 记日志失败不能拖累任务
+    except Exception:  # noqa: BLE001
         pass
 
 
 def _pin(keys: list[str], node_key: str, allowed: Any = None) -> list[str]:
-    """把候选端点收成用户点名的那一台；钉子不在候选内就**原样返回**。
-
-    画布级「只用一台（单发）」钉的是 ``<pid>:<endpoint_id>``。那台机器下线、被踢出
-    渠道、端点换了 id 之后钉子就对不上 —— 这时宁可回到渠道原来的候选（自动分流），
-    也不能让整张画布的节点一起报「执行端不存在」。
-
-    ``keys`` 为空表示「不限端点」（交给执行池调度），这时改在 ``allowed``（全部启用
-    的端点）里核对钉子；没给 ``allowed`` 就当无从核对，原样放行。
-    """
+    """把候选端点收成用户点名的那一台；钉子不在候选内就原样返回。"""
     key = str(node_key or "").strip()
     if not key:
         return keys
@@ -490,61 +486,34 @@ def _pin(keys: list[str], node_key: str, allowed: Any = None) -> list[str]:
 
 
 def channel_keys(channel_id: str = "", node_key: str = "") -> list[str]:
-    """本次任务允许的执行端 key；**空列表 = 不限端点**（交给执行池调度）。
-
-    画布节点/旧契约没有 model 可查，只能按渠道算。三条规则：
-
-    * 显式渠道 → 该渠道展开出的端点（钉死，用户点名了就别乱跑）；
-    * 跟随全局 → 全局默认渠道的端点；
-    * 例外：全局默认还是内置「本机 ComfyUI」、而执行池里有多台机器时，返回空
-      —— 老配置（从没建过渠道的多机池）本来就是池内负载均衡，钉到 `local_key()`
-      的第一台等于把另外几台废掉。只有真的建了渠道才收窄。
-
-    ``node_key`` 非空时再收成这一台（见 ``_pin``）：一条任务只发一台，不群发。
-    """
+    """本次任务允许的执行端 key；空列表 = 不限端点（交给执行池调度）。"""
     cid = str(channel_id or "").strip()
     node = str(node_key or "").strip()
+    if cid == AUTO:
+        cid = ""
     if cid:
         keys = [k for k in channels.expand(cid)]
         _note_fallback(cid, keys)
         return _pin(keys, node)
     try:
-        default = str(channels.load().get("default") or "")
-    except Exception:  # noqa: BLE001 - 渠道文件坏了按「没渠道」处理
-        default = ""
-    if default in ("", channels.LOCAL_ID) and len(enabled_keys()) > 1:
+        reg = channels.load()
+        default = str(reg.get("default") or "")
+        explicit = bool(reg.get("default_explicit"))
+    except Exception:  # noqa: BLE001
+        default, explicit = "", False
+    if not explicit and default in ("", channels.LOCAL_ID) and len(enabled_keys()) > 1:
         return _pin([], node, enabled_keys())
     return _pin([k for k in channels.expand(default)], node)
 
 
 def upload_targets_for_channel(channel_id: str = "", node_key: str = "") -> list[dict]:
-    """按渠道取**素材上传**目标：画布那条链路没有 model，只能按渠道算。
-
-    以前画布上传走的是「ComfyUI 设置」里的单机地址（没有这份配置时退回
-    ``SIMPLE_COMFY_URL``），于是渠道里配着云端、上传照样打 127.0.0.1 ——
-    本机没开 ComfyUI 就报 WinError 10061，看着像渠道没生效，其实是上传
-    这一步根本不认渠道。
-
-    「不限端点」（``channel_keys`` 返回空）时要把池里**每一台**都传一遍：
-    提交时池子可能派给任意一台，少传一台就是「Invalid image file」。
-    """
+    """按渠道取素材上传目标；不限端点时向池内全部启用端点上传。"""
     keys = channel_keys(channel_id, node_key)
     return target_of_keys(keys or enabled_keys())
 
 
 def upload_targets(model: dict, channel_id: str = "", node_key: str = "") -> list[dict]:
-    """本次提交的**素材上传**要打到的全部候选执行端。
-
-    素材上传发生在提交之前（``gen_api`` 组请求时就要把参考图传到 ComfyUI
-    input），那时执行池还没选机。以前这一步走的是插件默认地址——
-    一旦默认地址和执行端不是同一台（换过端口、加了渠道、多 URL 池），
-    生图不带参考图照样成功，一编辑参考图就报「Invalid image file」，
-    看起来像工作流坏了，实际是图传到了另一台机器。
-
-    再往前只传第一台，多端点时执行池仍可能挑中另一台。现在把候选端全给出去，
-    由 ``comfy.upload_multi_scope`` 逐台传一遍：上传幂等（同名覆盖、名字带
-    时间戳+uuid 全局唯一），多传一次远比「任务派到没图的那台」便宜。
-    """
+    """本次提交的素材上传要打到的全部候选执行端。"""
     return target_of_keys(resolve_run(model, channel_id, node_key))
 
 
@@ -552,3 +521,15 @@ def upload_target(model: dict, channel_id: str = "", node_key: str = "") -> Opti
     """单端版本：候选执行端的第一个（保留给只需要一台的场景与既有测试）。"""
     targets = upload_targets(model, channel_id, node_key)
     return targets[0] if targets else None
+
+
+def dispatch_targets(channel_id: str = "") -> list[dict]:
+    """跟随全局时实际会派单到的候选执行端（与提交选机同一口径）。"""
+    keys = channel_keys(channel_id)
+    return target_of_keys(keys or enabled_keys())
+
+
+def dispatch_status(channel_id: str = "") -> dict:
+    """按实际派单渠道探活：候选里任一台在线即在线，逐台结果一并给出。"""
+    from . import app_exec_status
+    return app_exec_status.dispatch_status(dispatch_targets(channel_id), channel_id)

@@ -120,28 +120,38 @@
   }
 
   /* --------------------------- 已配置的大模型 --------------------------- */
-  function candidates() {
+  function candidates(force) {
     var now = Date.now();
-    if (cache && now - cache.at < 60000) return Promise.resolve(cache.agents);
-    return fetch('/api/agents').then(function (r) { return r.json(); }).then(function (box) {
-      var rows = (box.agents || []).filter(function (a) {
-        /* `supported === false` 是「接法已撤」（豆包网页版 2026-12-13）：配置还在
-           agents.json 里，但后端已经认不出这个类型，列进下拉只会换来一句后端报错。 */
-        return a && a.id && a.enabled !== false && a.supported !== false
-          && (a.models || []).length;
+    if (!force && cache && now - cache.at < 15000) return Promise.resolve(cache.items);
+    return fetch('/api/prompt-models').then(function (r) {
+      if (!r.ok) throw new Error('fallback');
+      return r.json();
+    }).then(function (box) {
+      var list = (box.models || []).filter(function (m) {
+        return m && m.provider && m.model;
       });
-      cache = { at: now, agents: rows };
-      return rows;
-    }).catch(function () { return []; });
+      cache = { at: now, items: list };
+      return list;
+    }).catch(function () {
+      return fetch('/api/agents').then(function (r) { return r.json(); }).then(function (box) {
+        var out = [];
+        (box.agents || []).forEach(function (a) {
+          if (!a || !a.id || a.enabled === false || a.supported === false || !(a.models || []).length) return;
+          (a.models || []).slice(0, 3).forEach(function (m) {
+            out.push({
+              provider: a.id, model: String(m),
+              label: String(a.name || a.id) + ' · ' + m,
+              prompt_only: !!a.prompt_only
+            });
+          });
+        });
+        cache = { at: now, items: out.slice(0, 12) };
+        return cache.items;
+      }).catch(function () { return []; });
+    });
   }
   function picks(rows) {
-    var out = [];
-    rows.forEach(function (a) {
-      (a.models || []).slice(0, 3).forEach(function (m) {
-        out.push({ provider: a.id, model: String(m), label: String(a.name || a.id) + ' · ' + m });
-      });
-    });
-    return out.slice(0, 12);
+    return (rows || []).slice(0, 20);
   }
   function preferred(list) {
     var saved = '';
@@ -158,7 +168,7 @@
     return fetch('/api/prompt-skills').then(function (r) { return r.json(); })
       .then(function (box) {
         skillCache = ((box && box.skills) || []).filter(function (s) {
-          return s && s.installed !== false;
+          return s && (s.installed !== false || s.on_demand === true);
         });
         return skillCache;
       }).catch(function () { return []; });
@@ -216,6 +226,7 @@
     });
     model.addEventListener('change', function (e) {
       try { localStorage.setItem(KEY_MODEL, e.target.value); } catch (err) { }
+      bars.forEach(syncBar);
     });
     if (skill) skill.addEventListener('change', function (e) {
       try { localStorage.setItem(KEY_SKILL, e.target.value); } catch (err) { }
@@ -330,12 +341,101 @@
     bars.forEach(syncBar);
   }
 
+  /* 识别节点实际选中的生成模型（含草稿卡沿下游找目标生成节点），决定扩写/适配/润色口径：
+     - 图片模型 → target='image'
+     - H3 视频引擎 → target='h3'（按钮写「H3 适配」，六段式）
+     - 通用视频模型（如 豆包 · Seedance 2.0 / Kling / Wan / Veo 等）→ target='video'（按钮写「模型适配」，自然镜头描述） */
+  function resolveGenNode(n) {
+    if (!n) return null;
+    if (n.type !== 'prompt') return n;
+    var h = h3(), st = (h && h.state) || {};
+    var nodes = st.nodes || [], conns = st.connections || [];
+    var queue = [n.id], seen = {};
+    while (queue.length) {
+      var id = queue.shift();
+      if (seen[id]) continue;
+      seen[id] = 1;
+      for (var i = 0; i < conns.length; i += 1) {
+        if (conns[i].from !== id) continue;
+        var nx = null;
+        for (var j = 0; j < nodes.length; j += 1) {
+          if (nodes[j].id === conns[i].to) { nx = nodes[j]; break; }
+        }
+        if (!nx) continue;
+        if (nx.type !== 'prompt') return nx;
+        queue.push(nx.id);
+      }
+    }
+    return n;
+  }
+
+  function genModelOf(n) {
+    var gn = resolveGenNode(n);
+    var k = nodeKind(gn || n);
+    if (!gn) return { id: '', label: '', kind: k, isH3: k === 'video' };
+    var cm = gn.customModel && typeof gn.customModel === 'object' ? gn.customModel : null;
+    var id = cm && cm.id ? String(cm.id) : '';
+    var label = cm && cm.label ? String(cm.label) : '';
+    var mk = cm && cm.kind ? String(cm.kind) : '';
+    var specFn = window.__cmm && typeof window.__cmm.spec === 'function' ? window.__cmm.spec : null;
+    if (!id && gn.workflow && specFn) {
+      var wfRow = specFn(String(gn.workflow));
+      if (wfRow) {
+        id = String(wfRow.id || '');
+        label = String(wfRow.label || label || '');
+        mk = String(wfRow.kind || mk || '');
+      }
+    }
+    if (!id && gn.imageModel) {
+      id = String(gn.imageModel);
+      var h = h3();
+      var im = h && Array.isArray(h.imageModels)
+        ? h.imageModels.filter(function (x) { return String(x.key) === id; })[0] : null;
+      if (im && im.label) label = String(im.label);
+      if (!label && specFn) {
+        var imRow = specFn(id);
+        if (imRow && imRow.label) label = String(imRow.label);
+      }
+      mk = mk || 'image';
+    }
+    var low = (id + ' ' + label + ' ' + String(gn.workflow || '')).toLowerCase();
+    var isH3 = false;
+    if (k === 'video' || mk === 'video-h3' || mk === 'video-generic') {
+      if (mk === 'video-h3') isH3 = true;
+      else if (mk === 'video-generic') isH3 = false;
+      else if (id && !/\bh3\b|video-h3|minimax/.test(low)) isH3 = false;
+      else isH3 = (k === 'video');
+    }
+    return {
+      id: id,
+      label: label || id || (isH3 ? 'H3 引擎' : (k === 'image' ? '图片模型' : '视频模型')),
+      kind: mk || k,
+      isH3: isH3
+    };
+  }
+
+  function targetOf(n) {
+    var gm = genModelOf(n);
+    var k = nodeKind(resolveGenNode(n) || n);
+    if (k === 'image' || gm.kind === 'image') return 'image';
+    if (k === 'audio' || gm.kind === 'audio') return 'audio';
+    return gm.isH3 ? 'h3' : 'video';
+  }
+
+  function actionLabel(act, n) {
+    if (act === 'adapt') return genModelOf(n).isH3 ? 'H3 适配' : '模型适配';
+    return (ACTIONS.filter(function (a) { return a[0] === act; })[0] || [])[1] || act;
+  }
+
   function syncBar(bar) {
     if (!bar || !document.body.contains(bar)) return;
     syncHist(bar);
     /* 显隐与模型列表无关，同步判定，别等 /api/agents 回来才藏——切节点要立即可见。 */
+    var curNode = barNode(bar);
     var adaptBtn = bar.querySelector('[data-cpa="adapt"]');
     if (adaptBtn) adaptBtn.hidden = !isH3Context(barNode(bar));
+    var gm = genModelOf(curNode);
+    var tgt = targetOf(curNode);
     candidates().then(function (rows) {
       var list = picks(rows);
       var sel = role(bar, 'model');
@@ -353,35 +453,52 @@
       if (want && Array.prototype.some.call(sel.options, function (o) { return o.value === want; })) sel.value = want;
       var n = barNode(bar);
       var job = n && bus.get(n);
+      gm = genModelOf(n);
+      tgt = targetOf(n);
       Array.prototype.forEach.call(bar.querySelectorAll('[data-cpa]'), function (btn) {
         btn.disabled = !list.length || !!(job && job.running);
         var act = btn.getAttribute('data-cpa');
-        var label = (ACTIONS.filter(function (a) { return a[0] === act; })[0] || [])[1] || act;
+        var label = actionLabel(act, n);
         btn.textContent = job && job.running && job.act === act ? '处理中…' : label;
       });
-      /* 扩写按载体走两套口径（图片=静态一段，视频=H3 六段式）：悬停写清楚这次会产什么，
-         否则同一个「AI 扩写」在两个节点上给出两种东西，用户只会觉得串了。 */
       var expandBtn = bar.querySelector('[data-cpa="expand"]');
       if (expandBtn) {
-        expandBtn.title = nodeKind(n) === 'image'
-          ? '把短想法扩成图片提示词（静态画面，无时长/台词）'
-          : '把短想法扩成 H3 六段式视频提示词';
+        expandBtn.title = tgt === 'image'
+          ? '按当前模型「' + gm.label + '」扩写图片提示词（静态画面，无时长/台词）'
+          : (tgt === 'h3'
+            ? '按当前模型「' + gm.label + '」扩写 H3 六段式视频提示词'
+            : '按当前模型「' + gm.label + '」扩写连贯视频提示词（非 H3 六段式）');
       }
+      if (adaptBtn) {
+        adaptBtn.title = tgt === 'h3'
+          ? '改写成 H3 六段式视频提示词'
+          : '按当前模型「' + gm.label + '」口径改写视频提示词（非 H3 六段式）';
+      }
+      var polishBtn = bar.querySelector('[data-cpa="polish"]');
+      if (polishBtn) {
+        polishBtn.title = '按当前模型「' + gm.label + '」润色提示词，有参考图时自动上传核对';
+      }
+      var picked = list.filter(function (p) { return p.provider + '/' + p.model === sel.value; })[0] || null;
       var tip = role(bar, 'tip');
-      if (tip) tip.textContent = list.length ? '选中文字只改选段，未选中改整段' : '先在 AI 助手里配置一个大模型';
+      if (tip) {
+        tip.textContent = !list.length
+          ? '先在 AI 助手配置大模型，或在内置浏览器登录提示词 Web 端'
+          : (picked && picked.prompt_only
+            ? 'Web 端模型（仅限提示词用） · 选中文字只改选段，未选中改整段'
+            : '选中文字只改选段，未选中改整段');
+      }
       var undo = role(bar, 'undo');
       /* 有原稿就亮着：退一步 / 退到更早，都走同一个账本（点条上的具体版本更准） */
       if (undo) undo.hidden = !(n && histOf(n.id).length);
     });
-    /* 技能按节点载体过滤：图片节点不该看到 H3 六段式配方，反之亦然。
-       缓存按「一次页面会话」算；在设置页改了配方后刷新画布即可看到新版。 */
+    /* 技能按节点载体过滤：图片节点不该看到视频配方，反之亦然。 */
     loadSkills().then(function (rows) {
       var sel = role(bar, 'skill');
       if (!sel) return;
-      var want = nodeKind(barNode(bar)) === 'image' ? 'image' : 'h3';
+      var want = targetOf(barNode(bar));
       var list = rows.filter(function (s) {
         var ts = s.targets || [];
-        return !ts.length || ts.indexOf(want) >= 0;
+        return !ts.length || ts.indexOf(want) >= 0 || (want === 'video' && ts.indexOf('h3') >= 0);
       });
       var saved = '';
       try { saved = localStorage.getItem(KEY_SKILL) || ''; } catch (err) { }
@@ -393,9 +510,17 @@
         return o.value === saved;
       }) ? saved : '';
       sel.value = chosen;
+      var selected = list.find(function (s) { return s.id === chosen && s.on_demand; });
+      var expand = bar.querySelector('[data-cpa="expand"]');
+      if (expand && selected) expand.title = selected.desc;
+      if (adaptBtn) {
+        adaptBtn.title = selected ? selected.desc : '改写成 H3 六段式';
+        adaptBtn.textContent = selected && selected.id === 'tyf-07-motion' ? '通用适配' :
+          selected && selected.id === 'tyf-10-rewrite' ? '精修原稿' : 'H3 适配';
+      }
       sel.title = chosen
-        ? '已指定技能：' + chosen + '（在 AI 助手页可改配方）'
-        : '技能按载体自动匹配（H3 / 图片各一套；可在 AI 助手页导入自己的）';
+        ? '已指定技能：' + chosen + (selected ? '（内置，按需使用）' : '（在 AI 助手页可改配方）')
+        : '技能按当前模型载体自动匹配（H3 / 图片各一套；可在 AI 助手页导入自己的）';
     });
   }
 
@@ -501,8 +626,10 @@
 
   function openModal(bar, task) {
     var m = ensureModal();
-    var label = (ACTIONS.filter(function (a) { return a[0] === task; })[0] || [])[1] || task;
-    m.querySelector('[data-cpa-modal-title]').textContent = label + ' · 补充说明';
+    var n = barNode(bar);
+    var label = actionLabel(task, n);
+    var gm = genModelOf(n);
+    m.querySelector('[data-cpa-modal-title]').textContent = label + ' · ' + gm.label + ' · 补充说明';
     m.querySelector('[data-cpa-modal-ok]').textContent = '开始' + (task === 'expand' ? '扩写' : '适配');
     /* 每次打开都从空开始：约束由用户当场勾 / 填，不把上次的内容偷偷带上。 */
     m.querySelector('[data-cpa-modal-input]').value = '';
@@ -635,20 +762,25 @@
     var cut = chosen.indexOf('/');
     var provider = cut > 0 ? chosen.slice(0, cut) : '';
     var model = cut > 0 ? chosen.slice(cut + 1) : '';
-    if (!provider || !model) { notify('先在 AI 助手里配置一个可用的大模型', true); return; }
-    var actName = (ACTIONS.filter(function (a) { return a[0] === task; })[0] || [])[1] || task;
+    if (!provider || !model) {
+      notify('先在 AI 助手配置大模型，或在内置浏览器登录提示词 Web 端', true);
+      return;
+    }
+    var actName = actionLabel(task, n);
     var refs = collectRefs(h, n);
     var langEl = role(bar, 'lang');
     var skillEl = role(bar, 'skill');
     var gp = genParamsOf(n);
     var kind = nodeKind(n);
-    var target = task === 'adapt' ? 'h3' : (kind === 'image' ? 'image' : 'h3');
+    var gm = genModelOf(n);
+    var target = targetOf(n);
     /* 图片节点没有时长概念：genParamsOf 会沿下游视频节点取时长，那个 5 秒跟图片无关，
        跟着发出去后端的图片口径里就会冒出「视频 5 秒 / 台词 N 字」。只清时长，画幅留着。 */
-    if (kind !== 'video') gp = { seconds: 0, aspect: gp.aspect };
+    if (target === 'image') gp = { seconds: 0, aspect: gp.aspect };
     var payload = {
       task: task,
       target: target,
+      gen_model: { id: gm.id, label: gm.label, kind: gm.kind },
       source: 'auto',
       lang: langEl ? langEl.value : 'auto',
       prompt: src,
@@ -662,11 +794,10 @@
     };
     bus.set(n, { running: true, act: task });
     bars.forEach(syncBar);
-    /* 扩写/适配先说清「正在核对几张图」：后端真的要读像素，慢一点是正常的，
-       不说的话用户会以为卡住了。 */
-    var pics = task === 'expand' || task === 'adapt'
+    /* 扩写/适配/润色带参考图时明确提示上传与核对进度。 */
+    var pics = (task === 'expand' || task === 'adapt' || task === 'polish')
       ? refs.filter(function (r) { return r.kind === 'picture'; }).length : 0;
-    notify(actName + '中' + (pics ? ' · 先核对 ' + pics + ' 张参考图' : '') + ' · ' + model);
+    notify(actName + '中（' + gm.label + '）' + (pics ? ' · 上传核对 ' + pics + ' 张参考图' : ''));
 
     fetch('/api/prompt-tasks', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -736,11 +867,14 @@
 
   /* 载体判定：**视频先判**。本应用的视频生成节点 type 是 'minimax'（h3-canvas 建节点时的
      取值），不是 'video'；以前先判 image，视频节点一旦带上 imageModel 字段就会被认成图片
-     节点，扩写于是产出图片提示词——这就是「图片/视频混了」的入口。 */
+     节点，扩写于是产出图片提示词——这就是「图片/视频混了」的入口。音频（voice）节点
+     也要在 image 之前判：voice 节点没有任何 imageModel/videoModel 字段，但它属于
+     audio 载体，音色技能（voice-design）按 audio 过滤才挂得上。 */
   function nodeKind(n) {
     if (!n) return 'text';
     if (n.type === 'minimax' || n.type === 'video' || n.videoModel ||
       (n.segments && n.segments.length)) return 'video';
+    if (n.type === 'voice') return 'audio';
     if (n.type === 'image' || n.imageModel) return 'image';
     return 'text';
   }
@@ -768,6 +902,10 @@
     injectCss();
     watch();
     bars.forEach(syncBar);
+    window.addEventListener('focus', function () {
+      cache = null;
+      bars.forEach(syncBar);
+    });
     // dock 由 defer 脚本稍后 boot；等到它挂出来再插第二条动作条。
     var tries = 0;
     var t = setInterval(function () {

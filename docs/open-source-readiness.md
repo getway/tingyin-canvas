@@ -44,7 +44,7 @@
 
 | | |
 |---|---|
-| 现状 | 仓库内 20 个占位符，**全部**在 `workflows/_spec/model_map.default.json` 里有默认值，且默认值都是公开权重文件名 |
+| 现状 | 仓库内 21 个占位符，**全部**在 `workflows/_spec/model_map.default.json` 里有默认值，且默认值都是公开权重文件名 |
 | 为什么这样做 | 安装包不带 `.env`，光写文档等于没配：用户装完点生成只会看到「占位符没有映射到真实文件名」 |
 | 覆盖方式 | 三级：默认表 < `<SIMPLE_HOME>/.env` 的 `SIMPLE_MODEL_MAP` < 系统环境变量；用户改名只动数据根那份，升级不覆盖 |
 | 体检 | `python run.py --check` 的「模型映射」项：解不掉的占位符会点名，ComfyUI 在线时还核文件认不认 |

@@ -233,6 +233,11 @@ function applyView() {
     st.setProperty('--wf-a', (3.5 * k).toFixed(1) + 'px');
     st.setProperty('--wf-b', (24 * k).toFixed(1) + 'px');
     st.setProperty('--wf-off', (27.5 * k).toFixed(1) + 'px');
+    /* 连线命中宽按屏幕像素恒定（约 12px）：基线 CSS 写死 14 逻辑宽，缩到
+       10% 只剩 1.4 屏幕 px 根本点不中。逻辑宽 = clamp(12/缩放, 14, 500)，
+       下限保住常态手感、上限防全景下命中带互相吞没；renderWires 建命中层
+       时以 var(--wf-hit-w) 引用，这里随缩放更新。 */
+    st.setProperty('--wf-hit-w', clamp(12 / Math.max(v.s, 0.01), 14, 500).toFixed(1) + 'px');
   }
 }
 

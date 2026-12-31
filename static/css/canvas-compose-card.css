@@ -1,10 +1,10 @@
 /* 视频合成台卡片：成片预览区做浏览器端串播 + 下方时间线缩略图条。
    基于基线 --h3-* 变量，随主题切换。不碰基线 css。 */
 
-.h3-node:has(.cc-strip) .h3-card{overflow:visible}
+.h3-node .h3-card.cc-has-strip{overflow:visible}
 
 /* ---- 预览区串播层：盖在基线 .h3-media 上，按时间线顺序一段接一段播 ---- */
-.h3-node:has(.cc-preview) .h3-media > :not(.cc-preview){display:none}
+.h3-node .h3-media.cc-has-preview > :not(.cc-preview){display:none}
 .cc-preview{position:absolute;inset:0;z-index:4;background:#000}
 /* 双缓冲：两块 video 叠着轮转，前台 .on 在上、盖住后台。切段时前台停在最后
    一帧、后台 play() 落地再换 .on，中间不留黑场（顿感的来源就是这里）。

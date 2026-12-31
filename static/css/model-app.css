@@ -13,6 +13,12 @@
   padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 14px;
 }
 .form-block { display: flex; flex-direction: column; gap: 7px; }
+.prefill-note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 9px 11px; border-radius: 9px; border: 1px solid rgba(91,140,255,.4);
+  background: rgba(91,140,255,.1); color: var(--text2); font-size: 12px; line-height: 1.5; }
+.prefill-note b { color: var(--st-on-accent); font-weight: 600; }
+.prefill-note a { margin-left: auto; color: var(--accent); text-decoration: none; white-space: nowrap; }
+.prefill-note a:hover { text-decoration: underline; }
 /* 执行渠道块本身就是表单第一项，别再叠 app-exec.css 的上边距 */
 .exec-block .ap-exec-box { margin-top: 0; }
 .exec-save-tip { font-size: 11px; color: var(--text3); margin-top: 6px; }
@@ -296,6 +302,34 @@
 .show-empty b { display: block; font-size: 12.5px; margin-bottom: 4px; }
 .show-empty small { font-size: 11.5px; color: var(--text3); }
 
+/* 没有封面时的右栏示例提示词卡（内置应用的 examples.prompts；视频/音频类
+   没有成片也能点一条填入表单直接开跑） */
+.show-examples { width: 100%; max-width: 560px; padding: 18px 16px; }
+.show-examples[hidden] { display: none; }
+.sx-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.sx-head b { font-size: 12.5px; }
+.sx-head small { font-size: 11.5px; color: var(--text3); }
+.sx-list { display: grid; gap: 8px; }
+.sx-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: stretch; }
+.sx-copy {
+  border: 1px solid var(--line); background: var(--card2, var(--card)); color: var(--text3);
+  border-radius: 10px; padding: 0 12px; font-size: 11.5px; cursor: pointer;
+  white-space: nowrap;
+}
+.sx-copy:hover { border-color: var(--tone-accent); color: var(--tone-accent); background: rgba(91,140,255,.08); }
+.sx-card {
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--card); color: var(--text);
+  transition: border-color .15s, background .15s;
+}
+.sx-card:hover { border-color: var(--tone-accent); background: rgba(91,140,255,.08); }
+.sx-card b { display: block; font-size: 12.5px; margin-bottom: 3px; }
+.sx-card span {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; font-size: 11.5px; line-height: 1.55; color: var(--text3);
+}
+
 /* 图片右上角写文件真实像素（不是档位标称值：ResolutionSelector 按 32 倍数取整，
    标 1024×1024 实际可能出 1056×1056，写真实值才不会让人以为分辨率没生效） */
 .show-dim, .show-result .res-dim {
@@ -510,6 +544,15 @@
 .fb-head #promptLibBtn { margin-left: auto; padding: 3px 10px; font-size: 11.5px; display: inline-flex; align-items: center; gap: 5px; }
 .fb-head #promptLibBtn svg { width: 13px; height: 13px; }
 .prompt-lib { margin-top: 8px; border: 1px solid var(--line2, rgba(255,255,255,.14)); border-radius: 10px; overflow: hidden; }
+/* 提示词下方的示例标签（内置应用的 examples.prompts）：点一下填提示词与示例参数 */
+.prompt-examples { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.prompt-examples[hidden] { display: none; }
+.pe-label { font-size: 11.5px; color: var(--text3); }
+.pe-chip {
+  border: 1px solid var(--line); background: var(--card2, var(--card)); color: var(--text2);
+  border-radius: 999px; padding: 3px 10px; font-size: 11.5px; cursor: pointer;
+}
+.pe-chip:hover { border-color: var(--tone-accent); color: var(--tone-accent); background: rgba(91,140,255,.08); }
 .plib-head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 7px 12px; font-size: 11.5px; color: var(--text3, #8b8f9c);
@@ -568,3 +611,15 @@
   color: var(--text3, #8b8f9c); background: rgba(255,255,255,.06);
   text-align: center;
 }
+
+/* 任务D：滑杆 / 开关 / 参数预设 */
+.param-range { flex: 1; accent-color: var(--accent); min-width: 90px; }
+.param-switch { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 11.5px; color: var(--text2); }
+.param-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.param-switch i { position: relative; width: 34px; height: 18px; border-radius: 999px; background: rgba(255,255,255,.16); transition: background .15s; flex: none; }
+.param-switch i::after { content: ''; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.param-switch input:checked + i { background: var(--accent, #5b8cff); }
+.param-switch input:checked + i::after { transform: translateX(16px); }
+.preset-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.preset-row select, .preset-row input { flex: 1; min-width: 0; height: 32px; padding: 0 9px; border-radius: 8px; background: var(--card); border: 1px solid var(--line2); color: var(--text); font-size: 12px; outline: none; }
+.preset-row select:focus, .preset-row input:focus { border-color: var(--accent); }

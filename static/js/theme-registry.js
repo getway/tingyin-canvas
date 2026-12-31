@@ -28,25 +28,46 @@
       soft: 'rgba(16,20,32,.24)', wire: 'rgba(16,20,32,.55)',
       preset: { width: 1.4, glow: 0, flow: false, shape: 'curve' } },
     { key: 'starmap', label: '星图', hint: '深空星点', bg: '#04060f', accent: '#4fd6ff',
-      soft: 'rgba(96,208,255,.38)', wire: 'rgba(158,236,255,.8)',
-      preset: { width: 1.2, glow: 1.5, flow: false, shape: 'curve' } },
+      soft: 'rgba(255,255,255,.22)', wire: 'rgba(158,236,255,.8)',
+      preset: { width: 1.2, glow: 0, flow: false, shape: 'curve' } },
     { key: 'neon', label: '霓虹', hint: '紫青发光', bg: '#07030f', accent: '#c15bff',
-      soft: 'rgba(255,110,215,.26)', wire: 'rgba(255,160,230,.8)',
-      preset: { width: 1.3, glow: 2, flow: false, shape: 'curve' } },
+      soft: 'rgba(255,255,255,.22)', wire: 'rgba(255,160,230,.8)',
+      preset: { width: 1.3, glow: 0, flow: false, shape: 'curve' } },
     { key: 'blueprint', label: '蓝图', hint: '工程网格', bg: '#07182b', accent: '#7fc4ff',
-      soft: 'rgba(127,196,255,.3)', wire: 'rgba(190,230,255,.8)',
-      preset: { width: 1.2, glow: 0.5, flow: false, shape: 'ortho' } },
+      soft: 'rgba(255,255,255,.22)', wire: 'rgba(190,230,255,.8)',
+      preset: { width: 1.2, glow: 0, flow: false, shape: 'ortho' } },
     { key: 'amber', label: '暖金', hint: '影院暖调', bg: '#120e09', accent: '#e5b96a',
-      soft: 'rgba(229,185,106,.28)', wire: 'rgba(246,216,166,.8)',
-      preset: { width: 1.4, glow: 0.5, flow: false, shape: 'curve' } },
+      soft: 'rgba(255,255,255,.22)', wire: 'rgba(246,216,166,.8)',
+      preset: { width: 1.4, glow: 0, flow: false, shape: 'curve' } },
     /* 极光：整面极光天幕 + 玻璃拟态卡片。hint 里写清"玻璃"，
        因为这是它与上面五套最直观的差别（其余都是平涂底色）。 */
     { key: 'aurora', label: '极光', hint: '玻璃天幕', bg: '#050a14', accent: '#5eead4',
-      soft: 'rgba(94,234,212,.3)', wire: 'rgba(158,240,236,.78)',
-      preset: { width: 1.3, glow: 1.5, flow: false, shape: 'curve' } }
+      soft: 'rgba(255,255,255,.22)', wire: 'rgba(158,240,236,.78)',
+      preset: { width: 1.3, glow: 0, flow: false, shape: 'curve' } }
   ];
 
-  var API = { THEMES: THEMES };
+  /* 新版 UI 主题（内置扩展 bundled-extensions/ui-theme 提供实现，所有版本
+     默认加载）：九套新主题全版本开放，无 internal 锁；新用户默认简约深
+     （minimal-dark），原始主题保留为回退。切换由 window.__uiModernThemes 接管，
+     开放口径与 ui-modern.js 的 OPEN_THEMES 保持一致。base 是兼容映射到的
+     原主题（画布连线基调跟它走），新主题与之前主题设置互通靠它。 */
+  var INTERNAL_THEMES = [
+    { key: 'minimal-dark', label: '简约深', hint: '新版 UI · 默认', bg: '#0b0c10', accent: '#7c6cff', tier: 'open', open: true, base: 'default' },
+    { key: 'minimal-light', label: '简约浅', hint: '新版 UI', bg: '#f6f5f2', accent: '#5b4ee6', tier: 'open', open: true, base: 'paper' },
+    { key: 'anime', label: '二次元', hint: '新版 UI', bg: '#fff3f7', accent: '#ff6fa5', tier: 'open', open: true, base: 'paper' },
+    { key: 'cyber', label: '赛博霓虹', hint: '新版 UI', bg: '#070812', accent: '#00e5ff', tier: 'open', open: true, base: 'neon' },
+    { key: 'forest', label: '森系治愈', hint: '新版 UI', bg: '#f3f6ee', accent: '#4e9464', tier: 'open', open: true, base: 'default' },
+    { key: 'ocean', label: '海洋清新', hint: '新版 UI', bg: '#eef7fa', accent: '#0e9bd8', tier: 'open', open: true, base: 'blueprint' },
+    { key: 'sakura', label: '樱花粉', hint: '新版 UI', bg: '#fff5f7', accent: '#f06a9a', tier: 'open', open: true, base: 'paper' },
+    { key: 'retro', label: '复古暖棕', hint: '新版 UI', bg: '#f6efe6', accent: '#b06a35', tier: 'open', open: true, base: 'amber' },
+    { key: 'aurora-ui', label: '极光渐变', hint: '新版 UI', bg: '#0a1020', accent: '#34d399', tier: 'open', open: true, base: 'aurora' }
+  ];
+
+  /* 全版本开放的新主题（与 ui-modern.js OPEN_THEMES 同口径） */
+  var OPEN_THEMES = INTERNAL_THEMES.filter(function (t) { return t.open; })
+    .map(function (t) { return t.key; });
+
+  var API = { THEMES: THEMES, INTERNAL_THEMES: INTERNAL_THEMES, OPEN_THEMES: OPEN_THEMES };
 
   /* ------------------------------ 自定义背景 ------------------------------
    * 主题的"天幕"是纯 CSS 生成的；想让画布像一张插画壁纸，就把用户自己的图挂上去。

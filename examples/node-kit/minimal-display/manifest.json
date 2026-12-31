@@ -8,17 +8,39 @@
       "label": "我的笔记",
       "kind": "asset",
       "card": "generic",
-      "ports": {"in": ["text", "any"], "out": ["text"]},
+      "ports": {
+        "in": [
+          "text",
+          "any"
+        ],
+        "out": [
+          "text"
+        ]
+      },
       "caps": [],
       "fields": [
-        {"key": "prompt", "type": "textarea", "label": "正文", "note": "节点正文，随画布导出导入"},
-        {"key": "title", "type": "text", "label": "卡片标题", "note": "留空则显示类型名"}
+        {
+          "key": "prompt",
+          "type": "textarea",
+          "label": "正文",
+          "note": "节点正文，随画布导出导入"
+        },
+        {
+          "key": "title",
+          "type": "text",
+          "label": "卡片标题",
+          "note": "留空则显示类型名"
+        }
       ],
       "x-render": "markdown",
       "x-icon": "note",
-      "x-size": [380, 260],
+      "x-size": [
+        380,
+        260
+      ],
       "x-sample": "# 我的笔记\n\n双击卡片编辑正文。\n\n- 支持 **粗体**、*斜体*、`行内代码`\n- 正文存在 prompt 字段，导出画布时跟着走",
       "note": "纯展示节点：不生成任何东西，卡片按 Markdown 渲染。"
     }
-  ]
+  ],
+  "release_version": "0.3.0"
 }

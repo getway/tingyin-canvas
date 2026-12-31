@@ -103,11 +103,15 @@ function thumbTierFor(px) {
   }
   return THUMB_TIERS[THUMB_TIERS.length - 1];
 }
-/* 卡片档位：cssW 是卡片 CSS 宽，s 是画布缩放（不传则取当前视图）。
+/* 卡片档位：cssW / cssH 是卡片 CSS 宽高（cssH 可省，按方卡算），s 是画布缩放。
+   w 档位限的是缩略图**长边**（app/media.py preview_width → PIL thumbnail），
+   不是宽度：竖卡 9:16 若按宽要档，96 档只拿到 54×96 的位图铺 91px 宽就糊。
+   所以按卡片屏上的较长边 × 缩放要长边像素；横卡 max=宽，与旧口径一致。
    远景 96 / 近景 800 是这条公式的自然结果，不是特例分支。 */
-function thumbTierForCard(cssW, s) {
+function thumbTierForCard(cssW, s, cssH) {
   const z = s == null ? ((state.view && state.view.s) || 1) : s;
-  return thumbTierFor(cssW * z);
+  const long = Math.max(Number(cssW) || 0, Number(cssH) || 0);
+  return thumbTierFor(long * z);
 }
 /* 唯一的真值出口：canvas-far-media.js 的远景阈值与最省档都从这里读，
    否则会出现「基线按 96 生成、补丁层还按 640 去降」的错位。 */
@@ -530,12 +534,15 @@ function cardSize(n) {
   if (kind === 'audio') return sized(n, 332, 168);
   return sized(n, 332, 220);
 }
-/* 手动拖过右下角缩放柄就用节点自己的尺寸（cardW/cardH），否则用默认卡片尺寸 */
+/* 手动拖过右下角缩放柄就用节点自己的尺寸（cardW/cardH），否则用默认卡片尺寸。
+   显式尺寸按实际值走：紧凑档竖卡宽可到 124（220×9/16），若仍按旧下限 160 算，
+   端口点比真实卡边外飘 36px，连线线头脱离卡片（2026-12-23「画布主题断线」）。
+   缺省尺寸的兜底下限只作用于没写 cardW/cardH 的节点。 */
 function sized(n, w, h) {
   const cw = Number(n && n.cardW), ch = Number(n && n.cardH);
   return {
-    w: Math.round(clamp(cw > 0 ? cw : w, 160, 1600)),
-    h: Math.round(clamp(ch > 0 ? ch : h, 100, 1600))
+    w: Math.round(cw > 0 ? clamp(cw, 40, 1600) : clamp(w, 160, 1600)),
+    h: Math.round(ch > 0 ? clamp(ch, 40, 1600) : clamp(h, 100, 1600))
   };
 }
 function cardKind(n) {

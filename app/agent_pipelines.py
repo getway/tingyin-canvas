@@ -27,7 +27,7 @@ import re
 import tempfile
 from typing import Any, Optional
 
-from . import config, provider_store
+from . import agent_pipeline_doc, config, provider_store
 # 确认卡的剪枝上限只有一处定义：配置里的 gate 与模型现给的 ui.ask 共用同一套，
 # 否则两边会慢慢长成「配置能贴 8 组、确认卡只画 4 组」这种对不上的情况。
 from .agent_protocol import MAX_ASK_GROUPS, MAX_ASK_OPTIONS
@@ -120,7 +120,7 @@ BUILTIN_PIPELINES: list[dict[str, Any]] = [
          {"id": "concept", "name": "资产概念图", "skill": "concept-art", "capability": "image"},
          {"id": "storyboard", "name": "分镜拆解", "skill": "storyboard", "capability": "text"},
          {"id": "shot", "name": "镜头视频", "skill": "shot-video", "capability": "video"},
-         {"id": "compose", "name": "合成成片", "skill": "compose", "capability": "video"},
+         {"id": "compose", "name": "合成成片", "skill": "compose", "capability": "compose"},
      ]},
 ]
 
@@ -153,6 +153,53 @@ def _clean_id(value: Any, what: str) -> str:
 
 def _text(value: Any, limit: int = MAX_PROMPT) -> str:
     return str(value or "").strip()[:limit]
+
+
+def _clean_skill_pack(raw: Any) -> dict[str, str]:
+    """步骤绑定的外部技能包引用：`{pack, path, name?}`。空则返空字典。"""
+    if isinstance(raw, str):
+        text = raw.strip()
+        if ":" in text:
+            pack, _, rel = text.partition(":")
+            raw = {"pack": pack, "path": rel}
+        else:
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    pack = _text(raw.get("pack"), 60).lower()
+    rel = _text(raw.get("path"), 180).replace("\\", "/").lstrip("/")
+    if not pack or not ID_RE.match(pack) or ".." in rel.split("/"):
+        return {}
+    out = {"pack": pack, "path": rel}
+    name = _text(raw.get("name"), 60)
+    if name:
+        out["name"] = name
+    return out
+
+
+def _agent_model(agent: dict[str, Any], wanted: str = "") -> str:
+    if wanted:
+        return wanted
+    models = [str(m) for m in (agent.get("models") or []) if str(m).strip()]
+    if models:
+        return models[0]
+    return str(agent.get("model_ref") or agent.get("model") or "")
+
+
+def _first_agent() -> Optional[dict[str, Any]]:
+    """文本步未指定助手时的自动兜底：取第一个已启用的对话助手。"""
+    try:
+        from . import agent_store
+
+        for row in agent_store.list_agents():
+            if row.get("enabled") is False:
+                continue
+            full = agent_store.get_agent(str(row.get("id") or ""), raw=True)
+            if full:
+                return full
+    except Exception:                   # noqa: BLE001
+        pass
+    return None
 
 
 def _clean_gate(raw: Any) -> dict[str, Any]:
@@ -329,14 +376,25 @@ def resolve_engine(step: dict[str, Any], defaults: dict[str, Any]) -> dict[str, 
     capability = _text(step.get("capability"), 20) or "image"
     step_provider = _text(step.get("provider"), 60)
     step_model = _text(step.get("model"), 120)
+    if capability == "compose":
+        return {"provider": "", "model": "", "model_label": "内置拼接（ffmpeg）",
+                "source": "auto", "source_label": "自动合成", "capability": capability}
     agent = _agent_of(step_provider) if capability == "text" else None
     if agent:
-        models = [str(m) for m in (agent.get("models") or []) if str(m).strip()]
         return {"provider": step_provider,
-                "model": step_model or (models[0] if models else ""),
+                "model": _agent_model(agent, step_model),
                 "model_label": str(agent.get("name") or step_provider),
                 "source": "step", "source_label": ENGINE_SOURCE["step"],
                 "capability": capability}
+    if capability == "text" and not step_provider:
+        auto_agent = _first_agent()
+        if auto_agent:
+            aid = str(auto_agent.get("id") or "")
+            return {"provider": aid,
+                    "model": _agent_model(auto_agent, step_model),
+                    "model_label": str(auto_agent.get("name") or aid),
+                    "source": "auto", "source_label": ENGINE_SOURCE["auto"],
+                    "capability": capability}
     if step_provider or step_model:
         provider, model, source = step_provider, step_model, "step"
     elif defaults.get("provider") or defaults.get("model"):
@@ -442,6 +500,7 @@ def normalize_pipeline(payload: dict[str, Any], data: dict[str, Any]) -> dict[st
         if skill and skill not in skills:
             raise ConfigError(f"步骤 {step_id} 引用了不存在的技能 {skill}")
         params = item.get("params") if isinstance(item.get("params"), dict) else {}
+        skill_pack = _clean_skill_pack(item.get("skill_pack"))
         step = {
             "id": step_id,
             "name": _text(item.get("name"), 40) or step_id,
@@ -453,6 +512,8 @@ def normalize_pipeline(payload: dict[str, Any], data: dict[str, Any]) -> dict[st
             "gate": _clean_gate(item.get("gate")),
             "enabled": item.get("enabled") is not False,
         }
+        if skill_pack:
+            step["skill_pack"] = skill_pack
         _check_engine(step, provs)
         steps.append(step)
     if not steps:
@@ -578,77 +639,5 @@ def reset() -> dict[str, Any]:
 # --------------------------------------------------------------- 给模型的上下文
 
 def context_doc() -> str:
-    """拼进助手系统提示的一段流程说明。
-
-    没有这一段，模型不知道「这台机器上定了哪几步、每步用哪家」，
-    只能靠猜——猜出来的步骤名和用户配置对不上，配置就成了摆设。
-
-    技能正文也要拼进来：只报技能名字的话，用户在设置页里写的提示词配方
-    模型一个字都读不到，「技能」就退化成步骤的别名。正文按首次引用顺序去重
-    （同一个技能被三个步骤引用，只写一遍），每条截断——配方本该是纪律，
-    不是论文，写不下就该拆成两个技能。
-    """
-    data = public()
-    rows = data["pipelines"]
-    if not rows:
-        return ""
-    skills = {str(s.get("id") or ""): s for s in data["skills"]}
-    lines = [CONTEXT_HEAD + "（用户可改，按这里的顺序执行）】"]
-    for pipe in rows:
-        lines.append(f"流程 {pipe.get('name') or pipe.get('id')}（id={pipe.get('id')}）："
-                     f"{pipe.get('desc') or ''}".rstrip("："))
-        for i, step in enumerate(pipe.get("steps") or [], 1):
-            eng = step.get("resolved") or {}
-            bits = [f"{i}. {step.get('name') or step.get('id')}"]
-            skill = str(step.get("skill") or "")
-            if skill:
-                bits.append(f"技能={skills.get(skill, {}).get('name') or skill}")
-            model = str(eng.get("model") or "")
-            bits.append("引擎=" + (f"{model}（{eng.get('source_label')}）" if model else "未配置"))
-            if step.get("enabled") is False:
-                bits.append("已停用")
-            lines.append("   " + " · ".join(bits))
-
-    used: list[str] = []
-    for pipe in rows:
-        for step in pipe.get("steps") or []:
-            sid = str(step.get("skill") or "")
-            if sid and sid in skills and sid not in used:
-                used.append(sid)
-    if used:
-        lines.append("【技能配方（步骤里标了技能的，按这份要求做）】")
-        for sid in used:
-            row = skills[sid]
-            body = _text(row.get("prompt"), SKILL_IN_CONTEXT)
-            lines.append(f"· {row.get('name') or sid}：{body}")
-
-    # 画布提示词框会自动内嵌的技能，助手对话里也得拿到正文：否则同一条配方
-    # 在画布扩写时生效、在助手里说「帮我写提示词」时只剩个名字，用户会以为
-    # 配置没用。按首次出现顺序去重，已挂在步骤上的不重复写。
-    auto_rows = [row for row in data["skills"]
-                 if row.get("auto") is True and str(row.get("id") or "") not in used]
-    if auto_rows:
-        lines.append("【画布自动内嵌的提示词配方（写/改提示词时按这份做）】")
-        for row in auto_rows:
-            sid = str(row.get("id") or "")
-            body = _text(row.get("prompt"), SKILL_IN_CONTEXT)
-            lines.append(f"· {row.get('name') or sid}：{body}")
-
-    # 剩下没挂步骤、也没自动内嵌的技能：用户点名时就得按它的配方做，
-    # 只报名字等于让助手凭模型自己的印象写，用户配的规则一个字都用不上。
-    # 正文仍按 SKILL_IN_CONTEXT 截断，配方本该是纪律不是论文。
-    auto_ids = {str(row.get("id") or "") for row in auto_rows}
-    spare = [row for row in data["skills"]
-             if str(row.get("id") or "") not in used
-             and str(row.get("id") or "") not in auto_ids]
-    if spare:
-        lines.append("【可点名的技能（用户说出名字时按这份配方做）】")
-        for row in spare:
-            sid = str(row.get("id") or "")
-            body = _text(row.get("prompt"), SKILL_IN_CONTEXT)
-            lines.append(f"· {row.get('name') or sid}：{body}")
-
-    lines.append("规则：步骤里指定了引擎就用它；没指定用全局默认；全局也没配才按能力自动挑。"
-                 "不要自行增删步骤，需要调整先问用户。"
-                 "H3 提示稿写完必须先调 h3.lint 机检，有 FAIL 改完重检再交付。")
-    return "\n".join(lines)
+    """拼进助手系统提示的一段流程说明。"""
+    return agent_pipeline_doc.render_context_doc(public(), CONTEXT_HEAD, _text, SKILL_IN_CONTEXT)

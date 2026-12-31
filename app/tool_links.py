@@ -231,6 +231,15 @@ def _accepts(row: dict, slot_row: dict) -> tuple[bool, str]:
     if row.get("enabled") is False:
         return False, "应用已停用"
     accept = "video" if slot_row.get("accept") == "video" else "image"
+    if row.get("provider") == "native":
+        key = row["id"].split("/")[-1]
+        slot = slot_row.get("id", "")
+        expected = {"image.inpaint": "paint", "image.remove": "erase", "image.outpaint": "expand"}
+        if slot in expected and key != expected[slot]:
+            return False, "请选择对应的独立编辑模型"
+        # 独立超分与内置 RelayVSR / SeedVR2 同技术，混进候选等于同款列两遍（且它没有槽位档位）
+        if slot.endswith(".upscale"):
+            return False, "超分槽位只列画布工作流"
     kinds = [str(k) for k in (slot_row.get("kinds") or []) if str(k)]
     if kinds and str(row.get("kind") or "") not in kinds:
         return False, f"输出类型不匹配（需要 {'/'.join(kinds)}）"
@@ -269,6 +278,10 @@ def options(slot_row: dict) -> list[dict]:
 
 
 # ------------------------------------------------------------------ 解析
+
+# 档位/分组模块（tool_links_tiers）要的三个判据，由这里注入 —— 反向 import 会成环
+_TIER_LINKS = {"accepts": _accepts, "ref_slot": _ref_slot, "app_row": _app_row}
+
 
 def resolve(slot_row: dict, user_rows: Optional[dict] = None,
             user_channels: Optional[dict] = None) -> dict:
@@ -322,7 +335,7 @@ def resolve(slot_row: dict, user_rows: Optional[dict] = None,
         "tier_labels": tier_labels if values else {},
         # 这条入口**现在能用**的全部工作流（菜单一级按它摊开）：绑定只决定谁排最前。
         # 未绑定的入口不给候选 —— 那是「出厂就没有实现」，列出来等于假入口。
-        "candidates": candidates(slot_row, app_id) if app_id else [],
+        "candidates": candidates(slot_row, app_id, _TIER_LINKS) if app_id else [],
         # 空串 = 跟随画布节点钉的那台；`any` = 随机可用；其它 = 指定渠道 id
         "channel": str(pinned.get(slot_id) or ""),
         "needs_prompt": "prompt" in params,

@@ -125,7 +125,7 @@ class HappyPathTests(GenBase):
             ]}},
         ]
         step = _step(params={"model_id": "m1", "prompt": "一个雨夜"})
-        with mock.patch.object(pru.gen_api, "submit", return_value={"id": "task_1"}), \
+        with mock.patch.object(pru.gen_api, "submit", return_value={"task_id": "task_1", "status": "queued"}), \
                 mock.patch.object(pru.tasks, "get", side_effect=self.fake_tasks(seq)):
             out = pru.run_generate(step, _run([step]))
 
@@ -210,7 +210,7 @@ class RegisterTests(unittest.TestCase):
         try:
             pr.RUNNERS.clear()
             pru.install()
-            self.assertEqual(pr.registered_kinds(), ["image", "text", "video"])
+            self.assertEqual(pr.registered_kinds(), ["audio", "compose", "image", "text", "video"])
         finally:
             pr.RUNNERS.clear()
             pr.RUNNERS.update(saved)

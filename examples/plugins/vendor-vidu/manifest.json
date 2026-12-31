@@ -1,0 +1,2080 @@
+{
+  "format": "storyboard-channel-plugin",
+  "version": 2,
+  "id": "official.vendor-vidu",
+  "appid": "official.vendor-vidu",
+  "name": "Vidu 生视频",
+  "vendor": "official",
+  "description": "生数科技 Vidu：文生/图生/首尾帧/参考生视频，异步任务提交+轮询取 creations。预置按公开契约，未用真实 Key 实测。",
+  "profile": "vendor",
+  "profile_version": 1,
+  "protocol": "rest",
+  "capabilities": [
+    "video"
+  ],
+  "entry": "ui/index.html",
+  "permissions": [
+    "config.read",
+    "gen.models.read"
+  ],
+  "registration": {
+    "key_env": ""
+  },
+  "paths": {
+    "data": "data",
+    "config": "user-config"
+  },
+  "settings": [
+    {
+      "key": "base",
+      "label": "接口地址",
+      "type": "url",
+      "required": true,
+      "default": "https://api.vidu.com",
+      "hint": "官方站 api.vidu.com；鉴权 Authorization: Token <api_key>（不是 Bearer）"
+    },
+    {
+      "key": "token_env",
+      "label": "Key 环境变量名",
+      "type": "text",
+      "hint": "只写变量名（如 VIDU_API_KEY），密钥值写在 .env；包内不含任何 Key"
+    },
+    {
+      "key": "timeout",
+      "label": "超时（秒）",
+      "type": "number",
+      "default": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "只读探测（无目录端点）",
+      "protocol": "rest",
+      "endpoint": "/"
+    }
+  ],
+  "defaults": {
+    "base": "https://api.vidu.com"
+  },
+  "inject": {
+    "models": false,
+    "workflows": false,
+    "group": "外部 API"
+  },
+  "vendor_preset": {
+    "id": "vidu",
+    "label": "Vidu",
+    "abbr": "Vidu",
+    "tone": "info",
+    "desc": "生数科技 Vidu 视频生成：文生/图生/首尾帧/参考生，异步任务。",
+    "policy_id": "media-async",
+    "protocols": {
+      "video": "vidu-text2video"
+    },
+    "probe": {
+      "path": "/"
+    },
+    "domains": [
+      "video"
+    ],
+    "auth": {
+      "mode": "header",
+      "header": "Authorization",
+      "prefix": "Token "
+    },
+    "console": "https://platform.vidu.com",
+    "signup": "https://platform.vidu.com",
+    "docs": "https://platform.vidu.com",
+    "note": "鉴权头是 Authorization: Token <api_key>，不是 Bearer。Vidu 无统一 /models 目录：预设型号直接勾选。同一上游型号按模式拆成条目（无后缀=文生、-i2v=图生、-flf2v=首尾帧、-r2v=参考生），发给上游的 model 名在参数「上游型号」里已带对默认值。图生/首尾帧/参考生的 images 收 base64 data URI 或公网 URL，本地参考图会自动内联。未用真实 Key 实测。",
+    "sites": [
+      {
+        "id": "main",
+        "label": "官方站",
+        "base": "https://api.vidu.com"
+      }
+    ],
+    "models": [
+      {
+        "name": "viduq3-pro",
+        "label": "viduq3-pro · 文生视频",
+        "capability": "video",
+        "protocol": "vidu-text2video"
+      },
+      {
+        "name": "viduq3-pro-i2v",
+        "label": "viduq3-pro · 图生视频",
+        "capability": "video",
+        "protocol": "vidu-img2video"
+      },
+      {
+        "name": "viduq3-pro-flf2v",
+        "label": "viduq3-pro · 首尾帧视频",
+        "capability": "video",
+        "protocol": "vidu-start-end2video"
+      },
+      {
+        "name": "viduq3-pro-r2v",
+        "label": "viduq3-pro · 参考生视频",
+        "capability": "video",
+        "protocol": "vidu-reference2video"
+      },
+      {
+        "name": "viduq3-turbo",
+        "label": "viduq3-turbo · 文生视频",
+        "capability": "video",
+        "protocol": "vidu-text2video"
+      },
+      {
+        "name": "viduq3-turbo-i2v",
+        "label": "viduq3-turbo · 图生视频",
+        "capability": "video",
+        "protocol": "vidu-img2video"
+      },
+      {
+        "name": "viduq3-turbo-flf2v",
+        "label": "viduq3-turbo · 首尾帧视频",
+        "capability": "video",
+        "protocol": "vidu-start-end2video"
+      },
+      {
+        "name": "viduq3-turbo-r2v",
+        "label": "viduq3-turbo · 参考生视频",
+        "capability": "video",
+        "protocol": "vidu-reference2video"
+      },
+      {
+        "name": "viduq2",
+        "label": "viduq2 · 文生视频",
+        "capability": "video",
+        "protocol": "vidu-text2video"
+      },
+      {
+        "name": "viduq2-i2v",
+        "label": "viduq2 · 图生视频",
+        "capability": "video",
+        "protocol": "vidu-img2video"
+      },
+      {
+        "name": "viduq2-flf2v",
+        "label": "viduq2 · 首尾帧视频",
+        "capability": "video",
+        "protocol": "vidu-start-end2video"
+      },
+      {
+        "name": "viduq2-r2v",
+        "label": "viduq2 · 参考生视频",
+        "capability": "video",
+        "protocol": "vidu-reference2video"
+      },
+      {
+        "name": "viduq1",
+        "label": "viduq1 · 文生视频",
+        "capability": "video",
+        "protocol": "vidu-text2video"
+      },
+      {
+        "name": "viduq1-i2v",
+        "label": "viduq1 · 图生视频",
+        "capability": "video",
+        "protocol": "vidu-img2video"
+      },
+      {
+        "name": "viduq1-flf2v",
+        "label": "viduq1 · 首尾帧视频",
+        "capability": "video",
+        "protocol": "vidu-start-end2video"
+      },
+      {
+        "name": "viduq1-r2v",
+        "label": "viduq1 · 参考生视频",
+        "capability": "video",
+        "protocol": "vidu-reference2video"
+      },
+      {
+        "name": "vidu2.0",
+        "label": "vidu2.0 · 文生视频",
+        "capability": "video",
+        "protocol": "vidu-text2video"
+      },
+      {
+        "name": "vidu2.0-i2v",
+        "label": "vidu2.0 · 图生视频",
+        "capability": "video",
+        "protocol": "vidu-img2video"
+      },
+      {
+        "name": "vidu2.0-flf2v",
+        "label": "vidu2.0 · 首尾帧视频",
+        "capability": "video",
+        "protocol": "vidu-start-end2video"
+      },
+      {
+        "name": "vidu2.0-r2v",
+        "label": "vidu2.0 · 参考生视频",
+        "capability": "video",
+        "protocol": "vidu-reference2video"
+      }
+    ]
+  },
+  "contracts": {
+    "vidu-text2video": {
+      "label": "Vidu 文生视频（异步任务）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/ent/v2/text2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model": "{{params.upstream_model}}",
+            "prompt": "{{prompt}}",
+            "duration": "{{params.duration}}",
+            "resolution": "{{params.resolution}}",
+            "aspect_ratio": "{{params.aspect_ratio}}",
+            "movement_amplitude": "{{params.movement_amplitude}}",
+            "bgm": "{{params.bgm}}",
+            "audio": "{{params.audio}}",
+            "seed": "{{params.seed}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "id",
+          "urls": "creations[].url",
+          "error": "err_code",
+          "status": {
+            "path": "state",
+            "success": [
+              "success"
+            ],
+            "pending": [
+              "created",
+              "queueing",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/ent/v2/tasks/{{task_id}}/creations",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-pro",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        },
+        "aspect_ratio": {
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9"
+            },
+            {
+              "value": "9:16"
+            },
+            {
+              "value": "1:1"
+            },
+            {
+              "value": "4:3"
+            },
+            {
+              "value": "3:4"
+            }
+          ]
+        },
+        "resolution": {
+          "label": "分辨率",
+          "type": "select",
+          "default": "720p",
+          "options": [
+            {
+              "value": "540p",
+              "label": "540p"
+            },
+            {
+              "value": "720p",
+              "label": "720p"
+            },
+            {
+              "value": "1080p",
+              "label": "1080p"
+            }
+          ],
+          "hint": "各型号支持档位不同，以官方文档为准（未实测）"
+        },
+        "duration": {
+          "type": "int",
+          "default": 5,
+          "min": 1,
+          "max": 16,
+          "hint": "秒；各型号上限不同，以官方文档为准（未实测）"
+        },
+        "movement_amplitude": {
+          "label": "运动幅度",
+          "type": "select",
+          "default": "auto",
+          "options": [
+            {
+              "value": "auto",
+              "label": "auto · 自动"
+            },
+            {
+              "value": "small",
+              "label": "small · 小"
+            },
+            {
+              "value": "medium",
+              "label": "medium · 中"
+            },
+            {
+              "value": "large",
+              "label": "large · 大"
+            }
+          ],
+          "hint": "公开契约取值，未真机实测"
+        },
+        "bgm": {
+          "label": "背景音乐",
+          "type": "bool",
+          "default": "",
+          "hint": "留空不发；与 audio 按型号文档二选一，别两个都开"
+        },
+        "audio": {
+          "label": "生成音频",
+          "type": "bool",
+          "default": "",
+          "hint": "留空不发；与 bgm 按型号文档二选一，别两个都开"
+        },
+        "seed": {
+          "type": "int",
+          "default": 0,
+          "hint": "0 表示随机（公开契约口径，未实测）"
+        }
+      }
+    },
+    "vidu-img2video": {
+      "label": "Vidu 图生视频（异步任务）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/ent/v2/img2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model": "{{params.upstream_model}}",
+            "prompt": "{{prompt}}",
+            "images": "{{refs.images}}",
+            "duration": "{{params.duration}}",
+            "resolution": "{{params.resolution}}",
+            "movement_amplitude": "{{params.movement_amplitude}}",
+            "bgm": "{{params.bgm}}",
+            "audio": "{{params.audio}}",
+            "seed": "{{params.seed}}"
+          },
+          "refsMode": "base64"
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "id",
+          "urls": "creations[].url",
+          "error": "err_code",
+          "status": {
+            "path": "state",
+            "success": [
+              "success"
+            ],
+            "pending": [
+              "created",
+              "queueing",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/ent/v2/tasks/{{task_id}}/creations",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-pro",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        },
+        "resolution": {
+          "label": "分辨率",
+          "type": "select",
+          "default": "720p",
+          "options": [
+            {
+              "value": "540p",
+              "label": "540p"
+            },
+            {
+              "value": "720p",
+              "label": "720p"
+            },
+            {
+              "value": "1080p",
+              "label": "1080p"
+            }
+          ],
+          "hint": "各型号支持档位不同，以官方文档为准（未实测）"
+        },
+        "duration": {
+          "type": "int",
+          "default": 5,
+          "min": 1,
+          "max": 16,
+          "hint": "秒；各型号上限不同，以官方文档为准（未实测）"
+        },
+        "movement_amplitude": {
+          "label": "运动幅度",
+          "type": "select",
+          "default": "auto",
+          "options": [
+            {
+              "value": "auto",
+              "label": "auto · 自动"
+            },
+            {
+              "value": "small",
+              "label": "small · 小"
+            },
+            {
+              "value": "medium",
+              "label": "medium · 中"
+            },
+            {
+              "value": "large",
+              "label": "large · 大"
+            }
+          ],
+          "hint": "公开契约取值，未真机实测"
+        },
+        "bgm": {
+          "label": "背景音乐",
+          "type": "bool",
+          "default": "",
+          "hint": "留空不发；与 audio 按型号文档二选一，别两个都开"
+        },
+        "audio": {
+          "label": "生成音频",
+          "type": "bool",
+          "default": "",
+          "hint": "留空不发；与 bgm 按型号文档二选一，别两个都开"
+        },
+        "seed": {
+          "type": "int",
+          "default": 0,
+          "hint": "0 表示随机（公开契约口径，未实测）"
+        }
+      }
+    },
+    "vidu-start-end2video": {
+      "label": "Vidu 首尾帧视频（异步任务）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/ent/v2/start-end2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model": "{{params.upstream_model}}",
+            "prompt": "{{prompt}}",
+            "images": "{{refs.images}}",
+            "duration": "{{params.duration}}",
+            "resolution": "{{params.resolution}}",
+            "movement_amplitude": "{{params.movement_amplitude}}",
+            "bgm": "{{params.bgm}}",
+            "audio": "{{params.audio}}",
+            "seed": "{{params.seed}}"
+          },
+          "refsMode": "base64"
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "id",
+          "urls": "creations[].url",
+          "error": "err_code",
+          "status": {
+            "path": "state",
+            "success": [
+              "success"
+            ],
+            "pending": [
+              "created",
+              "queueing",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/ent/v2/tasks/{{task_id}}/creations",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-pro",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        },
+        "resolution": {
+          "label": "分辨率",
+          "type": "select",
+          "default": "720p",
+          "options": [
+            {
+              "value": "540p",
+              "label": "540p"
+            },
+            {
+              "value": "720p",
+              "label": "720p"
+            },
+            {
+              "value": "1080p",
+              "label": "1080p"
+            }
+          ],
+          "hint": "各型号支持档位不同，以官方文档为准（未实测）"
+        },
+        "duration": {
+          "type": "int",
+          "default": 5,
+          "min": 1,
+          "max": 16,
+          "hint": "秒；各型号上限不同，以官方文档为准（未实测）"
+        },
+        "movement_amplitude": {
+          "label": "运动幅度",
+          "type": "select",
+          "default": "auto",
+          "options": [
+            {
+              "value": "auto",
+              "label": "auto · 自动"
+            },
+            {
+              "value": "small",
+              "label": "small · 小"
+            },
+            {
+              "value": "medium",
+              "label": "medium · 中"
+            },
+            {
+              "value": "large",
+              "label": "large · 大"
+            }
+          ],
+          "hint": "公开契约取值，未真机实测"
+        },
+        "bgm": {
+          "label": "背景音乐",
+          "type": "bool",
+          "default": "",
+          "hint": "留空不发；与 audio 按型号文档二选一，别两个都开"
+        },
+        "audio": {
+          "label": "生成音频",
+          "type": "bool",
+          "default": "",
+          "hint": "留空不发；与 bgm 按型号文档二选一，别两个都开"
+        },
+        "seed": {
+          "type": "int",
+          "default": 0,
+          "hint": "0 表示随机（公开契约口径，未实测）"
+        }
+      }
+    },
+    "vidu-reference2video": {
+      "label": "Vidu 参考生视频（异步任务）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/ent/v2/reference2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model": "{{params.upstream_model}}",
+            "prompt": "{{prompt}}",
+            "images": "{{refs.images}}",
+            "duration": "{{params.duration}}",
+            "resolution": "{{params.resolution}}",
+            "aspect_ratio": "{{params.aspect_ratio}}",
+            "movement_amplitude": "{{params.movement_amplitude}}",
+            "bgm": "{{params.bgm}}",
+            "audio": "{{params.audio}}",
+            "seed": "{{params.seed}}"
+          },
+          "refsMode": "base64"
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "id",
+          "urls": "creations[].url",
+          "error": "err_code",
+          "status": {
+            "path": "state",
+            "success": [
+              "success"
+            ],
+            "pending": [
+              "created",
+              "queueing",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/ent/v2/tasks/{{task_id}}/creations",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-pro",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        },
+        "aspect_ratio": {
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9"
+            },
+            {
+              "value": "9:16"
+            },
+            {
+              "value": "1:1"
+            },
+            {
+              "value": "4:3"
+            },
+            {
+              "value": "3:4"
+            }
+          ]
+        },
+        "resolution": {
+          "label": "分辨率",
+          "type": "select",
+          "default": "720p",
+          "options": [
+            {
+              "value": "540p",
+              "label": "540p"
+            },
+            {
+              "value": "720p",
+              "label": "720p"
+            },
+            {
+              "value": "1080p",
+              "label": "1080p"
+            }
+          ],
+          "hint": "各型号支持档位不同，以官方文档为准（未实测）"
+        },
+        "duration": {
+          "type": "int",
+          "default": 5,
+          "min": 1,
+          "max": 16,
+          "hint": "秒；各型号上限不同，以官方文档为准（未实测）"
+        },
+        "movement_amplitude": {
+          "label": "运动幅度",
+          "type": "select",
+          "default": "auto",
+          "options": [
+            {
+              "value": "auto",
+              "label": "auto · 自动"
+            },
+            {
+              "value": "small",
+              "label": "small · 小"
+            },
+            {
+              "value": "medium",
+              "label": "medium · 中"
+            },
+            {
+              "value": "large",
+              "label": "large · 大"
+            }
+          ],
+          "hint": "公开契约取值，未真机实测"
+        },
+        "bgm": {
+          "label": "背景音乐",
+          "type": "bool",
+          "default": "",
+          "hint": "留空不发；与 audio 按型号文档二选一，别两个都开"
+        },
+        "audio": {
+          "label": "生成音频",
+          "type": "bool",
+          "default": "",
+          "hint": "留空不发；与 bgm 按型号文档二选一，别两个都开"
+        },
+        "seed": {
+          "type": "int",
+          "default": 0,
+          "hint": "0 表示随机（公开契约口径，未实测）"
+        }
+      }
+    }
+  },
+  "models": [
+    {
+      "id": "vidu/viduq3-pro",
+      "label": "viduq3-pro · 文生视频",
+      "description": "Vidu viduq3-pro 文生视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-pro",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-text2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "flagship",
+      "family": "viduq3-pro"
+    },
+    {
+      "id": "vidu/viduq3-pro-i2v",
+      "label": "viduq3-pro · 图生视频",
+      "description": "Vidu viduq3-pro 图生视频（首帧图必填）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.i2v"
+        ],
+        "maxImageReferences": 1
+      },
+      "inputs": {
+        "images": {
+          "max": 1
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-pro",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-img2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "flagship",
+      "family": "viduq3-pro"
+    },
+    {
+      "id": "vidu/viduq3-pro-flf2v",
+      "label": "viduq3-pro · 首尾帧视频",
+      "description": "Vidu viduq3-pro 首尾帧视频（首尾两张图必填）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-pro",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-start-end2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "flagship",
+      "family": "viduq3-pro"
+    },
+    {
+      "id": "vidu/viduq3-pro-r2v",
+      "label": "viduq3-pro · 参考生视频",
+      "description": "Vidu viduq3-pro 参考生视频（参考图）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.r2v"
+        ]
+      },
+      "inputs": {
+        "images": {
+          "slots": []
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-pro",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-reference2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "flagship",
+      "family": "viduq3-pro"
+    },
+    {
+      "id": "vidu/viduq3-turbo",
+      "label": "viduq3-turbo · 文生视频",
+      "description": "Vidu viduq3-turbo 文生视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-turbo",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-text2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "standard",
+      "family": "viduq3-turbo"
+    },
+    {
+      "id": "vidu/viduq3-turbo-i2v",
+      "label": "viduq3-turbo · 图生视频",
+      "description": "Vidu viduq3-turbo 图生视频（首帧图必填）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.i2v"
+        ],
+        "maxImageReferences": 1
+      },
+      "inputs": {
+        "images": {
+          "max": 1
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-turbo",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-img2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "standard",
+      "family": "viduq3-turbo"
+    },
+    {
+      "id": "vidu/viduq3-turbo-flf2v",
+      "label": "viduq3-turbo · 首尾帧视频",
+      "description": "Vidu viduq3-turbo 首尾帧视频（首尾两张图必填）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-turbo",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-start-end2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "standard",
+      "family": "viduq3-turbo"
+    },
+    {
+      "id": "vidu/viduq3-turbo-r2v",
+      "label": "viduq3-turbo · 参考生视频",
+      "description": "Vidu viduq3-turbo 参考生视频（参考图）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.r2v"
+        ]
+      },
+      "inputs": {
+        "images": {
+          "slots": []
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq3-turbo",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-reference2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "standard",
+      "family": "viduq3-turbo"
+    },
+    {
+      "id": "vidu/viduq2",
+      "label": "viduq2 · 文生视频",
+      "description": "Vidu viduq2 文生视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq2",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-text2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "standard",
+      "family": "viduq2"
+    },
+    {
+      "id": "vidu/viduq2-i2v",
+      "label": "viduq2 · 图生视频",
+      "description": "Vidu viduq2 图生视频（首帧图必填）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.i2v"
+        ],
+        "maxImageReferences": 1
+      },
+      "inputs": {
+        "images": {
+          "max": 1
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq2",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-img2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "standard",
+      "family": "viduq2"
+    },
+    {
+      "id": "vidu/viduq2-flf2v",
+      "label": "viduq2 · 首尾帧视频",
+      "description": "Vidu viduq2 首尾帧视频（首尾两张图必填）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq2",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-start-end2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "standard",
+      "family": "viduq2"
+    },
+    {
+      "id": "vidu/viduq2-r2v",
+      "label": "viduq2 · 参考生视频",
+      "description": "Vidu viduq2 参考生视频（参考图）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.r2v"
+        ]
+      },
+      "inputs": {
+        "images": {
+          "slots": []
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq2",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-reference2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "standard",
+      "family": "viduq2"
+    },
+    {
+      "id": "vidu/viduq1",
+      "label": "viduq1 · 文生视频",
+      "description": "Vidu viduq1 文生视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq1",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-text2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "economy",
+      "family": "viduq1"
+    },
+    {
+      "id": "vidu/viduq1-i2v",
+      "label": "viduq1 · 图生视频",
+      "description": "Vidu viduq1 图生视频（首帧图必填）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.i2v"
+        ],
+        "maxImageReferences": 1
+      },
+      "inputs": {
+        "images": {
+          "max": 1
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq1",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-img2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "economy",
+      "family": "viduq1"
+    },
+    {
+      "id": "vidu/viduq1-flf2v",
+      "label": "viduq1 · 首尾帧视频",
+      "description": "Vidu viduq1 首尾帧视频（首尾两张图必填）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq1",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-start-end2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "economy",
+      "family": "viduq1"
+    },
+    {
+      "id": "vidu/viduq1-r2v",
+      "label": "viduq1 · 参考生视频",
+      "description": "Vidu viduq1 参考生视频（参考图）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.r2v"
+        ]
+      },
+      "inputs": {
+        "images": {
+          "slots": []
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "viduq1",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-reference2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "economy",
+      "family": "viduq1"
+    },
+    {
+      "id": "vidu/vidu2.0",
+      "label": "vidu2.0 · 文生视频",
+      "description": "Vidu vidu2.0 文生视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "vidu2.0",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-text2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "economy",
+      "family": "vidu2.0"
+    },
+    {
+      "id": "vidu/vidu2.0-i2v",
+      "label": "vidu2.0 · 图生视频",
+      "description": "Vidu vidu2.0 图生视频（首帧图必填）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.i2v"
+        ],
+        "maxImageReferences": 1
+      },
+      "inputs": {
+        "images": {
+          "max": 1
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "vidu2.0",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-img2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "economy",
+      "family": "vidu2.0"
+    },
+    {
+      "id": "vidu/vidu2.0-flf2v",
+      "label": "vidu2.0 · 首尾帧视频",
+      "description": "Vidu vidu2.0 首尾帧视频（首尾两张图必填）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "vidu2.0",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-start-end2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "economy",
+      "family": "vidu2.0"
+    },
+    {
+      "id": "vidu/vidu2.0-r2v",
+      "label": "vidu2.0 · 参考生视频",
+      "description": "Vidu vidu2.0 参考生视频（参考图）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.r2v"
+        ]
+      },
+      "inputs": {
+        "images": {
+          "slots": []
+        }
+      },
+      "params": {
+        "upstream_model": {
+          "label": "上游型号",
+          "type": "select",
+          "default": "vidu2.0",
+          "hint": "发给 Vidu 的 model 字段；条目已按型号带对默认值，改这里等于换型号跑",
+          "options": [
+            {
+              "value": "viduq3-pro",
+              "label": "viduq3-pro"
+            },
+            {
+              "value": "viduq3-turbo",
+              "label": "viduq3-turbo"
+            },
+            {
+              "value": "viduq2",
+              "label": "viduq2"
+            },
+            {
+              "value": "viduq1",
+              "label": "viduq1"
+            },
+            {
+              "value": "vidu2.0",
+              "label": "vidu2.0"
+            }
+          ]
+        }
+      },
+      "contract": "vidu-reference2video",
+      "billing": "credits",
+      "vendor": "vidu",
+      "vendor_label": "Vidu",
+      "tier": "economy",
+      "family": "vidu2.0"
+    }
+  ],
+  "release_version": "0.3.0"
+}

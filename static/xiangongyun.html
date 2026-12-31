@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="/static/images/logo.png" type="image/png">
+<title>仙宫云</title>
+<link rel="stylesheet" href="/static/css/shell.css">
+<link rel="stylesheet" href="/static/css/app-nav.css">
+<link rel="stylesheet" href="/static/css/xiangongyun.css">
+<script src="/static/js/theme-registry.js"></script>
+<script src="/static/js/site-theme.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.1" y="8.6" width="2.6" height="6.8" rx="1.3" fill="currentColor" opacity=".5"/><rect x="6.4" y="5.4" width="2.6" height="13.2" rx="1.3" fill="currentColor" opacity=".72"/><rect x="10.7" y="3" width="2.6" height="18" rx="1.3" fill="currentColor"/><rect x="15" y="6.6" width="2.6" height="10.8" rx="1.3" fill="currentColor" opacity=".8"/><rect x="19.3" y="9.6" width="2.6" height="4.8" rx="1.3" fill="currentColor" opacity=".45"/></svg>
+      </div>
+      <div>
+        <div class="brand-name">听音</div>
+        <div class="brand-sub">仙宫云</div>
+      </div>
+    </div>
+    <div class="side-scroll" id="appNav"></div>
+    <div class="side-foot">
+      <div class="side-meta"><span class="dot" id="xgyDot"></span><span id="xgySideText">读取中…</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <h1>仙宫云</h1>
+      <span class="count" id="xgyCount">读取中…</span>
+      <div class="spacer"></div>
+      <a class="btn ghost" target="_top" href="/settings?tab=comfy" title="本地/远端/仙宫云全部 ComfyUI 端点一处管理">全部 ComfyUI 端点</a>
+      <button class="btn ghost" type="button" data-act="refresh-all">刷新状态</button>
+    </header>
+
+    <nav class="xgy-jump" aria-label="仙宫云分区">
+      <a href="#xgyStatusCard">状态与余额</a>
+      <a href="#xgyInstancesSec">现有实例</a>
+      <a href="#xgyGrabSec">抢卡策略</a>
+      <a href="#xgyGpuList">GPU 优先级</a>
+      <a href="#xgyBudgetSec">预算与定时销毁</a>
+      <a href="#xgyNotifySec">通知</a>
+    </nav>
+    <div class="xgy-body">
+      <!-- 顶部状态卡：未配置走引导，已配置走余额 / 令牌，内容由 xiangongyun.js 渲染 -->
+      <section class="xgy-sec xgy-status" id="xgyStatusCard">
+        <div class="xgy-empty">读取配置中…</div>
+      </section>
+
+      <!-- 仙宫云现有实例：置顶首屏最显眼位，已配令牌自动拉取；有实例时默认收起下方抢卡表单 -->
+      <section class="xgy-sec xgy-instances-sec" id="xgyInstancesSec">
+        <div class="xgy-sec-head">
+          <div>
+            <h3>仙宫云现有实例 <span class="xgy-badge" id="xgyInstBadge">读取中…</span></h3>
+            <p>上游账号里现有的实例（不只本页部署的这一台），一进页即可核对在跑与计费机器。</p>
+          </div>
+          <div class="xgy-inst-head-acts">
+            <a class="btn ghost" id="xgyConsoleLink" href="https://www.xiangongyun.com/console/instance?r=F5ITKQ" target="_blank" rel="noopener">控制台 ↗</a>
+            <button class="btn ghost" type="button" data-act="load-instances">刷新实例</button>
+          </div>
+        </div>
+        <div id="xgyInstances"><div class="xgy-empty">正在读取现有实例…</div></div>
+        <!-- 本页抢到并运行中的实例详情卡（延期/关机/销毁）：就绪后从下方抢卡区移到这里 -->
+        <div id="xgyInstJob"></div>
+      </section>
+
+      <!-- 一键抢卡：默认克制收起，拨开开关再展开配置与抢卡（有进行中任务时自动露任务卡） -->
+      <section class="xgy-sec xgy-fold-sec" id="xgyGrabSec">
+        <div class="xgy-sec-head xgy-sec-head-toggle">
+          <div>
+            <h3>一键抢卡部署 <span class="xgy-badge" id="xgyJobBadge">无任务</span></h3>
+            <p id="xgyGrabSummary">默认收起；需要租卡时打开右侧开关配置 GPU 与策略。</p>
+          </div>
+          <div class="xgy-grab-head-acts">
+            <label class="xgy-switch" title="展开或收起抢卡部署配置">
+              <input type="checkbox" id="xgyGrabEnableToggle" data-act="toggle-grab-form">
+              <span class="xgy-switch-track"><i></i></span>
+            </label>
+          </div>
+        </div>
+
+        <div id="xgyJobPanel"></div>
+
+        <div class="xgy-grab-collapsed" id="xgyGrabCollapsedTip" hidden>
+          <span id="xgyGrabCollapsedText">当前已有运行中的现有实例，已默认收起抢卡部署，避免重复开卡计费。</span>
+          <button class="btn ghost" type="button" data-act="toggle-grab-form" id="xgyGrabToggleBtn">展开抢卡部署 ▾</button>
+        </div>
+
+        <div id="xgyGrabFormBody" hidden>
+        <!-- 交互对齐仙宫云官方「部署实例」：GPU 型号卡 → 镜像卡 → 实例配置卡 → 底部结算条 -->
+        <div class="xgy-card">
+          <div class="xgy-card-head">
+            <h4>GPU 型号</h4>
+            <span>GPU 优先级：勾选要抢的型号，用 ↑↓ 调整顺序，排在前面的先抢</span>
+          </div>
+          <div class="xgy-presets" id="xgyPresets"></div>
+          <div class="xgy-gpu-grid" id="xgyGpuList"><div class="xgy-empty">读取型号中…</div></div>
+          <p class="xgy-note">参考价与镜像费（内置镜像：v2 ¥0.20/h、v3 ¥0.10/h）均为页面展示的约价，实际单价、库存与计费口径以仙宫云为准。</p>
+        </div>
+
+        <div class="xgy-card">
+          <div class="xgy-card-head">
+            <h4>镜像</h4>
+            <span id="xgyImageSummary">当前镜像</span>
+          </div>
+          <div id="xgyImageCard" class="xgy-image-card"></div>
+          <details class="xgy-fold-sub" id="xgyImageFold">
+            <summary><span>更换镜像</span><small>内置镜像 / 粘贴链接校验 / 我的镜像</small></summary>
+            <div class="xgy-grid">
+              <div class="xgy-field xgy-wide">
+                <span>内置镜像</span>
+                <div class="xgy-image-picks" id="xgyImagePresets" role="group" aria-label="内置镜像"></div>
+                <small>点一下即填入镜像 ID 与类型；要用其他镜像，在下面粘贴详情页链接或 UUID。</small>
+              </div>
+              <div class="xgy-field xgy-wide">
+                <span>镜像 ID</span>
+                <div class="xgy-idrow">
+                  <input type="text" id="xgyImageId" spellcheck="false" placeholder="粘贴镜像详情页链接或 UUID（默认：听音画布集成版 v2）">
+                  <button class="btn ghost" type="button" data-act="probe-image" id="xgyImageProbeBtn">校验</button>
+                </div>
+                <small id="xgyImageProbe">可粘贴平台镜像详情页链接或 UUID；点「校验」向仙宫云核对名称与类型，类型会自动回填。</small>
+              </div>
+              <div class="xgy-field">
+                <span>镜像类型</span>
+                <select id="xgyImageType">
+                  <option value="community">community（社区镜像）</option>
+                  <option value="public">public（公开）</option>
+                  <option value="private">private（私有）</option>
+                </select>
+                <small>默认 community；须与镜像本身一致，点「校验」会自动改对。</small>
+              </div>
+              <div class="xgy-field">
+                <span>我的镜像</span>
+                <button class="btn ghost" type="button" data-act="load-images">从仙宫云拉取镜像列表</button>
+                <small>拉到后点一条即可填入镜像 ID。</small>
+              </div>
+            </div>
+            <div class="xgy-images" id="xgyImages" hidden></div>
+          </details>
+        </div>
+
+        <div class="xgy-card">
+          <div class="xgy-card-head">
+            <h4>实例配置</h4>
+            <span>按量计费 · 部署后可在本页延期 / 关机 / 销毁</span>
+          </div>
+          <input type="number" id="xgyGpuCount" min="1" max="8" step="1" inputmode="numeric" hidden>
+          <div class="xgy-cfg-row xgy-cfg-first">
+            <span class="xgy-cfg-label">数量</span>
+            <div class="xgy-cfg-body">
+              <div class="xgy-chips" id="xgyQtyChips" role="group" aria-label="GPU 数量"></div>
+              <span class="xgy-cfg-unit">卡</span>
+            </div>
+          </div>
+          <div class="xgy-cfg-row">
+            <span class="xgy-cfg-label">系统盘</span>
+            <div class="xgy-cfg-body xgy-cfg-wrap">
+              <span class="xgy-static">基础 100 GB</span>
+              <label class="xgy-inline-check">
+                <span class="xgy-switch"><input type="checkbox" id="xgyDiskExpand"><span class="xgy-switch-track"><i></i></span></span>
+                扩容
+              </label>
+              <input type="number" id="xgyDiskExpandSize" min="0" step="1" inputmode="numeric" class="xgy-num-sm" aria-label="系统盘扩容（GB）">
+              <span class="xgy-cfg-unit">GB</span>
+              <small>勾选「扩容」才生效；部分有卡机器带扩容参数会被平台挡掉，默认不扩。</small>
+            </div>
+          </div>
+          <div class="xgy-cfg-row">
+            <span class="xgy-cfg-label">云储存</span>
+            <div class="xgy-cfg-body xgy-cfg-wrap">
+              <label class="xgy-switch" title="挂载云储存（可选，默认关闭）">
+                <input type="checkbox" id="xgyStorage"><span class="xgy-switch-track"><i></i></span>
+              </label>
+              <input type="text" id="xgyStorageMount" spellcheck="false" placeholder="/root/cloud" class="xgy-mount-input" aria-label="云储存挂载目录">
+              <small>默认关闭。打开后把平台云储存挂到该目录（默认 /root/cloud）：实例销毁重建后数据还在，免费 25GB、超出按量计费；不打开则数据随实例销毁丢失。</small>
+            </div>
+          </div>
+          <div class="xgy-cfg-row">
+            <span class="xgy-cfg-label">SSH 密钥</span>
+            <div class="xgy-cfg-body xgy-cfg-wrap">
+              <span class="xgy-static">不使用密钥（root 密码登录）</span>
+              <small>连接信息在仙宫云控制台查看，本页不做 SSH 管理。</small>
+            </div>
+          </div>
+          <div class="xgy-cfg-row">
+            <span class="xgy-cfg-label">计费方式</span>
+            <div class="xgy-cfg-body xgy-cfg-wrap">
+              <div class="xgy-chips" role="group" aria-label="计费方式">
+                <span class="xgy-chip is-on" aria-pressed="true">按量</span>
+                <span class="xgy-chip is-off" title="开放 API 仅支持按量计费">按天</span>
+                <span class="xgy-chip is-off" title="开放 API 仅支持按量计费">按周</span>
+                <span class="xgy-chip is-off" title="开放 API 仅支持按量计费">按月</span>
+              </div>
+              <small>本页按量计费（计时扣费，可随时销毁停费）；包天 / 周 / 月请在仙宫云控制台操作。</small>
+            </div>
+          </div>
+          <details class="xgy-advanced">
+            <summary>高级选项（数据中心 / 端口 / 闲置销毁）</summary>
+            <div class="xgy-grid">
+              <label class="xgy-field">
+                <span>数据中心 ID</span>
+                <input type="number" id="xgyDataCenter" min="0" step="1" inputmode="numeric" placeholder="预设 1">
+                <small>不确定就保持预设。</small>
+              </label>
+              <label class="xgy-field">
+                <span>画布端口</span>
+                <input type="number" id="xgyCanvasPort" min="1" max="65535" step="1" inputmode="numeric">
+              </label>
+              <label class="xgy-field">
+                <span>ComfyUI 端口</span>
+                <input type="number" id="xgyComfyPort" min="1" max="65535" step="1" inputmode="numeric">
+              </label>
+              <label class="xgy-field">
+                <span>闲置自动销毁（分钟）</span>
+                <input type="number" id="xgyIdleDestroy" min="0" step="1" inputmode="numeric">
+                <small>0 = 不按闲置销毁。</small>
+              </label>
+              <label class="xgy-field">
+                <span>销毁前提醒（分钟）</span>
+                <input type="number" id="xgyRemindBefore" min="0" step="1" inputmode="numeric">
+                <small>到点前提前多久发通知，0 = 不提醒。</small>
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <details class="xgy-fold-sub" id="xgyBudgetSec">
+          <summary><span>预算与定时销毁</span><small id="xgyBudgetSummary">等待上限、抢卡间隔、预算、自动销毁与余额提醒</small></summary>
+          <div class="xgy-grid">
+            <label class="xgy-field">
+              <span>最长等待（小时）</span>
+              <input type="number" id="xgyMaxWait" min="0" step="0.5" inputmode="decimal">
+              <small>0 = 不限，一直等到抢到或手动取消；填小时数则等满超时自动停。</small>
+            </label>
+            <div class="xgy-field">
+              <span>抢卡间隔（秒）</span>
+              <div class="xgy-presets" role="group" aria-label="抢卡间隔预设">
+                <button class="btn ghost" type="button" data-act="interval" data-sec="10">10 秒</button>
+                <button class="btn ghost" type="button" data-act="interval" data-sec="30">30 秒</button>
+                <button class="btn ghost" type="button" data-act="interval" data-sec="60">1 分钟</button>
+                <button class="btn ghost" type="button" data-act="interval" data-sec="300">5 分钟</button>
+              </div>
+              <input type="number" id="xgyInterval" min="5" max="3600" step="1" inputmode="numeric" aria-label="自定义抢卡间隔秒数">
+              <small>没卡时每隔这么久按优先级再试一轮，建议 10–30 秒；最少 5 秒。被接口限流时自动翻倍放慢（上限 5 分钟），恢复后回到这个频率。</small>
+            </div>
+            <label class="xgy-field">
+              <span>预算上限（元）</span>
+              <input type="number" id="xgyBudget" min="0" step="1" inputmode="decimal">
+              <small>0 表示不设上限；预估费用到顶会提醒 / 停机以服务端策略为准。</small>
+            </label>
+            <label class="xgy-field">
+              <span>部署后自动销毁（小时）</span>
+              <input type="number" id="xgyAutoDestroy" min="0" step="0.5" inputmode="decimal">
+              <small>0 = 不定时；到点自动销毁停费，记得先把产物存回本地。</small>
+            </label>
+            <label class="xgy-field">
+              <span>余额提醒线（元）</span>
+              <input type="number" id="xgyBalanceWarn" min="0" step="1" inputmode="decimal">
+              <small>余额低于这条线时在本页标黄提醒。</small>
+            </label>
+          </div>
+
+          <label class="xgy-switch-row">
+            <span class="xgy-switch"><input type="checkbox" id="xgyAutoSwitch"><span class="xgy-switch-track"><i></i></span></span>
+            <span><b>部署后自动切换执行通道</b><small>远端画布 / ComfyUI 就绪后，把执行通道切到这台云端机器。</small></span>
+          </label>
+
+          <label class="xgy-switch-row">
+            <span class="xgy-switch"><input type="checkbox" id="xgyBalancePrivacy" checked><span class="xgy-switch-track"><i></i></span></span>
+            <span><b>余额保密（默认开）</b><small>余额与个人金额在各处默认打码（¥ ••••），点眼睛或长按金额临时显示 5 秒；低余额提醒不带具体金额。关掉则直接显示。</small></span>
+          </label>
+        </details>
+
+        <div class="xgy-checkout">
+          <div class="xgy-checkout-main">
+            <div class="xgy-checkout-line">
+              <span class="xgy-chip is-on">按量计费</span>
+              <span>余额 <b id="xgyEstBalance" data-bal-amount title="长按显示金额">—</b></span>
+              <a class="xgy-link" id="xgyEstRecharge" href="https://www.xiangongyun.com/console/user/balance?r=F5ITKQ" target="_blank" rel="noopener">充值</a>
+            </div>
+            <div class="xgy-checkout-line xgy-checkout-sub" id="xgyEstSummary"></div>
+          </div>
+          <div class="xgy-checkout-total">
+            <div><b id="xgyEstTotal">—</b><span>/ 小时</span></div>
+            <small id="xgyEstDetail"></small>
+          </div>
+          <div class="xgy-checkout-acts">
+            <button class="btn primary xgy-grab-btn" type="button" data-act="grab" id="xgyGrabBtn">一键抢卡部署</button>
+            <button class="btn ghost" type="button" data-act="save-config">只保存设置</button>
+            <span class="xgy-dirty-note" hidden>有未保存改动（草稿已保留，离开回来还在，点保存才生效）</span>
+          </div>
+        </div>
+        <p class="xgy-form-err" id="xgyGrabErr" hidden></p>
+        <p class="xgy-note xgy-actions-note">点抢卡会先保存上面的设置再开始；计费从实例创建起算，抢卡等待本身不产生实例费用（以平台口径为准）。</p>
+        </div><!-- /xgyGrabFormBody -->
+      </section>
+
+      <!-- 通知渠道：默认开关关闭不展开，有已配渠道或打开开关才显示 -->
+      <section class="xgy-sec xgy-fold-sec" id="xgyNotifySec">
+        <div class="xgy-sec-head xgy-sec-head-toggle">
+          <div>
+            <h3>通知渠道 <span class="xgy-badge" id="xgyNotifyBadge">未开启</span></h3>
+            <p id="xgyNotifySummary">默认关闭；需要抢到卡、即将销毁或余额不足提醒时打开开关配置。</p>
+          </div>
+          <div class="xgy-grab-head-acts">
+            <span class="xgy-dirty-note" hidden>有未保存改动（草稿已保留）</span>
+            <label class="xgy-switch" title="展开或收起通知渠道配置">
+              <input type="checkbox" id="xgyNotifyEnableToggle" data-act="toggle-notify-sec">
+              <span class="xgy-switch-track"><i></i></span>
+            </label>
+          </div>
+        </div>
+        <div id="xgyNotifyBody" hidden>
+          <div class="xgy-notify-add" id="xgyNotifyAddBar">
+            <select id="xgyNotifyAddType" aria-label="选择通知渠道类型"></select>
+            <button class="btn ghost" type="button" data-act="notify-add">＋ 添加通知渠道</button>
+          </div>
+          <div class="xgy-notify-grid" id="xgyNotifyGrid"><div class="xgy-empty">读取通知配置中…</div></div>
+        </div>
+      </section>
+
+      <!-- 最近通知记录：默认克制收起，需要排查时展开查看 -->
+      <details class="xgy-sec xgy-log-fold" id="xgyNotifyLogSec">
+        <summary class="xgy-log-summary">
+          <div>
+            <h3>最近通知记录 <span class="xgy-badge" id="xgyLogBadge">0 条</span></h3>
+            <p id="xgyLogSummary">最近发出的通知与结果，展开查看详情。</p>
+          </div>
+        </summary>
+        <div id="xgyNotifyLog"><div class="xgy-empty">暂无记录。</div></div>
+      </details>
+    </div>
+  </main>
+</div>
+
+<script src="/static/js/app-nav.js"></script>
+<script src="/static/js/canvas-dialog.js"></script>
+<script src="/static/js/xiangongyun.js"></script>
+<!-- 设置弹窗：整页打开时顶栏有设置按钮；被 ?embed=1 嵌入时它自己直接返回，不叠第二层 -->
+<script src="/static/js/settings-modal.js"></script>
+</body>
+</html>

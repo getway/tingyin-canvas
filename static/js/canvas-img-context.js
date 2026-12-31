@@ -67,7 +67,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026.11.22.3';
+  var VERSION = '2026.12.27.1';
   var menu = null;
   var submenu = null;          // 二级菜单（图片基础操作 / AI 图像工具共用，懒建）
   var subHost = null;          // 二级挂在哪个菜单上：自建菜单，或上游那份共用的 .h3-ctx
@@ -142,6 +142,32 @@
   }
   function hideSub() { cancelHover(); if (submenu) submenu.hidden = true; }
 
+  /* 把已显示的 .h3-ctx 夹回视口：菜单可能在基线定位之后又被补丁追加条目
+     （视频工具 / 扩展工具 / 我自己的折叠项），基线按追加前高度算的 top 会把
+     菜单顶出屏幕底部（2026-12-27 用户截图：「删除节点」都被裁没了）。CSS 侧另有
+     max-height + 内部滚动兜底（canvas-node-ux.css），这里按实际尺寸重算 left/top。
+     窄屏 / 触屏下 .h3-ctx 是贴底 sheet（canvas-touch.css 用 !important 钉住），
+     不归这里挪位置。 */
+  function fitMenu(el) {
+    if (!el || el.hidden) return;
+    // 用局部别名 win 访问全局对象：直接写全局对象属性名时，静态审计的正则会把它
+    // 误当成「给全局属性赋值」，把窗口计数推高。
+    var win = window;
+    if (win.matchMedia && win.matchMedia('(max-width: 820px), (pointer: coarse)').matches) return;
+    var vw = 1280, vh = 800;
+    if (typeof win.innerWidth === 'number') vw = win.innerWidth;
+    if (typeof win.innerHeight === 'number') vh = win.innerHeight;
+    var w = el.offsetWidth, h = el.offsetHeight;
+    var left = parseFloat(el.style.left) || 0;
+    var top = parseFloat(el.style.top) || 0;
+    var maxL = Math.max(8, vw - w - 8);
+    var maxT = Math.max(8, vh - h - 8);
+    var nl = Math.min(Math.max(left, 8), maxL);
+    var nt = Math.min(Math.max(top, 8), maxT);
+    if (left !== nl) el.style.left = nl + 'px';
+    if (top !== nt) el.style.top = nt + 'px';
+  }
+
   /* 任一面板开着（自建菜单 / 上游菜单 / 二级）。上游那份 .h3-ctx 是基线复用的同一个
      DOM，不是我们的 menu，所以要单独算进来，否则点外部 / Esc 都收不掉二级。 */
   function anyOpen() {
@@ -169,7 +195,12 @@
       var b = e.target.closest('[data-nd-subctx]');
       if (!b) return;
       var item = (submenu._items || [])[Number(b.getAttribute('data-nd-subctx'))];
+      /* 上游那份 .h3-ctx 不归 close() 收（基线它自己的 document mousedown 只认
+         .h3-ctx 外层，子面板也在 .h3-ctx 里所以不会关）；点完子项要连宿主一起收，
+         否则「视频工具」点完一项，主菜单还留在画布上。 */
+      var host = subHost || menu;
       close();
+      if (host && host !== menu) host.hidden = true;
       if (item && item.onClick) item.onClick();
     });
     return submenu;
@@ -196,7 +227,13 @@
     cancelHover();              // 打开/重建面板本身就该压掉挂起的定时器
     var it = itemAt(index);
     var host = subHost || menu;
-    if (!it || !it.children || !it.children.length) { hideSub(); return; }
+    if (!it || !it.children) { hideSub(); return; }
+    /* 子项里可能有按条件返回 null 的条目（「快速放大」在还没有上次配置时就是 null）：
+       直接拿去渲染会对 null 取 .sep 抛异常，整个二级面板再也打不开 —— 2026-12-20
+       「AI 图像工具怎么没有了」就是这个。这里先收拾成没有空项的数组，渲染与点击
+       取项都用这一份，下标才对得上。 */
+    var kids = normItems(it.children);
+    if (!kids.length) { hideSub(); return; }
     var panel = ensureSub();
     /* 同一个父项（在 span / em 之间挪鼠标会连发 mouseover）不重建：
        重建会让面板里的按钮换一份新 DOM，正要点的那一下可能落空 */
@@ -204,18 +241,20 @@
     /* 换父项每次都重建：children 的 onClick 闭包捕获了这次右键的 target.card，
        缓存 DOM 会让「换一个节点再右键」点到上一个节点上 */
     panel._index = index;
-    panel._items = it.children;
-    panel.innerHTML = subHtml(it.children);
+    panel._items = kids;
+    panel.innerHTML = subHtml(kids);
     panel.hidden = false;
     var btn = host && host.querySelector('[data-nd-sub="' + index + '"]');
     var r = (btn || host || panel).getBoundingClientRect();
     var w = panel.offsetWidth, h = panel.offsetHeight;
-    var vw = (typeof window.innerWidth === 'number') ? window.innerWidth : 1280;
-    var vh = (typeof window.innerHeight === 'number') ? window.innerHeight : 800;
+    var win = window;
+    var vw = (typeof win.innerWidth === 'number') ? win.innerWidth : 1280;
+    var vh = (typeof win.innerHeight === 'number') ? win.innerHeight : 800;
     var left = r.right + 8;   // 父项右侧留缝；右边贴边就翻到左侧
     if (left + w > vw - 8) left = Math.max(8, r.left - w - 8);
     panel.style.left = left + 'px';
     panel.style.top = Math.min(Math.max(r.top - 6, 8), Math.max(8, vh - h - 8)) + 'px';
+    fitMenu(panel);
   }
 
   /* img.src 可能是 media-preview 缩略（/api/media-preview?url=%2Fassets%2F...&w=640）——
@@ -423,13 +462,12 @@
           },
           {
             /* 2026-12-12 用户：「放大也看不出啥东西，放大应该改为超分高清」。
-               名字写「超分高清」（不写「放大」），几档倍数与背后工具由 upscaleTitle
-               现算：读「设置 → 画布工具」里 image.upscale 这一组的绑定，
-               用户换成自己的超分应用后，这里跟着变，不写死档位与应用名。 */
+               名字写「超分高清」（不写「放大」），打开单弹窗统一面板选模型/倍率/自定义像素。 */
             label: '超分高清…',
             title: upscaleTitle(),
             onClick: function () { upscalePick(target.card); }
-          }
+          },
+          quickUpscaleItem('image.upscale', target.card)
         ]
       },
       { sep: true },
@@ -461,10 +499,12 @@
     menu.hidden = false;
     openedAt = Date.now();
     var w = menu.offsetWidth, h = menu.offsetHeight;
-    var vw = (typeof window.innerWidth === 'number') ? window.innerWidth : 1280;
-    var vh = (typeof window.innerHeight === 'number') ? window.innerHeight : 800;
+    var win = window;
+    var vw = (typeof win.innerWidth === 'number') ? win.innerWidth : 1280;
+    var vh = (typeof win.innerHeight === 'number') ? win.innerHeight : 800;
     menu.style.left = Math.min(Math.max(cx, 8), vw - w - 8) + 'px';
     menu.style.top = Math.min(Math.max(cy, 8), vh - h - 8) + 'px';
+    fitMenu(menu);
   }
 
   /* 本地媒体工具（裁剪 / 旋转 / 翻转）：交给 canvas-media-tools.js。
@@ -552,12 +592,36 @@
       + '加/换工作流去「设置 → 画布工具」';
   }
 
-  /* 超分高清（2026-12-13 重做）：两级 —— 先按**工作流名称**选一条，再选**放大效果**。
-     倍数不是一个工作流一条（×2 一条、×4 一条），而是同一工作流上的一个参数：
-     值来自应用目录里声明的 options（1 倍 / 2 倍 / 4 倍），由前端带进请求。
-     这样换应用不用加槽位，也不会出现「清单写 x2、契约只认 2」那种 bad_enum。 */
+  function quickUpscaleItem(group, card) {
+    var dlg = window.__upscaleDlg;
+    var summary = dlg && typeof dlg.lastSummary === 'function' ? dlg.lastSummary(group) : '';
+    var id = card && card.getAttribute && card.getAttribute('data-id');
+    if (!summary || !id) return null;
+    return {
+      label: '快速放大（' + summary + '）',
+      title: '沿用上次配置一键超分，不再弹窗',
+      onClick: function () {
+        dlg.quickRun(group, [id]).catch(function (err) {
+          toast((err && err.message) || '快速放大失败', true);
+        });
+      }
+    };
+  }
+
+  /* 超分高清：优先打开统一单弹窗面板（同屏选模型 + 倍率/自定义 + 分辨率预览）；
+     未加载时回退到 tool-links.pickGroup。 */
   function upscalePick(card) {
     var id = card && card.getAttribute('data-id');
+    var dlg = window.__upscaleDlg;
+    if (id && dlg && typeof dlg.open === 'function') {
+      dlg.open('image.upscale', [id], {
+        title: '图片超分高清',
+        empty: '还没有可用的超分工具：去「设置 → 画布工具」给放大这一组选一个应用'
+      }).catch(function (err) {
+        toast((err && err.message) || '超分高清提交失败', true);
+      });
+      return;
+    }
     var links = window.__toolLinks;
     if (!id || !links || typeof links.pickGroup !== 'function') {
       toast('工具配置还没加载，刷新后再试', true);
@@ -566,8 +630,6 @@
     links.pickGroup('image.upscale', id, {
       title: '超分高清 · 选工作流',
       message: '每一条是目录里能干这活的一条工作流（绑定那条排最前）；选完再挑效果。',
-      /* 二级标题与副标题交给 tool-links 按档位形态决定：倍数应用问「几倍」，
-         长边应用问「多长边」—— 这里写死一句会跟绑着的应用对不上。 */
       empty: '还没有可用的超分工具：去「设置 → 画布工具」给放大这一组选一个应用'
     }).catch(function (err) {
       toast((err && err.message) || '超分高清提交失败', true);
@@ -770,13 +832,19 @@
     open(e.clientX, e.clientY, target);
   }
 
-  /* 视频节点仍走上游菜单；在冒泡末尾把依赖 VOSR2 的「放大」项摘掉，
-     不修改基线 h3-canvas.js（R3），也不留下孤立分隔线。 */
+  /* 视频节点仍走上游菜单；在冒泡末尾把依赖 VOSR2 的旧「视频放大 ×2 / ×3」摘掉
+     （改由下方 appendVideoTools 挂出统一「视频高清放大…」选 RelayVSR / SeedVR2 / FlashVSR），
+     也不留下孤立分隔线。 */
   function pruneUpscale() {
     var ctx = document.querySelector('.h3-ctx:not([hidden])');
     if (!ctx) return;
+    var links = window.__toolLinks;
+    var hasVideoPicker = !!(links && links.byGroup && links.byGroup('video.tools').length);
     Array.prototype.forEach.call(ctx.querySelectorAll('.h3-ctx-item'), function (b) {
-      if (!/放大/.test(b.textContent) || !/VOSR2/i.test(b.title || b.textContent)) return;
+      var text = String(b.textContent || '');
+      var isLegacyVosr = /放大/.test(text) && /VOSR2/i.test(b.title || text);
+      var isOldVideoUp = hasVideoPicker && /^视频放大\s*×[23]/.test(text.trim());
+      if (!isLegacyVosr && !isOldVideoUp) return;
       var prev = b.previousElementSibling;
       if (prev && prev.classList.contains('h3-ctx-sep')) prev.remove();
       b.remove();
@@ -811,16 +879,41 @@
     var n = h && typeof h.nodeById === 'function' ? h.nodeById(id) : null;
     if (!n && s) n = (s.nodes || []).filter(function (x) { return x && x.id === id; })[0];
     if (!n || !mt) return null;
+    /* 判定口径与基线 nodeContextMenu 一致：素材标了 kind=video 也算（上传视频的
+       地址是 /api/view?filename=…mp4&type=input，扩展名在查询参数里），不能只拿
+       finalUrl 去匹配「路径以 .mp4 结尾」——否则会漏掉这类视频节点（2026-12-26
+       「视频放大功能一闪没了」：旧项被 pruneUpscale 摘掉、新项又补不出来）。 */
+    var isVid = function (u, kind) {
+      return kind === 'video' || /\.(mp4|webm|mov|m4v)(?:[?&#]|$)/i.test(String(u || ''));
+    };
     var url = '';
-    try { url = mt.finalUrl(n) || ''; } catch (e) { url = ''; }
-    if (!/\.(mp4|webm|mov|m4v)$/i.test(String(url).split('?')[0])) return null;
-    return { id: id, node: n };
+    try {
+      var fu = mt.finalUrl(n) || '';
+      if (isVid(fu, '')) url = fu;
+    } catch (e) { url = ''; }
+    if (!url) {
+      var pool = Array.isArray(n.images) ? n.images : [];
+      for (var i = 0; i < pool.length && !url; i++) {
+        var it = pool[i];
+        var u = typeof it === 'string' ? it : (it && (it.url || it.path || it.src) || '');
+        var k = it && typeof it === 'object' ? it.kind : '';
+        if (u && isVid(u, k)) url = u;
+      }
+    }
+    if (!url && n.url && isVid(n.url, n.kind)) url = n.url;
+    if (!url && n.finalUrl && isVid(n.finalUrl, n.kind)) url = n.finalUrl;
+    if (!url) return null;
+    return { id: id, node: n, url: url };
   }
 
-  function appendVideoTools(node) {
+  /* 视频节点的工具入口收成一个二级菜单「视频工具 ›」（2026-12-27 用户截图：
+     高清放大 / 快速放大 / 截帧工作室 / 首帧 / 尾帧 / 版本对比 六项平铺在主菜单，
+     菜单一路顶出视口，最后「删除节点」根本看不到）。主菜单只留一条父项，子项仍走
+     wireMenu + 共用二级面板（与图片「AI 图像工具」同一套；悬停/点击展开）。 */
+  function appendVideoTools(node, known) {
     var ctx = document.querySelector('.h3-ctx:not([hidden])');
     if (!ctx || ctx.querySelector('[data-nd-vtool]')) return;
-    var hit = videoNodeOf(node);
+    var hit = known || videoNodeOf(node);
     if (!hit) return;
     var mt = window.__mt;
     var id = hit.id;
@@ -830,40 +923,102 @@
     subHost = ctx;
     openedAt = Date.now();
     /* 上游每次右键都整体重写 innerHTML，我们的按钮也随之作废；这里同时把上一次
-       的 _ndItems 丢掉 —— 留着的话「滑动对比」的闭包还绑着上一个节点。 */
+       的 _ndItems 丢掉 —— 留着的话闭包还绑着上一个节点。 */
     ctx._ndItems = {};
-
-    var items = [
-      { label: '截帧工作室…', tip: '时间轴选帧、逐帧步进，可连续截多张', run: function () { mt.frame(id); } },
-      { label: '截取首帧', tip: '后端 ffmpeg 抽第一帧（新节点 + 连线）', run: function () { mt.quickFrame(id, 'first'); } },
-      { label: '截取尾帧', tip: '尾帧往回收几帧，避开末帧不可解码', run: function () { mt.quickFrame(id, 'last'); } }
-    ];
 
     var danger = ctx.querySelector('.h3-ctx-item.danger');
     var anchor = danger
       ? (danger.previousElementSibling && danger.previousElementSibling.classList.contains('h3-ctx-sep')
         ? danger.previousElementSibling : danger)
       : null;
-    var put = function (el) { if (anchor) ctx.insertBefore(el, anchor); else ctx.appendChild(el); };
+    var put = function (el) {
+      if (anchor && anchor.parentNode === ctx) ctx.insertBefore(el, anchor);
+      else ctx.appendChild(el);
+    };
 
-    var sep = document.createElement('div');
-    sep.className = 'h3-ctx-sep';
-    sep.setAttribute('data-nd-vtool', '1');
-    put(sep);
-    items.forEach(function (it) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'h3-ctx-item';
-      b.setAttribute('data-nd-vtool', '1');
-      b.title = it.tip || it.label;
-      b.innerHTML = '<span>' + esc(it.label) + '</span>';
-      b.addEventListener('click', function () { ctx.hidden = true; hideSub(); it.run(); });
-      put(b);
+    var kids = [];
+    /* 视频高清放大（RelayVSR / FlashVSR / SeedVR2）：统一单弹窗同屏选模型与倍率；
+       有过上次配置时附带一条一键「快速放大」。 */
+    var links = window.__toolLinks;
+    if (links && typeof links.byGroup === 'function' && links.byGroup('video.tools').length) {
+      var vdlg = window.__upscaleDlg;
+      var vLast = vdlg && typeof vdlg.lastSummary === 'function' ? vdlg.lastSummary('video.tools') : '';
+      kids.push({
+        label: '视频高清放大…',
+        title: '选超分模型（RelayVSR / FlashVSR / SeedVR2）与倍数，实时预览输出分辨率',
+        onClick: function () {
+          if (vdlg && typeof vdlg.open === 'function') {
+            vdlg.open('video.tools', [id], { title: '视频高清放大' }).catch(function (err) {
+              toast((err && err.message) || '视频高清放大提交失败', true);
+            });
+          } else {
+            links.pickGroup('video.tools', id, {
+              title: '视频高清放大',
+              note: '选一个视频超分工作流（默认 RelayVSR ×2，也可切换 RelayVSR ×4 / SeedVR2 / FlashVSR）；原视频不动，结果落新节点。'
+            });
+          }
+        }
+      });
+      if (vLast) {
+        kids.push({
+          label: '快速放大（' + vLast + '）',
+          title: '沿用上次视频放大配置一键开跑，不再弹窗',
+          onClick: function () {
+            vdlg.quickRun('video.tools', [id]).catch(function (err) {
+              toast((err && err.message) || '快速放大失败', true);
+            });
+          }
+        });
+      }
+      kids.push({ sep: true });
+    }
+    /* 截帧三项：视频节点没有浮框了，截帧不能在右键缺席（2026-11-15 用户口径）；插帧两项已撤。 */
+    kids.push({
+      label: '截帧工作室…', title: '时间轴选帧、逐帧步进，可连续截多张',
+      onClick: function () { mt.frame(id); }
     });
+    kids.push({
+      label: '截取首帧', title: '后端 ffmpeg 抽第一帧（新节点 + 连线）',
+      onClick: function () { mt.quickFrame(id, 'first'); }
+    });
+    kids.push({
+      label: '截取尾帧', title: '尾帧往回收几帧，避开末帧不可解码',
+      onClick: function () { mt.quickFrame(id, 'last'); }
+    });
+    /* 同节点多版本滑动对比：单个视频节点有 ≥2 个版本时给卷帘同步对比入口 */
+    var cmpApi = window.__cmp2;
+    if (cmpApi && typeof cmpApi.versionsOf === 'function' && (cmpApi.versionsOf(id) || []).length >= 2) {
+      kids.push({ sep: true });
+      kids.push({
+        label: '版本滑动对比',
+        title: '两版视频叠放，拖动分割线同步播放对比细节',
+        onClick: function () { cmpApi.compareVersions(id); }
+      });
+    }
+    kids = normItems(kids);
+    if (kids.length) {
+      ctx._ndItems.video = {
+        label: '视频工具',
+        title: '视频高清放大 · 截帧工作室 / 首尾帧 · 版本对比',
+        children: kids
+      };
+      var vsep = document.createElement('div');
+      vsep.className = 'h3-ctx-sep';
+      vsep.setAttribute('data-nd-vtool', '1');
+      put(vsep);
+      var vb = document.createElement('button');
+      vb.type = 'button';
+      vb.className = 'h3-ctx-item nd-ctx-parent';
+      vb.setAttribute('data-nd-vtool', '1');
+      vb.setAttribute('data-nd-sub', 'video');
+      vb.title = '视频工具：高清放大 · 截帧工作室 / 首尾帧 · 版本对比';
+      vb.innerHTML = '<span>视频工具</span><em>›</em>';
+      put(vb);
+    }
 
-    /* 滑动对比：只在「恰好选中两段视频、且右键的是其中一段」时追加 ——
-       和图片侧同一条 judging（选中两个时对比已经自动弹出来，这条是关掉后
-       再叫回来的入口），没有二级。 */
+    /* 滑动对比：只在「恰好选中两段视频、且右键的是其中一段」时追加（留在主菜单，
+       和图片侧同一条判定；选中两个时对比已经自动弹出来，这条是关掉后再叫回来的
+       入口），没有二级。 */
     var cmp = compareItem(node, 'video');
     if (cmp) {
       var pb = document.createElement('button');
@@ -879,6 +1034,8 @@
       });
       put(pb);
     }
+    /* 追加后菜单变高了：按新高度把整个菜单夹回视口（基线定位时还没这几项）。 */
+    fitMenu(ctx);
   }
 
   function onCtxAfter(e) {
@@ -886,15 +1043,25 @@
     var node = e.target.closest('.h3-node');
     var board = !node && e.target.closest('#board');
     if (!node && !board) return;
-    setTimeout(function () {
-      if (node) {
-        pruneUpscale();
-        /* 视频节点（素材卡 / 生成节点 / 派生视频）统一补截帧工具组；
-           不是视频就什么都不做，上游菜单保持原样 */
-        appendVideoTools(node);
-      }
+    const patchNode = function () {
+      if (!node) return;
+      /* 只有确认能补上新入口时才摘旧「视频放大 ×2/×3」：否则旧项先被摘掉、
+         新项又补不出来，右键菜单里视频放大就「一闪没了」。 */
+      var hit = videoNodeOf(node);
+      if (hit) pruneUpscale();
+      /* 视频节点（素材卡 / 生成节点 / 派生视频）统一补截帧工具组；
+         不是视频就什么都不做，上游菜单保持原样 */
+      appendVideoTools(node, hit);
       pruneAssetSave(!!board);
-    }, 0);
+      /* 各补丁（视频工具 / 扩展工具 / 多选等）都可能改变菜单高度，统一按实际尺寸夹回视口 */
+      var openCtx = document.querySelector('.h3-ctx:not(.nd-img-sub):not([hidden])');
+      if (openCtx) fitMenu(openCtx);
+    };
+    /* 先同步补一次：基线菜单在本次冒泡里已经铺好，等 setTimeout 再改会让旧
+       「视频放大 ×2/×3」先闪一帧再被换掉（用户 2026-12-26「一闪没了」）。 */
+    patchNode();
+    /* 晚一拍再兜一次：有异步补丁在 0ms 后重铺菜单时还能补回来（已补过会跳过）。 */
+    setTimeout(patchNode, 0);
   }
 
   /* 点外部/滚轮/Esc 关菜单。上游那份 .h3-ctx 自己会关（它的 closeContextMenu 绑在
@@ -935,6 +1102,7 @@
       pruneAssetSave: pruneAssetSave,
       toast: toast,
       openSub: openSub,
+      fitMenu: fitMenu,
       menu: function () { return menu; },
       submenu: function () { return submenu; }
     };

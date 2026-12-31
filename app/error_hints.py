@@ -32,6 +32,14 @@ _RULES: list[tuple[re.Pattern, str]] = [
     (re.compile(r"cannot execute because node|node['\"]? .+ not found|"
                 r"class_type[^\n]*not found", re.I),
      "缺少自定义节点：装齐对应节点包后重启 ComfyUI 再试。"),
+    # 2026-12-27 现场：H3 锚点模板（WF-16 / h3-lipsync-anchor）执行到 H3AnchorContext 时，
+    # H3-Myang 发现 PackedLayout.__init__ 已被别的插件包过一层（Banzhang 全家桶的
+    # csglide_cast / 导演台关键帧网格自愈），拒绝叠放 → 锚点段整条失败。
+    # 只能重启 ComfyUI 让它按干净顺序重新加载（或停用其中一个插件），重试同一任务没用。
+    (re.compile(r"PackedLayout\s*已被未知插件修改|拒绝叠放|H3-Myang", re.I),
+     "ComfyUI 里两个插件在抢 H3 的布局钩子（H3-Myang 锚点节点与 Banzhang 全家桶的"
+     "导演台关键帧自愈）：重启 ComfyUI 让它按干净顺序重新加载后再试；若仍报同样错，"
+     "在 ComfyUI Manager 里停用其中一个插件（或把本段换成非锚点模板）。"),
     (re.compile(r"(shape|size|dimension).*(mismatch|not match)|"
                 r"mat1 and mat2", re.I),
      "节点间尺寸 / 通道不匹配：多为模型与模板版本不配套，"

@@ -616,17 +616,18 @@ def register_document(decls: Any) -> dict:
     disabled = disabled_map()
     with _LOCK:
         for decl in decls:
+            # external:true 只是导出端的占位体检记录，不是类型契约：不注册。
+            if isinstance(decl, dict) and decl.get("external") is True:
+                report["external"].append(str(decl.get("id") or "")[:64])
+                continue
             try:
                 item = validate(decl)
             except NodeSpecError as exc:
-                report["rejected"].append({"id": str(decl.get("id") or "")[:64],
-                                           "reason": exc.message})
+                report["rejected"].append({"id": str(decl.get("id") or "")[:64], "reason": exc.message})
                 continue
             if item["id"] in known or _DOC_TYPES.get(item["id"], {}).get("source") == "builtin":
                 report["rejected"].append({"id": item["id"], "reason": "内置类型 id 不可覆盖"})
                 continue
-            # 用户禁用过这个类型：文档自带的定义不能绕过他做的决定，否则「禁用了
-            # 但打开别人的画布又跑起来」，禁用就成了摆设。
             if item["id"] in disabled:
                 report["rejected"].append({"id": item["id"],
                                            "reason": "这个类型已被禁用；先在「添加节点」里恢复再导入"})
@@ -640,7 +641,6 @@ def register_document(decls: Any) -> dict:
 def reset_document_types() -> None:
     with _LOCK:
         _DOC_TYPES.clear()
-
 
 def note_unknown(type_ids: Iterable[str]) -> list[str]:
     """导入后仍有定义的缺口：这些类型会被当外部节点渲染，但不影响保存。"""

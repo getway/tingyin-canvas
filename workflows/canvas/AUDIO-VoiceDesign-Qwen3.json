@@ -1,0 +1,27 @@
+{
+  "1": {
+    "class_type": "FB_Qwen3TTSVoiceDesign",
+    "inputs": {
+      "text": "大家好，写一段音色描述，就能生成属于这个声音的试音。",
+      "instruct": "22岁中国女性，音色清亮偏冷带一点气声，吐字清晰，语速自然，标准普通话",
+      "model_choice": "1.7B",
+      "device": "auto",
+      "precision": "bf16",
+      "language": "Chinese",
+      "seed": 8802,
+      "max_new_tokens": 2048,
+      "top_p": 1.0,
+      "top_k": 50,
+      "temperature": 0.9,
+      "repetition_penalty": 1.05,
+      "attention": "auto",
+      "unload_model_after_generate": false
+    },
+    "_meta": { "title": "Qwen3-TTS 音色设计（描述造音色 + 台词）" }
+  },
+  "2": {
+    "class_type": "SaveAudioMP3",
+    "inputs": { "audio": ["1", 0], "filename_prefix": "audio/VoiceDesign-Qwen3", "quality": "320k" },
+    "_meta": { "title": "保存语音" }
+  }
+}

@@ -29,14 +29,14 @@ from pathlib import Path
 from typing import Any, Optional
 
 # 档位与「枚举全文 → 数值比例」同属数据层，统一放 `gen_presets`，这里只做换算与落地。
-from . import config
+from . import config, gen_standard
 from .gen_presets import (ASPECT_VALUES, MULTIPLE, aspect_of, group_aspects,
                           mp_of, presets)
 
 PARAM = "resolution"
 SIZE_RE = re.compile(r"^(\d{2,5})\s*[x×]\s*(\d{2,5})$", re.I)
 LOCAL_PROVIDERS = ("h3", "comfy-local")
-H3_MP_TIERS = (0.7, 1.0, 1.5)   # H3 ResolutionSelector 的三档清晰度
+H3_MP_TIERS = gen_standard.video_mp_tiers()   # 与标准面/画布档位同一份（含 480p）
 
 # 视频档位不是手写的：`gen_presets` 按 ResolutionSelector 的官方算法算出来，
 # 标签与值是同一份**真实输出像素**（1.0MP 的 16:9 是 1376×768，不是名义上的 1344×768）。

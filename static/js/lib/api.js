@@ -17,8 +17,75 @@
 
   /* ---------------------------------------------------------------- 传输层
    * 发请求、按 parse 的口径读响应、按 errorMode 的口径判错。init 由各出口自己拼。
-   * 要加鉴权头、超时、重试，只改这里一处。 */
+   * 要加鉴权头、超时、重试，只改这里一处。
+   *
+   * 超时与错误翻译（2026-12-18）：旧口径 send() 无超时，服务挂起时页面
+   * 永久「读取中…」；断网时英文 "Failed to fetch" 直出给用户。现在：
+   *   · 默认超时：读请求（GET/HEAD）30s，写请求 300s（数据目录迁移、
+   *     模型测试这类慢活要留足；真要更久的调用方传 timeoutMs: 0 关掉，
+   *     见 settings-modal 的 relocate）。超时抛中文错误，code='timeout'。
+   *   · 网络层失败（fetch 直接 reject）翻译成中文，code='network'；
+   *     调用方自己 abort 的不翻译（name 仍是 AbortError，判据不破）。
+   *   · HTTP 错误的 message 口径**不变**（含 'HTTP 500' 这种）：那是
+   *     api_lib_expect.json 基线锁着的契约，改文案要先改基线。
+   * 实现上用 Promise.race 而不是给 init 塞 AbortSignal：init 逐字不变
+   * （基线比对 fetch 入参），且超时不掐断服务端已经在做的写操作——
+   * 代价是请求会在后台跑完，调用方重试前要想清楚幂等。 */
+  var READ_TIMEOUT_MS = 30000;
+  var WRITE_TIMEOUT_MS = 300000;
+
+  function timeoutOf(init) {
+    if (init && init.timeoutMs !== undefined) {
+      var n = Number(init.timeoutMs);
+      return n > 0 ? n : 0;
+    }
+    var method = String((init && init.method) || 'GET').toUpperCase();
+    return (method === 'GET' || method === 'HEAD') ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS;
+  }
+
+  function humanNetworkError(err) {
+    if (err && err.name === 'AbortError') return err;
+    var msg = String((err && err.message) || err || '');
+    if (/failed to fetch|networkerror|load failed|network request failed/i.test(msg)) {
+      var out = new Error('连不上服务：请确认服务还在运行，稍后重试');
+      out.code = 'network';
+      out.cause = err;
+      return out;
+    }
+    return err;
+  }
+
   async function send(path, init, parse, errorMode, empty) {
+    var ms = timeoutOf(init);
+    /* timeoutMs 是我们自己的约定，不是 fetch 的 init 字段：摘掉再发，
+       其余字段逐字原样（不传 timeoutMs 时 init 对象本身都不换）。 */
+    var wireInit = init;
+    if (init && init.timeoutMs !== undefined) {
+      wireInit = Object.assign({}, init);
+      delete wireInit.timeoutMs;
+    }
+    var work = sendInner(path, wireInit, parse, errorMode, empty);
+    if (!ms) return work.catch(function (err) { throw humanNetworkError(err); });
+    var timer = null;
+    var deadline = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        var err = new Error('请求超时（' + Math.round(ms / 1000)
+          + ' 秒没等到服务响应）：服务可能正忙或已停，稍后重试');
+        err.name = 'TimeoutError';
+        err.code = 'timeout';
+        reject(err);
+      }, ms);
+    });
+    try {
+      return await Promise.race([work, deadline]);
+    } catch (err) {
+      throw humanNetworkError(err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function sendInner(path, init, parse, errorMode, empty) {
     var res = await fetch(path, init);
     if (parse === 'okStrict') {            // postJson：成功直接取 JSON，失败才兜底成 {}
       if (res.ok) return res.json();
@@ -87,13 +154,16 @@
 
   /* ---------------------------------------------------------------- 出口
    * 13 个会抛错的出口：差异只在 init 与 errorMode。 */
-  async function json(path, method, body) {
-    return send(path, {
+  async function json(path, method, body, opts) {
+    var init = {
       method: method || 'GET',
       headers: body ? { 'Content-Type': JSON_CT } : {},
       body: body ? JSON.stringify(body) : undefined,
       cache: 'no-store'
-    }, 'text', 'detailOrHttp');
+    };
+    /* 慢活（数据目录迁移这种几分钟的）传 { timeoutMs: 0 } 关默认超时 */
+    if (opts && opts.timeoutMs !== undefined) init.timeoutMs = opts.timeoutMs;
+    return send(path, init, 'text', 'detailOrHttp');
   }
 
   async function jsonStrict(path, method, body) {
@@ -134,11 +204,13 @@
 
   async function jsonOpts(path, opts) {
     opts = opts || {};
-    return send(path, {
+    var init = {
       method: opts.method || 'GET',
       headers: opts.body ? { 'Content-Type': JSON_CT } : undefined,
       body: opts.body ? JSON.stringify(opts.body) : undefined
-    }, 'jsonEmpty', 'detailStatus');
+    };
+    if (opts.timeoutMs !== undefined) init.timeoutMs = opts.timeoutMs;
+    return send(path, init, 'jsonEmpty', 'detailStatus');
   }
 
   async function jsonWizard(path, body, method) {
@@ -178,16 +250,38 @@
     return send(path, options, 'okStrictJson', 'statusOnly');
   }
 
-  /* 两个不抛错的出口：失败一律回 null。 */
+  /* 两个不抛错的出口：失败一律回 null。超时同样回 null（不抛）——
+     轮询类调用方靠「null = 这轮没读到」继续下一轮，挂起比 null 坏得多。 */
+  function softWork(promise, init) {
+    var ms = timeoutOf(init);
+    if (!ms) return promise.catch(function () { return null; });
+    var timer = null;
+    var deadline = new Promise(function (resolve) {
+      timer = setTimeout(function () { resolve(null); }, ms);
+    });
+    return Promise.race([promise, deadline])
+      .catch(function () { return null; })
+      .then(function (v) { clearTimeout(timer); return v; });
+  }
+
+  function stripTimeout(init) {
+    if (!init || init.timeoutMs === undefined) return init;
+    var out = Object.assign({}, init);
+    delete out.timeoutMs;
+    return out;
+  }
+
   function soft(path, opts) {
-    return fetch(path, Object.assign({ headers: { Accept: JSON_CT } }, opts || {}))
-      .then(function (res) { return res.ok ? res.json() : null; })
-      .catch(function () { return null; });
+    var init = Object.assign({ headers: { Accept: JSON_CT } }, opts || {});
+    return softWork(
+      fetch(path, stripTimeout(init)).then(function (res) { return res.ok ? res.json() : null; }),
+      init);
   }
 
   function softRaw(url, opts) {
-    return fetch(url, opts).then(function (res) { return res.json(); })
-      .catch(function () { return null; });
+    return softWork(
+      fetch(url, stripTimeout(opts)).then(function (res) { return res.json(); }),
+      opts);
   }
 
   window.TingyinAPI = {

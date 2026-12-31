@@ -20,10 +20,13 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 # 目录型号名里常见的中文标注（"原生API" / "国内版"），slug 时保留成有意义的尾缀
 _ASCII = re.compile(r"[^a-z0-9._-]+")
 
-# 目录名 → 产物分类。**只看声明**：厂商/插件写的 `kinds`、上游目录自报的端点类型、
-# 连接声明的领域、策略分组——四样都是数据，核心代码里没有一个厂商或型号的名字。
-# 都没有就按 `image` 兜底并标「推导」，让用户在界面上改；绝不按名字猜（加一家厂商
-# 不该动主代码，这是 2026-12-11 拍板的口径：核心通用，插件里可以写死）。
+# 目录名 → 产物分类。优先级：厂商/插件声明 > 上游端点类型 > 上游模态声明
+# （`architecture.modality` 等）> 型号名启发 > 连接领域 > 策略分组。
+# 2026-12-23 修订（任务E）：此前只认 `supported_endpoint_types`，没给端点的目录
+# 整表同一个标签（视频/音频/对话全是 image 或全是 text），用户不逐行改下拉就
+# 落盘错能力+错协议。模态是上游自己说的，必须认；型号名启发只认强语义 token
+# （seedance / flux / tts / t2v 这类产物词），认不出仍走领域/分组兜底并标推导，
+# 用户可在界面改。声明永远压过启发——启发只是没声明时的次优解。
 
 
 def caps_of(row: dict) -> dict:
@@ -151,22 +154,87 @@ def unique_slug(name: str, taken: Iterable[str]) -> str:
     return base
 
 
-def guess_capability(*, endpoints: Iterable[str] = (), group: str = "",
-                     domains: Iterable[str] = ()) -> str:
-    """推导产物分类：**上游端点类型优先**，再用连接声明的领域，最后按策略分组兜底。
+# 型号名强语义 token → 产物。只收「名字里写明产物」的词：系列名（seedance /
+# flux / cogview）与动作缩写（t2v / i2i / tts）。顺序即优先级：先视频后图片
+# （`wan2.2-t2v` 与 `qwen-image` 不能互相抢），音频在文本前（`gpt-4o-audio`
+# 是音频不是对话），文本兜底认对话系列名。认不出返回空串，绝不硬猜。
+_NAME_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("video", ("seedance", "kling", "cogvideo", "hailuo", "vidu", "runway",
+               "hunyuanvideo", "hunyuan-video", "wan-video", "video", "视频",
+               "t2v", "i2v", "r2v", "flf2v", "veo-", "veo3", "sora-", "pika")),
+    ("image", ("seedream", "flux", "imagen", "dall-e", "dalle", "cogview",
+               "kolors", "stable-diffusion", "sdxl", "qwen-image", "gpt-image",
+               "hunyuan-image", "wanx", "midjourney", "ideogram", "recraft",
+               "nano-banana", "image", "img", "图片", "图像", "生图",
+               "t2i", "i2i", "r2i")),
+    ("audio", ("tts", "whisper", "speech", "audio", "music", "suno", "voice",
+               "asr", "cosyvoice", "paraformer", "sensevoice", "语音", "音频")),
+    ("text", ("chat", "instruct", "embedding", "rerank", "deepseek", "qwen",
+              "glm", "kimi", "moonshot", "llama", "mistral", "claude",
+              "gemini", "gpt-", "ernie", "doubao", "hunyuan", "baichuan",
+              "internlm", "对话")),
+)
 
-    为什么端点优先：那是上游自己在目录响应里说的（`image-generation` /
-    `openai-video` / `audio`），和型号叫什么无关。以前这里有一张按型号名匹配的
-    词表（flux / seedance / kling …），加一家厂商就得改主代码，还会把不认识的名字
-    判错——2026-12-11 全部删掉，只剩数据。
+
+def name_capability_hint(name: str) -> str:
+    """型号名 → 产物启发（强语义 token 才算，认不出空串）。"""
+    low = str(name or "").strip().lower()
+    if not low:
+        return ""
+    for kind, tokens in _NAME_HINTS:
+        if any(tok in low for tok in tokens):
+            return kind
+    return ""
+
+
+def modality_kind(modalities: Iterable[str] | str = ()) -> str:
+    """上游模态声明 → 产物。认三种写法：
+
+    - OpenRouter `architecture.modality: "text+image->text+image"`（取箭头右边）；
+    - `output_modalities: ["image"]` 数组；
+    - 单值 `"image"` / `"text->video"`。
+    输出含多种时按 video > image > audio > text 取生成产物（对话+出图的型号
+    在画布里是生图型号；纯 text 才是对话）。
+    """
+    if isinstance(modalities, str):
+        raw = [modalities]
+    else:
+        raw = [str(item or "") for item in (modalities or [])]
+    outputs: set[str] = set()
+    for item in raw:
+        text = item.strip().lower()
+        if "->" in text:
+            text = text.rsplit("->", 1)[-1]
+        for part in re.split(r"[+,\s/]+", text):
+            if part in ("image", "video", "audio", "text"):
+                outputs.add(part)
+    for kind in ("video", "image", "audio", "text"):
+        if kind in outputs:
+            return kind
+    return ""
+
+
+def guess_capability(*, endpoints: Iterable[str] = (), group: str = "",
+                     domains: Iterable[str] = (), name: str = "",
+                     modalities: Iterable[str] | str = ()) -> str:
+    """推导产物分类：上游端点 > 上游模态 > 型号名启发 > 连接领域 > 策略分组。
+
+    端点/模态是上游自己在目录响应里说的（`image-generation`、
+    `text->image`），最可信；型号名只认强语义 token（见 `_NAME_HINTS`），
+    解决「目录没报端点时整表同一个标签」的一刀切（2026-12-23 任务E）。
 
     为什么还要看 `domains`：策略分组是**策略**的属性，不是这条连接的属性。一条
     只声明了「图片」的连接，目录里出现 `Demo Gamma` / `m1` 这种没有语义的名字时，
-    按 group 兜成 text 会把它塞进 AI 助手组——用户看到的就是「我明明建的是生图
-    连接，导进来的模型全在助手那边」（2026-11-26 实测）。只在声明**唯一且不含
-    文本**时才采用，声明里有 text 或跨多个领域就仍按 group 走，不猜。
+    按 group 兜成 text 会把它塞进 AI 助手组。只在声明**唯一且不含文本**时才
+    采用，声明里有 text 或跨多个领域就仍按 group 走，不猜。
     """
     kind = ops_def.endpoint_kind(list(endpoints or []))
+    if kind:
+        return kind
+    kind = modality_kind(modalities)
+    if kind:
+        return kind
+    kind = name_capability_hint(name)
     if kind:
         return kind
     declared = [str(item).strip().lower() for item in (domains or [])]
@@ -180,7 +248,8 @@ def guess_capability(*, endpoints: Iterable[str] = (), group: str = "",
 
 def declare(name: str, *, provider: str, taken: Iterable[str] = (), group: str = "",
             label: str = "", domains: Iterable[str] = (), endpoints: Iterable[str] = (),
-            preset: dict | None = None, id_name: str = "") -> dict:
+            preset: dict | None = None, id_name: str = "",
+            modalities: Iterable[str] | str = ()) -> dict:
     """把目录里的一个型号名，转成一份可直接 `upsert_model` 的 payload。
 
     **只声明能确定的事**：id / 显示名 / 产物分类 / 由分类派生的动作候选。
@@ -205,7 +274,8 @@ def declare(name: str, *, provider: str, taken: Iterable[str] = (), group: str =
             capability = candidate
             break
     else:
-        capability = guess_capability(endpoints=endpoints, group=group, domains=domains)
+        capability = guess_capability(endpoints=endpoints, group=group, domains=domains,
+                                      name=name, modalities=modalities)
     if declared_ops:
         # 动作是事实、分类是标签：两者不一致时跟动作走，与目录同一口径
         by_ops = ops_def.capability_of(declared_ops)
@@ -234,6 +304,13 @@ def declare(name: str, *, provider: str, taken: Iterable[str] = (), group: str =
     kinds = [str(item) for item in ((preset or {}).get("kinds") or []) if item]
     if kinds:
         out["kinds"] = kinds
+    # 型号级协议声明（preset.models[].protocol / vendor_models[].contract）必须
+    # 随采纳行带出去：首建向导按它套契约，采纳丢了它就会按能力兜底套错端点
+    # （ZZ Seedance 套 task-video、A2A 全套 /v1/generate，2026-12-23 P0）。
+    proto_name = str((preset or {}).get("protocol")
+                     or (preset or {}).get("contract") or "").strip()
+    if proto_name:
+        out["protocol_name"] = proto_name
     # 估价与显示名同一性质：厂商按牌价写好的门面信息，声明了就带过来。
     # 不带的话 `provider_store._row` 那格永远空着，界面只剩「厂商未提供预估」；
     # 靠 `gen_catalog` 事后按 id 匹配补也很脆（id 被 40 字上限截断就匹配失败，
@@ -258,7 +335,8 @@ def declare(name: str, *, provider: str, taken: Iterable[str] = (), group: str =
 
 def adopt_plan(names: list[str], existing: Iterable[str], *, provider: str,
                group: str = "", domains: Iterable[str] = (),
-               presets: dict | None = None, metas: dict | None = None) -> list[dict]:
+               presets: dict | None = None, metas: dict | None = None,
+               existing_names: Iterable[str] = ()) -> list[dict]:
     """批量预演：每个型号给出 id / 分类 / 动作 / 是否已存在，先给人看再落盘。
 
     与项目里 `dry_run` / `inspect_zip` 同一个口径：**先摘要，确认后才写**。
@@ -270,6 +348,10 @@ def adopt_plan(names: list[str], existing: Iterable[str], *, provider: str,
                  if isinstance(value, dict)}
     taken = [str(item) for item in existing]
     known = set(taken)
+    # 已登记型号的真实名字：slug 撞名改名后 id 是 `a-b-2`，光看 id 认不出
+    # 「A-B 已经加过了」，会再采纳出 `a-b-3` 的幽灵副本。名字对上也算已存在。
+    known_names = {str(item).strip().lower() for item in (existing_names or [])
+                   if str(item).strip()}
     plan: list[dict] = []
     for raw in names:
         name = str(raw or "").strip()
@@ -278,17 +360,25 @@ def adopt_plan(names: list[str], existing: Iterable[str], *, provider: str,
         # 目录里两种写法都有（`seedance-2.0-t2v` 与 `zzai/seedance-2.0-t2v`），
         # 声明与元数据都按裸名索引：带前缀那批不折回裸名就查不到声明，
         # 分类会掉回「默认 image」——2026-12-11 实测 50 条里 44 条被判成图片。
+        # 例外：厂商声明里就有带斜杠的真实名（硅基流动 `Qwen/Qwen3-8B`、
+        # fal `fal-ai/flux/dev`），全名查得到声明时裸名只是 id 素材，
+        # 不能把真实名截成 `flux` 段去查（会查错/查不到）。
         bare = name.split("/")[-1].strip().lower()
         preset = pool.get(name.lower()) or pool.get(bare)
         meta = meta_pool.get(name.lower()) or meta_pool.get(bare) or {}
-        exists = slug(bare) in known
+        # 全名命中声明 = 斜杠是真实名的一部分（Qwen/Qwen3-8B、fal-ai/flux/dev），
+        # id 用全名 slug；只有裸名命中 = 斜杠前是渠道前缀，id 用裸名。
+        id_name = name if ("/" in name and name.lower() in pool) else bare
+        exists = slug(id_name) in known or name.lower() in known_names
         # 已存在的就原样回报它的 id（标 exists，落盘时跳过），不参与撞名避让，
         # 否则「Image 2」会被算成 image-2-2，用户看到的是幽灵型号。
         row = declare(name, provider=provider, group=group, domains=domains,
-                      endpoints=meta.get("endpoints") or (), id_name=bare,
+                      endpoints=meta.get("endpoints") or (), id_name=id_name,
+                      modalities=(meta.get("output_modalities")
+                                  or meta.get("modality") or ()),
                       taken=[] if exists else taken, preset=preset)
         if exists:
-            row["id"] = slug(bare)
+            row["id"] = slug(id_name)
         else:
             taken.append(row["id"])
         row["exists"] = exists

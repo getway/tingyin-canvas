@@ -101,6 +101,275 @@
 
   /* ----------------------------- 启动 ----------------------------- */
 
+  var HANDOFF_KEY = 'tingyin.modelAppHandoff.v1';
+  var REF_BUCKET = { image: 'images', video: 'videos', audio: 'audios',
+                     images: 'images', videos: 'videos', audios: 'audios' };
+
+  function readHandoff() {
+    try {
+      var raw = sessionStorage.getItem(HANDOFF_KEY);
+      if (!raw) return null;
+      var data = JSON.parse(raw);
+      return data && typeof data === 'object' ? data : null;
+    } catch (e) { return null; }
+  }
+
+  /* 参考素材统一收成三个桶：主页交接带的是 {images:[{url}]}，任务详情回的是
+     [{kind,src}] 扁平列表；两边都归到这同一个形状，槽位填充只写一套。 */
+  function refBuckets(raw) {
+    var out = { images: [], videos: [], audios: [] };
+    if (!raw) return out;
+    if (Array.isArray(raw)) {
+      raw.forEach(function (it) {
+        if (!it) return;
+        var url = typeof it === 'string' ? it : String(it.url || it.src || '');
+        if (!url) return;
+        var kind = (typeof it === 'object' && it.kind) || mediaKind(url);
+        var bucket = REF_BUCKET[kind] || REF_BUCKET[mediaKind(url)] || 'images';
+        out[bucket].push({ url: url, slot: (typeof it === 'object' && it.slot) || '' });
+      });
+      return out;
+    }
+    Object.keys(raw).forEach(function (key) {
+      var bucket = REF_BUCKET[key] || '';
+      if (!bucket) return;
+      var list = raw[key];
+      if (!Array.isArray(list)) list = list ? [list] : [];
+      list.forEach(function (it) {
+        if (!it) return;
+        var url = typeof it === 'string' ? it : String(it.url || it.src || '');
+        if (!url) return;
+        out[bucket].push({ url: url, slot: (typeof it === 'object' && it.slot) || '' });
+      });
+    });
+    return out;
+  }
+
+  function coerceDeclValue(decl, value) {
+    var type = String((decl && decl.type) || '').toLowerCase();
+    if (type === 'number' || type === 'int' || type === 'integer' || type === 'float') {
+      var n = Number(value);
+      return Number.isFinite(n) ? n : value;
+    }
+    if (type === 'switch') return value === true || value === 'true' || value === 1;
+    return value;
+  }
+
+  /* 预填来源：
+     - ?task=<id>：任务账本里的提示词/参数/参考素材（从任务抽屉、刷新都能还原）；
+     - sessionStorage 交接：首页点「在 AI 应用打开」时当前这次任务（任务号还没回来也能带）；
+     - prompt/negative/width/height：模板跳转既有入口，保持原样。 */
+  async function prefillFor(model, qs) {
+    var out = { prompt: '', params: {}, refs: { images: [], videos: [], audios: [] },
+                source: '', taskId: '', count: 0 };
+    var qprompt = qs.get('prompt') || '';
+    if (qprompt) out.prompt = qprompt;
+    if (qs.get('negative')) out.params.negative_prompt = qs.get('negative');
+    ['width', 'height'].forEach(function (key) {
+      var v = qs.get(key);
+      if (v && Number.isFinite(Number(v))) out.params[key] = Number(v);
+    });
+    var tid = qs.get('task') || '';
+    var hand = readHandoff();
+    var handOk = !!(hand && String(hand.modelId || '') === String(model.id || '')
+      && (!tid || !hand.taskId || String(hand.taskId) === tid));
+    if (tid) {
+      try {
+        var data = await api('/api/task-center/tasks/' + encodeURIComponent(tid));
+        var inArgs = (data && data.io && data.io.in) || {};
+        out.prompt = String(inArgs.prompt || (handOk && hand.prompt) || '');
+        out.params = Object.assign({}, out.params, inArgs.params || {});
+        if (handOk && hand.params) out.params = Object.assign({}, out.params, hand.params);
+        out.refs = refBuckets(handOk ? hand.refs : inArgs.refs);
+        out.source = 'task';
+        out.taskId = tid;
+      } catch (e) { /* 详情读不到就退回本地交接，不挡应用页打开 */ }
+    }
+    if (!out.source && handOk) {
+      out.prompt = String(hand.prompt != null ? hand.prompt : out.prompt);
+      out.params = Object.assign({}, out.params, hand.params || {});
+      out.refs = refBuckets(hand.refs);
+      out.source = 'home';
+      out.taskId = String(hand.taskId || tid || '');
+    }
+    return out;
+  }
+
+  function applyPrefill(model, prefill) {
+    var decls = (model && model.params) || {};
+    var count = 0;
+    if (prefill.prompt && decls.prompt) {
+      decls.prompt.default = String(prefill.prompt);
+      count++;
+    }
+    Object.keys(prefill.params || {}).forEach(function (name) {
+      var value = prefill.params[name];
+      if (value === null || value === undefined || value === '') return;
+      var decl = decls[name];
+      if (!decl) return;
+      decl.default = coerceDeclValue(decl, value);
+      count++;
+    });
+    prefill.count = count;
+    return count;
+  }
+
+  function cssEscape(v) {
+    if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(String(v));
+    return String(v).replace(/["\\]/g, '\\$&');
+  }
+
+  function ensureSelectOption(sel, value) {
+    var text = String(value);
+    for (var i = 0; i < sel.options.length; i += 1) {
+      if (String(sel.options[i].value) === text) return true;
+    }
+    try {
+      var opt = document.createElement('option');
+      opt.value = text;
+      opt.textContent = text;
+      sel.appendChild(opt);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function setPrefillParam(name, value) {
+    if (value === null || value === undefined || value === '') return;
+    var els = document.querySelectorAll('[data-param="' + cssEscape(name) + '"]');
+    Array.prototype.forEach.call(els, function (el) {
+      if (!el || (el.dataset && el.dataset.paramFree === '1')) return;
+      if (el.type === 'checkbox') {
+        el.checked = value === true || value === 'true' || value === 1;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return;
+      }
+      var text = String(value);
+      if (el.tagName === 'SELECT') {
+        if (!ensureSelectOption(el, text)) return;
+        el.value = text;
+      } else {
+        el.value = text;
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      /* 尺寸派生项只写值不派发 change：它们 change 时会把手选分辨率清掉。 */
+      if (el.tagName === 'SELECT' && SIZE_VARS.indexOf(name) < 0) {
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+  }
+
+  function applyPrefillDom(prefill) {
+    var input = $('#promptInput');
+    if (prefill.prompt && input) {
+      input.value = String(prefill.prompt);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    var raw = prefill.params || {};
+    if (raw.resolution !== undefined && raw.resolution !== '') {
+      if (document.querySelector('select[data-param="resolution"]')) {
+        setResolution(String(raw.resolution));
+      } else {
+        setPrefillParam('resolution', raw.resolution);
+      }
+    }
+    Object.keys(raw).forEach(function (name) {
+      if (name === 'resolution' || name === 'duration_seconds') return;
+      setPrefillParam(name, raw[name]);
+    });
+    if (raw.duration_seconds !== undefined && raw.duration_seconds !== '') {
+      var dur = document.querySelector('select[data-param="duration_seconds"]');
+      if (dur) {
+        ensureSelectOption(dur, raw.duration_seconds);
+        dur.value = String(raw.duration_seconds);
+        dur.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      paintCapsuleSummary();
+    }
+  }
+
+  function fillPrefillSlot(zone, ref) {
+    if (!zone || zone.classList.contains('has-file')) return false;
+    var url = String((ref && ref.url) || '');
+    if (!url) return false;
+    var kind = zone.dataset.kind || 'image';
+    zone.classList.add('has-file');
+    state.slots[zone.dataset.key] = {
+      url: url, bucket: zone.dataset.bucket, kind: kind,
+      single: zone.dataset.single === '1', slot: zone.dataset.slot || ''
+    };
+    relabelSlotHead(zone);
+    zone.innerHTML = '';
+    if (kind === 'image') {
+      var img = document.createElement('img');
+      img.src = url;
+      img.alt = '参考图预览';
+      zone.appendChild(img);
+    } else {
+      var media = document.createElement(kind === 'video' ? 'video' : 'audio');
+      media.src = url;
+      media.controls = true;
+      media.preload = 'metadata';
+      if (kind === 'video') media.playsInline = true;
+      media.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      zone.appendChild(media);
+    }
+    var base = url.split('?')[0].split('/').pop() || '参考素材';
+    try { base = decodeURIComponent(base); } catch (e) { /* 保留原文件名 */ }
+    zone.insertAdjacentHTML('beforeend', esc(base) + '<button class="link clear-slot">移除</button>');
+    var clear = zone.querySelector('.clear-slot');
+    if (clear) clear.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      delete state.slots[zone.dataset.key];
+      zone.classList.remove('has-file');
+      relabelSlotHead(zone);
+      zone.innerHTML = esc(slotPlaceholder(zone.dataset.label, zone.dataset.single === '1',
+        zone.dataset.req === '1'));
+      paintRunMode();
+    });
+    return true;
+  }
+
+  function applyPrefillRefs(refs) {
+    var zones = Array.prototype.slice.call(document.querySelectorAll('#slotBlocks .slot-up'));
+    if (!zones.length) return 0;
+    var used = {}, count = 0;
+    ['images', 'videos', 'audios'].forEach(function (bucket) {
+      var list = (refs && refs[bucket]) || [];
+      list.forEach(function (ref) {
+        if (!ref || !ref.url) return;
+        var zone = null;
+        if (ref.slot) {
+          zone = zones.filter(function (z) {
+            return !used[z] && z.dataset.bucket === bucket && z.dataset.slot === ref.slot;
+          })[0];
+        }
+        if (!zone) {
+          zone = zones.filter(function (z) { return !used[z] && z.dataset.bucket === bucket; })[0];
+        }
+        if (!zone) return;
+        if (fillPrefillSlot(zone, ref)) { used[zone] = 1; count += 1; }
+      });
+    });
+    if (count) paintRunMode();
+    return count;
+  }
+
+  function showPrefillNote(prefill) {
+    var box = $('#prefillNote');
+    if (!box) return;
+    var refCount = ['images', 'videos', 'audios'].reduce(function (n, key) {
+      return n + ((prefill.refs && prefill.refs[key]) || []).length;
+    }, 0);
+    if (!prefill.source || (!prefill.count && !prefill.prompt && !refCount)) return;
+    var text = prefill.source === 'task'
+      ? '已按任务 ' + (prefill.taskId || '') + ' 预填提示词与参数，可直接运行或修改。'
+      : '已按首页这次创作预填提示词与参数，可直接运行或修改。';
+    box.hidden = false;
+    box.innerHTML = '<b>已预填</b><span>' + esc(text) + '</span>'
+      + (prefill.taskId ? '<a href="/tasks?task=' + encodeURIComponent(prefill.taskId)
+        + '" target="_blank" rel="noopener">查看任务 ↗</a>' : '');
+  }
+
   async function boot() {
     var qs = new URLSearchParams(location.search);
     var id = qs.get('id') || '';
@@ -109,19 +378,20 @@
       var data = await api('/api/gen/models');
       var model = (data.models || []).find(function (row) { return row.id === id; });
       if (!model) return notFound();
-      // 从模板跳转过来时带 prompt/negative/width/height：写进对应 param 的 default，
-      // 复用既有渲染逻辑预填，用户看到的就是模板生成好的提示词。
-      var prefill = { prompt: 'prompt', negative: 'negative_prompt',
-                      width: 'width', height: 'height' };
-      Object.keys(prefill).forEach(function (key) {
-        var value = qs.get(key);
-        var name = prefill[key];
-        if (value && model.params && model.params[name]) {
-          model.params[name].default = /^(width|height)$/.test(name) ? Number(value) || model.params[name].default : value;
-        }
-      });
+      var prefill = await prefillFor(model, qs);
+      applyPrefill(model, prefill);
       state.model = model;
       renderModel();
+      if (prefill.source) {
+        applyPrefillDom(prefill);
+        applyPrefillRefs(prefill.refs || {});
+        showPrefillNote(prefill);
+      }
+      if (window.TingyinUI2 && window.TingyinUI2.load) {
+        window.TingyinUI2.load(false).then(function () {
+          if (state.model) paintMetaLabels(state.model);
+        }, function () { /* 元数据读不到时保持原名展示 */ });
+      }
       loadRunChannels();
       bindRecent();
       loadRecent();
@@ -502,6 +772,29 @@
     el.textContent = text ? '当前：' + text : '';
   }
 
+  /* UI2：应用页标题 / 提示词 placeholder 跟随展示别名与一句话简介（不覆盖原名逻辑） */
+  function metaOfAsset(id) {
+    try { return window.TingyinUI2 ? window.TingyinUI2.asset(id) : null; } catch (e) { return null; }
+  }
+
+  function paintMetaLabels(model) {
+    if (!model) return;
+    var meta = metaOfAsset(model.id);
+    var shown = (meta && meta.display_name) || model.label || model.id;
+    if (window.TingyinUI2 && window.TingyinUI2.displayName) {
+      try { shown = window.TingyinUI2.displayName(model); } catch (e) { /* 兜底原逻辑 */ }
+    }
+    var nameEl = $('#modelName');
+    if (nameEl) nameEl.textContent = shown;
+    document.title = shown + ' · 模型应用';
+    var kind = model.output_kind || model.mode || 'image';
+    var text = MODE_TEXT[kind] || MODE_TEXT.image;
+    var input = $('#promptInput');
+    if (input) {
+      input.placeholder = (meta && meta.short_desc ? meta.short_desc + '。' : '') + text.prompt;
+    }
+  }
+
   function renderModel() {
     var model = state.model;
     var kind = model.output_kind || model.mode || 'image';
@@ -522,8 +815,7 @@
         modeBadge.title = '按模型声明的生成动作标注';
       }
     }
-    document.title = (model.label || model.id) + ' · 模型应用';
-    $('#promptInput').placeholder = text.prompt;
+    paintMetaLabels(model);
     $('#runHint').textContent = text.hint;
     var btn = $('#runBtn');
     if (btn.lastChild && btn.lastChild.nodeType === 3) btn.lastChild.textContent = text.run;
@@ -533,6 +825,7 @@
     paintRunMode();
     renderPrompt(model.params || {});
     renderParams(model.params || {});
+    loadPresets();
     renderShow(model);
     paintModelChip(model);
     $('#pageBody').hidden = false;
@@ -551,9 +844,18 @@
     if (text) text.textContent = '换' + (KIND_LABEL[kind] || '') + '模型';
     chip.onclick = function () {
       if (!window.ModelPicker) { toast('选择弹窗没有加载，刷新页面再试', true); return; }
+      var mode = '';
+      try {
+        var meta = (window.TingyinUI2 && window.TingyinUI2.asset)
+          ? window.TingyinUI2.asset(model.id) : null;
+        mode = (meta && meta.mode) || '';
+      } catch (err) { mode = ''; }
       window.ModelPicker.open({
         kind: kind === 'text' || kind === 'multimodal' ? '' : kind,
         currentId: model.id,
+        /* 换模型默认停在同一任务类型（文生图 / 编辑 / 首尾帧…），
+           别把编辑页一换就换到文生模型；弹层里仍可切别的档。 */
+        task: mode || '',
         onPick: function (row) {
           if (!row || row.id === model.id) return;
           location.href = '/model-app?id=' + encodeURIComponent(row.id);
@@ -589,14 +891,16 @@
     $('#spCount').textContent = text.replace(/\s/g, '').length + ' 字';
     var chips = [];
     var model = (run && run.model) || state.model || {};
-    if (model.label || model.id) chips.push(['模型', model.label || model.id]);
+    var chipName = (window.TingyinUI2 && window.TingyinUI2.displayName)
+      ? window.TingyinUI2.displayName(model) : (model.label || model.id);
+    if (chipName) chips.push(['模型', chipName]);
     var p = (run && run.params) || {};
     if (p.aspect_ratio) chips.push(['比例', p.aspect_ratio]);
     if (p.resolution) chips.push(['档位', p.resolution]);
     if (p.width && p.height) chips.push(['尺寸', p.width + '×' + p.height]);
     var count = p.count || p.n || p.max_images;
     if (count) chips.push(['张数', count]);
-    if (p.seconds) chips.push(['时长', p.seconds + 's']);
+    if (p.seconds) chips.push(['时长', cleanSecLabel(p.seconds)]);
     $('#spChips').innerHTML = chips.map(function (row) {
       return '<span class="sp-chip"><i>' + esc(row[0]) + '</i>' + esc(row[1]) + '</span>';
     }).join('');
@@ -614,6 +918,33 @@
   function bindShowTools() {
     var zoom = $('#stageZoom');
     var img = $('#coverImg');
+    /* 示例提示词入口两处（提示词下方标签 + 右栏示例卡片）：各自委托，
+       点一下把 prompt（及示例带的参数）填进左侧表单；点「复制」只复制文本。 */
+    ['#promptExamples', '#showExamples'].forEach(function (selector) {
+      var box = $(selector);
+      if (!box || !box.addEventListener) return;
+      box.addEventListener('click', function (ev) {
+        var cp = ev.target && ev.target.closest ? ev.target.closest('[data-example-copy]') : null;
+        if (cp) {
+          var item = examplePromptsOf(state.model)[parseInt(cp.getAttribute('data-example-copy'), 10)];
+          if (!item) return;
+          ev.stopPropagation();
+          var text = String(item.prompt || '');
+          function done() {
+            cp.textContent = '已复制';
+            setTimeout(function () { cp.textContent = '复制'; }, 1200);
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(function () { fallbackCopy(text, done); });
+          } else {
+            fallbackCopy(text, done);
+          }
+          return;
+        }
+        var hit = ev.target && ev.target.closest ? ev.target.closest('[data-example]') : null;
+        if (hit) applyExample(parseInt(hit.getAttribute('data-example'), 10));
+      });
+    });
     function openStage(ev) {
       if (ev) ev.stopPropagation();
       if (state.stageUrl) openLightbox(state.stageUrl);
@@ -827,11 +1158,85 @@
     }
   }
 
+  /* 出厂示例（清单行里的 examples / cover）：封面是用户自设或图片类默认图，
+     media 是音频/视频类样例；两者都没有时右栏用示例提示词卡片兜底。 */
+  function examplePromptsOf(model) {
+    var ex = (model && model.examples) || {};
+    return Array.isArray(ex.prompts) ? ex.prompts.filter(function (it) {
+      return it && String(it.prompt || '').trim();
+    }) : [];
+  }
+
+  function showMediaOf(model) {
+    if (!model) return '';
+    if (model.cover) return String(model.cover);
+    return String((model.examples || {}).media || '');
+  }
+
+  function examplesStageHtml(list) {
+    return '<div class="sx-head"><b>示例提示词</b><small>点一条自动填入左侧表单，点复制图标只复制文本</small></div>'
+      + '<div class="sx-list">' + list.map(function (it, i) {
+        return '<div class="sx-row">'
+          + '<button type="button" class="sx-card" data-example="' + i + '" title="' + esc(it.prompt) + '">'
+          + '<b>' + esc(it.title || ('示例 ' + (i + 1))) + '</b>'
+          + '<span>' + esc(String(it.prompt).slice(0, 120)) + '</span></button>'
+          + '<button type="button" class="sx-copy" data-example-copy="' + i + '" title="复制这条示例提示词">复制</button>'
+          + '</div>';
+      }).join('') + '</div>';
+  }
+
   function renderPrompt(params) {
     var block = $('#promptBlock');
     if (!params.prompt) { block.hidden = true; return; }
     block.hidden = false;
     $('#promptInput').value = params.prompt.default || '';
+    var box = $('#promptExamples');
+    if (box) {
+      var ex = examplePromptsOf(state.model);
+      box.hidden = !ex.length;
+      box.innerHTML = ex.length ? '<span class="pe-label">示例</span>' + ex.map(function (it, i) {
+        return '<button type="button" class="pe-chip" data-example="' + i + '" title="' +
+          esc(it.prompt) + '">' + esc(it.title || ('示例 ' + (i + 1))) + '</button>';
+      }).join('') : '';
+    }
+  }
+
+  /* 点示例：填提示词 + 该示例自带的参数（如音乐的速度/歌词/调式）。
+     只写表单里真实存在的控件，按输入类型派发 input/change，页面其余联动照常跑。 */
+  function applyExample(index) {
+    var list = examplePromptsOf(state.model);
+    var ex = list[index];
+    if (!ex) return;
+    var input = $('#promptInput');
+    if (input) {
+      input.value = String(ex.prompt || '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    var params = (ex.params && typeof ex.params === 'object') ? ex.params : {};
+    Object.keys(params).forEach(function (name) {
+      var safe = String(name).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      var els = document.querySelectorAll('[data-param="' + safe + '"]');
+      Array.prototype.forEach.call(els, function (el) {
+        var value = params[name];
+        if (el.type === 'checkbox') {
+          el.checked = !!value;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return;
+        }
+        if (el.dataset && el.dataset.paramFree === '1') return;
+        if (el.tagName === 'SELECT') {
+          var hit = false;
+          Array.prototype.forEach.call(el.options || [], function (opt) {
+            if (String(opt.value) === String(value)) hit = true;
+          });
+          if (!hit) return;
+        }
+        el.value = value === null || value === undefined ? '' : String(value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    });
+    toast('已填入示例「' + String(ex.title || '示例') + '」');
   }
 
   /* 下拉选项两种写法都收：目录里的旧声明是 ["2","4"]，新声明（分辨率预设）
@@ -867,21 +1272,125 @@
   }
 
   /* 时长档：标准口径 5 / 10 / 15 秒。H3 这类 number 声明没有 options，
-     按 min/max 挑标准档；只列模板跑得到的秒数，避免胶囊点了提交被拒。 */
+     按 min/max 挑标准档；只列模板跑得到的秒数，避免胶囊点了提交被拒。
+     max 为 null / 缺省 = 不设上限（2026-12-12 取消时长上限），只按 min 过滤。 */
+  /* UI2：时长只展示干净秒数（5.166667 → 5s，真半秒档保留 2.5s）；提交值不变 */
+  function cleanSecLabel(v) {
+    var u = window.TingyinUI2;
+    var n = Number(v);
+    if (u && u.cleanSeconds && Number.isFinite(n)) return u.cleanSeconds(n) + 's';
+    return (Number.isFinite(n) && !Number.isInteger(n) ? n.toFixed(1) : String(v)) + 's';
+  }
+
+  /* 分块语义：duration_seconds 落点是 chunks（目录 unit='chunks'，旧缓存
+     靠声明文案认）。这类模板值是块数不是秒数：按秒摆 5/10/15 胶囊，
+     点「15s」实际下发 15 块 = 75 秒（h3-continuum，2026-12-23 实测）。 */
+  function durIsChunks(decl) {
+    if (!decl) return false;
+    if (decl.unit === 'chunks') return true;
+    return /分块/.test(String(decl.label || '') + String(decl.hint || ''));
+  }
+  function durChunkSeconds(decl) {
+    var n = Number(decl && decl.chunk_seconds);
+    if (n > 0) return n;
+    var m = String((decl && decl.label) || '').match(/每块\s*(\d+(?:\.\d+)?)\s*秒/);
+    return m ? Number(m[1]) : 5;
+  }
+  function durLabelOf(decl, v) {
+    if (durIsChunks(decl)) {
+      var secs = Number(v) * durChunkSeconds(decl);
+      return v + '块≈' + (Number.isInteger(secs) ? secs : secs.toFixed(1)) + 's';
+    }
+    return cleanSecLabel(v);
+  }
+  function durDeclOf() {
+    return (((state.model || {}).params) || {}).duration_seconds || {};
+  }
+
   function durationOptionsOf(decl) {
+    if (durIsChunks(decl)) {
+      var cmin = decl.min !== undefined && decl.min !== null ? Number(decl.min) : 1;
+      var cmax = decl.max !== undefined && decl.max !== null ? Number(decl.max) : Infinity;
+      var picks = [1, 3, 6].filter(function (v) { return v >= cmin && v <= cmax; });
+      var cdef = Number(decl.default);
+      if (Number.isFinite(cdef) && cdef >= cmin && cdef <= cmax &&
+          picks.indexOf(cdef) < 0) picks.push(cdef);
+      return picks.sort(function (a, b) { return a - b; }).map(function (v) {
+        return { value: String(v), label: durLabelOf(decl, v) };
+      });
+    }
     var opts = paramOptions(decl);
-    if (opts.length) return opts;
-    var min = decl && decl.min !== undefined ? Number(decl.min) : 1;
-    var max = decl && decl.max !== undefined ? Number(decl.max) : 30;
+    if (opts.length) {
+      /* 清洁显示 + 去重：帧数换算来的 5.166667 与 5 显示成同一颗 5s，只留一颗；
+         提交 value 仍是声明原值，不碰协议。 */
+      var seen = {};
+      return opts.map(function (o) {
+        return { value: String(o.value), label: cleanSecLabel(o.value) };
+      }).filter(function (o) {
+        if (seen[o.label]) return false;
+        seen[o.label] = true;
+        return true;
+      });
+    }
+    var min = decl && decl.min !== undefined && decl.min !== null ? Number(decl.min) : 1;
     if (!Number.isFinite(min)) min = 1;
-    if (!Number.isFinite(max)) max = 30;
+    var hasMax = decl && decl.max !== undefined && decl.max !== null;
+    var max = hasMax ? Number(decl.max) : Infinity;
+    if (hasMax && !Number.isFinite(max)) max = Infinity;
     return [5, 10, 15].filter(function (v) { return v >= min && v <= max; })
       .map(function (v) { return { value: String(v), label: v + 's' }; });
   }
 
+  /* 时长滑轨口径（UI2）：整数秒步进，只保下限、不设上限（2026-12-12 取消时长上限）；
+     模型自己声明了上限才跟声明走。实现复用 lib/footer-bar.js（bounds），
+     与画布 dock 的区间/夹取同一份。 */
+  function durUiBounds(decl) {
+    var d = decl || {};
+    if (durIsChunks(d)) {
+      /* 滑轨按块数走：上限是声明的块数上限（16 块），不是秒数上限 15 */
+      return { lo: Number(d.min) || 1,
+               hi: (d.max === null || d.max === undefined) ? 16 : Number(d.max),
+               step: 1, def: Number(d.default) || 3 };
+    }
+    var fb = window.TingyinFooter || null;
+    if (fb && fb.bounds) {
+      return fb.bounds({ min: d.min, max: d.max, step: d.step, default: d.default },
+        { lo: 1, hi: null, step: 1 });
+    }
+    return { lo: 1, hi: null, step: 1, def: 5 };
+  }
+
+  /* 本地 H3 这类按 17k+5 帧网格换算的模型才显示帧对齐注（外部 API 不写假帧数） */
+  function durAlignOf(model) {
+    var m = model || {};
+    var sig = String(m.kind || '') + ' ' + String(m.id || '') + ' ' + String(m.workflow || '');
+    if (!/h3/i.test(sig)) return null;
+    var fps = 24;
+    var fpsDecl = (m.params || {}).fps;
+    if (fpsDecl && Number(fpsDecl.default) > 0) fps = Number(fpsDecl.default);
+    return { fps: fps };
+  }
+
+  function durHintText(sec, model) {
+    var decl = (((model || {}).params) || {}).duration_seconds || {};
+    if (durIsChunks(decl)) {
+      return sec + ' 块 · 每块 ' + durChunkSeconds(decl) + ' 秒 · 共约 ' +
+        (Number(sec) * durChunkSeconds(decl)) + ' 秒';
+    }
+    var fb = window.TingyinFooter || null;
+    var align = durAlignOf(model);
+    if (!fb || !fb.durHint || !align) return '';
+    return fb.durHint(sec, align);
+  }
+
   function paramLabel(name, decl) {
-    return '<label title="' + esc(name) + (decl.hint ? ' · ' + esc(decl.hint) : '') + '">' +
-      esc(decl.label || name) + '</label>';
+    /* UI2：中文名与问号提示统一走 lib/footer-bar.js 的词表（与画布参数卡同一份） */
+    var fb = window.TingyinFooter || null;
+    var text = (fb && fb.labelOf) ? fb.labelOf(name, decl.label) : (decl.label || name);
+    var tip = (fb && fb.tipOf) ? fb.tipOf(name, decl.hint) : (decl.hint || '');
+    var title = String(name) + (tip ? ' · ' + tip : '');
+    return '<label title="' + esc(title) + '">' + esc(text) +
+      ((fb && fb.q) ? fb.q(tip) : '') + '</label>';
   }
 
   /* ------------------ 比例 / 清晰度：同一份档位表的两个维度 ------------------
@@ -942,6 +1451,7 @@
         group.tiers.push({ value: String(opt.value), mp: Number(opt.mp) || 0,
                            mp_label: String(opt.mp_label || ''),
                            pixels: String(opt.pixels || ''), tier: String(opt.tier || ''),
+                           tier_label: String(opt.tier_label || ''),
                            over_cap: !!opt.over_cap });
       }
     });
@@ -1086,6 +1596,29 @@
         esc(o.value) + '"><span class="gp-num">' + esc(o.label) + '</span></button>';
     }).join('');
 
+    /* UI2 统一 6 槽位里的「时长」槽：快捷档只出干净整数秒，不设上限（滑块到 30s、
+       当前值更大自动抬高；旁边数字框可直接填任意秒数）。帧对齐注只给按 17k+5
+       网格换算的本地 H3 显示（最多 1 位小数）。 */
+    var durUi = '';
+    if (durPills) {
+      var db = durUiBounds(durDecl);
+      var nowDur = Math.round(Number(durDefault) || db.def || 5);
+      var fbDur = window.TingyinFooter || null;
+      var dmax = (fbDur && typeof fbDur.sliderMax === 'function')
+        ? fbDur.sliderMax(db, nowDur, 30)
+        : Math.max(db.hi !== null && db.hi !== undefined ? db.hi : 30, nowDur);
+      var dhint = durHintText(nowDur, state.model);
+      durUi = '<div class="fp-dur" data-gp-dur-box>' +
+        '<input type="range" class="fp-dur-range" data-gp-dur min="' + db.lo +
+        '" max="' + dmax + '" step="1" value="' + esc(nowDur) +
+        '" aria-label="视频时长（秒）">' +
+        '<input type="number" class="fp-dur-num" data-gp-dur-num min="' + db.lo +
+        '"' + (db.hi !== null && db.hi !== undefined ? ' max="' + db.hi + '"' : '') +
+        ' step="1" value="' + esc(nowDur) + '" aria-label="视频时长（秒）">' +
+        '<span class="fp-dur-unit">' + (durIsChunks(durDecl) ? '块' : '秒') + '</span>' +
+        '</div>' + '<div class="fp-note" data-gp-dur-hint>' + esc(dhint) + '</div>';
+    }
+
     var countOpts = countName ? countOptionsOf(params[countName] || {}) : [];
     var shown = ['1', '2', '4'].filter(function (w) {
       return countOpts.some(function (o) { return o.value === w; });
@@ -1121,11 +1654,13 @@
     return '<div class="gp-wrap std-gen-block" data-std-kind="video">' +
       '<div class="gp-group"><div class="gp-label">比例 <small>决定画面形状</small></div>' +
         '<div class="gp-pills" data-gp-ratios>' + ratioPills + '</div></div>' +
-      '<div class="gp-group"><div class="gp-label">分辨率 <small>480p / 720p / 1080p · 本地 H3 另标 MP 真值</small></div>' +
+      '<div class="gp-group"><div class="gp-label">分辨率 <small>480P / 640P / 768P / 928P / 1024P / 1088P · 按 16:9 真实短边</small></div>' +
         '<div class="gp-pills" data-gp-tiers></div></div>' +
       (durPills
-        ? '<div class="gp-group"><div class="gp-label">视频时长 <small>秒 · H3 按帧对齐</small></div>' +
-          '<div class="gp-pills">' + durPills + '</div></div>'
+        ? '<div class="gp-group"><div class="gp-label">视频时长 <small>' +
+          (durIsChunks(durDecl) ? '分块 · 每块 ' + durChunkSeconds(durDecl) + ' 秒'
+                                : '秒 · H3 按帧对齐') + '</small></div>' +
+          '<div class="gp-pills">' + durPills + '</div>' + durUi + '</div>'
         : '') +
       (countPills
         ? '<div class="gp-group"><div class="gp-label">生成数量 <small>多视频结果网格展示</small></div>' +
@@ -1183,9 +1718,14 @@
   }
 
   function aspectIconStyle(ratio) {
-    var w = ratio >= 1 ? 20 : Math.max(8, Math.round(20 * ratio));
-    var h = ratio >= 1 ? Math.max(8, Math.round(20 / ratio)) : 20;
-    return 'width:' + w + 'px;height:' + h + 'px;';
+    /* 与画布参数卡同一口径：长边 20、短边按真实比例（4:3→20×15、3:4→15×20），
+       半像素步进，横竖一眼分得清（此前 Math.round 把 9:16 的 11.25 取成 11，
+       4:3 的 15 也对，但 3:4 用 20*0.75=15 与 4:3 的 20/1.333=15 同宽；靠长边 20 区分，
+       统一成同一函数免得两处公式漂移）。 */
+    var r = Number(ratio) > 0 ? Number(ratio) : 1;
+    var short = Math.max(5, Math.round(20 * (r >= 1 ? 1 / r : r) * 2) / 2);
+    return r >= 1 ? ('width:20px;height:' + short + 'px;')
+                  : ('width:' + short + 'px;height:20px;');
   }
 
   function gpSummarySvg() {
@@ -1223,7 +1763,8 @@
       var tiers = (group && group.tiers) || [];
       tierBox.innerHTML = tiers.map(function (t) {
         var value = String(t.value);
-        var label = t.tier ? String(t.tier) : tierLabelOf(value);
+        /* 显示名用 tier_label（参照表真实短边：480P/640P/768P/928P），tier 是稳定 id 不直接上屏 */
+        var label = t.tier_label || (t.tier ? String(t.tier) : tierLabelOf(value));
         /* over_cap = 超出这个模型声明的档位。不再隐藏（用户口径：1K/2K/4K 全部列出），
            只加角标 + title 说明代价，避免「点了必有」的错觉。 */
         var over = t.over_cap ? ' is-overcap' : '';
@@ -1252,6 +1793,17 @@
       wrap.querySelectorAll('[data-gpill="duration"]').forEach(function (b) {
         b.classList.toggle('on', b.getAttribute('data-value') === duration);
       });
+      /* 滑块 / 数字框 / 帧对齐注跟着内核值走（点快捷档、回填、脚本预填都同步） */
+      var rangeEl = wrap.querySelector('[data-gp-dur]');
+      var durInt = String(Math.round(Number(duration) || 5));
+      if (rangeEl) {
+        if (Number(durInt) > Number(rangeEl.max || 0)) rangeEl.max = durInt;
+        if (String(rangeEl.value) !== durInt) rangeEl.value = durInt;
+      }
+      var durNumEl = wrap.querySelector('[data-gp-dur-num]');
+      if (durNumEl && String(durNumEl.value) !== durInt) durNumEl.value = durInt;
+      var durHintEl = wrap.querySelector('[data-gp-dur-hint]');
+      if (durHintEl) durHintEl.textContent = durHintText(duration, state.model);
     }
 
     /* 底部汇总：图片=比例·分辨率·数量；视频=比例·分辨率·时长[·数量]。
@@ -1260,7 +1812,13 @@
     if (sum) {
       var resSel = wrap.querySelector('select[data-param="resolution"]');
       var rawRes = resSel ? String(resSel.value || '') : '';
-      var customHit = /^(\d{2,5})[x×](\d{2,5})$/i.exec(rawRes);
+      /* 档位的 value 本身就是像素（如 4096x2304）：先在声明档位里认一下，
+         认得出是档位就按「比例 · 清晰度」展示；认不出（用户手填宽高）才判自定义。 */
+      var declResOpts = paramOptions((((state.model || {}).params) || {}).resolution || {});
+      var isDeclaredSize = declResOpts.some(function (o) {
+        return String(o.value) === rawRes;
+      });
+      var customHit = isDeclaredSize ? null : /^(\d{2,5})[x×](\d{2,5})$/i.exec(rawRes);
       if (customHit) {
         sum.innerHTML = gpSummarySvg() + '<b>自定义</b><span>·</span><b>' +
           esc(customHit[1] + '×' + customHit[2]) + '</b>';
@@ -1271,7 +1829,7 @@
       var html = gpSummarySvg() + '<b>' + esc(ratioText) + '</b><span>·</span>' +
         '<b>' + esc(tierText) + '</b><span>·</span>';
       if (isVideo) {
-        html += '<b>' + esc(duration) + 's</b>';
+        html += '<b>' + esc(durLabelOf(durDeclOf(), duration)) + '</b>';
         if (countName) html += '<span>·</span><b>' + esc(count) + '条</b>';
       } else {
         html += '<b>' + esc(count) + '张</b>';
@@ -1284,6 +1842,7 @@
   function tierLabelOf(value) {
     var all = resolutionOptions();
     var hit = all.filter(function (o) { return String(o.value) === String(value); })[0];
+    if (hit && hit.tier_label) return String(hit.tier_label);
     if (hit && hit.tier) return String(hit.tier);
     var text = String(value || '');
     if (/4096|4K/i.test(text)) return '4K';
@@ -1619,7 +2178,34 @@
     /* 参数面板设计器给的 group：有就按分组渲染，没有就维持原来的平铺 */
     var panel = (state.model && state.model.panel) || null;
     var body;
-    if (panel && panel.groups && panel.groups.length) {
+    /* UI2 统一 6 槽位：标准模式的「比例 / 清晰度 / 时长（/ 数量）」由胶囊条承担，
+       其余参数（采样策略 / 步数 / 种子 / LoRA…）收进最右侧的「参数 (n)」高级抽屉，
+       每项带问号 Tooltip；非标准模式维持原来的分组平铺。 */
+    if (standardMode) {
+      var advNames = names.filter(function (name) { return name !== 'resolution'; });
+      /* 采样策略从模型名里拆出来，收纳进「参数(n)」抽屉给一行只读说明 */
+      var strat = (window.TingyinUI2 && window.TingyinUI2.strategyOf)
+        ? window.TingyinUI2.strategyOf((state.model && state.model.label) || '') : '';
+      var stratRow = strat
+        ? '<div class="fp-strategy"><span>采样策略</span><b>' + esc(strat) + '</b>'
+          + ((window.TingyinFooter && window.TingyinFooter.q)
+            ? window.TingyinFooter.q('模型内置的采样策略：属实现细节，不随单次生成改动，调整会影响画质基线。')
+            : '') + '</div>'
+        : '';
+      var advInner = stratRow + advNames.map(function (name) { return rows[name] || ''; }).join('') +
+        builtinHtml();
+      if (advNames.length || builtinLoras.length) {
+        body = (rows.resolution || '') +
+          '<section class="fp-adv" data-fp-adv>' +
+          '<button type="button" class="fp-adv-head" data-fp-adv-toggle aria-expanded="false">' +
+          '<span class="fp-adv-t">参数 (' + (advNames.length + builtinLoras.length) + ')</span>' +
+          '<small>采样策略 / 步数 / 种子 / LoRA 等进阶项，不熟保持默认</small>' +
+          '<i class="fp-adv-arrow" aria-hidden="true">▾</i></button>' +
+          '<div class="fp-adv-body" hidden>' + advInner + '</div></section>';
+      } else {
+        body = rows.resolution || '';
+      }
+    } else if (panel && panel.groups && panel.groups.length) {
       var placed = {};
       body = panel.groups.map(function (group, index) {
         var listed = (group.names || []).map(String);
@@ -1657,7 +2243,9 @@
       }
     }
     box.innerHTML = '<div class="fb-head"><strong>参数</strong><small>已按模板默认值预填，可修改</small>' +
-      paramEditLink() + '</div>' + resNote + body + builtinHtml();
+      paramEditLink() + '</div>' + resNote + body + (standardMode ? '' : builtinHtml());
+    /* 高级参数抽屉（参数(n)）的展开 / 收起 */
+    if (window.TingyinFooter && window.TingyinFooter.bind) window.TingyinFooter.bind(box);
     /* 刷新页面时浏览器会恢复下拉的上次选中值，但不派发 change：只靠事件联动的话，
        会出现「分辨率写着 1:1、下面还是 16:9 / 0.7」，提交时旧默认值把档位盖掉。
        参数区重画完补一次同步（提交前 collectPayload 还有一道兜底）。 */
@@ -1734,7 +2322,7 @@
         '</div>');
     }
     var note = (loraOptions && !loraOptions.total)
-      ? '<div class="param-hint">本机一个 LoRA 都没有：到「设置 → ComfyUI」配 LoRA 目录</div>' : '';
+      ? '<div class="param-hint">' + ((loraOptions.comfy && loraOptions.comfy.remote) ? '当前渠道的机器上一个 LoRA 都没有（或连不上）' : '本机一个 LoRA 都没有：到「设置 → ComfyUI」配 LoRA 目录') + '</div>' : '';
     /* 标题不用目录里的 label（有的模板写的就是裸变量名 lora），也别只写「LoRA」：
        模板自带的那条权重强度（c_lora_strength）就在附近，两个「LoRA」挨着分不清
        哪个是模板预置、哪个是这次追加的。 */
@@ -1785,7 +2373,9 @@
         var old = box.querySelector('[data-builtin-block]');
         if (old) old.closest('.param-row').remove();
         var fresh = builtinHtml();
-        if (fresh) box.insertAdjacentHTML('beforeend', fresh);
+        /* 标准模式自带 LoRA 归在「参数 (n)」抽屉里，补进来的块也挂进抽屉体 */
+        var host = box.querySelector('.fp-adv-body') || box;
+        if (fresh) host.insertAdjacentHTML('beforeend', fresh);
       })
       .catch(function () { /* 拉不到按没有处理，面板照常 */ });
   }
@@ -1882,11 +2472,12 @@
     }
     if (decl.type === 'switch') {
       var on = hasDefault && (current === true || current === 'true');
-      var offSel = hasDefault && (current === false || current === 'false') ? ' selected' : '';
+      var known = hasDefault && (on || current === false || current === 'false');
       return '<div class="param-row">' + label +
-        '<select data-param="' + esc(name) + '"><option value="">按模板默认</option>' +
-        '<option value="true"' + (on ? ' selected' : '') + '>开</option>' +
-        '<option value="false"' + (offSel) + '>关</option></select></div>';
+        '<label class="param-switch"><input type="checkbox" data-param="' + esc(name) +
+        '" data-switch="1" value="' + (known ? (on ? 'true' : 'false') : '') + '"' +
+        (on ? ' checked' : '') + '><i></i><span>' +
+        (known ? (on ? '开' : '关') : '按模板默认') + '</span></label></div>';
     }
     /* 种子预填模板值：目录里只写「-1 = 每次随机」，但模板本身往往是个好种子。
        预填它，点一下生成就是 ComfyUI 里那张；想换一张点旁边的「随机」。 */
@@ -1898,13 +2489,30 @@
     var dice = name === 'seed'
       ? '<button type="button" class="param-dice" data-seed-random="1"' +
         ' title="改成 -1：每次生成换一个种子">随机</button>' : '';
+    /* 多行文本参数（歌词这类 [Verse]/[Chorus] 分段长文本）：textarea，换行原样提交 */
+    if (decl.multiline) {
+      return '<div class="param-row">' + label +
+        '<textarea data-param="' + esc(name) + '" rows="4" placeholder="按模板默认"'
+        + ' style="width:100%;min-height:72px;resize:vertical">'
+        + esc(shown) + '</textarea></div>' + hint;
+    }
     var input = '<input data-param="' + esc(name) + '" type="' +
       (decl.type === 'number' ? 'number' : 'text') + '" value="' + esc(shown) + '"' +
       (decl.min !== undefined ? ' min="' + esc(decl.min) + '"' : '') +
       (decl.max !== undefined && Number(decl.max) < 1e6 ? ' max="' + esc(decl.max) + '"' : '') +
       (decl.step !== undefined ? ' step="' + esc(decl.step) + '"' : '') +
       ' placeholder="按模板默认">';
-    return '<div class="param-row">' + label + input + dice + '</div>';
+    var slider = '';
+    if (decl.type === 'number' && name !== 'seed' &&
+        decl.min !== undefined && decl.max !== undefined &&
+        Number(decl.max) > Number(decl.min) &&
+        Number(decl.max) - Number(decl.min) <= 10000) {
+      slider = '<input type="range" class="param-range" data-param-range="' + esc(name) +
+        '" min="' + esc(decl.min) + '" max="' + esc(decl.max) + '" step="' +
+        esc(decl.step || 1) + '" value="' + esc(shown === '' ? decl.min : shown) +
+        '" aria-label="' + esc(name) + ' 滑杆">';
+    }
+    return '<div class="param-row">' + label + slider + input + dice + '</div>';
   }
 
   function mediaKind(url) {
@@ -1937,43 +2545,69 @@
   function renderShow(model) {
     var stage = $('#showStage');
     stage.querySelectorAll('.cover-media').forEach(function (el) { el.remove(); });
-    setStageZoom(model.cover || '', mediaKind(model.cover || ''));
+    var media = showMediaOf(model);
+    setStageZoom(media, mediaKind(media));
     /* 换模型 / 换效果示例时清掉上一次的生成状态，别让旧耗时挂在新模型上 */
     resetLive();
-    /* 效果示例下载：cover 是本站 /assets/ 地址（PATCH 已校验），同源 download 落盘。
-       文件名从 URL 取，别写死 —— 换示例后文件名跟着变。 */
+    /* 效果示例下载：用户封面是 /assets/ 地址、出厂样例在 /static/demo/，都是本站地址，
+       同源 download 即可落盘。文件名从 URL 取，别写死 —— 换示例后文件名跟着变。 */
     var showDl = $('#showDownload');
     if (showDl) {
       showDl.hidden = !model.cover;
-      if (model.cover) {
-        showDl.href = model.cover;
-        showDl.setAttribute('download', fileNameOf(model.cover));
+      if (media) showDl.hidden = false;   // 出厂样例（examples.media）同样可下载
+      if (media) {
+        showDl.href = media;
+        showDl.setAttribute('download', fileNameOf(media));
       }
     }
-    if (model.cover) {
-      var kind = mediaKind(model.cover);
+    var exPrompts = examplePromptsOf(model);
+    var exBox = $('#showExamples');
+    if (media) {
+      var kind = mediaKind(media);
       $('#coverImg').hidden = kind !== 'image';
       if (kind === 'image') {
-        $('#coverImg').src = model.cover;
+        $('#coverImg').src = media;
         bindDimTag($('#coverImg'), $('#showDim'));
       } else {
         $('#showDim').hidden = true;
         /* 效果示例也可能是视频/音频，不能用 <img> 硬套 */
         var player = document.createElement(kind);
         player.className = 'cover-media';
-        player.src = model.cover;
+        player.src = media;
         player.controls = true;
         player.preload = 'metadata';
         if (kind === 'video') player.playsInline = true;
         stage.insertBefore(player, stage.firstChild);
       }
       $('#showEmpty').hidden = true;
-      $('#showSub').textContent = kind === 'image' ? '这张图就是它该出的效果'
-        : (kind === 'video' ? '这段视频是它的效果示例' : '这段音频是它的效果示例');
+      /* 效果示例与提示词示例共存：音频/视频应用既有试音样例又有玩法提示词，
+         两者不是二选一 —— media 渲染媒体，prompts 渲染示例卡，各占一段。 */
+      if (exBox) {
+        if (exPrompts.length) {
+          exBox.hidden = false;
+          exBox.innerHTML = examplesStageHtml(exPrompts);
+        } else {
+          exBox.hidden = true;
+        }
+      }
+      $('#showSub').textContent = media === '/static/images/home-landscape.webp'
+        ? '封面示意 · 上传素材并运行后，可在这里查看实际效果'
+        : kind === 'image' ? '这张图就是它该出的效果'
+        : (kind === 'video' ? '这段视频是它的效果示例'
+          : (exPrompts.length ? '这段音频是它的效果示例 · 点示例提示词可直接填入表单'
+            : '这段音频是它的效果示例'));
     } else {
       $('#coverImg').hidden = true;
       $('#showDim').hidden = true;
-      $('#showEmpty').hidden = false;
+      if (exPrompts.length) {
+        $('#showEmpty').hidden = true;
+        if (exBox) { exBox.hidden = false; exBox.innerHTML = examplesStageHtml(exPrompts); }
+        $('#showSub').textContent = '点一条示例提示词，自动填入左侧表单';
+      } else {
+        $('#showEmpty').hidden = false;
+        if (exBox) exBox.hidden = true;
+        $('#showSub').textContent = '上传或运行后会更新';
+      }
     }
     var tags = (model.tags || []).map(function (tag) {
       return '<span class="tag tag-cat">' + esc(tag) + '</span>';
@@ -1999,6 +2633,11 @@
     if (model.enabled === false) {
       $('#runBtn').disabled = true;
       $('#runHint').textContent = '这个模型已停用，去接入页开启后再运行';
+    } else if (model.available === false) {
+      /* 占位符无映射（需自备映射）：目录已标注，运行按钮直接禁用并说清缺什么，
+         不再让用户点完等任务异步失败 */
+      $('#runBtn').disabled = true;
+      $('#runHint').textContent = model.unavailable_reason || '这个模型需自备模型映射后才能运行';
     }
   }
 
@@ -2161,7 +2800,8 @@
       paintProgress('提交失败 · ' + e.message, undefined, '', 'is-fail');
     } finally {
       state.running = false;
-      $('#runBtn').disabled = state.model && state.model.enabled === false;
+      $('#runBtn').disabled = state.model &&
+        (state.model.enabled === false || state.model.available === false);
       $('#runProgress').hidden = true;
       /* 只有真收尾才把任务号丢掉：超时那条任务可能还在后台跑，取消按钮得留着 */
       if (settled) { state.taskId = ''; showCancel(false); }
@@ -2724,11 +3364,209 @@
     if (!Number.isFinite(value)) return;
     builtinTouched[nodeNo] = value;
   });
+  /* 时长滑块（UI2 统一 6 槽位）：整数秒 → 写回内核 duration_seconds 下拉。
+     标准视频的时长声明允许 1s 以上任意整数（5/10/15 只是快捷档）：滑块落的值
+     不在内核选项里时现补一个 option 再选中，提交链路（collectPayload）一字不动。 */
+  $('#paramBlocks').addEventListener('input', function (ev) {
+    var t = ev.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute('data-gp-dur')) return;
+    var wrap = t.closest('.std-gen-block') || document;
+    var kernel = wrap.querySelector('[data-param="duration_seconds"]');
+    if (!kernel) return;
+    var v = String(Math.round(Number(t.value) || 5));
+    var numEl = wrap.querySelector('[data-gp-dur-num]');
+    if (numEl && String(numEl.value) !== v) numEl.value = v;
+    var has = false;
+    for (var i = 0; i < kernel.options.length; i += 1) {
+      if (String(kernel.options[i].value) === v) { has = true; break; }
+    }
+    if (!has) {
+      var opt = document.createElement('option');
+      opt.value = v;
+      opt.textContent = durLabelOf(durDeclOf(), v);
+      kernel.appendChild(opt);
+    }
+    if (String(kernel.value) !== v) {
+      kernel.value = v;
+      kernel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    paintCapsuleSummary();
+  });
+  /* 时长数字框：回车/失焦落值。只夹下限（声明了上限才夹上限），超过滑轨刻度就把
+     滑轨抬高到当前值——「不要限制时长」时想填 20/30/60 秒都直接生效。 */
+  $('#paramBlocks').addEventListener('change', function (ev) {
+    var t = ev.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute('data-gp-dur-num')) return;
+    var wrap = t.closest('.std-gen-block') || document;
+    var kernel = wrap.querySelector('[data-param="duration_seconds"]');
+    if (!kernel) return;
+    var decl = durDeclOf();
+    var b = durUiBounds(decl);
+    var raw = Number(t.value);
+    if (!Number.isFinite(raw)) raw = b.def || 5;
+    raw = Math.round(raw);
+    raw = Math.max(b.lo, raw);
+    if (b.hi !== null && b.hi !== undefined) raw = Math.min(Number(b.hi), raw);
+    t.value = String(raw);
+    var rangeEl = wrap.querySelector('[data-gp-dur]');
+    if (rangeEl) {
+      if (raw > Number(rangeEl.max || 0)) rangeEl.max = String(raw);
+      rangeEl.value = String(raw);
+    }
+    var v = String(raw);
+    var hasDur = false;
+    for (var j = 0; j < kernel.options.length; j += 1) {
+      if (String(kernel.options[j].value) === v) { hasDur = true; break; }
+    }
+    if (!hasDur) {
+      var optDur = document.createElement('option');
+      optDur.value = v;
+      optDur.textContent = durLabelOf(decl, v);
+      kernel.appendChild(optDur);
+    }
+    if (String(kernel.value) !== v) {
+      kernel.value = v;
+      kernel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    paintCapsuleSummary();
+  });
   var promptEl = $('#promptInput');
   if (promptEl && typeof promptEl.addEventListener === 'function') {
     promptEl.addEventListener('input', scheduleEstimate);
   }
 
+  $('#paramBlocks').addEventListener('input', function (ev) {
+    var t = ev.target;
+    if (!t || !t.dataset) return;
+    if (t.dataset.paramRange) {
+      var num = document.querySelector(
+        'input[type="number"][data-param="' + t.dataset.paramRange + '"]');
+      if (num) {
+        num.value = t.value;
+        num.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    } else if (t.dataset.param && t.type === 'number') {
+      var range = document.querySelector(
+        '[data-param-range="' + t.dataset.param + '"]');
+      if (range) range.value = t.value;
+    }
+    if (t.dataset.switch) {
+      t.value = t.checked ? 'true' : 'false';
+      var span = t.closest('.param-switch') &&
+        t.closest('.param-switch').querySelector('span');
+      if (span) span.textContent = t.checked ? '开' : '关';
+    }
+  });
+
+  /* ---------------- 参数预设：保存 / 套用 / 删除 ----------------
+     只存提示词 + 标量参数（后端 param_presets 也只收标量），素材槽不进预设，
+     免得套用时把上次的参考图一起带过来。 */
+  var presetRows = [];
+
+  async function loadPresets() {
+    var block = $('#presetBlock');
+    if (!block || !state.model) return;
+    try {
+      var out = await api('/api/gen/param-presets?model_id=' +
+                          encodeURIComponent(state.model.id));
+      presetRows = out.presets || [];
+      var sel = $('#presetSelect');
+      sel.innerHTML = '<option value="">选择预设…</option>' + presetRows.map(
+        function (row) {
+          return '<option value="' + esc(row.name) + '">' + esc(row.name) +
+            '（' + Object.keys(row.params || {}).length + ' 项）</option>';
+        }).join('');
+      block.hidden = false;
+    } catch (e) { block.hidden = true; }
+  }
+
+  function applyPreset(row) {
+    var params = row.params || {};
+    var applied = 0, skipped = [];
+    Object.keys(params).forEach(function (name) {
+      var value = params[name];
+      if (name === 'prompt') {
+        var promptEl = $('#promptInput');
+        if (promptEl) { promptEl.value = String(value); applied++; }
+        return;
+      }
+      var els = [...document.querySelectorAll('[data-param="' + name + '"]')];
+      if (!els.length) { skipped.push(name); return; }
+      els.forEach(function (el) {
+        if (el.dataset.switch) {
+          el.checked = value === true || value === 'true';
+          el.value = el.checked ? 'true' : 'false';
+          var span = el.closest('.param-switch') &&
+            el.closest('.param-switch').querySelector('span');
+          if (span) span.textContent = el.checked ? '开' : '关';
+        } else if (el.dataset.paramPick === '1') {
+          var has = [...el.options].some(function (o) {
+            return o.value === String(value);
+          });
+          el.value = has ? String(value) : '__custom__';
+          var free = document.querySelector(
+            'input[data-param-free="1"][data-param="' + name + '"]');
+          if (free) { free.hidden = has; if (!has) free.value = String(value); }
+        } else if (el.dataset.paramFree === '1') {
+          return;
+        } else {
+          el.value = String(value);
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      var range = document.querySelector('[data-param-range="' + name + '"]');
+      if (range) range.value = String(value);
+      applied++;
+    });
+    toast('已套用预设「' + row.name + '」：' + applied + ' 项' +
+      (skipped.length ? '，跳过页面上没有的 ' + skipped.join('、') : ''));
+  }
+
+  function bindPresets() {
+    var save = $('#presetSave'), apply = $('#presetApply'), del = $('#presetDelete');
+    if (!save) return;
+    save.addEventListener('click', async function () {
+      var name = ($('#presetName').value || '').trim();
+      if (!name) { toast('先给预设起个名字', true); return; }
+      var params = Object.assign({}, collectPayload().params);
+      var prompt = $('#promptInput').value.trim();
+      if (prompt) params.prompt = prompt;
+      if (!Object.keys(params).length) {
+        toast('当前没有可保存的参数（都还是模板默认）', true);
+        return;
+      }
+      try {
+        await api('/api/gen/param-presets', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model_id: state.model.id, name: name,
+                                 params: params })
+        });
+        toast('预设「' + name + '」已保存');
+        await loadPresets();
+        $('#presetSelect').value = name;
+      } catch (e) { toast('保存预设失败：' + e.message, true); }
+    });
+    apply.addEventListener('click', function () {
+      var name = $('#presetSelect').value;
+      var row = presetRows.filter(function (r) { return r.name === name; })[0];
+      if (!row) { toast('先选一个预设', true); return; }
+      applyPreset(row);
+    });
+    del.addEventListener('click', async function () {
+      var name = $('#presetSelect').value;
+      if (!name) { toast('先选一个预设', true); return; }
+      try {
+        await api('/api/gen/param-presets', {
+          method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model_id: state.model.id, name: name })
+        });
+        toast('预设「' + name + '」已删除');
+        await loadPresets();
+      } catch (e) { toast('删除预设失败：' + e.message, true); }
+    });
+  }
+  bindPresets();
   $('#runBtn').addEventListener('click', run);
   $('#runCancel').addEventListener('click', cancelRun);
   /* 种子「随机」按钮：只改同行的输入框，不动别的参数 */

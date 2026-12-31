@@ -72,7 +72,7 @@
        不再跳 /doubao 独立页 —— 2026-12-02 用户：「点击后就切另一个界面，体验非常差」） */
     dbAccounts: null, dbExpanded: false, dbBusy: '', dbMsg: '', dbErr: false
   };
-  const FRESH_MS = 15000, FAIL_MS = 5000, PROV_MS = 30000;
+  const FRESH_MS = 45000, FAIL_MS = 5000, PROV_MS = 90000;  // 空闲降频（原 15s/30s）；弹层打开走 loadProbed 即时探
 
   function rowOf(id) {
     const k = String(id || '');
@@ -354,123 +354,31 @@
     }
     return { text: '还没有账号 · 点管理创建', bad: true, ok: false };
   }
-  /* 豆包账号明细：GET /api/doubao/accounts。读失败不挡弹层其它部分。 */
-  async function loadDb() {
-    try {
-      const d = await getJson('/api/doubao/accounts');
-      S.dbAccounts = d;
-      S.dbErr = false;
-    } catch (e) {
-      S.dbErr = true;
-      S.dbMsg = '账号读取失败：' + (e && e.message || e);
-    }
-    if (isOpen()) renderPopKeepScroll();
+  /* 扩展渠道弹层适配：由扩展通过 window.__extUI.registerChannelPopover 注册，
+     主干只负责提供容器、开关与基础工具，不写死任何具体渠道的接口路径。 */
+  function extPopApi() {
+    return {
+      getJson: getJson,
+      esc: esc,
+      isOpen: isOpen,
+      render: renderPopKeepScroll,
+    };
   }
-  async function dbAction(path, busyText, doneText) {
-    if (S.dbBusy) return;
-    S.dbBusy = path;
-    S.dbMsg = busyText;
-    S.dbErr = false;
-    if (isOpen()) renderPopKeepScroll();
-    try {
-      const res = await getJson(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      if (doneText) S.dbMsg = typeof doneText === 'function' ? doneText(res) : doneText;
-      await loadDb();
-    } catch (e) {
-      S.dbErr = true;
-      S.dbMsg = String((e && e.message) || e);
-      S.dbBusy = '';
-      if (isOpen()) renderPopKeepScroll();
-    }
+  function extPopAdapter(row) {
+    return (window.__extUI && typeof window.__extUI.popoverFor === 'function')
+      ? window.__extUI.popoverFor(row) : null;
   }
-  /* 检查登录是异步的：POST /connect 立即返回，之后轮询 /status 等 connected。
-     弹层里就地显示 phase（正在拉起浏览器 / 检查账号 N），不跳页。 */
-  async function dbCheck() {
-    if (S.dbBusy) return;
-    try {
-      await getJson('/api/doubao/connect', { method: 'POST' });
-    } catch (e) {
-      S.dbErr = true;
-      S.dbMsg = String((e && e.message) || e);
-      if (isOpen()) renderPopKeepScroll();
-      return;
+  function browserManageHtml(row) {
+    const ad = extPopAdapter(row);
+    if (ad && typeof ad.render === 'function') {
+      try { return String(ad.render(row, extPopApi()) || ''); } catch (e) {}
     }
-    S.dbBusy = 'check';
-    const deadline = Date.now() + 180000;
-    while (Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, 1200));
-      try {
-        const st = await getJson('/api/doubao/status');
-        if (st.phase) S.dbMsg = st.phase;
-        if (!st.connecting) {
-          if (st.connected) {
-            const usable = typeof st.available_count === 'number' ? st.available_count : st.ready_count;
-            S.dbMsg = '已连接：' + usable + ' 个账号可接活'
-              + (st.ready_count > usable ? '（' + (st.ready_count - usable) + ' 个额度用尽）' : '');
-            S.dbErr = false;
-          } else {
-            S.dbMsg = st.error || '没有已登录的账号：在窗口里登录豆包后再点检查';
-            S.dbErr = true;
-          }
-          break;
-        }
-      } catch (e) { break; }
+    if (row && row.manage_url) {
+      return '<div class="xes-db"><div class="xes-db-actions">'
+        + '<a class="xes-link" href="' + esc(row.manage_url) + '" target="_blank" rel="noopener">打开管理页…</a>'
+        + '</div></div>';
     }
-    S.dbBusy = '';
-    await loadDb();
-  }
-  function dbRowHtml(row) {
-    const q = row.quota || {};
-    const busy = S.dbBusy === 'start:' + row.id;
-    const state = row.busy ? '正在生成'
-      : (q.exhausted ? '额度用尽'
-        : (row.ready ? (row.status || '已登录，可以使用')
-          : (row.running ? (row.status || '窗口开着，未登录') : '未打开')));
-    const tone = row.busy || row.ready ? 'good' : (row.running || q.exhausted ? 'warn' : '');
-    return '<div class="xes-db-row' + (tone === 'good' ? ' ok' : (tone === 'warn' ? ' warn' : '')) + '">'
-      + '<span class="xes-db-dot"></span><b>' + esc(row.name) + '</b>'
-      + '<span class="xes-db-state">' + esc(state)
-      + (q.exhausted ? ' · ' + esc(Math.max(0, Math.ceil(Number(q.resume_in) || 0) / 60)) + ' 分钟后恢复' : '')
-      + '</span>'
-      + '<span class="xes-db-acts">'
-      + (q.exhausted
-        ? '<button type="button" class="xes-link" data-x="db-clear" data-id="' + esc(row.id) + '">恢复</button>'
-        : '')
-      + (row.running
-        ? '<button type="button" class="xes-link" data-x="db-stop" data-id="' + esc(row.id) + '"' + (S.dbBusy ? ' disabled' : '') + '>关闭</button>'
-        : '<button type="button" class="xes-link" data-x="db-start" data-id="' + esc(row.id) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? '打开中…' : '打开') + '</button>')
-      + '</span></div>';
-  }
-  function dbSectionHtml(row) {
-    const st = (row && row.status) || {};
-    const accounts = (S.dbAccounts && S.dbAccounts.accounts) || [];
-    let html = '<div class="xes-db">';
-    html += '<div class="xes-db-actions">'
-      + '<button type="button" class="xes-link" data-x="db-check"' + (S.dbBusy ? ' disabled' : '') + '>检查登录</button>'
-      + '<button type="button" class="xes-link" data-x="db-add"' + (S.dbBusy ? ' disabled' : '') + '>添加账号</button>'
-      + '<button type="button" class="xes-link" data-x="db-open" ' + (S.dbBusy ? 'disabled' : '') + '>打开窗口</button>'
-      + '<a class="xes-link" href="' + esc(row.manage_url || '/doubao') + '" target="_blank" rel="noopener" '
-      + 'title="批量改名 / 移除 / 额度明细等完整管理仍在新页">完整管理…</a></div>';
-    if (S.dbBusy === 'add') {
-      html += '<div class="xes-db-row add"><input class="xes-db-name" id="xesDbAddName" maxlength="40" '
-        + 'placeholder="账号名字，例如 豆包-1">'
-        + '<button type="button" class="xes-link" data-x="db-add-ok">创建</button>'
-        + '<button type="button" class="xes-link" data-x="db-add-cancel">取消</button></div>';
-    }
-    if (S.dbErr || S.dbMsg) {
-      html += '<p class="xes-note' + (S.dbErr ? ' warn' : '') + '" data-x="db-msg">' + esc(S.dbMsg) + '</p>';
-    }
-    if (S.dbAccounts === null) {
-      html += '<p class="xes-note">账号明细读取中…</p>';
-    } else if (!accounts.length) {
-      html += '<p class="xes-note">还没有账号：点「添加账号」建一个，再「打开窗口」登录豆包。</p>';
-    } else {
-      html += accounts.map(dbRowHtml).join('');
-      const avail = Number(S.dbAccounts.available_count || 0);
-      html += '<p class="xes-note">' + accounts.length + ' 个账号 · ' + avail + ' 个可接活'
-        + (accounts.length > avail ? '（其余未登录或额度用尽）' : '') + '</p>';
-    }
-    return html + '</div>';
+    return '';
   }
   function browsersHtml() {
     const rows = S.browsers || [];
@@ -479,9 +387,6 @@
     return '<div class="xes-sec"><label>本机浏览器</label>'
       + rows.map(r => {
         const sub = browserSub(r);
-        /* 浏览器渠道也是合法执行源：这一行和上面的渠道单选同一个 data-xch 口径，
-           点它就写画布 execChannel；账号管理的展开另给一颗小按钮，别把「选中」
-           和「展开」挤在一个 hotspot 上（2026-12-03 用户：选了豆包全局还是本机）。 */
         const picked = r.id === cc;
         return '<div class="xes-brw-row">'
           + '<button type="button" class="xes-item xes-brw' + (sub.bad ? ' is-dead' : '')
@@ -489,10 +394,10 @@
           + ' title="' + esc('把这条浏览器渠道设为画布执行源：新增节点按类型默认用它的模型出片') + '">'
           + '<i class="xes-dot"></i><b>' + esc(r.name || '本机浏览器') + '</b>'
           + '<span class="xes-sub">' + esc(sub.text) + '</span></button>'
-          + '<button type="button" class="xes-link xes-brw-edit" data-x="db-toggle"'
+          + '<button type="button" class="xes-link xes-brw-edit" data-x="ext-brw-toggle" data-id="' + esc(r.id) + '"'
           + ' title="' + esc('展开 / 收起账号管理') + '">' + (S.dbExpanded ? '收起' : '管理') + '</button></div>';
       }).join('')
-      + (S.dbExpanded ? (S.browsers || []).map(r => dbSectionHtml(r)).join('') : '')
+      + (S.dbExpanded ? (S.browsers || []).map(r => browserManageHtml(r)).join('') : '')
       + '<p class="xes-note">选中后，这张画布新增的图片 / 视频节点会默认用它的模型；'
       + '出片跑在你电脑上的浏览器里，不占 ComfyUI 机器。账号没就绪时先展开「管理」登录。</p></div>';
   }
@@ -689,66 +594,30 @@
       return live.length ? setMachine(live[0].key) : undefined;
     }
     if (act === 'settings') { close(); return openSettings(); }
-    /* ---- 豆包内联管理：展开 / 账号动作，全部在弹层里完成 ---- */
-    if (act === 'db-toggle') {
+    if (act === 'ext-brw-toggle') {
       S.dbExpanded = !S.dbExpanded;
-      if (S.dbExpanded && S.dbAccounts === null) loadDb();
+      if (S.dbExpanded) {
+        (S.browsers || []).forEach(r => {
+          const ad = extPopAdapter(r);
+          if (ad && typeof ad.onExpand === 'function') ad.onExpand(r, extPopApi());
+        });
+      }
       return renderPopKeepScroll();
     }
-    if (act === 'db-check') { dbCheck(); return; }
-    if (act === 'db-add') { S.dbMsg = ''; S.dbErr = false; S.dbBusy = 'add'; return renderPopKeepScroll(); }
-    if (act === 'db-add-cancel') { S.dbBusy = ''; S.dbMsg = ''; return renderPopKeepScroll(); }
-    if (act === 'db-add-ok') {
-      const input = pop.querySelector('#xesDbAddName');
-      const name = input ? String(input.value || '').trim() : '';
-      if (!name) { S.dbErr = true; S.dbMsg = '先给账号起个名字'; return renderPopKeepScroll(); }
-      S.dbBusy = '';
-      getJson('/api/doubao/accounts', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name }),
-      }).then(() => {
-        S.dbMsg = '已创建「' + name + '」：点「打开」登录豆包';
-        S.dbErr = false;
-        return loadDb();
-      }).catch(e2 => {
-        S.dbErr = true;
-        S.dbMsg = '创建失败：' + (e2 && e2.message || e2);
-        if (isOpen()) renderPopKeepScroll();
-      });
-      return;
-    }
-    if (act === 'db-open') {
-      /* 打第一个账号的窗口（或全部）：登录 / 过验证码都在那个窗口里做 */
-      const accounts = (S.dbAccounts && S.dbAccounts.accounts) || [];
-      const first = accounts.find(a => !a.running) || accounts[0];
-      if (!first) { S.dbErr = true; S.dbMsg = '还没有账号：先「添加账号」'; return renderPopKeepScroll(); }
-      dbAction('/api/doubao/accounts/' + encodeURIComponent(first.id) + '/start',
-        '正在打开窗口…（第一次要选浏览器，可能要十几秒）',
-        res2 => '窗口已打开（' + (res2.name || first.name) + '）：在里面登录豆包，然后点「检查登录」');
-      return;
-    }
-    if (act === 'db-start' || act === 'db-stop') {
-      const id = el.dataset.id || '';
-      dbAction('/api/doubao/accounts/' + encodeURIComponent(id)
-        + (act === 'db-start' ? '/start' : '/stop'),
-        act === 'db-start' ? '正在打开窗口…' : '正在关闭…',
-        act === 'db-start'
-          ? '窗口已打开：在里面登录豆包，然后点「检查登录」'
-          : '已关闭');
-      return;
-    }
-    if (act === 'db-clear') {
-      dbAction('/api/doubao/quota/' + encodeURIComponent(el.dataset.id || '') + '/clear',
-        '正在解除…', '已解除额度冷却，现在可以派任务给它');
-      return;
+    for (const r of (S.browsers || [])) {
+      const ad = extPopAdapter(r);
+      if (ad && typeof ad.onClick === 'function' && ad.onClick(act, el, pop, extPopApi())) {
+        return undefined;
+      }
     }
     return undefined;
   }
-  /* 添加账号输入框：Enter 创建，Esc 取消（重绘会抽走 DOM，绑在 pop 上委托） */
   function onPopKeydown(e) {
-    if (e.target && e.target.id === 'xesDbAddName' && S.dbBusy === 'add') {
-      if (e.key === 'Enter') { e.preventDefault(); onPopClick({ target: e.target, stopPropagation() {} }); }
-      if (e.key === 'Escape') { e.preventDefault(); S.dbBusy = ''; S.dbMsg = ''; renderPopKeepScroll(); }
+    for (const r of (S.browsers || [])) {
+      const ad = extPopAdapter(r);
+      if (ad && typeof ad.onKeydown === 'function' && ad.onKeydown(e, pop, extPopApi())) {
+        return;
+      }
     }
   }
   function onPopChange(e) {
@@ -889,7 +758,7 @@
       window.addEventListener('keydown', onKey, true);
       window.addEventListener('resize', () => { if (isOpen()) position(); });
       load();
-      setInterval(load, FRESH_MS);
+      setInterval(function () { if (!document.hidden) load(); }, FRESH_MS);
       /* 顶栏极少数情况下由别的补丁晚建：3 秒内重试 */
       let n = 0;
       const t = setInterval(() => { n += 1; if (ensureDom() || n > 30) clearInterval(t); }, 100);

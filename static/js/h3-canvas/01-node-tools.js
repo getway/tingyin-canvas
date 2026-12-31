@@ -158,12 +158,13 @@ function segOf(n, create) {
   if (!n) return null;
   if (!Array.isArray(n.segments) || !n.segments.length) {
     if (!create) return null;
+    const defDur = Number(n.duration) > 0 ? Number(n.duration) : rememberedDuration();
     n.segments = [{
       id: 'seg_' + (n.id || uid('n')).slice(-8), start: 0,
-      duration: Number(n.duration || 5) || 5,
+      duration: defDur,
       prompt: '', aspectRatio: n.aspectRatio || '16:9',
       megapixels: Number(n.megapixels || MP_DEFAULT) || MP_DEFAULT,
-      refs: [], result: null, results: [], trimIn: 0, trimOut: Number(n.duration || 5) || 5
+      refs: [], result: null, results: [], trimIn: 0, trimOut: defDur
     }];
     n.selectedSegmentId = n.segments[0].id;
   }

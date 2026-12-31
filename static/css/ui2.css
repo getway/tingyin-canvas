@@ -1,0 +1,284 @@
+/* UI2 共享层样式：资产元数据编辑弹窗（static/js/lib/ui2.js）+ 列表元数据标记。
+ * 颜色走 --h3-*（画布）并回落到中性深色，应用库 / 画布共用同一套皮。 */
+.u2-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483500;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, .58);
+  --u2-bg: var(--h3-panel, #22242c);
+  --u2-line: var(--h3-line-2, #343846);
+  --u2-text: var(--h3-text, #eceef4);
+  --u2-text-2: var(--h3-text-2, #a2a7b6);
+  --u2-text-3: var(--h3-text-3, #777d8d);
+  --u2-accent: var(--h3-accent, #5b8cff);
+  backdrop-filter: blur(2px);
+}
+.u2-mask[hidden] { display: none !important; }
+.u2-card {
+  width: min(480px, 94vw);
+  max-height: 86vh;
+  overflow: auto;
+  color: var(--u2-text);
+  background: var(--u2-bg);
+  border: 1px solid var(--u2-line);
+  border-radius: 16px;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, .62);
+}
+.u2-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 20px 6px;
+}
+.u2-title { font: 600 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.u2-x {
+  width: 28px; height: 28px;
+  border: 0; border-radius: 8px;
+  background: transparent; color: var(--u2-text-2);
+  font-size: 18px; cursor: pointer;
+}
+.u2-x:hover { background: rgba(255, 255, 255, .08); color: var(--u2-text); }
+.u2-body { display: flex; flex-direction: column; gap: 12px; padding: 8px 20px 14px; }
+.u2-raw {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--u2-line); border-radius: 10px;
+  font: 12px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--u2-text-2);
+}
+.u2-raw b { color: var(--u2-text); font-weight: 600; word-break: break-all; }
+.u2-auto { color: var(--u2-text-3); }
+.u2-field { display: flex; flex-direction: column; gap: 6px; font: 12.5px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.u2-field > span { color: var(--u2-text-2); }
+.u2-field small { color: var(--u2-text-3); font-size: 11px; margin-left: 4px; }
+.u2-field select,
+.u2-field input {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--u2-line);
+  background: rgba(0, 0, 0, .22);
+  color: var(--u2-text);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  outline: none;
+}
+.u2-field select:focus,
+.u2-field input:focus { border-color: var(--u2-accent); }
+.u2-hint { margin: 0; color: var(--u2-text-3); font: 11.5px/1.7 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.u2-foot {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 20px 18px;
+}
+.u2-spacer { flex: 1; }
+.u2-btn {
+  height: 32px; padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid var(--u2-line);
+  background: transparent;
+  color: var(--u2-text-2);
+  font: 12.5px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+.u2-btn:hover { color: var(--u2-text); border-color: var(--u2-text-3); }
+.u2-btn.ok { background: var(--u2-accent); border-color: var(--u2-accent); color: #fff; }
+.u2-btn.ok:hover { filter: brightness(1.1); color: #fff; }
+.u2-btn.reset { color: var(--u2-text-3); }
+.u2-btn:disabled { opacity: .5; cursor: default; }
+
+/* 应用列表行内元数据：分类标签 + 改名入口 */
+.ap-row-meta {
+  display: inline-flex; align-items: center; gap: 6px;
+  margin-left: 6px;
+}
+.ap-row-mode {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  color: var(--text2, #a7a7b0);
+  font-size: 10.5px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.ap-row-mode.manual { border-color: rgba(91, 140, 255, .5); color: #8fb0ff; }
+.ap-row-edit {
+  width: 22px; height: 22px;
+  display: inline-grid; place-items: center;
+  border: 0; border-radius: 6px;
+  background: transparent; color: var(--text3, #6f6f7a);
+  cursor: pointer; font-size: 12px;
+}
+.ap-row-edit:hover { background: rgba(255, 255, 255, .08); color: var(--text, #ececef); }
+
+/* ---------------- UI2 统一底部参数栏（lib/footer-bar.js） ----------------
+ * 六槽位胶囊条 / 问号 Tooltip / 「参数 (n)」高级抽屉 / 时长整数滑块。
+ * 颜色走主题变量并回落中性深色：画布（--h3-*）与应用页（--bg/--text…）通用。 */
+.fp-q {
+  display: inline-grid; place-items: center;
+  width: 14px; height: 14px; margin-left: 4px;
+  border-radius: 50%;
+  border: 1px solid var(--h3-line-2, rgba(255, 255, 255, .22));
+  color: var(--h3-text-3, #8a8f9e);
+  font: 600 9.5px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  cursor: help; vertical-align: 1px;
+  user-select: none;
+}
+.fp-q:hover { color: var(--h3-text, #eceef4); border-color: var(--h3-text-3, #8a8f9e); }
+
+/* 「参数 (n)」高级抽屉 */
+.fp-adv {
+  margin-top: 10px;
+  border: 1px solid var(--h3-line-2, #343846);
+  border-radius: 11px;
+  background: rgba(0, 0, 0, .14);
+  overflow: hidden;
+}
+.fp-adv-head {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 9px 12px;
+  border: 0; background: transparent; color: var(--h3-text-2, #a2a7b6);
+  font: 12.5px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  text-align: left; cursor: pointer;
+}
+.fp-adv-head:hover { color: var(--h3-text, #eceef4); background: rgba(255, 255, 255, .04); }
+.fp-adv-t { font-weight: 600; color: var(--h3-text, #eceef4); }
+.fp-adv-head small { flex: 1; min-width: 0; color: var(--h3-text-3, #777d8d); font-size: 11px; }
+.fp-adv-arrow { font-style: normal; transition: transform .16s ease; color: var(--h3-text-3, #777d8d); }
+.fp-adv.open .fp-adv-arrow { transform: rotate(180deg); }
+.fp-adv-body {
+  padding: 4px 12px 12px;
+  border-top: 1px solid var(--h3-line-2, #343846);
+}
+.fp-adv-body[hidden] { display: none; }
+
+/* 时长整数滑块 + 读数 + 帧对齐注 */
+.fp-dur { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.fp-dur-range {
+  flex: 1; min-width: 0; height: 4px;
+  accent-color: var(--h3-accent, #5b8cff);
+  cursor: pointer;
+}
+.fp-dur-val,
+.fp-dur-num {
+  width: 52px; flex: 0 0 auto; text-align: center;
+  background: var(--h3-panel, rgba(128, 128, 128, .1));
+  border: 1px solid var(--h3-line-2, #343846); border-radius: 8px;
+  padding: 4px 6px; color: var(--h3-text, #eceef4);
+  font: 600 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.fp-dur-num:focus { outline: none; border-color: var(--h3-accent, #5b8cff); }
+.fp-dur-num::-webkit-outer-spin-button,
+.fp-dur-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.fp-dur-unit { flex: 0 0 auto; color: var(--h3-text-3, #777d8d); font-size: 11px; }
+.fp-note {
+  margin-top: 4px;
+  color: var(--h3-text-3, #777d8d);
+  font: 10.5px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.fp-note:empty { display: none; }
+
+/* 统一六槽位胶囊条（供需要独立渲染胶囊条的页面使用） */
+.fp-bar { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fp-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 26px; padding: 0 10px;
+  border: 1px solid var(--h3-line-2, #343846); border-radius: 999px;
+  background: transparent; color: var(--h3-text-2, #a2a7b6);
+  font: 11.5px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+.fp-pill:hover { color: var(--h3-text, #eceef4); border-color: var(--h3-text-3, #777d8d); }
+.fp-pill.on { border-color: var(--h3-accent, #5b8cff); color: var(--h3-text, #eceef4); }
+.fp-pill-ico { font-style: normal; opacity: .8; }
+
+/* ---------------- UI2：采样策略说明行（参数(n) 弹层 / 抽屉） ---------------- */
+.cp-strategy,
+.fp-strategy {
+  display: flex; align-items: center; gap: 6px;
+  margin: 4px 0 6px; padding: 5px 8px;
+  border: 1px dashed var(--h3-line-2, #343846); border-radius: 8px;
+  font: 11px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.cp-strategy > span,
+.fp-strategy > span { color: var(--h3-text-3, #777d8d); flex: none; }
+.cp-strategy > b,
+.fp-strategy > b { color: var(--h3-text, #eceef4); font-weight: 600; min-width: 0; word-break: break-all; }
+
+/* ---------------- UI2：画布渠道弹层里的意图条 / 推荐区 / 不兼容区 / 引导卡 ---------------- */
+.ndch-u2bar {
+  flex: none;
+  display: flex; align-items: center; gap: 6px;
+  margin: 0 0 6px; padding: 6px 8px;
+  border: 1px solid var(--h3-line-2, #343846); border-radius: 9px;
+  background: var(--h3-card, #151518);
+  font: 11px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.ndch-u2bar.locked { border-color: rgba(91, 140, 255, .5); }
+.ndch-u2bar-t {
+  flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px;
+  color: var(--h3-text-2, #a7a7b0);
+}
+.ndch-u2bar-t b { color: var(--h3-text, #ececef); font-weight: 600; }
+.ndch-u2bar-t i { font-style: normal; color: var(--h3-text-3, #6f6f7a); font-size: 10.5px; }
+.ndch-u2btn {
+  flex: none; height: 22px; padding: 0 8px;
+  border: 1px solid var(--h3-line-2, #343846); border-radius: 7px;
+  background: transparent; color: var(--h3-text-2, #a7a7b0);
+  font: inherit; font-size: 10.5px; cursor: pointer; white-space: nowrap;
+}
+.ndch-u2btn:hover { color: var(--h3-text, #ececef); border-color: var(--h3-text-3, #6f6f7a); }
+.ndch-u2btn.on {
+  color: var(--h3-accent, #5b8cff);
+  border-color: rgba(91, 140, 255, .55);
+}
+.ndch-u2rec {
+  flex: none;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
+  margin: 0 0 6px; padding-top: 6px;
+  border-top: 1px dashed var(--h3-line-2, #343846);
+}
+.ndch-u2rec[hidden] { display: none; }
+.ndch-u2rec-t {
+  grid-column: 1 / -1; display: flex; align-items: baseline; gap: 6px;
+  color: var(--h3-accent, #5b8cff); font: 600 11px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.ndch-u2rec-t em { font-style: normal; font-weight: 400; color: var(--h3-text-3, #6f6f7a); font-size: 10.5px; }
+.ndch-u2bad {
+  flex: none;
+  margin-top: 6px; padding: 4px 8px;
+  border: 1px dashed var(--h3-line-2, #343846); border-radius: 9px;
+  font: 10.5px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.ndch-u2bad summary { cursor: pointer; color: var(--h3-text-2, #a7a7b0); list-style: none; }
+.ndch-u2bad summary::-webkit-details-marker { display: none; }
+.ndch-u2bad summary::before { content: "▸ "; color: var(--h3-text-3, #6f6f7a); }
+.ndch-u2bad[open] summary::before { content: "▾ "; }
+.ndch-u2bad-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 0; border-top: 1px dashed var(--h3-line, rgba(255, 255, 255, .075));
+}
+.ndch-u2bad-n { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ndch-u2bad-n b { color: var(--h3-text, #ececef); font-size: 11.5px; font-weight: 600; }
+.ndch-u2bad-n em { font-style: normal; color: var(--h3-text-3, #6f6f7a); font-size: 10px; }
+.ndch-guide {
+  position: fixed; z-index: 2147483500; width: 236px;
+  padding: 10px 12px; border-radius: 11px;
+  border: 1px solid var(--h3-line-2, #343846);
+  background: var(--h3-panel, #1a1a1e); color: var(--h3-text-2, #a7a7b0);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, .55);
+  font: 11.5px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  pointer-events: none;
+}
+.ndch-guide b { display: block; color: var(--h3-text, #ececef); font-size: 12.5px; }
+.ndch-guide .ndch-guide-mode {
+  display: inline-block; margin: 3px 0 4px; padding: 0 7px; border-radius: 999px;
+  border: 1px solid rgba(91, 140, 255, .45); color: var(--h3-accent, #5b8cff);
+  font-style: normal; font-size: 10.5px;
+}
+.ndch-guide p { margin: 2px 0 6px; color: var(--h3-text-2, #a7a7b0); }
+.ndch-guide dl { margin: 0; display: grid; grid-template-columns: 54px 1fr; gap: 3px 6px; }
+.ndch-guide dt { color: var(--h3-text-3, #6f6f7a); }
+.ndch-guide dd { margin: 0; color: var(--h3-text, #ececef); word-break: break-all; }
+.ndch-orig { color: var(--h3-text-3, #6f6f7a); }

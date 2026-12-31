@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .. import agent_store, config
+from . import cli_agent, cli_protocols, cli_registry
 from .openai_http import ProviderError
 
 CODEX_TIMEOUT = 240.0
@@ -45,11 +46,10 @@ def _prompt(agent: dict[str, Any], message: str,
 
 
 def _codex_exe() -> str:
-    # Windows npm shim 是 .cmd，直接用 asyncio 拉起不可靠；官方包附带 codex.exe。
-    exe = shutil.which("codex.exe") or shutil.which("codex")
-    if not exe:
-        raise ProviderError("没有找到本机 Codex CLI；请先安装并登录 Codex")
-    return exe
+    info = cli_registry.resolve_exe("codex")
+    if info["found"]:
+        return str(info["path"])
+    raise ProviderError(info["reason"] or "没有找到本机 Codex CLI；请先安装并登录 Codex")
 
 
 def _codex_cwd(agent: dict[str, Any]) -> Path:
@@ -81,69 +81,10 @@ def codex_command(agent: dict[str, Any], prompt: str, model: str = "") -> list[s
 async def codex_stream(agent: dict[str, Any], message: str,
                        history: list[dict[str, Any]] | None = None,
                        model: str = "", context: str = "") -> AsyncIterator[str]:
-    command = codex_command(agent, message, model)
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *command, stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    except OSError as exc:
-        raise ProviderError(f"无法启动 Codex CLI：{exc}") from None
-
-    text = ""
-    errors: list[str] = []
-    deadline = time.monotonic() + CODEX_TIMEOUT
-    try:
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                process.kill()
-                raise ProviderError("Codex 执行超时（240 秒）")
-            line = await asyncio.wait_for(process.stdout.readline(), timeout=remaining)
-            if not line:
-                break
-            raw = line.decode("utf-8", "ignore").strip()
-            if not raw.startswith("{"):
-                continue
-            try:
-                event = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(event, dict):
-                continue
-            item = event.get("item") if isinstance(event.get("item"), dict) else {}
-            if event.get("type") == "item.completed" and item.get("type") == "agent_message":
-                text = _text(item.get("text"))
-            elif event.get("type") == "item.completed" and item.get("type") == "error":
-                detail = _text(item.get("message"))
-                if detail:
-                    errors.append(detail)
-            elif event.get("type") in ("error", "turn.failed"):
-                detail = _text(event.get("message") or event.get("error"))
-                if detail:
-                    errors.append(detail)
-            if event.get("type") == "turn.completed":
-                # Codex CLI 收尾时可能还在等插件 / MCP 清理；正文已完成就不等进程退出。
-                process.kill()
-                await process.wait()
-                break
-    except asyncio.TimeoutError as exc:
-        process.kill()
-        await process.wait()
-        raise ProviderError("Codex 执行超时（240 秒）") from exc
-    except ProviderError:
-        await process.wait()
-        raise
-
-    if not text.strip() and errors:
-        raise ProviderError("Codex 返回错误：" + "；".join(errors[:3]))
-    if not text.strip():
-        stderr = (await process.stderr.read() if process.stderr else b"").decode("utf-8", "ignore")
-        raise ProviderError("Codex 没有返回回复：" + stderr.strip()[:240])
-    # Codex exec 一次返回完整 item；切成小块可复用现有打字机渲染。
-    step = max(24, len(text) // 40)
-    for start in range(0, len(text), step):
-        yield text[start:start + step]
-        await asyncio.sleep(0)
+    async for chunk in cli_protocols.stream_codex(
+            _codex_exe(), agent, message, history, model, context,
+            cli_agent._wrap, cli_agent._child_env):   # noqa: SLF001 - 同包壳处理
+        yield chunk
 
 
 async def probe(agent: dict[str, Any], model: str = "") -> dict[str, Any]:

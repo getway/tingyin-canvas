@@ -1,0 +1,1395 @@
+{
+  "format": "storyboard-channel-plugin",
+  "version": 2,
+  "id": "official.vendor-kling",
+  "appid": "official.vendor-kling",
+  "name": "可灵 Kling 官方视频",
+  "vendor": "official",
+  "description": "快手可灵官方 API：文生视频 / 图生视频（首尾帧），AK/SK 签 JWT 鉴权，国内（北京）/全球（新加坡）双站。预置按公开契约，未用真实 AK/SK 实测。",
+  "profile": "vendor",
+  "profile_version": 1,
+  "protocol": "rest",
+  "capabilities": [
+    "video"
+  ],
+  "entry": "ui/index.html",
+  "permissions": [
+    "config.read",
+    "gen.models.read"
+  ],
+  "registration": {
+    "key_env": ""
+  },
+  "paths": {
+    "data": "data",
+    "config": "user-config"
+  },
+  "settings": [
+    {
+      "key": "base",
+      "label": "接口地址",
+      "type": "url",
+      "required": true,
+      "default": "https://api-beijing.klingai.com",
+      "hint": "国内 https://api-beijing.klingai.com；全球 https://api-singapore.klingai.com。Key 框填 AK:SK（冒号分隔），不是单个 Key"
+    },
+    {
+      "key": "token_env",
+      "label": "Key 环境变量名",
+      "type": "text",
+      "hint": "只写变量名，变量值同样填 AK:SK；包内不含任何凭据"
+    },
+    {
+      "key": "timeout",
+      "label": "超时（秒）",
+      "type": "number",
+      "default": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "只读任务列表探测",
+      "protocol": "rest",
+      "endpoint": "/v1/videos/text2video"
+    }
+  ],
+  "defaults": {
+    "base": "https://api-beijing.klingai.com"
+  },
+  "inject": {
+    "models": false,
+    "workflows": false,
+    "group": "外部 API"
+  },
+  "vendor_preset": {
+    "id": "kling",
+    "label": "可灵 Kling",
+    "abbr": "可灵",
+    "tone": "info",
+    "desc": "快手可灵官方视频：文生/图生（首尾帧），AK/SK 签 JWT 鉴权。",
+    "policy_id": "media-async",
+    "protocols": {
+      "video": "kling-t2v"
+    },
+    "probe": {
+      "path": "/v1/videos/text2video"
+    },
+    "domains": [
+      "video"
+    ],
+    "auth": {
+      "mode": "jwt-aksk"
+    },
+    "console": "https://app.klingai.com",
+    "signup": "https://app.klingai.com",
+    "docs": "https://app.klingai.com",
+    "note": "Key 不是单个字符串：在可灵开放平台创建 Access Key / Secret Key 后，Key 框填 AK:SK（冒号分隔），运行时自动签 JWT。国内账号选北京站、全球账号选新加坡站，AK/SK 与站点要对应。文生与图生是两个型号条目（图生带 -i2v 后缀、支持首尾帧），别选错。无统一模型目录，预设型号直接勾选；新型号手填后默认走文生契约，图生在模型协议里改 kling-i2v。",
+    "sites": [
+      {
+        "id": "cn",
+        "label": "国内（北京）",
+        "base": "https://api-beijing.klingai.com"
+      },
+      {
+        "id": "global",
+        "label": "全球（新加坡）",
+        "base": "https://api-singapore.klingai.com"
+      }
+    ],
+    "models": [
+      {
+        "name": "kling-v2-1",
+        "label": "kling-v2-1 文生视频",
+        "capability": "video",
+        "protocol": "kling-v2-1-t2v"
+      },
+      {
+        "name": "kling-v2-1-i2v",
+        "label": "kling-v2-1 图生视频（首尾帧）",
+        "capability": "video",
+        "protocol": "kling-v2-1-i2v"
+      },
+      {
+        "name": "kling-v2-master",
+        "label": "kling-v2-master 文生视频",
+        "capability": "video",
+        "protocol": "kling-v2-master-t2v"
+      },
+      {
+        "name": "kling-v2-master-i2v",
+        "label": "kling-v2-master 图生视频（首尾帧）",
+        "capability": "video",
+        "protocol": "kling-v2-master-i2v"
+      },
+      {
+        "name": "kling-v1-6",
+        "label": "kling-v1-6 文生视频",
+        "capability": "video",
+        "protocol": "kling-v1-6-t2v"
+      },
+      {
+        "name": "kling-v1-6-i2v",
+        "label": "kling-v1-6 图生视频（首尾帧）",
+        "capability": "video",
+        "protocol": "kling-v1-6-i2v"
+      },
+      {
+        "name": "kling-v1-5",
+        "label": "kling-v1-5 文生视频",
+        "capability": "video",
+        "protocol": "kling-v1-5-t2v"
+      },
+      {
+        "name": "kling-v1-5-i2v",
+        "label": "kling-v1-5 图生视频（首尾帧）",
+        "capability": "video",
+        "protocol": "kling-v1-5-i2v"
+      }
+    ]
+  },
+  "contracts": {
+    "kling-t2v": {
+      "label": "可灵文生视频（手填型号）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/text2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model_name": "{{params.model}}",
+            "prompt": "{{prompt}}",
+            "negative_prompt": "{{params.negative_prompt}}",
+            "cfg_scale": "{{params.cfg_scale}}",
+            "mode": "{{params.mode}}",
+            "duration": "{{params.duration}}",
+            "aspect_ratio": "{{params.aspect_ratio}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "data.task_id",
+          "urls": "data.task_result.videos[].url",
+          "error": "data.task_status_msg",
+          "status": {
+            "path": "data.task_status",
+            "success": [
+              "succeed"
+            ],
+            "pending": [
+              "submitted",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/videos/text2video/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "aspect_ratio": {
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9"
+            },
+            {
+              "value": "9:16"
+            },
+            {
+              "value": "1:1"
+            }
+          ],
+          "hint": "可灵文生只认 16:9 / 9:16 / 1:1"
+        },
+        "duration": {
+          "type": "text",
+          "default": "5",
+          "hint": "秒，字符串，只填 5 或 10；留空用型号默认"
+        },
+        "mode": {
+          "label": "生成模式 mode",
+          "type": "select",
+          "default": "std",
+          "options": [
+            {
+              "value": "std",
+              "label": "std 标准"
+            },
+            {
+              "value": "pro",
+              "label": "pro 高品质（更贵）"
+            }
+          ],
+          "hint": "pro 画质更好、计费更高；部分型号/时长可能只支持一种"
+        },
+        "negative_prompt": {
+          "label": "反向提示词",
+          "type": "text",
+          "default": "",
+          "hint": "不想出现的内容；留空不发"
+        },
+        "cfg_scale": {
+          "label": "提示词相关性 cfg_scale",
+          "type": "number",
+          "default": "",
+          "min": 0,
+          "max": 1,
+          "hint": "0–1，越大越贴提示词；留空用型号默认"
+        }
+      }
+    },
+    "kling-i2v": {
+      "label": "可灵图生视频·首尾帧（手填型号）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/image2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "refsMode": "base64",
+          "body": {
+            "model_name": "{{params.model}}",
+            "image": "{{refs.images.0}}",
+            "image_tail": "{{refs.images.1}}",
+            "prompt": "{{prompt}}",
+            "negative_prompt": "{{params.negative_prompt}}",
+            "cfg_scale": "{{params.cfg_scale}}",
+            "mode": "{{params.mode}}",
+            "duration": "{{params.duration}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "data.task_id",
+          "urls": "data.task_result.videos[].url",
+          "error": "data.task_status_msg",
+          "status": {
+            "path": "data.task_status",
+            "success": [
+              "succeed"
+            ],
+            "pending": [
+              "submitted",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/videos/image2video/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "duration": {
+          "type": "text",
+          "default": "5",
+          "hint": "秒，字符串，只填 5 或 10；留空用型号默认"
+        },
+        "mode": {
+          "label": "生成模式 mode",
+          "type": "select",
+          "default": "std",
+          "options": [
+            {
+              "value": "std",
+              "label": "std 标准"
+            },
+            {
+              "value": "pro",
+              "label": "pro 高品质（更贵）"
+            }
+          ],
+          "hint": "pro 画质更好、计费更高；部分型号/时长可能只支持一种"
+        },
+        "negative_prompt": {
+          "label": "反向提示词",
+          "type": "text",
+          "default": "",
+          "hint": "不想出现的内容；留空不发"
+        },
+        "cfg_scale": {
+          "label": "提示词相关性 cfg_scale",
+          "type": "number",
+          "default": "",
+          "min": 0,
+          "max": 1,
+          "hint": "0–1，越大越贴提示词；留空用型号默认"
+        }
+      }
+    },
+    "kling-v2-1-t2v": {
+      "label": "可灵 kling-v2-1 文生视频",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/text2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model_name": "kling-v2-1",
+            "prompt": "{{prompt}}",
+            "negative_prompt": "{{params.negative_prompt}}",
+            "cfg_scale": "{{params.cfg_scale}}",
+            "mode": "{{params.mode}}",
+            "duration": "{{params.duration}}",
+            "aspect_ratio": "{{params.aspect_ratio}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "data.task_id",
+          "urls": "data.task_result.videos[].url",
+          "error": "data.task_status_msg",
+          "status": {
+            "path": "data.task_status",
+            "success": [
+              "succeed"
+            ],
+            "pending": [
+              "submitted",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/videos/text2video/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "aspect_ratio": {
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9"
+            },
+            {
+              "value": "9:16"
+            },
+            {
+              "value": "1:1"
+            }
+          ],
+          "hint": "可灵文生只认 16:9 / 9:16 / 1:1"
+        },
+        "duration": {
+          "type": "text",
+          "default": "5",
+          "hint": "秒，字符串，只填 5 或 10；留空用型号默认"
+        },
+        "mode": {
+          "label": "生成模式 mode",
+          "type": "select",
+          "default": "std",
+          "options": [
+            {
+              "value": "std",
+              "label": "std 标准"
+            },
+            {
+              "value": "pro",
+              "label": "pro 高品质（更贵）"
+            }
+          ],
+          "hint": "pro 画质更好、计费更高；部分型号/时长可能只支持一种"
+        },
+        "negative_prompt": {
+          "label": "反向提示词",
+          "type": "text",
+          "default": "",
+          "hint": "不想出现的内容；留空不发"
+        },
+        "cfg_scale": {
+          "label": "提示词相关性 cfg_scale",
+          "type": "number",
+          "default": "",
+          "min": 0,
+          "max": 1,
+          "hint": "0–1，越大越贴提示词；留空用型号默认"
+        }
+      }
+    },
+    "kling-v2-1-i2v": {
+      "label": "可灵 kling-v2-1 图生视频（首尾帧）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/image2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "refsMode": "base64",
+          "body": {
+            "model_name": "kling-v2-1",
+            "image": "{{refs.images.0}}",
+            "image_tail": "{{refs.images.1}}",
+            "prompt": "{{prompt}}",
+            "negative_prompt": "{{params.negative_prompt}}",
+            "cfg_scale": "{{params.cfg_scale}}",
+            "mode": "{{params.mode}}",
+            "duration": "{{params.duration}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "data.task_id",
+          "urls": "data.task_result.videos[].url",
+          "error": "data.task_status_msg",
+          "status": {
+            "path": "data.task_status",
+            "success": [
+              "succeed"
+            ],
+            "pending": [
+              "submitted",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/videos/image2video/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "duration": {
+          "type": "text",
+          "default": "5",
+          "hint": "秒，字符串，只填 5 或 10；留空用型号默认"
+        },
+        "mode": {
+          "label": "生成模式 mode",
+          "type": "select",
+          "default": "std",
+          "options": [
+            {
+              "value": "std",
+              "label": "std 标准"
+            },
+            {
+              "value": "pro",
+              "label": "pro 高品质（更贵）"
+            }
+          ],
+          "hint": "pro 画质更好、计费更高；部分型号/时长可能只支持一种"
+        },
+        "negative_prompt": {
+          "label": "反向提示词",
+          "type": "text",
+          "default": "",
+          "hint": "不想出现的内容；留空不发"
+        },
+        "cfg_scale": {
+          "label": "提示词相关性 cfg_scale",
+          "type": "number",
+          "default": "",
+          "min": 0,
+          "max": 1,
+          "hint": "0–1，越大越贴提示词；留空用型号默认"
+        }
+      }
+    },
+    "kling-v2-master-t2v": {
+      "label": "可灵 kling-v2-master 文生视频",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/text2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model_name": "kling-v2-master",
+            "prompt": "{{prompt}}",
+            "negative_prompt": "{{params.negative_prompt}}",
+            "cfg_scale": "{{params.cfg_scale}}",
+            "mode": "{{params.mode}}",
+            "duration": "{{params.duration}}",
+            "aspect_ratio": "{{params.aspect_ratio}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "data.task_id",
+          "urls": "data.task_result.videos[].url",
+          "error": "data.task_status_msg",
+          "status": {
+            "path": "data.task_status",
+            "success": [
+              "succeed"
+            ],
+            "pending": [
+              "submitted",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/videos/text2video/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "aspect_ratio": {
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9"
+            },
+            {
+              "value": "9:16"
+            },
+            {
+              "value": "1:1"
+            }
+          ],
+          "hint": "可灵文生只认 16:9 / 9:16 / 1:1"
+        },
+        "duration": {
+          "type": "text",
+          "default": "5",
+          "hint": "秒，字符串，只填 5 或 10；留空用型号默认"
+        },
+        "mode": {
+          "label": "生成模式 mode",
+          "type": "select",
+          "default": "std",
+          "options": [
+            {
+              "value": "std",
+              "label": "std 标准"
+            },
+            {
+              "value": "pro",
+              "label": "pro 高品质（更贵）"
+            }
+          ],
+          "hint": "pro 画质更好、计费更高；部分型号/时长可能只支持一种"
+        },
+        "negative_prompt": {
+          "label": "反向提示词",
+          "type": "text",
+          "default": "",
+          "hint": "不想出现的内容；留空不发"
+        },
+        "cfg_scale": {
+          "label": "提示词相关性 cfg_scale",
+          "type": "number",
+          "default": "",
+          "min": 0,
+          "max": 1,
+          "hint": "0–1，越大越贴提示词；留空用型号默认"
+        }
+      }
+    },
+    "kling-v2-master-i2v": {
+      "label": "可灵 kling-v2-master 图生视频（首尾帧）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/image2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "refsMode": "base64",
+          "body": {
+            "model_name": "kling-v2-master",
+            "image": "{{refs.images.0}}",
+            "image_tail": "{{refs.images.1}}",
+            "prompt": "{{prompt}}",
+            "negative_prompt": "{{params.negative_prompt}}",
+            "cfg_scale": "{{params.cfg_scale}}",
+            "mode": "{{params.mode}}",
+            "duration": "{{params.duration}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "data.task_id",
+          "urls": "data.task_result.videos[].url",
+          "error": "data.task_status_msg",
+          "status": {
+            "path": "data.task_status",
+            "success": [
+              "succeed"
+            ],
+            "pending": [
+              "submitted",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/videos/image2video/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "duration": {
+          "type": "text",
+          "default": "5",
+          "hint": "秒，字符串，只填 5 或 10；留空用型号默认"
+        },
+        "mode": {
+          "label": "生成模式 mode",
+          "type": "select",
+          "default": "std",
+          "options": [
+            {
+              "value": "std",
+              "label": "std 标准"
+            },
+            {
+              "value": "pro",
+              "label": "pro 高品质（更贵）"
+            }
+          ],
+          "hint": "pro 画质更好、计费更高；部分型号/时长可能只支持一种"
+        },
+        "negative_prompt": {
+          "label": "反向提示词",
+          "type": "text",
+          "default": "",
+          "hint": "不想出现的内容；留空不发"
+        },
+        "cfg_scale": {
+          "label": "提示词相关性 cfg_scale",
+          "type": "number",
+          "default": "",
+          "min": 0,
+          "max": 1,
+          "hint": "0–1，越大越贴提示词；留空用型号默认"
+        }
+      }
+    },
+    "kling-v1-6-t2v": {
+      "label": "可灵 kling-v1-6 文生视频",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/text2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model_name": "kling-v1-6",
+            "prompt": "{{prompt}}",
+            "negative_prompt": "{{params.negative_prompt}}",
+            "cfg_scale": "{{params.cfg_scale}}",
+            "mode": "{{params.mode}}",
+            "duration": "{{params.duration}}",
+            "aspect_ratio": "{{params.aspect_ratio}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "data.task_id",
+          "urls": "data.task_result.videos[].url",
+          "error": "data.task_status_msg",
+          "status": {
+            "path": "data.task_status",
+            "success": [
+              "succeed"
+            ],
+            "pending": [
+              "submitted",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/videos/text2video/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "aspect_ratio": {
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9"
+            },
+            {
+              "value": "9:16"
+            },
+            {
+              "value": "1:1"
+            }
+          ],
+          "hint": "可灵文生只认 16:9 / 9:16 / 1:1"
+        },
+        "duration": {
+          "type": "text",
+          "default": "5",
+          "hint": "秒，字符串，只填 5 或 10；留空用型号默认"
+        },
+        "mode": {
+          "label": "生成模式 mode",
+          "type": "select",
+          "default": "std",
+          "options": [
+            {
+              "value": "std",
+              "label": "std 标准"
+            },
+            {
+              "value": "pro",
+              "label": "pro 高品质（更贵）"
+            }
+          ],
+          "hint": "pro 画质更好、计费更高；部分型号/时长可能只支持一种"
+        },
+        "negative_prompt": {
+          "label": "反向提示词",
+          "type": "text",
+          "default": "",
+          "hint": "不想出现的内容；留空不发"
+        },
+        "cfg_scale": {
+          "label": "提示词相关性 cfg_scale",
+          "type": "number",
+          "default": "",
+          "min": 0,
+          "max": 1,
+          "hint": "0–1，越大越贴提示词；留空用型号默认"
+        }
+      }
+    },
+    "kling-v1-6-i2v": {
+      "label": "可灵 kling-v1-6 图生视频（首尾帧）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/image2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "refsMode": "base64",
+          "body": {
+            "model_name": "kling-v1-6",
+            "image": "{{refs.images.0}}",
+            "image_tail": "{{refs.images.1}}",
+            "prompt": "{{prompt}}",
+            "negative_prompt": "{{params.negative_prompt}}",
+            "cfg_scale": "{{params.cfg_scale}}",
+            "mode": "{{params.mode}}",
+            "duration": "{{params.duration}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "data.task_id",
+          "urls": "data.task_result.videos[].url",
+          "error": "data.task_status_msg",
+          "status": {
+            "path": "data.task_status",
+            "success": [
+              "succeed"
+            ],
+            "pending": [
+              "submitted",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/videos/image2video/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "duration": {
+          "type": "text",
+          "default": "5",
+          "hint": "秒，字符串，只填 5 或 10；留空用型号默认"
+        },
+        "mode": {
+          "label": "生成模式 mode",
+          "type": "select",
+          "default": "std",
+          "options": [
+            {
+              "value": "std",
+              "label": "std 标准"
+            },
+            {
+              "value": "pro",
+              "label": "pro 高品质（更贵）"
+            }
+          ],
+          "hint": "pro 画质更好、计费更高；部分型号/时长可能只支持一种"
+        },
+        "negative_prompt": {
+          "label": "反向提示词",
+          "type": "text",
+          "default": "",
+          "hint": "不想出现的内容；留空不发"
+        },
+        "cfg_scale": {
+          "label": "提示词相关性 cfg_scale",
+          "type": "number",
+          "default": "",
+          "min": 0,
+          "max": 1,
+          "hint": "0–1，越大越贴提示词；留空用型号默认"
+        }
+      }
+    },
+    "kling-v1-5-t2v": {
+      "label": "可灵 kling-v1-5 文生视频",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/text2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model_name": "kling-v1-5",
+            "prompt": "{{prompt}}",
+            "negative_prompt": "{{params.negative_prompt}}",
+            "cfg_scale": "{{params.cfg_scale}}",
+            "mode": "{{params.mode}}",
+            "duration": "{{params.duration}}",
+            "aspect_ratio": "{{params.aspect_ratio}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "data.task_id",
+          "urls": "data.task_result.videos[].url",
+          "error": "data.task_status_msg",
+          "status": {
+            "path": "data.task_status",
+            "success": [
+              "succeed"
+            ],
+            "pending": [
+              "submitted",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/videos/text2video/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "aspect_ratio": {
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9"
+            },
+            {
+              "value": "9:16"
+            },
+            {
+              "value": "1:1"
+            }
+          ],
+          "hint": "可灵文生只认 16:9 / 9:16 / 1:1"
+        },
+        "duration": {
+          "type": "text",
+          "default": "5",
+          "hint": "秒，字符串，只填 5 或 10；留空用型号默认"
+        },
+        "mode": {
+          "label": "生成模式 mode",
+          "type": "select",
+          "default": "std",
+          "options": [
+            {
+              "value": "std",
+              "label": "std 标准"
+            },
+            {
+              "value": "pro",
+              "label": "pro 高品质（更贵）"
+            }
+          ],
+          "hint": "pro 画质更好、计费更高；部分型号/时长可能只支持一种"
+        },
+        "negative_prompt": {
+          "label": "反向提示词",
+          "type": "text",
+          "default": "",
+          "hint": "不想出现的内容；留空不发"
+        },
+        "cfg_scale": {
+          "label": "提示词相关性 cfg_scale",
+          "type": "number",
+          "default": "",
+          "min": 0,
+          "max": 1,
+          "hint": "0–1，越大越贴提示词；留空用型号默认"
+        }
+      }
+    },
+    "kling-v1-5-i2v": {
+      "label": "可灵 kling-v1-5 图生视频（首尾帧）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/videos/image2video",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "refsMode": "base64",
+          "body": {
+            "model_name": "kling-v1-5",
+            "image": "{{refs.images.0}}",
+            "image_tail": "{{refs.images.1}}",
+            "prompt": "{{prompt}}",
+            "negative_prompt": "{{params.negative_prompt}}",
+            "cfg_scale": "{{params.cfg_scale}}",
+            "mode": "{{params.mode}}",
+            "duration": "{{params.duration}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "data.task_id",
+          "urls": "data.task_result.videos[].url",
+          "error": "data.task_status_msg",
+          "status": {
+            "path": "data.task_status",
+            "success": [
+              "succeed"
+            ],
+            "pending": [
+              "submitted",
+              "processing"
+            ],
+            "failed": [
+              "failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/v1/videos/image2video/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        }
+      },
+      "params": {
+        "duration": {
+          "type": "text",
+          "default": "5",
+          "hint": "秒，字符串，只填 5 或 10；留空用型号默认"
+        },
+        "mode": {
+          "label": "生成模式 mode",
+          "type": "select",
+          "default": "std",
+          "options": [
+            {
+              "value": "std",
+              "label": "std 标准"
+            },
+            {
+              "value": "pro",
+              "label": "pro 高品质（更贵）"
+            }
+          ],
+          "hint": "pro 画质更好、计费更高；部分型号/时长可能只支持一种"
+        },
+        "negative_prompt": {
+          "label": "反向提示词",
+          "type": "text",
+          "default": "",
+          "hint": "不想出现的内容；留空不发"
+        },
+        "cfg_scale": {
+          "label": "提示词相关性 cfg_scale",
+          "type": "number",
+          "default": "",
+          "min": 0,
+          "max": 1,
+          "hint": "0–1，越大越贴提示词；留空用型号默认"
+        }
+      }
+    }
+  },
+  "models": [
+    {
+      "id": "kling/kling-v2-1",
+      "label": "kling-v2-1 文生视频",
+      "description": "可灵 2.1 文生视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "kling-v2-1-t2v",
+      "billing": "credits",
+      "tier": "flagship",
+      "family": "kling-v2-1",
+      "vendor": "kling",
+      "vendor_label": "可灵 Kling"
+    },
+    {
+      "id": "kling/kling-v2-1-i2v",
+      "label": "kling-v2-1 图生视频（首尾帧）",
+      "description": "可灵 2.1 图生视频：第 1 张图为首帧、第 2 张为尾帧（可选）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.i2v",
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {},
+      "contract": "kling-v2-1-i2v",
+      "billing": "credits",
+      "tier": "flagship",
+      "family": "kling-v2-1",
+      "vendor": "kling",
+      "vendor_label": "可灵 Kling"
+    },
+    {
+      "id": "kling/kling-v2-master",
+      "label": "kling-v2-master 文生视频",
+      "description": "可灵 2.0 Master 文生视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "kling-v2-master-t2v",
+      "billing": "credits",
+      "tier": "flagship",
+      "family": "kling-v2-master",
+      "vendor": "kling",
+      "vendor_label": "可灵 Kling"
+    },
+    {
+      "id": "kling/kling-v2-master-i2v",
+      "label": "kling-v2-master 图生视频（首尾帧）",
+      "description": "可灵 2.0 Master 图生视频：第 1 张图为首帧、第 2 张为尾帧（可选）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.i2v",
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {},
+      "contract": "kling-v2-master-i2v",
+      "billing": "credits",
+      "tier": "flagship",
+      "family": "kling-v2-master",
+      "vendor": "kling",
+      "vendor_label": "可灵 Kling"
+    },
+    {
+      "id": "kling/kling-v1-6",
+      "label": "kling-v1-6 文生视频",
+      "description": "可灵 1.6 文生视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "kling-v1-6-t2v",
+      "billing": "credits",
+      "tier": "standard",
+      "family": "kling-v1-6",
+      "vendor": "kling",
+      "vendor_label": "可灵 Kling"
+    },
+    {
+      "id": "kling/kling-v1-6-i2v",
+      "label": "kling-v1-6 图生视频（首尾帧）",
+      "description": "可灵 1.6 图生视频：第 1 张图为首帧、第 2 张为尾帧（可选）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.i2v",
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {},
+      "contract": "kling-v1-6-i2v",
+      "billing": "credits",
+      "tier": "standard",
+      "family": "kling-v1-6",
+      "vendor": "kling",
+      "vendor_label": "可灵 Kling"
+    },
+    {
+      "id": "kling/kling-v1-5",
+      "label": "kling-v1-5 文生视频",
+      "description": "可灵 1.5 文生视频",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "kling-v1-5-t2v",
+      "billing": "credits",
+      "tier": "standard",
+      "family": "kling-v1-5",
+      "vendor": "kling",
+      "vendor_label": "可灵 Kling"
+    },
+    {
+      "id": "kling/kling-v1-5-i2v",
+      "label": "kling-v1-5 图生视频（首尾帧）",
+      "description": "可灵 1.5 图生视频：第 1 张图为首帧、第 2 张为尾帧（可选）",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.i2v",
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {},
+      "contract": "kling-v1-5-i2v",
+      "billing": "credits",
+      "tier": "standard",
+      "family": "kling-v1-5",
+      "vendor": "kling",
+      "vendor_label": "可灵 Kling"
+    }
+  ],
+  "release_version": "0.3.0"
+}

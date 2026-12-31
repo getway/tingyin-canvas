@@ -106,10 +106,10 @@
      （2026-12-12 用户：「失败：thumbTierForCard is not defined」）。
      跟 canvas-img-quality.js 同一口径：出口在就有档位，没有就退回基线近景档。 */
   const FALLBACK_THUMB_W = 800;
-  function thumbTierForCard(cssW, s) {
+  function thumbTierForCard(cssW, s, cssH) {
     const fit = window.__h3ThumbFit;
     if (!fit || typeof fit.forCard !== 'function') return FALLBACK_THUMB_W;
-    try { return fit.forCard(cssW, s) || FALLBACK_THUMB_W; } catch (e) { return FALLBACK_THUMB_W; }
+    try { return fit.forCard(cssW, s, cssH) || FALLBACK_THUMB_W; } catch (e) { return FALLBACK_THUMB_W; }
   }
 
   /* 屏幕坐标 → 世界坐标（同 canvas-node-ux.js 的反推实现） */
@@ -165,30 +165,36 @@
     const title = esc(nodeTitle(n));
     let media = '';
     if (kind === 'text') {
-      media = `<div class="h3-card"><div class="h3-node-text">${esc(n.text || '空提示词')}</div></div>`;
+      media = `<div class="h3-card"><div class="h3-node-text"><span class="h3-node-text-in">${esc(n.text || '空提示词')}</span></div></div>`;
     } else {
       const it = (n.images && n.images[0]) || null;
       const url = it ? (typeof it === 'string' ? it : (it.url || '')) : '';
       const k = it && it.kind ? it.kind : guessKind(url);
+      /* 极简卡只是骨架，但宽高也得跟基线同一口径：cardW/cardH 优先（长视频/规范卡
+         有这一对），缺省才退回 n.w/n.h（含标题栏 24）。旧写法直接吃 n.w，长视频节点
+         带着创建时的 430 会把 430 宽的媒体框铺进 332 宽的卡里（2026-12-26 溢出）。 */
+      const boxW = Number(n.cardW) || (n.type === 'longform' ? 332 : Number(n.w) || 0);
+      const boxH = Number(n.cardH) || (n.h ? Number(n.h) - 24 : 0);
       if (url && !n._pending) {
         media = k === 'video'
-          ? `<div class="h3-card"><div class="h3-media" style="width:${Number(n.w || 430)}px;height:${Number(n.h ? n.h - 24 : 242)}px"><video src="${esc(url)}" playsinline preload="metadata"></video></div></div>`
+          ? `<div class="h3-card"><div class="h3-media" style="width:${boxW || 430}px;height:${boxH || 242}px"><video src="${esc(url)}" playsinline preload="metadata"></video></div></div>`
           : k === 'audio'
-            ? `<div class="h3-card"><div class="h3-media h3-audio" style="width:${Number(n.w || 332)}px;height:${Number(n.h ? n.h - 24 : 168)}px"><div class="h3-audio-ico">♪</div><audio src="${esc(url)}" controls preload="metadata"></audio></div></div>`
+            ? `<div class="h3-card"><div class="h3-media h3-audio" style="width:${boxW || 332}px;height:${boxH || 168}px"><div class="h3-audio-ico">♪</div><audio src="${esc(url)}" controls preload="metadata"></audio></div></div>`
             : (() => {
               /* 图卡片必须带基线的三件套（h3-canvas.js:1944-1949）：src = 当前档，
                  data-full / data-src = 原图地址，data-thumb-lg = 满宽档。
                  少写一件，远景层就把「96」当成恢复值记下来，放大后升不回去，
                  清晰度层也接不上（它只认 data-full / data-src）——
                  2026-12-12「图片重绘刚出来的节点怎么这么糊」就是少这三件。 */
-              const boxW = Number(n.w || 332);
-              const lg = thumbUrlFor(url, thumbTierForCard(boxW, 1));
-              const th = thumbUrlFor(url, thumbTierForCard(boxW));
-              return `<div class="h3-card"><div class="h3-media" style="width:${boxW}px;height:${Number(n.h ? n.h - 24 : 220)}px"><img src="${esc(th)}" data-full="${esc(url)}" data-src="${esc(url)}"${lg !== th ? ` data-thumb-lg="${esc(lg)}"` : ''} alt="" loading="lazy" decoding="async"></div></div>`;
+              const bw = boxW || 332;
+              const bh = boxH || 220;
+              const lg = thumbUrlFor(url, thumbTierForCard(bw, 1, bh));
+              const th = thumbUrlFor(url, thumbTierForCard(bw, null, bh));
+              return `<div class="h3-card"><div class="h3-media" style="width:${bw}px;height:${bh}px"><img src="${esc(th)}" data-full="${esc(url)}" data-src="${esc(url)}"${lg !== th ? ` data-thumb-lg="${esc(lg)}"` : ''} alt="" loading="lazy" decoding="async"></div></div>`;
             })();
       } else {
         const ph = n._pending ? '导入中…' : (kind === 'video' ? '待生成视频' : kind === 'audio' ? '空音频节点' : '空图片节点');
-        media = `<div class="h3-card"><div class="h3-media" style="width:${Number(n.w || 332)}px;height:${Number(n.h ? n.h - 24 : 220)}px"><div class="h3-ph"><span>${esc(ph)}</span></div></div></div>`;
+        media = `<div class="h3-card"><div class="h3-media" style="width:${boxW || 332}px;height:${boxH || 220}px"><div class="h3-ph"><span>${esc(ph)}</span></div></div></div>`;
       }
     }
     return `<div class="h3-node-head"><b>${title}</b></div>${media}`;
@@ -278,7 +284,9 @@
     }
     const pool = Array.isArray(n.images) ? n.images : [];
     const last = pool[pool.length - 1];
-    return n.finalUrl || (typeof last === 'string' ? last : (last && (last.url || last.path))) || '';
+    /* 只有 n.url 的卡（老 output 节点 images 为空）也要能取到成片：上传视频 /
+       素材卡 / 超分面板取源都走这里，漏了 n.url 会让这类节点取不到源。 */
+    return n.finalUrl || (typeof last === 'string' ? last : (last && (last.url || last.path || last.src))) || n.url || '';
   }
 
   /* 只切指定几张卡的选中态（commit 后把选中交回底图节点时用），不扫全画布 */
@@ -309,8 +317,9 @@
     if (url && img) {
       const box = el.querySelector('.h3-media');
       const cssW = (box && box.offsetWidth) || Number(n.w || 332);
-      const lg = thumbUrlFor(url, thumbTierForCard(cssW, 1));
-      const th = thumbUrlFor(url, thumbTierForCard(cssW));
+      const cssH = (box && box.offsetHeight) || Number(n.h ? n.h - 24 : 220);
+      const lg = thumbUrlFor(url, thumbTierForCard(cssW, 1, cssH));
+      const th = thumbUrlFor(url, thumbTierForCard(cssW, null, cssH));
       img.setAttribute('src', th);
       img.setAttribute('data-full', url);
       img.setAttribute('data-src', url);
@@ -382,11 +391,15 @@
        才退回旧口径（默认项 → 第一个）。2026-12-09 用户：多选两张点「图片编辑」，
        建出来的节点绑着目录里第一个编辑工具（只声明一个槽），面板写着单图 + 指令，
        第二张图根本进不了请求。 */
-    const edits = models.filter(m => m.mode === 'edit');
+    /* 双模模型（modes 同时有 t2i 与 edit）基线 mode 归 t2i，但它真能吃参考图，
+       挑编辑工具时不能把它漏掉 —— 判据看 modes 全集，不只看 mode 单值。 */
+    const edits = models.filter(m => modelEatsRefs(m));
     const wide = Number(want) > 1
       ? edits.filter(m => { const cap = maxRefsOf(m.key); return !cap || cap >= Number(want); })
       : [];
-    const edit = wide.find(m => m.default) || wide[0] || pick(edits);
+    /* 编辑类默认：注册表槽位默认（defaultEdit）优先，其次目录 default 标记 */
+    const edit = wide.find(m => m.defaultEdit) || wide.find(m => m.default) || wide[0]
+      || edits.find(m => m.defaultEdit) || edits.find(m => m.default) || edits[0] || {};
     return {
       /* 编辑类默认项：能接住 want 张的优先，其次目录默认项 */
       edit: edit.key || '',
@@ -469,6 +482,9 @@
   /* 视频节点（上游 addVideoNodeAt h3-canvas.js:5346 的形状） */
   function addVideoNode(s, at) {
     const d = bridgeDefaults();
+    /* 沿用上一次选的时长，不在每次新建时退回写死的 5 秒 */
+    const h = window.__h3 || {};
+    const dur = Number(h.lastDuration ? h.lastDuration() : 5) || 5;
     const n = {
       id: nextVideoIdLocal(s), type: 'minimax',
       x: Math.round((at ? at.x : 0) - 215), y: Math.round((at ? at.y : 0) - 133),
@@ -476,13 +492,13 @@
       nodeKind: 'gen',
       minimaxEngine: 'comfyui',
       workflow: d.video,
-      duration: 5, aspectRatio: '16:9', megapixels: 0.7,
+      duration: dur, aspectRatio: '16:9', megapixels: 0.7,
       selectedSegmentId: '', playhead: 0,
       segments: [], materials: [], inputs: [], running: false
     };
     n.segments = [{
-      id: uid('seg'), start: 0, duration: 5, prompt: '', aspectRatio: '16:9',
-      megapixels: 0.7, refs: [], result: null, results: [], trimIn: 0, trimOut: 5
+      id: uid('seg'), start: 0, duration: dur, prompt: '', aspectRatio: '16:9',
+      megapixels: 0.7, refs: [], result: null, results: [], trimIn: 0, trimOut: dur
     }];
     n.selectedSegmentId = n.segments[0].id;
     s.nodes.push(n);
@@ -558,6 +574,170 @@
     try { window.__h3.renderWires && window.__h3.renderWires(); } catch (e) { }
     scheduleSaveSafe();
     return '';
+  }
+
+  /* ---------------- 参考图 × 模型适配（P0-3，2026-12-18） ----------------
+     病根：先建图片节点（默认文生图）再连入/上传参考图，没有任何一层把
+     「连线变了」翻译成「模型还吃不吃得下」，参考图被送进无 source 槽的
+     工作流静默丢掉、照常报成功。这里收口三件事：
+       1) 冲突判定 imageRefConflict：有参考图但模型 modes 不含 edit/i2i，
+          或张数超过目录 max_refs（cap>0 才算声明了上限；0 是「没声明/
+          不限」，不能拿它当「一张都吃不下」——文生图靠 modes 判）。
+       2) 自动适配 adaptImageNode：用户没显式选过模型（modelPinned 不为
+          true）→ 切到目录里能吃当前张数的默认编辑模型 + toast 明说；
+          显式选过 → 不动，冲突条（dock）+ 生成前确认兜底。
+       3) 观察器 watchImageRefs：连线入口有七八处（基线拖线/资产桥/dock
+          上传/多选/助手），逐个挂钩必漏；按签名轮询 state 一处收口。
+          载入宽限期内只记基线不动作（老画布打开不许被擅自换模型），
+          之后张数变化才适配；删最后一张不切回（只在张数增加/新节点
+          带图出现时适配，减少时什么都不做）。
+     modelPinned 的来源：dock 参数条选模型时显式写；其它入口（模型菜单/
+     完整面板/助手）改 imageModel 被观察器发现「模型变了但不是我切的」
+     时补记 —— 显式选择不该因为入口不同就被自动适配覆盖。老画布没有
+     这个字段 = 未锁定，但载入基线保护它不被打开即改。 */
+  function modelEatsRefs(m) {
+    if (!m) return false;
+    const modes = Array.isArray(m.modes) ? m.modes : [];
+    if (modes.length) return modes.indexOf('edit') >= 0 || modes.indexOf('i2i') >= 0;
+    return m.mode === 'edit';
+  }
+  function imageModelRow(key) {
+    const list = (window.__h3 && window.__h3.imageModels) || [];
+    return list.find(m => m && m.key === key) || null;
+  }
+  function isImageGenNode(n) {
+    if (!n || n.type !== 'image' || n.customModel) return false;
+    const h = window.__h3 || {};
+    try {
+      if (typeof h.nodeKindOf === 'function') return h.nodeKindOf(n) === 'gen';
+    } catch (e) { }
+    return n.nodeKind !== 'asset';
+  }
+  /* 入边参考图张数（与 dock refListOf 同口径：源节点取最终版一张，否则全池；
+     只数图片桶）。 */
+  function refImageCount(s, nodeId) {
+    if (!s) return 0;
+    let count = 0;
+    (s.connections || []).forEach(c => {
+      if (c.to !== nodeId) return;
+      const src = (s.nodes || []).find(x => x.id === c.from);
+      if (!src || !Array.isArray(src.images)) return;
+      const urlOf = it => (typeof it === 'string' ? it : (it && (it.url || it.path || it.src)) || '');
+      const picked = src.finalUrl ? src.images.filter(m => urlOf(m) === src.finalUrl) : [];
+      (picked.length ? picked : src.images).forEach(m => {
+        const url = urlOf(m);
+        if (!url) return;
+        let kind = String((m && m.kind) || '').toLowerCase();
+        if (kind !== 'video' && kind !== 'audio') kind = guessKind(url);
+        if (kind === 'image') count += 1;
+      });
+    });
+    return count;
+  }
+  /* 冲突 = {count, cap, model, reason:'mode'|'cap'}；无冲突/判不了返回 null。
+     模型不在目录（missing）不判：提交前基线已有「目录里没有」拦截。 */
+  function imageRefConflict(n) {
+    const s = st();
+    if (!s || !isImageGenNode(n)) return null;
+    const count = refImageCount(s, n.id);
+    if (!count) return null;
+    const key = String(n.imageModel || '');
+    const model = key ? imageModelRow(key)
+      : ((window.__h3 && window.__h3.defaultImageModel)
+        ? window.__h3.defaultImageModel() : null);
+    if (!model || !model.key) return null;
+    if (!modelEatsRefs(model)) return { count, cap: 0, model, reason: 'mode' };
+    const cap = maxRefsOf(model.key);
+    if (cap && count > cap) return { count, cap, model, reason: 'cap' };
+    return null;
+  }
+  /* 目录里挑一个能吃 count 张的编辑模型（bridgeDefaults 同一份挑选逻辑，
+     不写死 id，AGENTS 6.1）；挑到的仍吃不下就返回 null，不假装适配。 */
+  function pickEditModelFor(count) {
+    const key = bridgeDefaults(count).edit;
+    const model = key ? imageModelRow(key) : null;
+    if (!model || !modelEatsRefs(model)) return null;
+    const cap = maxRefsOf(model.key);
+    if (cap && count > cap) return null;
+    return model;
+  }
+  function adaptImageNode(n, opts) {
+    const conflict = imageRefConflict(n);
+    if (!conflict) return false;
+    if (n.modelPinned) return false;
+    const next = pickEditModelFor(conflict.count);
+    if (!next) {
+      if (!opts || !opts.quiet) {
+        toast('已连 ' + conflict.count + ' 张参考图，但目录里没有能吃下这么多张的编辑模型，'
+          + '参考图不会进请求；换个模型或删掉多余的参考图', true);
+      }
+      return false;
+    }
+    const from = conflict.model;
+    n.imageModel = next.key;
+    /* 同步观察器签名：这是自动适配切的，不是用户显式选的，
+       不许被 watchImageRefs 记成 modelPinned（冲突条一键切换同理）。 */
+    try {
+      const sig = refWatch.sig.get(n.id);
+      if (sig) sig.model = String(next.key);
+    } catch (e) { /* 观察器还没建签名时无事 */ }
+    /* 切到编辑族：画幅/清晰度跟随底图（与 dock alignAspectToModelFamily 同口径） */
+    if (!modelEatsRefs(from)) { n.aspectRatio = '原图'; n.imgLong = 0; }
+    delete n.baseModel; delete n.loraName; delete n.loraStrength; delete n.loras;
+    scheduleSaveSafe();
+    try { if (window.__ndWake) window.__ndWake(3); } catch (e) { }
+    toast('已连 ' + conflict.count + ' 张参考图，模型已自动从「'
+      + (from.label || from.key) + '」切换为「' + (next.label || next.key)
+      + '」（原模型吃不下参考图）');
+    return true;
+  }
+  const refWatch = { sig: new Map(), seededAt: 0, timer: 0 };
+  function watchImageRefs() {
+    const s = st();
+    if (!s || !Array.isArray(s.nodes)) return;
+    if (!toolCaps) { ensureToolCaps(); }
+    /* 画布 JSON 还没到位（state.canvas 为空）不记基线：宽限从载入完成算起，
+       慢载入的老画布也不会被当成「新节点带图出现」擅自换模型。 */
+    if (!s.canvas) return;
+    const now = Date.now();
+    if (!refWatch.seededAt) refWatch.seededAt = now;
+    const graceUntil = refWatch.seededAt + 1500;
+    const seen = new Set();
+    (s.nodes || []).forEach(n => {
+      if (!isImageGenNode(n)) return;
+      seen.add(n.id);
+      const count = refImageCount(s, n.id);
+      const model = String(n.imageModel || '');
+      const prev = refWatch.sig.get(n.id);
+      if (!prev) {
+        refWatch.sig.set(n.id, { count, model });
+        if (now > graceUntil && count > 0) adaptImageNode(n);
+        const cur = refWatch.sig.get(n.id);
+        cur.model = String(n.imageModel || '');
+        cur.count = count;
+        return;
+      }
+      if (prev.model !== model) {
+        /* 不是观察器切的模型变化 = 有人显式选过（模型菜单/面板/助手） */
+        n.modelPinned = true;
+        prev.model = model;
+      }
+      if (count > prev.count) {
+        adaptImageNode(n);
+        prev.model = String(n.imageModel || '');
+      }
+      prev.count = count;
+    });
+    Array.from(refWatch.sig.keys()).forEach(id => {
+      if (!seen.has(id)) refWatch.sig.delete(id);
+    });
+  }
+  function startRefWatch() {
+    if (refWatch.timer) return;
+    ensureToolCaps();
+    refWatch.timer = setInterval(() => {
+      try { watchImageRefs(); } catch (e) { }
+    }, 700);
   }
 
   /* 派生节点落点：
@@ -1665,7 +1845,7 @@
   let plusMenuHost = '';    // 菜单开着时锁定的宿主（鼠标移开不换）
   const connect = {
     pending: false, dragging: false, side: '', hostId: '',
-    startX: 0, startY: 0, lastX: 0, lastY: 0, hoverId: '', raf: 0, listening: false
+    startX: 0, startY: 0, lastX: 0, lastY: 0, hoverId: '', hoverBadId: '', raf: 0, listening: false
   };
 
   /* 点节点 +
@@ -1699,6 +1879,7 @@
     if (isTerminalNode(n)) return [];   // 空汇总壳不再往下游接；带产出的素材节点可以
     return [
       { k: 'new-video', label: '视频片段', icon: KIND_ICON.video },
+      { k: 'new-longform', label: '长视频', icon: KIND_ICON.video },
       { k: 'new-edit', label: '图片编辑', icon: KIND_ICON.image },
       { k: 'new-image', label: '图片生成', icon: KIND_ICON.image },
       { k: 'new-voice', label: '音频生成', icon: KIND_ICON.audio },
@@ -1736,6 +1917,23 @@
     /* 落点：宿主边缘 +72px、端口中线对齐。
        左侧菜单建的是上游节点，方向 新→宿主；右侧菜单建下游，方向 宿主→新。 */
     const at2 = screenToWorld(cx, cy);
+    if (k === 'new-longform') {
+      const ids = connectSet(nodeId);
+      const list = ids.length > 1 ? ids : [nodeId];
+      if (window.__lfd && typeof window.__lfd.createFromNodes === 'function') {
+        const madeLf = window.__lfd.createFromNodes(list, { at: at2, allowEmpty: true });
+        if (madeLf && ids.length > 1 && window.__msel && typeof window.__msel.clear === 'function') {
+          try { window.__msel.clear(); } catch (e) { }
+        }
+        return;
+      }
+      if (window.__longform && typeof window.__longform.createFromSelection === 'function') {
+        window.__longform.createFromSelection(list);
+        return;
+      }
+      toast('长视频组件未加载', true);
+      return;
+    }
     let made = null;
     if (k === 'new-video') made = addVideoNode(s2, at2);
     else if (k === 'new-edit') made = addImageEditNode(s2, at2);
@@ -1743,6 +1941,24 @@
     else if (k === 'new-voice') made = addVoiceNode(s2, at2);
     else if (k === 'new-prompt') made = addPromptNode(s2, at2);
     if (!made) return;
+    const set = connectSet(nodeId);
+    if (set.length > 1) {
+      /* 多选后落空白建节点：与整个选中集相连（左 + → 新节点在上游；右 + → 新节点在下游）。
+         落点保留松手位置（不贴单个宿主），建完清空多选，与 canvas-multi-plus 同口径。 */
+      let linked = 0;
+      const why = [];
+      set.forEach(id => {
+        const r = side === 'l' ? linkNodes(s2, made.id, id) : linkNodes(s2, id, made.id);
+        if (r) why.push(r); else linked += 1;
+      });
+      commit(s2, made, '');
+      if (window.__msel && typeof window.__msel.clear === 'function') {
+        try { window.__msel.clear(); } catch (e) { }
+      }
+      toast('已新建节点并连接 ' + linked + ' 个选中的节点'
+        + (why.length ? '（' + why.length + ' 条跳过：' + why[0] + '）' : ''));
+      return;
+    }
     alignDerived(made, n, side);
     if (side === 'l') commitLink(s2, made, made.id, n.id);
     else commit(s2, made, n.id);
@@ -1760,13 +1976,16 @@
     const r = hostEl ? hostEl.getBoundingClientRect() : { left: cx, right: cx, top: cy };
     const mw = 168;
     const sides = mode === 'single' ? [side] : ['l', 'r'];
+    const selCount = connectSet(nodeId).length;
     sides.forEach(sd => {
       const items = portMenuOptions(n, sd);
       if (!items.length) return;
       const menu = document.createElement('div');
       menu.className = 'ab-menu ab-port-menu' + (sd === side ? ' is-focus' : '');
       menu.dataset.abSide = sd;
-      menu.innerHTML = `<div class="ab-menu-title">${sd === 'l' ? '添加输入' : '添加输出'}</div>`
+      const head = (sd === 'l' ? '添加输入' : '添加输出')
+        + (selCount > 1 ? `（连接选中的 ${selCount} 个节点）` : '');
+      menu.innerHTML = `<div class="ab-menu-title">${head}</div>`
         + '<div class="ab-menu-grid">'
         + items.map(it => `<button data-abm="${it.k}" data-abside="${sd}" title="${esc(it.label)}">`
           + (it.icon || '') + `<span>${esc(it.label)}</span></button>`).join('')
@@ -1910,13 +2129,23 @@
     [plusL, plusR, plusZoneL, plusZoneR].forEach(x => {
       if (x.dataset.abId !== id) x.dataset.abId = id;
     });
-    /* 已连边的端口点绿，变了才写 class */
+    /* 已连边的端口点绿，变了才写 class（多选看整个选中集：全部有入边/出边才点绿） */
     const links = s.connections || [];
-    const sig = id + '|' + links.some(c => c.to === id) + '|' + links.some(c => c.from === id);
+    const set = connectSet(id);
+    const lLinked = set.every(x => links.some(c => c.to === x));
+    const rLinked = set.every(x => links.some(c => c.from === x));
+    const sig = set.join(',') + '|' + lLinked + '|' + rLinked;
     if (sig !== lastLinkedSig) {
       lastLinkedSig = sig;
-      plusL.classList.toggle('is-linked', links.some(c => c.to === id));
-      plusR.classList.toggle('is-linked', links.some(c => c.from === id));
+      plusL.classList.toggle('is-linked', lLinked);
+      plusR.classList.toggle('is-linked', rLinked);
+      if (set.length > 1) {
+        plusL.title = '把目标节点连到选中的 ' + set.length + ' 个节点 · 也可拖到目标节点';
+        plusR.title = '把选中的 ' + set.length + ' 个节点连到目标节点 · 也可拖到目标节点';
+      } else {
+        plusL.title = '插入素材（连到这个节点的输入）· 也可拖到目标节点连线';
+        plusR.title = '新建下游并连线 · 也可拖到目标节点连线';
+      }
     }
   }
 
@@ -2014,12 +2243,81 @@
     plusHoverId = next;
   }, true);
 
+  /* --------------------------- 多选批量连线（2026-12-17） ---------------------------
+   * 用户口径「多选后可以连接节点」：多选 2 个以上节点后，从任一选中节点的 + 拖到
+   * 目标节点，一次把整个选中集连过去（右 + = 选中集 → 目标；左 + = 目标 → 选中集）；
+   * 拖到空白建新节点时同理，新节点与整个选中集相连（与 canvas-multi-plus 的「引用
+   * 选中节点」同口径，连线顺序按从上到下、从左到右）。
+   * 选中集只在 msel 里（canvas-multi-select.js），这里只读不写；单节点时行为不变。
+   * ---------------------------------------------------------------------------- */
+  function liveMulti() {
+    const m = window.__msel;
+    if (!m || typeof m.selection !== 'function') return [];
+    try {
+      const ids = m.selection() || [];
+      return ids.length >= 2 ? ids.slice() : [];
+    } catch (e) { return []; }
+  }
+
+  /* 与 canvas-multi-plus 的 sortIds 同口径：从上到下、从左到右（参考图顺序 P1..Pn） */
+  function sortPos(ids) {
+    const s = st();
+    const nodes = (s && s.nodes) || [];
+    const pos = id => nodes.find(n => n.id === id) || {};
+    return ids.slice().sort((a, b) => {
+      const na = pos(a), nb = pos(b);
+      return ((Number(na.y) || 0) - (Number(nb.y) || 0))
+        || ((Number(na.x) || 0) - (Number(nb.x) || 0));
+    });
+  }
+
+  /* hostId 在多选选中集内且集合 ≥2 → 返回整个选中集（过滤已不在画布的）；
+     否则只返回 [hostId]（单节点旧行为）。 */
+  function connectSet(hostId) {
+    if (!hostId) return [];
+    const multi = liveMulti();
+    if (multi.length < 2 || multi.indexOf(hostId) < 0) return [hostId];
+    const s = st();
+    const live = multi.filter(id => (s && s.nodes || []).some(n => n.id === id));
+    return live.length >= 2 && live.indexOf(hostId) >= 0 ? sortPos(live) : [hostId];
+  }
+
+  /* 计划一组连线：返回 { ids, plan:[[from,to]], reasons }。
+     逐条用 linkReason 校验（含「成环」模拟：前一条成功才进临时连接表）；
+     多选时目标落在选中集内一律拒绝，避免「选中的几个互相连」这种歧义。
+     单节点时与旧实现完全等价（ids=[hostId]）。 */
+  function batchLinks(s, hostId, side, targetId) {
+    const ids = connectSet(hostId);
+    const plan = [], reasons = [];
+    if (ids.length > 1 && targetId && ids.indexOf(targetId) >= 0) {
+      return { ids, plan, reasons: ['目标节点在选中集里，请拖到选中集之外的节点'] };
+    }
+    const tmp = { connections: (s && s.connections || []).slice() };
+    ids.forEach(id => {
+      const from = side === 'r' ? id : targetId;
+      const to = side === 'r' ? targetId : id;
+      const r = linkReason(tmp, from, to);
+      if (r) { reasons.push(r); return; }
+      tmp.connections.push({ from, to });
+      plan.push([from, to]);
+    });
+    return { ids, plan, reasons };
+  }
+
   /* --------------------------- 拖线状态机 --------------------------- */
 
   function connectFrame() {
     if (!connect.pending || !connect.dragging) return;
     const t = resolveTargetAt(connect.lastX, connect.lastY);
-    setConnectHover(t.ok ? t.id : '');
+    /* 可连接性实时提示：兼容 = 目标高亮 + ghost 变绿；不兼容 = 红框 + 提示条
+       写明原因（以前只有松手后一条 toast，拖的过程中看不出连不上）；空白 =
+       提示松手新建。原因文案与 linkReason 同一份，不另编。 */
+    const badId = (!t.ok && t.id && t.reason && t.reason !== '空白') ? t.id : '';
+    setConnectHover(t.ok ? t.id : '', badId);
+    const hint = t.ok ? '松手完成连线 · Esc 取消'
+      : badId ? (t.reason + '，松手不会连接 · Esc 取消')
+        : '松手在空白处新建并连接 · Esc 取消';
+    if (connectHint.textContent !== hint) connectHint.textContent = hint;
     const x1 = connect.startX, y1 = connect.startY, x2 = connect.lastX, y2 = connect.lastY;
     const dx = Math.min(180, Math.max(40, Math.abs(x2 - x1) * 0.45));
     const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
@@ -2050,19 +2348,24 @@
     }
     if (!id) return { ok: false, id: '', reason: '空白' };
     if (!(s.nodes || []).some(n => n.id === id)) return { ok: false, id, reason: '空白' };
-    const from = connect.side === 'r' ? connect.hostId : id;
-    const to = connect.side === 'r' ? id : connect.hostId;
-    const reason = linkReason(s, from, to);
-    return { ok: !reason, id, reason };
+    const b = batchLinks(s, connect.hostId, connect.side, id);
+    if (!b.plan.length) return { ok: false, id, reason: b.reasons[0] || '空白' };
+    return { ok: true, id, reason: '' };
   }
 
-  function setConnectHover(id) {
-    if (connect.hoverId === id) return;
+  function setConnectHover(id, badId) {
+    id = id || ''; badId = badId || '';
+    if (connect.hoverId === id && connect.hoverBadId === badId) return;
     const prev = connect.hoverId && pickEl(connect.hoverId);
     if (prev) prev.classList.remove('ab-connect-target');
+    const prevBad = connect.hoverBadId && pickEl(connect.hoverBadId);
+    if (prevBad) prevBad.style.outline = '';
     const next = id && pickEl(id);
     if (next) next.classList.add('ab-connect-target');
-    connect.hoverId = id || '';
+    const nextBad = badId && pickEl(badId);
+    if (nextBad) nextBad.style.outline = '2px solid rgba(255,92,92,.85)';
+    connect.hoverId = id;
+    connect.hoverBadId = badId;
   }
 
   function enterDragMode() {
@@ -2071,6 +2374,12 @@
     const layer = document.getElementById('nodeLayer');
     if (layer) layer.classList.add('ab-linking');
     (connect.side === 'r' ? plusR : plusL).classList.add('is-active');
+    const set = connectSet(connect.hostId);
+    connectHint.textContent = set.length > 1
+      ? (connect.side === 'r'
+        ? `松手把选中的 ${set.length} 个节点连到目标节点 · Esc 取消`
+        : `松手让目标节点连到选中的 ${set.length} 个节点 · Esc 取消`)
+      : '拖到目标节点完成连线 · Esc 取消';
     connectHint.hidden = false;
     ghostSvg.hidden = false;
     scheduleConnectFrame();
@@ -2085,7 +2394,8 @@
     document.body.classList.remove('ab-connecting-mode');
     const layer = document.getElementById('nodeLayer');
     if (layer) layer.classList.remove('ab-linking');
-    setConnectHover('');
+    setConnectHover('', '');
+    connectHint.textContent = '拖到目标节点完成连线 · Esc 取消';
     plusL.classList.remove('is-active');
     plusR.classList.remove('is-active');
     plusL.classList.remove('is-hover');
@@ -2121,10 +2431,13 @@
         const s = st();
         const reason = side === 'r' ? linkNodes(s, hostId, t.id) : linkNodes(s, t.id, hostId);
         toast(reason || '已连线', !!reason);
+      } else if (t.reason && t.reason !== '空白') {
+        /* 松手在不兼容目标上：只说明原因，不再弹新建菜单
+           （2026-12-18 QA：弹了易误建节点，还以为连上了）。 */
+        toast(t.reason + '，未连接', true);
       } else {
         /* 落空白：只开落点那一侧菜单，
            菜单落在松手位置而不是端口旁 */
-        if (t.reason && t.reason !== '空白') toast(t.reason, true);
         openPlusMenu(x, y, side, hostId, 'single');
       }
     } else {
@@ -2212,6 +2525,8 @@
       if (t === 'pointermove') applyMagnet(e);
     }, { capture: true, passive: true }));
   window.addEventListener('resize', () => { wakePlus(3); });
+  /* 多选选中集变化（框选松手 / Ctrl+点选 / Esc / 清除）也要立刻重算 + 号宿主 */
+  window.addEventListener('msel:change', () => { wakePlus(4); });
   (function plusLoop() {
     /* 按住节点期间不按「还有几帧」走，直接每帧跟：拖动里 pointermove 的节奏
        跟不上节点位移（上游按自己的 rAF 推 transform），靠事件唤醒会掉帧。 */
@@ -2567,8 +2882,9 @@
     right.insertBefore(btn, right.firstChild);
 
     /* 顺序即层级：ghost 线在最底（CSS 里仍 pointer-events:none），热区在圆钮下 */
+    const plusHost = document.getElementById('h3app') || document.body;
     [ghostSvg, connectHint, plusL, plusR, plusZoneL, plusZoneR]
-      .forEach(el => document.body.appendChild(el));
+      .forEach(el => plusHost.appendChild(el));
   }
 
   /* 卡片圆钮独立挂：nodeLayer 是静态标记，DOMContentLoaded 后一定在；
@@ -2598,8 +2914,8 @@
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => { mount(); bootCards(); }, { once: true });
-  } else { mount(); bootCards(); }
+    document.addEventListener('DOMContentLoaded', () => { mount(); bootCards(); startRefWatch(); }, { once: true });
+  } else { mount(); bootCards(); startRefWatch(); }
 
   /* 测试钩子 */
   window.__ab = {
@@ -2619,6 +2935,9 @@
     handleIncoming, minimalNodeHTML, state: () => st(),
     /* 工具上限：建节点按张数挑工具、参数栏提前报超限，都读这一份缓存 */
     ensureToolCaps, maxRefsOf,
+    /* 参考图×模型适配（P0-3）：dock 冲突条/生成前确认共用这一份判定 */
+    imageRefConflict, adaptImageNode, pickEditModelFor, refImageCount,
+    modelEatsRefs, watchImageRefs,
     /* 成片壳吸收判定：排版层（layout-tidy）与补丁层的重绘闸门共用这一份实现，不许各自再写 */
     absorbedIds
   };

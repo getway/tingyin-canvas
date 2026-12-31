@@ -189,7 +189,10 @@ def expect_error(app_id: str, refs: Optional[dict] = None, values: Optional[dict
     try:
         submit(app_id, refs=refs, values=values, prompt=prompt, params=params)
     except Exception as exc:  # noqa: BLE001 - 错误路径要的就是任意异常
-        detail = getattr(exc, "detail", None) or str(exc)
+        detail = getattr(exc, "detail", None)
+        if callable(detail):
+            detail = detail()
+        detail = detail or str(exc)
         return detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)
     return ""
 

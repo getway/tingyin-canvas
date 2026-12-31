@@ -727,9 +727,8 @@
       "label": "时长（秒）",
       "default": 5,
       "min": 1,
-      "max": 15,
       "step": 0.5,
-      "note": "秒是唯一对外单位；内部帧数按 scale 换算器落到 17k+5 网格，禁止让用户填帧数。",
+      "note": "秒是唯一对外单位，不设上限（可填大于 15 秒）；内部帧数按 scale 换算器落到 17k+5 网格，禁止让用户填帧数。",
       "aliases": [
         "value",
         "duration",
@@ -928,12 +927,13 @@
     {
       "id": "upscale_enabled",
       "kinds": [
-        "image"
+        "image",
+        "video"
       ],
       "label": "二采升格",
       "type": "bool",
-      "default": true,
-      "note": "开=先一采再 latent 放大做二次采样，出高清；关=一采 latent 直接解码，省 2-3 倍时间。只有带二采链的工作流支持。"
+      "default": false,
+      "note": "开=一采 6 步后把 latent 放大 1.5× 再二采 4 步（画面更细，实测约 1.7× 耗时）；关=一采直接解码出片（1.0MP，默认）。只有带二采链的模板支持，缺放大器节点包时自动旁路回单采。"
     },
     {
       "id": "sharpen",

@@ -40,8 +40,15 @@
     return ref;
   }
 
-  function finalUrl(n) {
+  /* 入参既可以是节点对象，也可以是节点 id 字符串：调用方有两类 —— 本文件内部
+     一律先 nodeOf(ref) 再传对象；批量放大（canvas-groups.js）与超分面板
+     （canvas-upscale-dialog.js）直接传 id。原先只认对象，传 id 时 nodeFinalUrl
+     不报错、静默返回空串，于是「批量放大」入口整条不出现、超分面板的尺寸预览 /
+     自定义倍数 / 4K 提醒整块失效（2026-12-20 修）。解析统一走 nodeOf，别在
+     调用方各写一份。 */
+  function finalUrl(ref) {
     var b = ab();
+    var n = nodeOf(ref);
     if (n && b && b.nodeFinalUrl) return b.nodeFinalUrl(n) || '';
     return '';
   }
@@ -376,7 +383,16 @@
   function shortLabel(label) {
     var t = String(label || '').trim();
     if (t.length <= TITLE_MAX) return '';
-    return t.slice(0, TITLE_MAX).replace(/[\s·\-–—:：,，/|、]+$/, '');
+    var cut = t.slice(0, TITLE_MAX);
+    /* 截断不能停在半个括号里：「放大 · 视频超分 · RelayVSR 2x（均衡档）」切到第 24 字
+       正好落在左括号上，末尾悬一个「（」像排版坏了（2026-12-20 用户截图）。截断处
+       若落在未闭合的括号组内，整组退回括号前，保留前面完整的描述。 */
+    var open = Math.max(cut.lastIndexOf('（'), cut.lastIndexOf('('));
+    if (open >= 0) {
+      var close = Math.max(cut.lastIndexOf('）'), cut.lastIndexOf(')'));
+      if (close < open) cut = cut.slice(0, open);
+    }
+    return cut.replace(/[\s·\-–—:：,，/|、]+$/, '');
   }
 
   function derive(host, file, label, px, opts) {
@@ -645,10 +661,16 @@
     var cgp = window.__cgp;
     if (cgp && cgp.done) { try { cgp.done(n.id); } catch (e) { } }
     if (b && b.refreshOne && k === 'video') { try { b.refreshOne(n.id); } catch (e) { } }
-    /* refreshOne 只改已有 <video> 的 src；占位卡里没有播放器，就只能整页重画一次 */
+    /* refreshOne 只改已有 <video> 的 src；占位卡里没有播放器，走不到 patch 那条路 ——
+       资产桥会退而把整张卡换成 minimalNodeHTML（只有卡头 + 裸 <video>，没有比例/分辨率
+       角标、没有播放条），并标一个 _html='ab:minimal:<id>' 等「下一次」整页 render 再重建。
+       那个 <video> 已经带 src，所以「没有 src 才整页重画」的老判据会漏掉它：产物落地后
+       卡片一直停在极简形态，看上去像放大出来的卡「没有比例和分辨率」（2026-12-19 现场）。
+       这里把 minimal 签名一并当需要重画的判据，完成后立刻回到基线完整卡。 */
     var el = document.getElementById('n_' + n.id);
+    var minimal = !!(el && /^ab:minimal:/.test(String(el._html || '')));
     var v = el && el.querySelector('.h3-media video');
-    if ((!v || !v.getAttribute('src')) && h && h.render) { try { h.render(); } catch (e) { } }
+    if ((minimal || !v || !v.getAttribute('src')) && h && h.render) { try { h.render(); } catch (e) { } }
     if (h && h.scheduleSave) { try { h.scheduleSave(); } catch (e) { } }
     if (h && h.focusNode) { try { h.focusNode(n.id); } catch (e) { } }
     toast('已生成新节点：' + label);
@@ -678,33 +700,101 @@
      `extra` 是这次失败的现场（模型 / 参数 / 任务号），一条落进节点数据给红条重放用，
      一条直接交给预览层 —— 卡片上的「AI 诊断」靠它把问题问准（2026-12-13 用户：
      「这个报错怎么没有 copy 以及 ai 诊断，最好都打通」）。 */
-  function markFailed(n, label, message, extra) {
+  /* 从任务结果里挑出符合 kind 的第一个产物（工具重试与 trackPending 共用）。
+     有的任务把产物放 images/videos 桶，有的只放 items；两处都认，别让重试回来
+     报「成功但没有产物」。 */
+  function pickOutput(result, kind) {
+    var k = kind === 'video' ? 'video' : 'image';
+    var direct = result && result[k === 'video' ? 'videos' : 'images'];
+    if (Array.isArray(direct) && direct[0]) return String(direct[0]);
+    var items = (result && result.items) || [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i] || {};
+      if (!it.url) continue;
+      var ik = it.kind || (/\.(mp4|mov|webm|mkv)(\?|$)/i.test(it.url) ? 'video' : 'image');
+      if (ik === k) return String(it.url);
+    }
+    return '';
+  }
+
+  function markFailed(n, label, message, extra, retrySpec) {
     if (!n) return;
     var h = h3(), b = ab();
     var msg = String(message == null ? '' : message).replace(/\s+/g, ' ').trim() || '任务失败';
     var prev = n.pending || {};
     var detail = extra || prev.detail || null;
+    /* 可重放请求跟着失败状态一起落盘：刷新后 resumePending 仍能把「重试」接回来 */
+    var retry = retrySpec || prev.retry || null;
     n.pending = {
       label: label || prev.label || '任务',
       t0: prev.t0 || Date.now(),
       failed: msg,
-      detail: detail
+      detail: detail,
+      kind: prev.kind || (retry && retry.kind) || '',
+      retry: retry
     };
     delete n.pending.taskId;
     var cgp = window.__cgp;
     /* 先重画卡片（标题、空壳样式回到正常态），再把红条贴上去：顺序反过来会被重建冲掉 */
     if (b && b.renderNodeLocal) { try { b.renderNodeLocal(n.id); } catch (e) { } }
-    if (cgp && cgp.error) { try { cgp.error(n.id, msg, { detail: detail }); } catch (e) { } }
+    if (cgp && cgp.error) {
+      try {
+        cgp.error(n.id, msg, { detail: detail,
+          retry: retry ? function () { return resubmitDerived(n); } : null });
+      } catch (e) { }
+    }
     if (h && h.scheduleSave) { try { h.scheduleSave(); } catch (e) { } }
     toast((label || '任务') + ' 失败：' + msg, true);
   }
 
+  /* 按落盘的重放说明重新提交（工具类失败卡上的「重试」唯一实现）：
+     · 同一张占位卡接着用，不新建节点、不重开弹窗；
+     · body 原样带回去（参数 / 通道 / 素材槽都保持用户那次的选择），只把
+       snapshot.node_id 钉回本卡，进度与产物继续长在这张卡上；
+     · 失败再标红并保留重试入口，成功走 trackPending → commitDerived 收尾。 */
+  function resubmitDerived(n) {
+    var prev = (n && n.pending) || {};
+    var spec = prev.retry;
+    if (!n || !spec || !spec.url) return Promise.resolve(null);
+    var label = spec.label || prev.label || '任务';
+    var kind = spec.kind === 'video' ? 'video' : 'image';
+    var detail = prev.detail || spec.detail || null;
+    /* 深拷一份再改：spec.body 留在 pending.retry 里，下一次失败还能接着重试 */
+    var body = {};
+    try { body = JSON.parse(JSON.stringify(spec.body || {})); } catch (e) { body = {}; }
+    body.snapshot = body.snapshot || {};
+    body.snapshot.node_id = n.id;
+    if (!body.snapshot.canvas_id) body.snapshot.canvas_id = canvasId();
+    if (!body.snapshot.label) body.snapshot.label = label;
+    n.pending = { label: label, taskId: '', t0: Date.now(), kind: kind,
+                  detail: detail, retry: spec };
+    var cgp = window.__cgp;
+    if (cgp && cgp.watch) { try { cgp.watch(n.id, label); } catch (e) { } }
+    var h = h3();
+    if (h && h.scheduleSave) { try { h.scheduleSave(); } catch (e) { } }
+    return jsonFetch(spec.url, body).then(function (info) {
+      if (!info || !info.task_id) throw new Error('重试没有返回任务号');
+      n.pending.taskId = info.task_id;
+      if (detail && typeof detail === 'object') detail.taskId = info.task_id;
+      if (spec.resize && Number(info.width) > 0 && Number(info.height) > 0) {
+        resizeDerived(n, info.width, info.height);
+      }
+      if (h && h.scheduleSave) { try { h.scheduleSave(); } catch (e) { } }
+      trackPending(n, info.task_id, label, kind, spec);
+      return n;
+    }).catch(function (err) {
+      markFailed(n, label, err && err.message ? err.message : err, detail, spec);
+      return null;
+    });
+  }
+
   /* 一个占位节点正在跟着一个任务跑：进度铺在它自己身上，成功后回写产物。
      tracking 是内存里的去重表（不写进节点数据，免得跟着存盘）。
-     kind 默认 video（插帧）；放大 / 超分传 'image'，产物从 result.images 取。 */
+     kind 默认 video（插帧）；放大 / 超分传 'image'，产物从 result.images 取。
+     retrySpec 可选：任务失败时一并记进失败卡，供「重试」原样再提交。 */
   var tracking = Object.create(null);
 
-  function trackPending(n, taskId, label, kind) {
+  function trackPending(n, taskId, label, kind, retrySpec) {
     if (!n || !taskId || tracking[n.id]) return;
     var k = kind === 'image' ? 'image' : 'video';
     tracking[n.id] = label || n.pending && n.pending.label || '插帧';
@@ -712,13 +802,18 @@
     /* taskId 一起登记：卡片右上角的「取消」靠它发 /cancel（没有任务号就只显示进度） */
     if (cgp && cgp.watch) { try { cgp.watch(n.id, tracking[n.id], taskId); } catch (e) { } }
     waitTask(taskId).then(function (result) {
-      var out = k === 'image'
-        ? ((result && result.images && result.images[0]) || '')
-        : ((result && result.videos && result.videos[0]) || '');
+      var out = pickOutput(result, k);
       if (!out) throw new Error(k === 'image' ? '任务没有返回图片' : '插帧没有返回视频');
-      commitDerived(n, out, tracking[n.id], k);
+      if (k !== 'image') { commitDerived(n, out, tracking[n.id], k); return null; }
+      /* 图片产物要量到真实像素再落卡，否则重试/刷新接回来的卡只能停在占位尺寸 */
+      return loadImage(out).then(function (img) {
+        commitDerived(n, out, tracking[n.id], 'image',
+          img ? { w: img.naturalWidth, h: img.naturalHeight } : null);
+      }, function () {
+        commitDerived(n, out, tracking[n.id], 'image', null);
+      });
     }).catch(function (err) {
-      markFailed(n, tracking[n.id], err && err.message ? err.message : err);
+      markFailed(n, tracking[n.id], err && err.message ? err.message : err, null, retrySpec);
     }).then(function () {
       delete tracking[n.id];
     });
@@ -736,10 +831,15 @@
       if (!p) return;
       if (p.failed) {
         /* 上一轮就失败了：任务已经没了，但红条要重放回来（卡本来就留在画布上）。
-           失败现场（detail）一起带上，「AI 诊断」刷新后仍然问得准。 */
+           失败现场（detail）一起带上，「AI 诊断」刷新后仍然问得准；有可重放请求的
+           同时把「重试」接回来，刷新后不必回原节点重开工具。 */
         var cgp = window.__cgp;
         if (cgp && cgp.error) {
-          try { cgp.error(n.id, p.failed, { detail: p.detail || null }); } catch (e) { }
+          try {
+            var retry = (p.retry && p.retry.url)
+              ? function () { return resubmitDerived(n); } : null;
+            cgp.error(n.id, p.failed, { detail: p.detail || null, retry: retry });
+          } catch (e) { }
         }
         return;
       }
@@ -748,7 +848,7 @@
         return;
       }
       if (Date.now() - Number(p.t0 || 0) > 30 * 60 * 1000) { delete n.pending; return; }
-      trackPending(n, p.taskId, p.label, p.kind);
+      trackPending(n, p.taskId, p.label, p.kind, p.retry || null);
     });
   }
 
@@ -763,20 +863,24 @@
     if (!ph) return Promise.resolve(null);
     var cgp = window.__cgp;
     if (cgp && cgp.watch) { try { cgp.watch(ph.id, label); } catch (e) { } }
-    return jsonFetch('/api/canvas/tools/interpolate', {
+    var body = {
       video: url,
       multiplier: mult,
       snapshot: { node_id: ph.id, canvas_id: canvasId() }
-    }).then(function (info) {
+    };
+    var spec = { url: '/api/canvas/tools/interpolate', body: body,
+                 kind: 'video', label: label, resize: true };
+    ph.pending = { label: label, t0: Date.now(), retry: spec };
+    return jsonFetch(spec.url, body).then(function (info) {
       if (!info || !info.task_id) throw new Error('插帧任务没起来');
-      ph.pending = { label: label, taskId: info.task_id, t0: Date.now() };
+      ph.pending = { label: label, taskId: info.task_id, t0: Date.now(), retry: spec };
       resizeDerived(ph, info.width, info.height);
       if (info.silent_added) toast('这个视频没有音轨，已补一条静音轨再插帧');
       else if (info.guessed_fps) toast('没探到源帧率，按 24fps 算输出帧率');
-      trackPending(ph, info.task_id, label);
+      trackPending(ph, info.task_id, label, 'video', spec);
       return ph;
     }).catch(function (err) {
-      markFailed(ph, label, err && err.message ? err.message : err);
+      markFailed(ph, label, err && err.message ? err.message : err, null, spec);
       return null;
     });
   }
@@ -836,31 +940,43 @@
     } else if (item.k === 'first' || item.k === 'last') {
       quickFrame(n, item.k);
     } else if (item.k === 'tool') {
-      runTool(n, item.slot);
+      runTool(n, item.slot, item.pick);
     } else {
       runImageOp(n, item.k);
     }
   }
 
   /* 「设置 → 画布工具」里绑好的工具入口：视频走 video.tools 分组，图片走 image.tools。
-     出厂不带实现的入口（视频高清）没绑就不出现 —— 不给假入口（2026-11-25 的教训：
-     菜单里有、点下去报错）。标签直接写现在指向哪个应用，用户不必点开才知道跑的是哪条。 */
+     出厂不带实现的入口没绑就不出现 —— 不给假入口（2026-11-25 的教训：
+     菜单里有、点下去报错）。只有一条候选时标签直接写现在指向哪个应用；
+     有多条候选（如视频高清：RelayVSR 2x / 4x、SeedVR2、FlashVSR…）点开先选工作流，
+     标签就不必只报默认那一条。 */
   function toolItems(kind) {
     var links = window.__toolLinks;
     if (!links || typeof links.byGroup !== 'function') return [];
     var rows = kind === 'video' ? links.byGroup('video.tools') : links.byGroup('image.tools');
     return rows.map(function (b) {
+      /* 内置槽位点下去先按候选选工作流（视频高清：RelayVSR 2x / 4x、SeedVR2、FlashVSR…）；
+         用户自己加的槽位仍直接跑绑定那条（他绑的就是他要的）。
+         只有一条候选时标签直接写现在指向哪个应用。 */
+      var multi = !b.custom && ((b.candidates || []).length > 1);
       return {
         k: 'tool',
         slot: b.id,
-        label: b.label + '…（' + links.appName(b) + '）',
+        pick: !b.custom,
+        label: b.label + '…' + ((b.custom || !multi) ? '（' + links.appName(b) + '）' : ''),
         tip: b.tip || '用「设置 → 画布工具」里关联的应用跑一遍；产物落新节点，原片不动'
       };
     });
   }
 
-  function runTool(n, slotId) {
+  function runTool(n, slotId, pick) {
     var links = window.__toolLinks;
+    if (pick && links && typeof links.pickSlot === 'function') {
+      links.pickSlot(slotId, n && n.id)
+        .catch(function (err) { toast((err && err.message) || '提交失败', true); });
+      return;
+    }
     if (!links || typeof links.pickAndRun !== 'function') {
       toast('工具配置还没加载，刷新后再试', true);
       return;
@@ -944,6 +1060,8 @@
       trackPending: trackPending,
       /* 任务失败：卡留在画布上标红（唯一实现，别在调用方各写一套「删卡 + toast」） */
       markFailed: markFailed,
+      /* 按落盘的重放说明重新提交（失败卡「重试」的执行端；刷新后也能用） */
+      resubmitDerived: resubmitDerived,
       resizeDerived: resizeDerived,
       resumePending: resumePending,
       deriveSpot: deriveSpot,

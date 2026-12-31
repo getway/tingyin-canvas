@@ -117,8 +117,9 @@ html[data-h3-far="1"] #nodeLayer .h3-card {
   transition: none !important;
 }
 
-/* 5. 356 条 SVG 线：远景态不需要抗锯齿描边。 */
+/* 5. 千级 SVG 线：远景态不需要抗锯齿描边，也不需要 120px 宽的点击热区线（砍半 SVG path 数与命中开销）。 */
 html[data-h3-far="1"] #wireLayer { shape-rendering: optimizeSpeed; }
+html[data-h3-far="1"] #wireLayer .h3-wire-hit { display: none !important; }
 
 /* 6. 远景态把 + 号 / 工具条收起了，给一句说明，免得用户以为功能坏了。
       伪元素不进 DOM，不影响 dock 的 querySelector 和事件委托。 */

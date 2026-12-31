@@ -1,21 +1,8 @@
 # -*- coding: utf-8 -*-
 """数据隔离门禁：测试脚本只许写临时数据根，绝不碰用户机器上的真实配置。
 
-为什么单独一个文件
-------------------
-2026-12-12 真实事故：`SIMPLE_HOME` 在用户机器上**本来就是设好的**（桌面版指向
-`%LOCALAPPDATA%\\tingyin-canvas`），但几个测试脚本写的是「没设才设临时目录」——
-在那台机器上等于没隔离。跑一次门禁，`exec_pool.save()` 就把夹具端点写进了用户的
-执行端池子：
-
-    ep-a  → http://127.0.0.1:8188
-    ep-b  → http://127.0.0.1:8189
-    ep-off→ http://127.0.0.1:9999（停用）
-
-用户的「仙宫云1」（`https://72m788qnw0t9dd4t-8188.container.x-gpu.com`）被顶掉，
-蒙版工作室的执行渠道下拉只剩本机，局部重绘全打到没开的 8188：
-`上传到 ComfyUI (http://127.0.0.1:8188) 失败: {WinError 10061}`。用户看到的
-现象是「怎么都是本机的」，而代码里没有任何一处是这么写的 —— 是测试改了他的配置。
+在已有数据目录的机器上，条件式隔离会让测试把执行端夹具写进实际配置，
+导致已配置的远程执行端消失。每次测试都必须显式选择隔离目录。
 
 两条规矩，一条查写法、一条查后果
 --------------------------------
@@ -77,7 +64,7 @@ class DataIsolationTests(unittest.TestCase):
         names = {p.name for p in _scripts()}
         self.assertGreaterEqual(len(names), 20, "tests 目录扫描口径变了")
         self.assertIn("test_gen_upload_target.py", names)
-        self.assertIn("test_core.py", names)
+        # test_core.py 只在公开统一分支树里（>1MB 连接器推不了），dev 树不强制
 
 
 if __name__ == "__main__":

@@ -443,12 +443,28 @@ def _model_pool(info: dict) -> set[str]:
 
 
 def check_ffmpeg() -> dict:
-    from . import procutil
+    from . import ffmpeg_setup
 
-    if procutil.ffmpeg_available():
-        return _item("ffmpeg", "ffmpeg", OK, "可用（画布合成 / 缩略图）")
+    st = ffmpeg_setup.state()
+    if st.get("ready"):
+        source = st.get("source") or ""
+        label = {"auto": "自动安装", "bundled": "随包集成", "env": "环境变量指定",
+                 "imageio": "imageio 兜底", "system": "系统安装"}.get(source, source)
+        detail = "可用（画布合成 / 缩略图 / 锚点接续）"
+        if label:
+            detail += f" · {label}"
+        if not st.get("complete"):
+            detail += " · 缺 ffprobe（时长探测降级）"
+        return _item("ffmpeg", "ffmpeg", OK, detail)
+    if st.get("installing"):
+        pct = int(st.get("progress") or 0)
+        return _item("ffmpeg", "ffmpeg", WARN, "自动安装中",
+                     f"正在后台下载 ffmpeg（{pct}%），完成后重试即可")
+    if st.get("error"):
+        return _item("ffmpeg", "ffmpeg", WARN, "未找到（自动安装失败）",
+                     str(st.get("error"))[:200] + "；可设置 SIMPLE_FFMPEG_URL 指定下载源后重启")
     return _item("ffmpeg", "ffmpeg", WARN, "未找到",
-                 "视频缩略图与本地合成会降级；放进 PATH 即可")
+                 "已开启后台自动安装；也可设置 SIMPLE_FFMPEG_URL 或把 ffmpeg/ffprobe 放进 tools/ffmpeg/bin")
 
 
 # --------------------------------------------------------------------------

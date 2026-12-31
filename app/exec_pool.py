@@ -19,6 +19,7 @@ ComfyUI 执行端进程**（每个 URL 一台），主服务本身只用一个�
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -31,13 +32,14 @@ from typing import Any, Callable, Iterable, Optional
 
 import httpx
 
-from . import config, diag, exec_live, node_secrets, plugin_spec
+from . import config, diag, exec_live, node_secrets, plugin_spec, proxy_env
 
 # 契约常量、ExecPoolError 与 normalize 下沉到叶子模块 app/exec_contract.py：包规范
 # （plugin_spec）装包时就要校验同一份契约，而本模块反过来要读插件目录与内置声明。
 # 名字照旧从这里导出，老调用方一行不用改。
 from .exec_contract import (DEAD_PENALTY, DEFAULT_POLICY, DEFAULT_TIMEOUTS,  # noqa: F401
-                            MAX_CONCURRENCY, MAX_ENDPOINTS, MAX_WORKERS, MODES, POLICIES,
+                            MAX_CONCURRENCY, MAX_ENDPOINTS, MAX_ENDPOINTS_TOTAL,
+                            MAX_WORKERS, MODES, POLICIES,
                             TIMEOUT_BOUNDS, VERSION, ExecPoolError, normalize)
 
 
@@ -144,10 +146,42 @@ def reset(pid: str) -> dict:
 
 def public(pid: str, cfg: Optional[dict] = None) -> dict:
     cfg = cfg or load(pid)
+    enabled = sum(1 for ep in cfg["endpoints"] if ep.get("enabled"))
     return {**cfg, "pid": pid, "policies": list(POLICIES), "modes": list(MODES),
-            "limits": {"endpoints": MAX_ENDPOINTS, "concurrency": MAX_CONCURRENCY,
-                       "workers": MAX_WORKERS},
+            "limits": {"endpoints": MAX_ENDPOINTS, "endpoints_total": MAX_ENDPOINTS_TOTAL,
+                       "concurrency": MAX_CONCURRENCY, "workers": MAX_WORKERS},
+            # 已用/上限摆出来：配满时界面要能说清「8/8，停用或删除一台再加」
+            "usage": {"endpoints_enabled": enabled,
+                      "endpoints_total": len(cfg["endpoints"]),
+                      "endpoints_max": MAX_ENDPOINTS},
             "defaults": DEFAULT_TIMEOUTS}
+
+
+def delete_endpoint(pid: str, endpoint_id: str) -> dict:
+    """从执行池里删掉一台执行端，释放名额（连同它的 token 密钥文件）。
+
+    以前只有停用、没有删除：仙宫云每次开机注册新 URL 吃一槽，销毁只删渠道，
+    累计 8 个地址后新地址再也加不进来且界面内无解（2026-12-22 P0）。
+    最后一台不许删——删完就没有执行端可用，先加一台新的再删旧的。
+    渠道引用清理由 channels.delete_node 一并做，这里只动池子本身。
+    """
+    cfg = load(pid)
+    rows = cfg["endpoints"]
+    hit = next((ep for ep in rows if str(ep.get("id")) == str(endpoint_id)), None)
+    if hit is None:
+        raise ExecPoolError(f"执行端不存在：{pid}:{endpoint_id}")
+    if len(rows) <= 1:
+        raise ExecPoolError("这是池里最后一台执行端，删掉就没有机器可用了；"
+                            "先添加一台新的，再删除这台")
+    cfg["endpoints"] = [ep for ep in rows if ep is not hit]
+    saved = save(pid, cfg)
+    if hit.get("token_file"):
+        try:
+            node_secrets.remove(str(hit["token_file"]))
+        except Exception as exc:  # noqa: BLE001 - 密钥文件删不掉不该让删除失败
+            diag.note("exec_pool.delete_endpoint.secret", exc)
+    return {"ok": True, "pid": pid, "removed": f"{pid}:{endpoint_id}",
+            "url": hit.get("url") or "", "usage": saved.get("usage") or {}}
 
 
 def target_of(endpoint: dict, cfg: dict, pid: str = "") -> dict:
@@ -157,9 +191,16 @@ def target_of(endpoint: dict, cfg: dict, pid: str = "") -> dict:
     （node_secrets 里的 0600 密钥文件，用户在渠道页直接粘贴的那种）。
     """
     key = node_secrets.resolve(endpoint)
+    headers = {}
+    if key and str(endpoint.get("auth_type") or "bearer") == "basic":
+        # Basic：用户名在端点配置，密码复用 token 密钥文件（0600），不落明文
+        raw = f"{endpoint.get('auth_user') or ''}:{key}".encode()
+        headers = {"Authorization": "Basic " + base64.b64encode(raw).decode()}
+    elif key:
+        headers = {"Authorization": "Bearer " + key}
     return {"pid": pid, "endpoint_id": endpoint.get("id") or "",
             "base": endpoint["url"],
-            "headers": {"Authorization": "Bearer " + key} if key else {},
+            "headers": headers,
             "timeout": float(cfg["timeouts"]["request"]),
             # 四档超时跟着这一次选中结果走：提交 / 轮询 / 间隔 / 下载各用各的
             "timeouts": dict(cfg["timeouts"])}
@@ -210,9 +251,17 @@ class Pool:
                 if allowed is None or ep["id"] in allowed]
         if not rows:
             return None
-        remote = self._probe() if self.cfg["load_policy"] == "least_queue" else {}
+        # 探活不只服务 least_queue：round_robin / weighted / first_available
+        # 以前不探，离线端照样轮到（「随机可用派给离线本机」就是这条）。
+        # 探到了就把离线端剔出候选；一台都探不到不派（None），由
+        # acquire_for 明确报错，不许回落默认本机地址赌一把。
+        # probe_remote 关着 = 用户明确不要探活，维持老行为（不知道 ≠ 全死）。
+        remote = self._probe()
         if exec_live.none_alive(remote, rows):
             return None
+        if remote:
+            rows = [ep for ep in rows
+                    if remote.get(ep["id"], 0) < DEAD_PENALTY]
         with self.lock:
             policy = self.cfg["load_policy"]
             if policy == "round_robin":
@@ -296,6 +345,49 @@ def pool_for(pid: str) -> Optional[Pool]:
         return pool
 
 
+def _direct_lease(targets: list, groups: dict[str, set[str]],
+                  cancel: Optional[Callable[[], bool]] = None) -> Optional[Lease]:
+    """池未启用时按点名的端点直派（不做池调度计数，release 自然 no-op）。
+
+    只认配置里真实存在且启用的端点；多台候选时探活跳过离线的（全离线
+    仍派第一台，让报错落在用户选的那台上，而不是静默改道本机）。
+    mode=serial 是用户显式「只用默认执行端」，不在这里抢。
+    """
+    if cancel and cancel():
+        return None
+    rows: list[tuple[str, dict, dict]] = []
+    for item in targets:
+        if not isinstance(item, str) or ":" not in item:
+            continue
+        pid, _, eid = item.partition(":")
+        if eid not in groups.get(pid, set()):
+            continue
+        cfg = load(pid)
+        if cfg.get("enabled") or cfg.get("mode") == "serial":
+            continue
+        ep = next((row for row in cfg.get("endpoints") or []
+                   if str(row.get("id")) == eid and row.get("enabled", True)
+                   and str(row.get("url") or "")), None)
+        if ep is not None and all(row[2]["id"] != eid or row[0] != pid
+                                  for row in rows):
+            rows.append((pid, cfg, ep))
+    if not rows:
+        return None
+    picked = rows[0]
+    if len(rows) > 1:
+        try:
+            status = status_many([f"{pid}:{ep['id']}" for pid, _, ep in rows])
+            online = [row for row in rows
+                      if (status.get(f"{row[0]}:{row[2]['id']}") or {}).get("online")]
+            if online:
+                picked = online[0]
+        except Exception:  # noqa: BLE001 - 探活失败按点名顺序派，不改道
+            pass
+    pid, cfg, ep = picked
+    return Lease(pid, str(ep["id"]), target_of(ep, cfg, pid),
+                 total=False, pool=None)
+
+
 def acquire_for(request: dict, cancel: Optional[Callable[[], bool]] = None) -> Optional[Lease]:
     """任务入口：优先按应用勾选的 exec_targets 分流，其次按 root_plugin 找池。
 
@@ -322,10 +414,47 @@ def acquire_for(request: dict, cancel: Optional[Callable[[], bool]] = None) -> O
             # 就别再退回去挑别的池 —— 那等于让任务跑到用户没选的那家。
             pool, allowed = min(
                 candidates, key=lambda it: (it[0].stats()["running"], it[0].pid))
-            return pool.acquire(cancel, allowed)
+            lease = pool.acquire(cancel, allowed)
+            if lease is None:
+                _raise_if_dead(pool, cancel, sorted(allowed))
+            return lease
+        # 点名了端点、但对应池子没启用（pool_for 返回 None）：以前直接落到
+        # 下面 root_plugin / 默认地址，默认渠道明明是远程 5070Ti，任务却连
+        # 本机 127.0.0.1:8188（2026-12-23 远端抽测；数据副本里渠道与端点
+        # 都在、只是 channel_execution 的 enabled 没跟过来，或单远程端点
+        # 没触发 _ensure_pools）。点名的端点真实存在就直派那台，不赌默认址。
+        lease = _direct_lease(targets, groups, cancel)
+        if lease is not None:
+            return lease
     pid = str(req.get("root_plugin") or "")
     pool = pool_for(pid)
-    return pool.acquire(cancel) if pool else None
+    if not pool:
+        return None
+    lease = pool.acquire(cancel)
+    if lease is None:
+        _raise_if_dead(pool, cancel, [])
+    return lease
+
+
+def _raise_if_dead(pool: Pool, cancel: Optional[Callable[[], bool]],
+                   allowed: list[str]) -> None:
+    """池子在、却一台都派不出去时明确报错，不许静默回落默认本机地址。
+
+    以前这里返回 None，tasks._run 就不绑 target 按插件默认地址（本机
+    127.0.0.1:8188）提交：全局默认明明是远程、候选里也有远程，任务却
+    打到离线本机报 Connection refused（2026-12-22 全流程 P1）。
+    两种合法的 None 不拦：用户取消了；mode=serial（「只用默认执行端」，
+    本来就靠回落默认地址）。没配池（pool_for 返回 None）也不走这里。
+    """
+    if cancel and cancel():
+        return
+    if pool.cfg.get("mode") != "thread":
+        return
+    scope = "、".join(allowed) if allowed else "池里全部启用端点"
+    raise ExecPoolError(
+        f"候选执行端都连不上（{scope}），这次没有派单："
+        "确认渠道里那台 ComfyUI 在线（远程渠道先在渠道页点测试），"
+        "或把节点/全局默认渠道改到在线的那台再生成")
 
 
 def release(lease: Lease, failed: bool = False) -> None:
@@ -355,7 +484,8 @@ def check_endpoints(pid: str) -> dict:
         target = target_of(ep, cfg, pid)
         started = time.time()
         try:
-            with httpx.Client(base_url=target["base"], timeout=3, trust_env=False,
+            with httpx.Client(base_url=target["base"], timeout=3,
+                              **proxy_env.httpx_kwargs(target["base"]),
                               headers=target["headers"] or None) as client:
                 res = client.get("/system_stats")
             ok = res.status_code == 200
@@ -412,21 +542,33 @@ def status_of(key: str, timeout: float = STATUS_TIMEOUT,
     else:
         target = target_of(ep, cfg, pid)
         started = time.time()
-        try:
-            with httpx.Client(base_url=target["base"], timeout=timeout,
-                              trust_env=False,
-                              headers=target["headers"] or None) as client:
-                res = client.get("/queue")
-            if res.status_code == 200:
-                data = res.json() or {}
-                run = len(data.get("queue_running") or [])
-                pend = len(data.get("queue_pending") or [])
-                out.update(online=True, running=run, pending=pend, queue=run + pend,
-                           detail="HTTP 200")
-            else:
-                out["detail"] = f"HTTP {res.status_code}"
-        except Exception as exc:  # noqa: BLE001 - 探测失败只是一种状态，不是错误
-            out["detail"] = str(exc)[:80] or exc.__class__.__name__
+        # 探活重试一次：云端刚醒/隧道抖一下时第一次超时不等于离线，第二次
+        # 超时放宽到 max(timeout*2, 2.5)。只重试传输层失败（超时/连接错）；
+        # HTTP 非 200 是对端明确回答，不重试。status_many 并发探多台，
+        # 这里只拖失败的那一台，弹层其余行不等它。缓存口径不变（存最终结果）。
+        for attempt, probe_timeout in enumerate(
+                (timeout, max(timeout * 2, 2.5))):
+            try:
+                with httpx.Client(base_url=target["base"], timeout=probe_timeout,
+                                  **proxy_env.httpx_kwargs(target["base"]),
+                                  headers=target["headers"] or None) as client:
+                    res = client.get("/queue")
+                if res.status_code == 200:
+                    data = res.json() or {}
+                    run = len(data.get("queue_running") or [])
+                    pend = len(data.get("queue_pending") or [])
+                    out.update(online=True, running=run, pending=pend,
+                               queue=run + pend, detail="HTTP 200")
+                else:
+                    out["detail"] = f"HTTP {res.status_code}"
+                break
+            except httpx.TransportError as exc:
+                out["detail"] = str(exc)[:80] or exc.__class__.__name__
+                if attempt == 1:
+                    break
+            except Exception as exc:  # noqa: BLE001 - 探测失败只是一种状态，不是错误
+                out["detail"] = str(exc)[:80] or exc.__class__.__name__
+                break
         out["ms"] = int((time.time() - started) * 1000)
         # 本进程内已经占着执行位的（网关侧计数）：云端刚提交、/queue 还没列出来的
         # 那一小段空档，只看远端会显示「闲置」。

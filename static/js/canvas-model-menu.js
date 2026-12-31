@@ -147,6 +147,9 @@
   /* 不可用要有具体原因：置灰却不说为什么，用户只会反复点。 */
   function availOf(model) {
     if (model.enabled === false) return { ok: false, why: '已停用' };
+    if (model.available === false) {
+      return { ok: false, why: '需自备模型映射' };
+    }
     if (model.needs_config) return { ok: false, why: '密钥未配' };
     return { ok: true, why: '' };
   }
@@ -182,8 +185,33 @@
      不能只看 inputs：KREA2 人物资产流声明了 5 张参考槽，但 ops 是 image.t2i，
      它属于「可带图」而不是「没图跑不了」，不该被折叠。ops 缺失的老模板才按 inputs 猜。 */
   function needsRefOf(model) {
-    var ops = (((model && model.capabilities) || {}).ops || []).map(function (x) { return String(x); });
-    if (ops.some(function (op) { return /\.(t2i|t2v)$/.test(op); })) return false;
+    var caps = (model && model.capabilities) || {};
+    var ops = (caps.ops || []).map(function (x) { return String(x); });
+    var inputs = (model && model.inputs) || {};
+    var meta = null;
+    try { meta = (window.TingyinUI2 && window.TingyinUI2.asset) ? window.TingyinUI2.asset(model.id) : null; } catch (e) {}
+    var mode = String((meta && meta.mode) || '');
+    var brief = [model.id, model.label, (model.tags || []).join(' ')].join(' ').toLowerCase();
+    var derived = model.ops_declared === false || model.ops_source === 'derived' ||
+      caps.ops_source === 'derived';
+    /* 必填底图（局部重绘/移除/扩图等）或任务模式明摆着要底图，不能空手跑：
+       目录对派生 ops 也会塞一个 image.t2i，不能只看 ops 就放行。 */
+    if (inputs.images && inputs.images.required) return true;
+    if (mode === 'image.inpaint' || mode === 'image.outpaint') return true;
+    if (derived && /编辑|重绘|移除|扩图|蒙版|inpaint|outpaint|erase|remove|edit/.test(brief) &&
+        !/图片生成|生图|文生|t2i/.test(brief)) return true;
+    /* 文生图 / 文生视频 / 文生音乐（audio.ttm）都是文本进、空手就能跑；
+       音频模型按实际音频槽区分：音色设计 / 纯配音没有参考音频槽可以空手跑，
+       音色克隆（含 source_audio 槽或必填音频）没有参考音频跑不了，归「必须带素材」。 */
+    if (ops.some(function (op) { return /\.(t2i|t2v|ttm)$/.test(op); })) return false;
+    if (ops.every(function (op) { return op === 'audio.tts'; }) && ops.length) {
+      if (/voicedesign|voice[-_ ]?design|音色设计/.test(brief)) return false;
+      var audIn = inputs.audios || {};
+      var audMax = Number(audIn.max || (audIn.slots && audIn.slots.length) || 0) || 0;
+      if (audIn.required || (audIn.slots || []).indexOf('source_audio') >= 0 ||
+          /voiceclone|voice[-_ ]?clone|clone|克隆/.test(brief)) return true;
+      return audMax > 0 && acceptsOf(model).some(function (r) { return r.kind === 'audio'; });
+    }
     if (ops.length) return true;
     return acceptsOf(model).length > 0;
   }
@@ -289,8 +317,11 @@
      为什么由这里判而不是 lora-picker 自己判：只有本文件认得「节点此刻真正会跑
      哪条目录条目」（customModel / workflow / imageModel 三处反查同一口径）。 */
   function loraAllowed(node) {
+    /* 长视频节点只跑本机 H3 模板（多参 / 口型 / 锚点接续），不参与云端厂商通道 */
+    if (node && String(node.type) === 'longform') return true;
     var model = modelForNode(node);
     if (!model) return true;
+    if (independent(model)) return false;
     var provider = String(model.provider || '');
     if (provider === 'h3' || provider === 'comfy-local') return true;
     var sk = String(model.source_kind || '');
@@ -377,7 +408,9 @@
     var writes = (model && Array.isArray(model.writes)) ? model.writes : [];
     if (writes.length) return null;              // 有真实落点 → 画布自己那套参数管
     if (virtualSizeOf(model)) return null;       // 像素档（1024x1024）走虚拟尺寸卡
-    var out = { kind: kind, ratios: [], ratio: '', duration: null, selects: [], count: false };
+    var out = { kind: kind, ratios: [], ratio: '', duration: null,
+                size: null, selects: [], count: false };
+    var hasOther = false;
     names.forEach(function (name) {
       if (DECL_SKIP.indexOf(name) >= 0) return;
       var d = params[name] || {};
@@ -395,23 +428,40 @@
         out.count = true;
         return;
       }
-      if (name === 'duration_seconds' || name === 'duration') {
-        if (d.min === undefined && d.max === undefined) return;
+      if (name === 'duration_seconds' || name === 'duration' || name === 'seconds') {
+        if (d.min === undefined && d.max === undefined && d.default === undefined) return;
+        var dmin = Number(d.min);
+        /* max 缺省 / null = 不设上限（取消时长上限后本地模板只写下限） */
+        var dmax = (d.max === undefined || d.max === null || !isFinite(Number(d.max)))
+          ? null : Number(d.max);
+        var dlo = isFinite(dmin) ? dmin : 1;
         out.duration = {
           name: name, label: String(d.label || '时长'),
-          min: Number(d.min), max: Number(d.max),
+          min: dlo, max: dmax,
           step: Number(d.step) || 1,
-          def: d.default === undefined ? Number(d.min) : Number(d.default),
+          def: d.default === undefined ? dlo : Number(d.default),
           hint: String(d.hint || '')
         };
         return;
       }
-      /* 其余只摆枚举型（画质这类）；自由数值 / 布尔不在这里铺，留给参数区 */
-      if (options.length < 2) return;
-      out.selects.push({ name: name, label: String(d.label || name),
-                         options: options, value: String(d.default === undefined ? options[0] : d.default) });
+      /* 分辨率档（megapixels）是「清晰度」那颗 pill 的语义位，跟本地模板的
+         megapixels 同档：摆成尺寸下拉，而不是混进参数区。 */
+      if (name === 'megapixels' || name === 'mp') {
+        if (options.length >= 2) {
+          out.size = { name: name, label: String(d.label || '分辨率'),
+                       options: options,
+                       value: String(d.default === undefined ? options[0] : d.default) };
+          return;
+        }
+      }
+      /* 其余一律不上面板（生成模式 / 采样步数 / 画质 / CFG / 种子…）：它们和本地模板
+         的 c_* / switch 参数一样，只在「参数 (N)」表单里带标题与网格按钮出现 ——
+         声明式模型以前把每个 select 都摊成一颗 pill，点开是一摞没有标题的选项列
+         （2026-12-17 用户截图：三组选项堆在同一张卡里），和之前模型的参数面板两套样子。 */
+      hasOther = true;
     });
-    return (out.ratios.length || out.duration || out.selects.length) ? out : null;
+    if (!out.ratios.length && !out.size && !out.duration && !out.count && !hasOther) return null;
+    return out;
   }
 
   /* 当前值：用户在参数卡上选过的以 customParams 为准，没选过用声明默认。
@@ -424,6 +474,12 @@
     if (d.duration) {
       var raw = custom[d.duration.name];
       d.duration.value = raw === undefined ? d.duration.def : Number(raw);
+    }
+    if (d.size) {
+      var rawSize = custom[d.size.name];
+      if (rawSize !== undefined && rawSize !== null && String(rawSize) !== '') {
+        d.size.value = String(rawSize);
+      }
     }
     d.selects.forEach(function (s) {
       if (custom[s.name] !== undefined) s.value = String(custom[s.name]);
@@ -442,24 +498,52 @@
     if (!d) return null;
     var custom = node.customParams || (node.customParams = {});
     if (patch && patch.reset) {
-      delete custom.aspect_ratio;
-      if (d.duration) delete custom[d.duration.name];
-      d.selects.forEach(function (s) { delete custom[s.name]; });
+      /* 整份清掉：声明给的面板只占比例/分辨率/时长，但「参数 (N)」里的值也写在同一份
+         customParams，模板参数区的「恢复默认」也是全清（两处口径一致）。 */
+      node.customParams = {};
+      custom = node.customParams;
     } else if (patch) {
       /* 三个键各自独立：一次调用可能同时改比例与时长（脚本、验收脚本都这么用），
          写成 else-if 就会静默丢掉后面的那个。 */
       if (patch.ratio !== undefined) custom.aspect_ratio = String(patch.ratio);
       if (patch.duration !== undefined && d.duration) {
         /* 按声明步长吸附再夹进声明区间：step 0.5 的模型（1–15 秒半秒一档）写 8.5
-           必须留成 8.5，`Math.round` 会把它改成 9 —— 卡片上选的和提交的不一样。 */
-        var lo = Number(d.duration.min);
-        var hi = Number(d.duration.max);
+           必须留成 8.5，`Math.round` 会把它改成 9 —— 卡片上选的和提交的不一样。
+           声明没写上限于就只保下限；12-12 取消时长上限后本地模板也不再有 max。 */
+        var lo = Number(d.duration.min) || 1;
+        var hi = (d.duration.max === null || d.duration.max === undefined
+          || !isFinite(Number(d.duration.max))) ? null : Number(d.duration.max);
         var st = Number(d.duration.step) > 0 ? Number(d.duration.step) : 1;
         var v = Number(patch.duration);
         if (!isFinite(v)) v = d.duration.def;
+        var asked = v;
         v = lo + Math.round((v - lo) / st) * st;
-        custom[d.duration.name] = Math.max(lo, Math.min(hi, Math.round(v * 1000) / 1000));
+        v = Math.max(lo, hi === null ? v : Math.min(hi, v));
+        v = Math.round(v * 1000) / 1000;
+        /* 超界被钳制时轻提示一次：静默改成另一个值会让人以为没生效 */
+        if (asked < lo - 1e-6 || (hi !== null && asked > hi + 1e-6)) {
+          try {
+            window.TingyinDOM.toast('时长 ' + asked + 's 超出当前模型范围，已自动调整为 ' + v + 's');
+          } catch (e) { /* 提示失败不影响写入 */ }
+        }
+        custom[d.duration.name] = v;
+        /* 同步到节点的通用时长字段 / 当前段：换成本地模板或换另一个声明式模型时
+           还能接着用；以前只存 customParams，一换模板就被 pruneParams 丢掉 →
+           用户又要重设一遍（2026-12-12：「设置了一次以后还要再设置」）。 */
+        node.duration = v;
+        var sseg = null;
+        if (Array.isArray(node.segments) && node.segments.length) {
+          sseg = node.segments.filter(function (x) { return x.id === node.selectedSegmentId; })[0]
+            || node.segments[0];
+        }
+        if (sseg) { sseg.duration = v; sseg.trimOut = v; }
+        try {
+          if (window.__h3 && typeof window.__h3.rememberDuration === 'function') {
+            window.__h3.rememberDuration(v);
+          }
+        } catch (e) { /* 记忆失败不影响写入 */ }
       }
+      if (patch.size !== undefined && d.size) custom[d.size.name] = String(patch.size);
       if (patch.select) custom[patch.select.name] = String(patch.select.value);
     }
     try {
@@ -648,9 +732,9 @@
     if (kind === 'audio') return { aspect: false, size: false, count: false, duration: false };
     return { aspect: landed(['aspect_ratio']),
              size: landed(['megapixels']),
-             duration: landed(['duration', 'duration_seconds']),
+             duration: landed(['duration', 'duration_seconds', 'seconds']),
              count: false };
-  }
+    }
 
   /* 参数条已经摆成 pill 的键：参数区不再重复摆同一个东西（一份值两个控件，
      改错的那个静默不生效）。prompt 永远归画布提示词框。 */
@@ -667,7 +751,7 @@
     } else if (kind !== 'audio') {
       if (v.aspect) owned.push('aspect_ratio');
       if (v.size) owned.push('megapixels');
-      if (v.duration) owned.push('duration_seconds', 'duration');
+      if (v.duration) owned.push('duration_seconds', 'duration', 'seconds');
     }
     return owned;
   }
@@ -725,11 +809,12 @@
   function loadModels(force) {
     if (state.models.length && !force) return Promise.resolve(state.models);
     if (state.loading) return state.loading;
-    state.loading = fetch('/api/gen/models', { headers: { 'Accept': 'application/json' } })
+    state.loading = fetch('/api/gen/models?canvas=1', { headers: { 'Accept': 'application/json' } })
       .then(function (res) { return res.json(); })
       .then(function (data) {
         state.models = data.models || [];
         state.loading = false;
+        restoreHomeImageBinding();
         /* 目录回来时底栏可能还停在「裸 id + 没有参数」（首帧目录没到、或
            豆包这类声明式模型的条目不在旧表里）：重画一次参数条。 */
         try { refreshBarAfterCatalog(); } catch (err) { /* 底栏没就绪时忽略 */ }
@@ -819,6 +904,8 @@
      模型是外部 API 时执行厂商由模型决定，画布上钉的 channelId 对这条链路无效；
      这里就不能再把渠道名报出来，否则 Menu 说「仙云宫-1」、pill 说「A2A Fans」。 */
   function execOf(node) {
+    var bound = modelForNode(node);
+    if (independent(bound)) return {kind: 'native', label: bound.provider_label || '本机独立推理'};
     var vd = vendorOfNode(node);
     if (vd === 'external') {
       var cm = customModelOf(node);
@@ -831,13 +918,14 @@
     if (!cid) return { kind: 'follow', label: '跟随全局 · ' + (state.channelDefault || '本机 ComfyUI') };
     if (cid === 'any') {
       /* 画布执行源选了渠道时，「随机可用」已经收窄成「所选渠道里随机」
-         （h3-canvas.js channelOf）——标签必须跟着说，否则用户以为还会飘到别的机器。 */
+         （h3-canvas.js channelOf）——菜单头与参数条 pill 统一写成「画布 · 渠道」，
+         否则用户以为画布选的渠道没生效、任务还会飘到别的机器。 */
       var scope = '';
       try {
         var cs = (window.__h3.state.canvas && window.__h3.state.canvas.settings) || {};
         scope = String(cs.execChannel || '');
       } catch (e) { scope = ''; }
-      if (scope) return { kind: 'any', label: '随机可用 · 限 ' + (state.channelNames[scope] || scope) };
+      if (scope) return { kind: 'any', label: '画布 · ' + (state.channelNames[scope] || scope) };
       return { kind: 'any', label: '随机可用' };
     }
     return { kind: 'ch', id: cid, label: state.channelNames[cid] || cid };
@@ -872,7 +960,8 @@
            否则选完模板胶囊还写「选择模型」，看起来像没选中。 */
         var curId = currentIdOf(node);
         var cur = curId ? modelOf(curId) : null;
-        var label = cur ? (cur.short || cur.label || curId) : '选择模型';
+        var label = cur ? ((window.TingyinUI2 && window.TingyinUI2.displayName)
+          ? window.TingyinUI2.displayName(cur) : (cur.short || cur.label || curId)) : '选择模型';
         if (pill.textContent !== label) pill.textContent = label;
         pill.style.borderColor = curId ? 'rgba(91,140,255,.55)' : '';
         pill.style.color = curId ? 'var(--st-on-accent)' : '';
@@ -897,6 +986,10 @@
     var paramPill = document.getElementById('paramPill');
     if (modelPill) modelPill.hidden = !!cm;
     if (paramPill) paramPill.hidden = !!(cm && ownsSize);
+    /* UI2：节点素材变了沿用意图路由刷新任务模式提示与 placeholder（手动锁定不覆盖） */
+    try {
+      if (window.TingyinUI2 && window.TingyinUI2.syncIntent) window.TingyinUI2.syncIntent(node);
+    } catch (err) { /* UI2 补丁层缺失不影响参数条 */ }
   }
 
   function openParamsPanel() {
@@ -988,6 +1081,46 @@
       });
     }
     menu.querySelector('.cmm-body').addEventListener('click', function (ev) {
+      /* UI2：锁定 / 恢复自动任务模式、专业模式开关、不兼容行一键适配 */
+      var intentBtn = ev.target.closest('[data-cmm-intent]');
+      if (intentBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var nd0 = currentNode();
+        var ui2c = window.TingyinUI2;
+        if (nd0 && ui2c) {
+          var next = ui2c.setIntentLock(nd0, intentBtn.getAttribute('data-cmm-intent') || '');
+          ui2c.syncIntent(nd0, true);
+          try { window.TingyinDOM.toast(next.locked ? '已手动锁定任务模式：' + next.label
+            : '已恢复自动任务模式：' + next.label); } catch (e) { /* 忽略 */ }
+          paintMenuBody();
+        }
+        return;
+      }
+      var proBtn = ev.target.closest('[data-cmm-pro]');
+      if (proBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (window.TingyinUI2) window.TingyinUI2.setProMode(!window.TingyinUI2.proMode());
+        paintMenuBody();
+        return;
+      }
+      var adaptBtn = ev.target.closest('[data-cmm-adapt]');
+      if (adaptBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var am = modelOf(adaptBtn.getAttribute('data-cmm-adapt'));
+        var nd1 = currentNode();
+        var meta1 = (window.TingyinUI2 && am) ? window.TingyinUI2.asset(am.id) : null;
+        if (nd1 && meta1 && window.TingyinUI2) {
+          window.TingyinUI2.setIntentLock(nd1, meta1.mode);
+          window.TingyinUI2.syncIntent(nd1, true);
+          try { window.TingyinDOM.toast('已把任务模式切到「' + (meta1.mode_label || meta1.mode) +
+            '」，请确认素材满足它的要求'); } catch (e) { /* 忽略 */ }
+          paintMenuBody();
+        }
+        return;
+      }
       /* 系列卡的卡片头：只开合，不选模型（里面每一行才是模型） */
       var ser = ev.target.closest('[data-cmm-series]');
       if (ser) {
@@ -1025,6 +1158,14 @@
       pickModel(item.dataset.id);
       closeMenu();
     });
+    /* 小白引导卡：悬停模型行在右侧显示说明（不改选中、不挡点击） */
+    var bodyEl = menu.querySelector('.cmm-body');
+    bodyEl.addEventListener('mouseover', function (ev) {
+      var hov = ev.target.closest('.cmm-item[data-id]');
+      if (hov && hov.getAttribute('data-id')) guideShow(menu, hov.getAttribute('data-id'));
+      else guideHide(menu);
+    });
+    bodyEl.addEventListener('mouseleave', function () { guideHide(menu); });
 
     loadModels(true)
       .then(function () { paintMenuBody(); })
@@ -1077,6 +1218,8 @@
   }
 
   function itemHtml(model, current, up, nodeKind, compact) {
+    var ui2 = window.TingyinUI2 || null;
+    var shownName = (ui2 && ui2.displayName) ? ui2.displayName(model) : (model.label || model.id);
     var ch = channelOf(model);
     var av = availOf(model);
     /* 列表已在 paintMenuBody 按节点产物收窄，这里再挡一道：视频节点选个出图模型，
@@ -1105,6 +1248,13 @@
     meta.push(eats ? '<span class="cmm-meta-t">可带 ' + esc(eats) + '</span>'
                    : '<span class="cmm-meta-t">纯文本</span>');
     if (open) meta.push('<span class="cmm-meta-t">可调 ' + open + ' 项</span>');
+    /* 专业模式：展示底层原名（UI 上显示的是别名时）与技术指标，默认收起更清爽 */
+    if (!compact && ui2 && ui2.proMode && ui2.proMode()) {
+      var rawName = String(model.label || model.id || '');
+      if (rawName && rawName !== shownName) {
+        meta.push('<span class="cmm-meta-t">原名 ' + esc(rawName) + '</span>');
+      }
+    }
     var cls = 'cmm-item' + (model.id === current ? ' on' : '')
       + (av.ok ? '' : ' cmm-off') + (score > 0 ? ' cmm-fit' : '');
     var noUp = !up.image && !up.video && !up.audio;
@@ -1121,7 +1271,7 @@
     return '<div class="cmm-row">' +
       '<button class="' + cls + '" data-id="' + (av.ok ? esc(model.id) : '') + '"' + title + '>' +
         (model.cover && !compact ? '<img class="cmm-thumb" src="' + esc(model.cover) + '" alt="">' : '') +
-        '<div class="cmm-text"><b>' + esc(compact || model.label || model.id) +
+        '<div class="cmm-text"><b>' + esc(compact || shownName) +
           (score > 0 ? '<i class="cmm-fit-tag" title="' + esc(fitTitle) + '">适配</i>' : '') +
         '</b><em>' + meta.join('') + '</em>' +
         (model.description ? '<span>' + esc(model.description) + '</span>' : '') +
@@ -1257,8 +1407,36 @@
     }
     rows = rows.filter(function (model) { return matchesQuery(model, state.q); });
 
+    /* UI2：意图路由（素材数量/类型 → 任务模式）+ 自动/手动锁定 + 专业模式开关。
+       必须先于下面的兼容过滤赋值：var 会提升，原来这段写在过滤之后，判断那一刻
+       intent / ui2 都还是 undefined，「不兼容当前模式」的分离、折叠与一键适配整段
+       恒不执行（2026-12-20 修）。 */
+    var ui2 = window.TingyinUI2 || null;
+    var intent = null;
+    try { intent = (ui2 && ui2.intentOf) ? ui2.intentOf(node) : null; } catch (err) { intent = null; }
+
+    /* 按当前任务模式分可用的与不兼容的；搜索时全部摊平（搜到的不能藏起来） */
+    var offRows = [];
+    if (intent && kind && ui2 && ui2.modelCompat && !state.q) {
+      var compatRows = [];
+      rows.forEach(function (m) {
+        if (ui2.modelCompat(m, intent)) compatRows.push(m); else offRows.push(m);
+      });
+      rows = compatRows;
+    }
+
     var body = menu.querySelector('.cmm-body');
     var html = [];
+    if (intent && kind) {
+      html.push('<div class="cmm-intent' + (intent.locked ? ' locked' : '') + '">' +
+        '<span class="cmm-intent-txt">任务模式 <b>' + esc(intent.label) + '</b>' +
+        '<em>' + (intent.locked ? '手动锁定' : '自动识别 · ' + esc(intent.reason)) + '</em></span>' +
+        '<button type="button" class="cmm-intent-btn" data-cmm-intent="' +
+          (intent.locked ? '' : esc(intent.mode)) + '">' +
+          (intent.locked ? '恢复自动' : '锁定此模式') + '</button>' +
+        '<button type="button" class="cmm-intent-btn' + (ui2.proMode && ui2.proMode() ? ' on' : '') +
+          '" data-cmm-pro="1" title="专业模式：显示底层原名与技术指标">专业</button></div>');
+    }
     /* 第一行不是「另一个模型」，而是「不单独指定」：节点一旦手选了外部模型就
        覆盖全局默认，选回这一行才重新跟随。名字写出来，才知道跟着谁跑。 */
     html.push('<button class="cmm-item cmm-reset' + (current || staleImage ? '' : ' on') + '" data-id="">' +
@@ -1307,9 +1485,23 @@
         html.push(seriesHtml(card.key, card.list, current, up, kind));
       });
 
+      /* UI2 小白推荐区：当前模式 + 当前素材下最匹配的 2–3 个（已收藏的不重复出现） */
+      var recRows = [];
+      if (intent && kind && ui2) {
+        recRows = plain.filter(function (m) { return !hasFav(m.id); })
+          .slice().sort(function (a, b) { return fitScore(b, up) - fitScore(a, up); })
+          .filter(function (m) { return fitScore(m, up) > 0; })
+          .slice(0, 3);
+      }
+      var recIds = {};
+      recRows.forEach(function (m) { recIds[m.id] = 1; });
       var favRows = plain.filter(function (m) { return hasFav(m.id); });
-      var fitRows = plain.filter(function (m) { return !hasFav(m.id) && fitScore(m, up) > 0; });
-      var restRows = plain.filter(function (m) { return !hasFav(m.id) && fitScore(m, up) <= 0; });
+      var fitRows = plain.filter(function (m) {
+        return !hasFav(m.id) && !recIds[m.id] && fitScore(m, up) > 0;
+      });
+      var restRows = plain.filter(function (m) {
+        return !hasFav(m.id) && !recIds[m.id] && fitScore(m, up) <= 0;
+      });
       var noUp = !up.image && !up.video && !up.audio;
       /* 没连素材：图片节点当下就是文生图，把「必须带素材」的模型收进默认折叠的
          分组。默认视图只剩能直接跑的模型；要编辑时点一下标题就全回来了。 */
@@ -1338,12 +1530,36 @@
           '</div></div>');
       }
 
+      section('小白推荐', recRows, '按当前素材与任务模式挑的，点一下就能用');
       section('常用', favRows, '星标置顶，换画布也记得');
       section('按当前输入推荐', fitRows, noUp ? '不连素材也能直接生成' : '能吃掉你已经连上的素材');
       /* 搜索里找到的、以及节点当前正用着的，都不能藏在折叠里 */
       foldSection('ref', '需要参考图', refRows, '连上素材后会自动排到「推荐」里',
         !!state.q || refRows.some(function (m) { return m.id === current; }));
       section('其余模型', restRows, '');
+    }
+    /* 不兼容当前模式的模型：折叠放最后，写清为什么 + 一键把任务模式切过去 */
+    if (offRows.length && intent) {
+      var offOpen = !!state.fold.off;
+      html.push('<div class="cmm-fold cmm-off-fold' + (offOpen ? ' open' : '') + '">' +
+        '<button type="button" class="cmm-fold-head" data-cmm-fold="off" aria-expanded="' +
+          (offOpen ? 'true' : 'false') + '">不兼容「' + esc(intent.label) + '」<span class="cmm-fold-n">' +
+          offRows.length + '</span>' +
+          '<svg class="cmm-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+            'stroke-width="2"><path d="M6 9l6 6 6-6"/></svg></button>' +
+        '<div class="cmm-fold-body">' +
+          offRows.map(function (m) {
+            var meta = (ui2 && ui2.asset) ? ui2.asset(m.id) : null;
+            return '<div class="cmm-off-row"><div class="cmm-text"><b>' +
+              esc((ui2 && ui2.displayName) ? ui2.displayName(m) : (m.label || m.id)) + '</b>' +
+              '<em><span class="cmm-meta-t">' +
+              esc(meta ? (meta.mode_label || meta.mode) : '') + '</span>' +
+              '<span class="cmm-meta-t">' +
+              esc((ui2 && ui2.incompatReason) ? ui2.incompatReason(m, intent) : '') + '</span></em></div>' +
+              '<button type="button" class="cmm-intent-btn" data-cmm-adapt="' + esc(m.id) +
+              '">一键适配</button></div>';
+          }).join('') +
+        '</div></div>');
     }
     html.push('<div class="cmm-foot">不同模型开放的参数不一样，选中后底部参数栏会跟着动态变化；' +
       '本地与外部 API 的差异也在每行的标签里写清了。</div>');
@@ -1357,20 +1573,71 @@
         + '</div>');
     }
     body.innerHTML = html.join('');
+    try {
+      if (ui2 && ui2.paintPromptHint) ui2.paintPromptHint(node, intent);
+    } catch (err) { /* 引导提示失败不影响菜单 */ }
     placeMenu(menu);
   }
 
-  /* 按钮贴着画布底部时，向下弹会被视口切掉：量完真实高度再决定朝上还是朝下 */
+  /* UI2 小白引导卡：悬停模型时在菜单右侧说明用途 / 素材要求 / 擅长标签 / 底层原名 */
+  function guideHide(menu) {
+    var g = menu && menu.querySelector('.cmm-guide');
+    if (g) g.remove();
+  }
+
+  function guideShow(menu, id) {
+    var model = modelOf(id);
+    if (!model) return;
+    guideHide(menu);
+    var ui2 = window.TingyinUI2 || {};
+    var meta = ui2.asset ? ui2.asset(id) : null;
+    var shown = ui2.displayName ? ui2.displayName(model) : (model.label || model.id);
+    var accepts = acceptsOf(model).map(function (row) {
+      return row.kind === 'image' ? '图片' : row.kind === 'video' ? '视频' : '音频';
+    });
+    var need = needsRefOf(model) ? '必须带参考素材' : (accepts.length
+      ? '可不带素材（也能带 ' + accepts.join(' / ') + '）' : '纯文本');
+    var tags = (model.tags || []).slice(0, 4).map(function (t) { return '#' + t; }).join(' ');
+    var oneLine = (meta && meta.short_desc) || model.description || '在下方选中即可查看可调参数';
+    var g = document.createElement('div');
+    g.className = 'cmm-guide';
+    g.innerHTML = '<b>' + esc(shown) + '</b>' +
+      (meta && meta.mode_label ? '<i class="cmm-guide-mode">' + esc(meta.mode_label) + '</i>' : '') +
+      '<p>' + esc(oneLine) + '</p>' +
+      '<dl><dt>素材要求</dt><dd>' + esc(need) + '</dd>' +
+      (tags ? '<dt>擅长</dt><dd>' + esc(tags) + '</dd>' : '') +
+      '<dt>底层原名</dt><dd>' + esc(String(model.label || model.id || '')) + '</dd></dl>';
+    menu.appendChild(g);
+    var mr = menu.getBoundingClientRect();
+    var w = 236;
+    var left = mr.right + 8 + w <= window.innerWidth ? mr.right + 8 : Math.max(8, mr.left - w - 8);
+    var top = Math.max(8, Math.min(mr.top, window.innerHeight - 230));
+    g.style.left = Math.round(left) + 'px';
+    g.style.top = Math.round(top) + 'px';
+  }
+
+  /* 按钮贴着画布底部时，向下弹会被视口切掉：量完真实高度再决定朝上还是朝下，
+     同时按可用空间限高，避免菜单高过锚点上方空间时向下盖住触发按钮。 */
   function placeMenu(menu) {
     var anchor = menu._anchorRect;
     if (!anchor) return;
     requestAnimationFrame(function () {
       if (!menu.isConnected) return;
+      menu.style.maxHeight = '';
+      var gap = 8;
+      var topEl = document.querySelector('.h3-top');
+      var topBar = topEl ? Math.ceil(topEl.getBoundingClientRect().bottom) : 0;
+      var topSafe = (topBar > 0 && anchor.top - topBar - gap * 2 >= 220) ? (topBar + gap) : 10;
+      var rawAbove = Math.floor(anchor.top - topSafe - gap);
+      var rawBelow = Math.floor(window.innerHeight - anchor.bottom - gap - 10);
       var height = menu.getBoundingClientRect().height;
-      var below = anchor.bottom + 8;
-      var top = (below + height > window.innerHeight - 10)
-        ? Math.max(10, anchor.top - height - 8)
-        : below;
+      var openBelow = (height <= rawBelow) || (height > rawAbove && rawBelow > rawAbove);
+      var avail = openBelow ? rawBelow : rawAbove;
+      if (avail > 0) menu.style.maxHeight = Math.max(160, avail) + 'px';
+      height = menu.getBoundingClientRect().height;
+      var top = openBelow
+        ? Math.round(anchor.bottom + gap)
+        : Math.max(topSafe, Math.round(anchor.top - height - gap));
       menu.style.top = top + 'px';
     });
   }
@@ -1428,13 +1695,11 @@
     return wf;
   }
 
-  /* 换模板就换一套基线。时长：新模板**声明了完整区间**（min/max）且原值落在里面
-     才留，否则落回模板默认 —— 以前一律取默认，于是「明明刚设好 13s，换个模板
-     变 5s」，每次换都白调一遍（2026-12-11 用户：「修改了这个，时间也会重置为
-     5s」）。声明里没有区间就没法判合法性，仍按老口径取默认：口型对齐段继承
-     音频的 15.0833s 切到无损融合（1–15）正属于这一档。清晰度吸附到画布档位，
-     0.71 这种脏值否则显示成「710P」。 */
-  function applyTemplateBaseline(node, model) {
+  /* 换模板就换一套基线。时长沿用原值，新模板声明了边界就把越界值夹到边界，
+     **不再落回模板默认**（2026-12-12 用户：「设置了一次以后还要再设置」）。
+     声明里没写 max = 不设上限（取消时长上限后本地模板只写下限）。
+     只有节点上从来没有时长（prev=0）才取模板默认；清晰度吸附到画布档位。 */
+  function applyTemplateBaseline(node, model, prevDur) {
     var seg = null;
     if (Array.isArray(node.segments) && node.segments.length) {
       seg = node.segments.filter(function (x) { return x.id === node.selectedSegmentId; })[0]
@@ -1442,12 +1707,14 @@
     }
     var decl = (((model || {}).params || {}).duration_seconds) || {};
     var lo = Number(decl.min);
-    var hi = Number(decl.max);
-    var prev = Number(node.duration || (seg && seg.duration) || 0);
-    var hasRange = isFinite(lo) && isFinite(hi);
-    var fits = hasRange && prev > 0 && prev >= lo && prev <= hi;
-    var dur = fits ? prev : Number(decl.default);
+    var hasLo = isFinite(lo);
+    var hi = (decl.max === undefined || decl.max === null || !isFinite(Number(decl.max)))
+      ? null : Number(decl.max);
+    var prev = Number(prevDur || node.duration || (seg && seg.duration) || 0);
+    var dur = prev > 0 ? prev : Number(decl.default);
     if (isFinite(dur) && dur > 0) {
+      if (hasLo) dur = Math.max(lo, dur);
+      if (hi !== null) dur = Math.min(hi, dur);
       node.duration = dur;
       if (seg) { seg.duration = dur; seg.trimOut = dur; }
     }
@@ -1520,9 +1787,21 @@
     if (!node) return;
     var kind = kindOf(node) || 'video';
     closeMenu();
+    var ctx = null, task = '';
+    try {
+      var up = upstreamOf(node) || {};
+      ctx = { images: up.image || 0, videos: up.video || 0, audios: up.audio || 0 };
+      if (window.TingyinUI2 && window.TingyinUI2.intentOf) {
+        var intent = window.TingyinUI2.intentOf(node);
+        task = (intent && intent.mode) || '';
+      }
+    } catch (err) { /* 意图读不到就按 kind 默认走 */ }
     window.ModelPicker.open({
       kind: kind,
+      canvas: true,
       currentId: String((node.customModel && node.customModel.id) || ''),
+      context: ctx,
+      task: task || undefined,
       onPick: function (row) {
         if (!pickModel(row.id, node)) return;
         try {
@@ -1536,6 +1815,46 @@
 
   /* forNode：渠道弹层里点「这一家的某个模型」时，弹层的宿主不一定是当前选中的
      节点（面板可以停在上一个节点上）。传进来就按它写，不传仍按选中节点。 */
+  function independent(model) {
+    return model && (model.provider === 'native' || model.provider === 'tela-studio');
+  }
+
+  // 素材预上传只带 channel_id，不带节点号。用独立通道标记保持并发节点互不影响。
+  var localMediaChannel = '__local_media__';
+  function bindLocalMedia(node, model) {
+    if (independent(model)) {
+      if (node.channelId !== localMediaChannel) node.previousChannelId = node.channelId || '';
+      node.channelId = localMediaChannel;
+    } else if (node.channelId === localMediaChannel) {
+      node.channelId = node.previousChannelId || '';
+      delete node.previousChannelId;
+    }
+  }
+
+  /* 节点上换过模型 = 把这类节点的默认也跟着改掉（注册表槽位默认，写回一次）。
+     后端拒绝（模型不在该槽位）就静默忽略，不打断这次选择。 */
+  function rememberTypeDefault(node, model) {
+    if (!model || !isLocalTool(model) || !model.id) return;
+    var kind = kindOf(node);
+    var slot = '';
+    if (kind === 'video') slot = 'omniVideo';
+    else if (kind === 'audio') slot = 'audio';
+    else if (kind === 'image') {
+      var list = (window.__h3 && window.__h3.imageModels) || [];
+      var hit = list.filter(function (m) { return m && m.catalogId === model.id; })[0];
+      slot = (hit && (hit.needsSource || hit.mode === 'edit')) ? 'i2i' : 't2i';
+    }
+    if (!slot) return;
+    fetch('/api/workflow-registry/default', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slot: slot, item_id: model.id })
+    }).then(function (r) { return r.ok ? r.json() : null; }).then(function (out) {
+      if (!out || !out.ok) return;
+      var h = window.__h3 || {};
+      if (typeof h.noteDefault === 'function') h.noteDefault(slot, model.id, model.workflow || '');
+    }).catch(function () { /* 回写失败不改这次选择 */ });
+  }
+
   function pickModel(id, forNode) {
     var node = forNode || currentNode();
     if (!node) return false;
@@ -1560,6 +1879,7 @@
     /* 兜底守卫：列表已经不列异类模型，但「默认执行端」之外仍可能有别的入口
        或竞态把 id 传进来；写节点前再判一次，视频/图片永远不串台。 */
     if (model && !fitsKind(model, kindOf(node))) return false;
+    bindLocalMedia(node, model);
     if (!id) {
       /* 默认执行端：清掉显式选择，让节点回落到画布默认工作流 */
       parkInline(node, '');
@@ -1625,6 +1945,7 @@
       node.vendor = srcKind === 'external' ? 'external'
         : (srcKind === 'browser' ? 'browser' : 'comfyui');
     }
+    rememberTypeDefault(node, model);
     state.renderedFor = '';
     renderParamsBlock();
     paintPill();
@@ -1691,24 +2012,43 @@
      返回 null 表示这个节点没东西可调（模型查不到 / 什么都没开）。 */
   function paramsBlock(node) {
     var model = node ? modelForNode(node) : null;
-    if (!model) return null;
+    /* LoRA 区独立于「模型开放了哪些参数」：所有节点都能挂（2026-12-22 用户：
+       「对所有节点增加 lora」）。豆包 / 厂商模型没有本地权重，不显示（loraAllowed
+       与后端 LOCAL_PROVIDERS 同口径）。没有模型的节点（语音 / 提示词 / 文本 /
+       素材 / 自定义节点）也给一块只含 LoRA 的参数区，入口不丢。 */
+    var loraOn = !!(window.__loraPicker &&
+                    window.__loraPicker.canLora(node) && loraAllowed(node));
+    if (!model) {
+      if (!loraOn) return null;
+      var bareTitle = String((node && (node.title || node.name)) || (node && node.type) || '节点');
+      return {
+        html: '<div class="cp-head"><b>' + esc(bareTitle) + '</b>'
+          + '<span>该节点没有模型参数，可挂额外 LoRA</span></div>'
+          + '<div class="cp-sec cp-lora">' + window.__loraPicker.html(node) + '</div>',
+        loraOn: true,
+        key: String(node.id) + '|no-model'
+      };
+    }
     var rows = panelDecls(node, model);
     /* 顺序与中文名听统一参数面板（服务端 `param_panel`）：第三方型号的裸键名
        （ratio / seconds / tier）在画布与应用页都摆成同一个中文名、同一行位置。 */
     var spec = paramSpec(model);
     if (spec) rows = orderByPanel(rows, spec);
-    /* LoRA 区独立于「模型开放了哪些参数」：本地 ComfyUI 的模板只要能被画布跑，
-       用户就有权在这一次挂一条打斗 / 风格权重。豆包 / 厂商模型没有本地权重，
-       不显示（loraAllowed 与后端 LOCAL_PROVIDERS 同口径）。 */
-    var loraOn = !!(window.__loraPicker &&
-                    window.__loraPicker.canLora(node) && loraAllowed(node));
     if (!rows.length && !loraOn) return null;
     var groups = groupOrder(model) || panelGroupsOf(spec, rows);
     var bound = !!customModelOf(node);
-    var html = ['<div class="cp-head"><b>' + esc(model.label || model.id || '') + '</b>' +
+    var shownModel = (window.TingyinUI2 && window.TingyinUI2.displayName)
+      ? window.TingyinUI2.displayName(model) : (model.label || model.id || '');
+    var strat = (window.TingyinUI2 && window.TingyinUI2.strategyOf)
+      ? window.TingyinUI2.strategyOf(model.label) : '';
+    var stratTip = '模型内置的采样策略（导入模板标题里原先拼在名称后面）：属实现细节，'
+      + '不随单次生成改动，调整会影响画质基线。';
+    var html = ['<div class="cp-head"><b>' + esc(shownModel) + '</b>' +
       '<span>' + (bound ? '模型开放参数 · 选中才提交，「默认」跟模板'
                        : '模板参数 · 留空按模板默认，填了才随这次生成提交') + '</span>' +
       '<button class="cp-reset" data-cp-reset="1">恢复默认</button></div>',
+      (strat ? '<div class="cp-strategy"><span>采样策略</span><b>' + esc(strat) + '</b>'
+        + '<i class="fp-q" role="img" aria-label="说明" title="' + esc(stratTip) + '">?</i></div>' : ''),
       '<div class="cp-map">' + esc(mapSummary(kindOf(node), model)) + '</div>'];
     var byName = {};
     rows.forEach(function (row) { byName[row.name] = row; });
@@ -1764,7 +2104,21 @@
       box.addEventListener('change', onParamInput);
       box.addEventListener('click', onParamClick);
     }
-    if (loraOn && window.__loraPicker) {
+    /* 调用方没传 loraOn（dock 合并卡只给容器+节点）时按 DOM 里有没有
+       LoRA 块派生：paramsBlock 画出这块时已经过 canLora+loraAllowed
+       判定。以前这里只认显式参数，dock 卡里的 LoRA 选择器从未绑定——
+       选了只改 select 的显示值，node.loras 一直是空，提交体自然没有
+       loras（2026-12-22 全流程 P1）。 */
+    if (loraOn === undefined) {
+      loraOn = !!(box.querySelector && box.querySelector('[data-lora-block]'));
+    }
+    /* 底栏参数卡（dock）只传 (box, node)：非布尔一律按段里有没有
+       LoRA 块自动判定，不能只信调用方传的 loraOn（漏传时下拉只有
+       「不使用」、选完也不落库）。有块就必定绑定并补选项。 */
+    var hasLora = typeof loraOn === 'boolean' ? loraOn
+      : !!(window.__loraPicker && box.querySelector &&
+           box.querySelector('[data-lora-block]'));
+    if (hasLora && window.__loraPicker) {
       window.__loraPicker.bind(box, node);
       window.__loraPicker.paint(box);
     }
@@ -1857,8 +2211,10 @@
     var b = Number(m[2]);
     if (!a || !b) return null;
     var r = a / b;
-    if (r >= 1) return [18, Math.max(5, Math.round(18 / r))];
-    return [Math.max(5, Math.round(18 * r)), 18];
+    /* 与画布参数卡同一口径：长边 20、短边按真实比例半像素步进（4:3→20×15、3:4→15×20） */
+    var short = Math.max(5, Math.round(20 * (r >= 1 ? 1 / r : r) * 2) / 2);
+    if (r >= 1) return [20, short];
+    return [short, 20];
   }
 
   function declDefault(decl) {
@@ -1963,10 +2319,16 @@
         return '<option value="' + esc(v) + '"></option>';
       }).join('') + '</datalist>'
       : '';
-    return '<div class="cp-inline"><input data-cp="' + esc(name) + '" type="text" value="'
-      + esc(value === null || value === undefined ? '' : String(value))
-      + '" placeholder="' + esc(decl.placeholder || cpPlaceholder(name, decl)) + '"'
-      + (listId ? ' list="' + esc(listId) + '"' : '') + '>' + list + '</div>';
+    var multi = !!decl.multiline;
+    var control = multi
+      ? '<textarea data-cp="' + esc(name) + '" rows="3" placeholder="'
+        + esc(decl.placeholder || cpPlaceholder(name, decl)) + '">'
+        + esc(value === null || value === undefined ? '' : String(value)) + '</textarea>'
+      : '<input data-cp="' + esc(name) + '" type="text" value="'
+        + esc(value === null || value === undefined ? '' : String(value)) + '" placeholder="'
+        + esc(decl.placeholder || cpPlaceholder(name, decl)) + '"'
+        + (listId ? ' list="' + esc(listId) + '"' : '') + '>';
+    return '<div class="cp-inline' + (multi ? ' cp-inline-multi' : '') + '">' + control + list + '</div>';
   }
 
   function paramFieldHtml(name, decl, node) {
@@ -1989,6 +2351,13 @@
        与应用页（model-app.js 的 paramRowHtml）同一处理，两个前端不各说各话。 */
     var label = String(decl.label || name);
     var labelHint = String(decl.hint || '');
+    /* UI2：高级参数的中文名与问号 Tooltip 走统一词表（lib/footer-bar.js），
+       应用页与画布参数卡同一种解释，不各写一套注释。 */
+    var fb = window.TingyinFooter || null;
+    if (fb && fb.labelOf) {
+      label = fb.labelOf(name, decl.label);
+      if (!labelHint) labelHint = fb.tipOf(name, decl.hint);
+    }
     if (/lora_?strength/i.test(name)) {
       var loraNodeNo = (String(name).match(/_(\d+)$/) || [])[1] || '';
       label = '模板 LoRA' + (loraNodeNo ? ' ·' + loraNodeNo : ' 强度');
@@ -1997,9 +2366,10 @@
         '；下面「LoRA」区是这次执行额外追加的，两者互不影响' +
         (decl.hint ? ' · ' + decl.hint : '');
     }
+    var qmark = (fb && fb.q) ? fb.q(labelHint) : '';
     return '<div class="cp-field" data-field="' + esc(name) + '">'
       + '<label class="cp-label" title="' + esc(labelHint) + '">'
-      + esc(label) + '</label>' + body + '</div>';
+      + esc(label) + qmark + '</label>' + body + '</div>';
   }
 
   function declEnumOptions(decl) {
@@ -2793,6 +3163,28 @@
     var cm = customModelOf(node);
     if (!cm) return null;
     var model = modelOf(cm.id);
+    if (body.localModelId) {
+      if (!independent(model) || cm.id !== body.localModelId)
+        return { blocked: true, message: '独立模型已切换或不可用，请重新选择' };
+      var localParams = {};
+      Object.keys(model.params || {}).forEach(function (key) {
+        if (key === 'prompt') return;
+        var value = (node.customParams || {})[key];
+        if (key === 'seed' && (value == null || value === '')) {
+          /* 只沿用独立引擎范围内的种子，超出范围时按模型声明随机。 */
+          var explicit = Number((body.filled || {}).seed);
+          value = Number.isInteger(explicit) && explicit > 0 && explicit <= 4294967295
+            ? explicit : (model.params[key] || {}).default;
+        }
+        if (value != null && value !== '') localParams[key] = value;
+      });
+      var localPayload = { model_id: cm.id, prompt: body.filled.prompt, params: localParams,
+        ref_convert: body.localConvert,
+        refs: body.refs || {}, snapshot: body.snapshot, client_id: body.client_id };
+      state.lastRewrite = { model: cm.id, kind: kindOf(node), payload: localPayload,
+        nodeId: nodeId, channel: 'native', label: model.label };
+      return { url: NARROW, body: JSON.stringify(localPayload) };
+    }
     if (!model) return null;
     var kind = kindOf(node);
     if (!kind) return null;
@@ -3104,10 +3496,128 @@
     return Object.assign({}, init, { body: JSON.stringify(body) });
   }
 
+  /* 不走 ComfyUI 执行池的模型（本机独立引擎、本机浏览器渠道、外部 REST API）
+     参考素材直接读本地 assets/，提交前不该把素材上传到 ComfyUI：
+     本机没开 ComfyUI 时，基线 runVideo / buildImageBody / runVoice 会先打
+     /api/upload/ensure，画布选了浏览器 / 外部渠道或节点换了这类模型也会在
+     上传一步报连接拒绝。 */
+  function skipsComfyUpload(node) {
+    if (!node) return false;
+    var cm = customModelOf(node);
+    if (!cm) return false;
+    var model = modelOf(cm.id);
+    if (model) {
+      if (independent(model)) return true;
+      var sk = String(model.source_kind || '');
+      return sk === 'browser' || sk === 'external';
+    }
+    /* 目录尚未加载完时的兜底：节点已记录 vendor（browser / external）或独立推理前缀 */
+    var v = String(node.vendor || '');
+    if (v === 'browser' || v === 'external') return true;
+    var id = String(cm.id || '');
+    return id.indexOf('native/') === 0 || id.indexOf('tela-studio/') === 0;
+  }
+
+  function nodeUsesMediaUrl(node, targetUrl) {
+    if (!node || !targetUrl) return false;
+    var h3 = window.__h3;
+    if (h3 && typeof h3.upstreamMedia === 'function') {
+      try {
+        var up = h3.upstreamMedia(node.id) || {};
+        var buckets = ['images', 'videos', 'audios'];
+        for (var i = 0; i < buckets.length; i++) {
+          var list = up[buckets[i]] || [];
+          for (var j = 0; j < list.length; j++) {
+            if (list[j] && list[j].url === targetUrl) return true;
+          }
+        }
+      } catch (_) { /* ignore */ }
+    }
+    if (node.finalUrl === targetUrl || node.url === targetUrl) return true;
+    var imgs = Array.isArray(node.images) ? node.images : [];
+    for (var k = 0; k < imgs.length; k++) {
+      if (imgs[k] && imgs[k].url === targetUrl) return true;
+    }
+    return false;
+  }
+
+  /* 判断这次 /api/upload/ensure 是否可以跳过 ComfyUI 上传：
+     1) 节点显式打了 localMediaChannel（native / tela-studio 兼容旧契约）；
+     2) 当前正在运行的节点里，所有引用到这份素材的节点都无需 ComfyUI。
+     同一画布上若混排了 ComfyUI 节点与豆包 / 外部节点，或对豆包产物右键「放大」
+     （超分占位卡无 customModel），ComfyUI 侧仍照常上传，互不误伤。 */
+  function shouldSkipEnsure(data) {
+    if (!data || !data.url) return false;
+    if (data.channel_id === localMediaChannel) return true;
+    var h3 = window.__h3;
+    var running = h3 && h3.state && h3.state.running;
+    if (!running || typeof running !== 'object') return false;
+    var ids = Object.keys(running);
+    if (!ids.length) return false;
+    var matched = [];
+    for (var i = 0; i < ids.length; i++) {
+      var n = nodeById(ids[i]);
+      if (n && nodeUsesMediaUrl(n, data.url)) matched.push(n);
+    }
+    if (!matched.length) return false;
+    for (var m = 0; m < matched.length; m++) {
+      if (!skipsComfyUpload(matched[m])) return false;
+    }
+    return true;
+  }
+
+  function localPreparation(input, init) {
+    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (!init || typeof init.body !== 'string' || (url !== COMPOSE && url !== '/api/upload/ensure')) return;
+    var data;
+    try { data = JSON.parse(init.body); } catch (_) { return; }
+    if (url !== COMPOSE) {
+      if (shouldSkipEnsure(data)) return { comfy_name: data.url };
+      return;
+    }
+    var cm = customModelOf(data.node);
+    if (!cm || !independent(modelOf(cm.id))) return;
+    var values = data.values || {};
+    var refs = data.refs || {};
+    var group = data.class === 'audio' ? 'audios' : 'images';
+    if (!refs[group] && values.source) refs[group] = [values.source];
+    return { filled: values, body: { localModelId: cm.id, localConvert: data.ref_convert, params: {}, refs: refs } };
+  }
+
+  /* legacy 提交兜底：节点上选了 LoRA、组装体却没带 loras 时按 snapshot
+     节点补齐（{name, strength[, node]}，与后端 lora_inject.collect 同
+     形状）。正常链 compose 已把 node.loras 收进 body.loras，这里只补
+     缺口（内嵌工作流/自定义组装等没收的路），已有 loras 一字不动；
+     挂不了 LoRA 的模型（豆包/厂商）不带，避免后端整单 400。 */
+  function injectNodeLoras(input, init) {
+    if (!init || typeof init.body !== 'string') return init;
+    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (String(url).split('?')[0] !== LEGACY) return init;
+    var method = String(init.method || 'GET').toUpperCase();
+    if (method !== 'POST') return init;
+    var body;
+    try { body = JSON.parse(init.body); } catch (err) { return init; }
+    if (!body || typeof body !== 'object') return init;
+    if (Array.isArray(body.loras) && body.loras.length) return init;
+    var nodeId = ((body.snapshot || {}).node_id) || '';
+    var node = nodeId ? nodeById(nodeId) : null;
+    if (!node || !window.__loraPicker || !window.__loraPicker.lorasOf) return init;
+    if (window.__loraPicker.canLora && !window.__loraPicker.canLora(node)) return init;
+    if (!loraAllowed(node)) return init;
+    var loras = window.__loraPicker.lorasOf(node);
+    if (!loras.length) return init;
+    body.loras = loras;
+    return Object.assign({}, init, { body: JSON.stringify(body) });
+  }
+
   var original = window.fetch;
   if (typeof original === 'function') {
     window.fetch = function patchedFetch(input, init) {
+      var prepared = localPreparation(input, init);
+      if (prepared) return Promise.resolve(new Response(JSON.stringify(prepared),
+        { headers: { 'Content-Type': 'application/json' } }));
       init = injectTemplateParams(input, init);
+      init = injectNodeLoras(input, init);
       var rw = rewrite(input, init);
       if (rw && rw.blocked) {
         /* 提交前校验没过：不发任何后端请求。返回一个 ok:false 的 Response，
@@ -3128,7 +3638,9 @@
       }
       var ctx = state.lastRewrite || {};
       var self = this;
-      var args = arguments;
+      /* 降级重发要用注入后的 init（模板参数/LoRA 都在里面），
+         回退原始 arguments 会把注入丢掉 */
+      var args = [input, init];
       return original.call(this, rw.url, Object.assign({}, init, { body: rw.body }))
         .then(function (res) {
           if (res && res.ok) { rememberTask(res, ctx); return res; }
@@ -3183,7 +3695,30 @@
     panelClampObserver.observe(panel, { attributes: true, attributeFilter: ['style', 'hidden'] });
   }
 
+  /* 老版首页只写了生成目录 id。只在载入时修正仍保持原状的首页结果，
+     不替换用户已选择的模型，不修改全局默认，不为修复单独触发保存。 */
+  var checkedHomeCanvas = null;
+  function restoreHomeImageBinding() {
+    var h = window.__h3, s = h && h.state;
+    if (!s || !s.canvas || checkedHomeCanvas === s.canvas || !state.models.length) return;
+    var node = h.nodeById && h.nodeById('img_1');
+    if (node && node.type === 'image' && node.nodeKind === 'gen' && node.genTaskId &&
+        node.imageModel && !node.workflow && !node.customModel && !node.modelPinned && !node.vendor) {
+      var model = modelOf(node.imageModel);
+      if (model && model.capability === 'image' && window.TingyinUI2) {
+        var binding = window.TingyinUI2.homeImageBinding(model, h.imageModels);
+        if (binding) {
+          if (binding.customModel) delete node.imageModel;
+          Object.assign(node, binding);
+          refreshBarAfterCatalog();
+        }
+      }
+    }
+    checkedHomeCanvas = s.canvas;
+  }
+
   function tick() {
+    restoreHomeImageBinding();
     ensurePill();
     /* dock 不再单独插「接入模型」「参数」按钮：模型选择与参数都在参数 pill 上
        （内置模板与已接入模型同一个菜单），避免同一件事有两个入口。 */
@@ -3612,7 +4147,8 @@
         if (window.__nd && window.__nd.openFullPanel) window.__nd.openFullPanel(node);
         else if (h3.focusNode) { h3.focusNode(node.id); }
       } catch (err) { }
-      toast('已新建节点并绑定「' + (model.label || model.id) + '」，写提示词就能生成');
+      toast('已新建节点并绑定「' + ((window.TingyinUI2 && window.TingyinUI2.displayName)
+        ? window.TingyinUI2.displayName(model) : (model.label || model.id)) + '」，写提示词就能生成');
     }
     function apply(models) {
       var s = h3.state;
@@ -3650,7 +4186,7 @@
     loadModels().then(apply).catch(function (err) {
       trace.push('loadModels-failed:' + (err && err.message || err));
       /* 缓存拉不到再直取一次；再失败就明说，别静默 */
-      fetch('/api/gen/models', { headers: { 'Accept': 'application/json' } })
+      fetch('/api/gen/models?canvas=1', { headers: { 'Accept': 'application/json' } })
         .then(function (r) { return r.json(); })
         .then(function (d) { apply(d && d.models); })
         .catch(function () { toast('模型信息读取失败，请从应用页重试', true); });

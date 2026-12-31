@@ -161,7 +161,7 @@ MODEL_SNAP = """(() => {
     kernelRes: (q('select[data-param="resolution"]') || {}).value || '',
     kernelCount: (q('select[data-param="batch_size"]') || {}).value || '',
     slots: qa('.slot-up').map(z => ({
-      accept: z.dataset.accept || '', has: z.classList.contains('has-file'),
+      accept: z.dataset.accept || z.dataset.bucket || '', has: z.classList.contains('has-file'),
       text: (z.textContent||'').trim().slice(0,40)
     })),
     // 多图结果
@@ -309,7 +309,7 @@ def check_app_i2i(page, base: str, outdir: Path, home: Path) -> None:
     src = home / "cdp-ref.png"
     src.write_bytes(_png(320, 320, 7))
     ok = page.eval("""(() => {
-      const zone = document.querySelector('.slot-up[data-accept="images"]');
+      const zone = document.querySelector('.slot-up[data-accept="images"], .slot-up[data-bucket="images"]');
       const input = zone && zone.parentNode.querySelector('input[type=file]');
       if (!input) return 'no-input';
       // 用 DataTransfer 造一个真 File，走真 change 链路

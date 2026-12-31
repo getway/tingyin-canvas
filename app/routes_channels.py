@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import channels
+from . import channels, config
 
 router = APIRouter()
 ERRORS = (channels.ChannelError,)
@@ -26,7 +26,12 @@ def list_channels(probe: bool = False):
     弹层用它挑「最闲的那台」。默认不探：渠道页只要配置，不需要为每次翻页付
     一轮网络超时。
     """
-    return channels.listing(probe=probe)
+    out = channels.listing(probe=probe)
+    # 「本地 ComfyUI」预设的预填地址：唯一来源是 config.COMFY_LOCAL_DEFAULT（本机出厂端口），
+    # 前端不写死地址；不用 COMFY_URL——.env 可能把它指到云端机器。
+    if isinstance(out, dict):
+        out["local_default"] = config.COMFY_LOCAL_DEFAULT
+    return out
 
 
 @router.post("/api/exec-channels/test")
@@ -36,7 +41,9 @@ def test_channel(payload: dict = Body(default={})):
         return channels.test_url(
             str(payload.get("url") or payload.get("base") or ""),
             str(payload.get("protocol") or "comfyui"),
-            str(payload.get("token") or ""))
+            str(payload.get("token") or ""),
+            str(payload.get("auth_type") or "bearer"),
+            str(payload.get("auth_user") or ""))
     except ERRORS as exc:
         _bad(exc)
 
@@ -67,6 +74,19 @@ def toggle_node(key: str, payload: dict = Body(default={})):
     """
     try:
         return channels.set_node_enabled(key, bool(payload.get("enabled", True)))
+    except ERRORS as exc:
+        _bad(exc)
+
+
+@router.delete("/api/exec-channels/nodes/{key:path}")
+def delete_node(key: str):
+    """删除单个执行端（释放名额）：池里移除 + 摘掉渠道引用 + 清 Token。
+
+    停用只是不派单；用完的云实例地址要靠这条清掉，否则累计配满后
+    新地址加不进来（2026-12-22 全功能测试 P0）。
+    """
+    try:
+        return channels.delete_node(key)
     except ERRORS as exc:
         _bad(exc)
 

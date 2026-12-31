@@ -22,7 +22,7 @@ from typing import Any
 
 from . import diag, media
 from . import provider_store
-from .agent_kinds import kind_of          # 类型判定在叶子模块，不经过 agent_files（它要调本模块抽帧）
+from .agent_kinds import VISION_HINTS, is_vision_name, kind_of          # 叶子模块：与 vendor_catalog 共用视觉词表，不经过 agent_files
 from .agent_providers import openai_http
 
 MAX_SIDE = 1280              # 长边上限；再大厂商也会缩，纯属白花带宽
@@ -30,13 +30,6 @@ JPEG_QUALITY = 85
 MAX_IMAGES = 4               # 一轮最多几张：再多既贵也没人真会一次看五张
 MAX_BYTES = 8 * 1024 * 1024  # 单张原始字节上限，超过就跳过（不拿 50MB 的 TIFF 赌内存）
 MAX_INLINE = 3 * 1024 * 1024  # 内联 data URL 的字符串上限（≈2.2MB 原图）
-
-# 模型名里出现这些片段的，按「能看图」处理。命中不了的也不要紧：
-# 发出去被上游 400 顶回来时 openai_http 会退化成纯文本再试一次。
-VISION_HINTS = (
-    "vision", "vl-", "-vl", "-4o", "4.1", "omni", "flash", "gemini",
-    "glm-4v", "llava", "pixtral", "minicpm-v", "internvl", "step-1v",
-)
 
 TEXT_ONLY_NOTE = ("（提示：当前模型 {model} 是纯文本模型，看不到图片。"
                   "把图换上来的办法有两个：换成支持视觉的模型（例如 deepseek-flash），"

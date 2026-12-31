@@ -67,10 +67,25 @@ def _store(src: Path, source: str) -> Path:
     return target
 
 
-# meta.gen 的白名单：只收「复现这一版」需要的标量/短字符串。
-# 不收整个 workflow JSON（跑片快照里已有），也不收任意键（meta 不变成垃圾桶）。
+# meta.gen 的白名单：只收「复现这一版」需要的标量/短字符串与轻量参数表。
+# 不收整个 workflow JSON（跑片快照里已有），也不收任意深层大对象。
 _GEN_KEYS = ("kind", "model", "model_key", "engine", "workflow", "seed", "width", "height",
-             "aspect_ratio", "megapixels", "duration", "steps", "count", "upscale", "refs")
+             "aspect_ratio", "resolution", "megapixels", "duration", "steps", "cfg",
+             "negative_prompt", "count", "upscale", "refs", "params")
+
+
+def _clean_gen_params(raw: dict) -> dict:
+    """清理模型专属标量参数（最多 24 项），落进 meta.gen.params。"""
+    out: dict[str, Any] = {}
+    for k, v in list(raw.items())[:24]:
+        name = str(k or "").strip()[:60]
+        if not name or v is None or v == "":
+            continue
+        if isinstance(v, bool) or isinstance(v, (int, float)):
+            out[name] = v
+        elif isinstance(v, str):
+            out[name] = v.strip()[:400]
+    return out
 
 
 def _clean_gen(raw: Any) -> dict:
@@ -82,10 +97,15 @@ def _clean_gen(raw: Any) -> dict:
         value = raw.get(key)
         if value is None or value == "":
             continue
-        if isinstance(value, bool) or isinstance(value, (int, float)):
+        if key == "params" and isinstance(value, dict):
+            cleaned = _clean_gen_params(value)
+            if cleaned:
+                out[key] = cleaned
+        elif isinstance(value, bool) or isinstance(value, (int, float)):
             out[key] = value
         elif isinstance(value, str):
-            out[key] = value.strip()[:200]
+            limit = 1000 if key == "negative_prompt" else 200
+            out[key] = value.strip()[:limit]
         elif isinstance(value, (list, tuple)):
             items = [str(item)[:120] for item in list(value)[:12] if item]
             if items:
@@ -119,6 +139,11 @@ def capture(payload: dict) -> dict:
     prompt = str(payload.get("prompt") or "")[:8000]
     tags = asset_taxonomy.normalize_tags(payload.get("tags") or [])
     gen = _clean_gen(payload.get("gen"))
+    if config.kind_of(src.name) == "image" and src.suffix.lower() != ".svg":
+        w, h = media.image_size(src)
+        if not (w and h):
+            # 坏图入库只会留一张空白卡：落盘前明确拒绝，批量上传时前端逐个跳过并报名字
+            raise ValueError(f"图片文件已损坏或不是有效图片：{name}")
     digest = media.file_sha1(src)
 
     with LOCK, asset_db.session() as conn:
@@ -142,9 +167,15 @@ def _touch(conn, asset: dict, prompt: str, tags: Iterable[str], alias: str,
     if alias and alias != asset["url"] and alias not in aliases:
         aliases.append(alias)
         meta["aliases"] = aliases
-    # 生成参数同样只补空：第一次入库的那一版才是这条媒体的来源，后来的不推翻
-    if gen and not meta.get("gen"):
-        meta["gen"] = gen
+    # 生成参数只补空缺字段：保留第一次入库已有值，同时允许后续补齐此前缺失的参数
+    if gen:
+        prev_gen = dict(meta.get("gen") or {})
+        merged_gen = dict(prev_gen)
+        for k, v in gen.items():
+            if k not in merged_gen or merged_gen[k] in (None, "", [], {}):
+                merged_gen[k] = v
+        if merged_gen != prev_gen:
+            meta["gen"] = merged_gen
     if meta != dict(asset.get("meta") or {}):
         patch["meta"] = meta
     if patch:

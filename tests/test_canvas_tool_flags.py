@@ -88,6 +88,34 @@ class ToolResultFlagsTests(unittest.TestCase):
         self.assertIn("setHidden(wrap, promptless)", self.dock)
         self.assertIn("if (cur && promptlessNode(cur)", self.dock)
 
+    def test_dock_param_row_hidden_for_promptless_results(self):
+        """不吃提示词的产物（超分 / 放大）的坞不出生图档位行。
+
+        2026-12-20 用户截图：放大节点的 dock 顶着「随机可用 · MOSS 文生图 /
+        16:9 / 1K / ×1 / 参数 / 随机」——paintParams 以前只挡 isToolNode，
+        promptless 节点漏进图片兜底分支（默认生图模型 + 默认档位全摆出来）。
+        判据统一走 promptlessNode，与 paintToolChrome 同一份口径。
+        行为验证在 tests/probe_promptless_dock.js。
+        """
+        params = self.dock.split("function paintParams")[1].split("const cm =")[0]
+        self.assertIn("promptlessNode(n)", params, "paintParams 没挡 promptless 节点")
+        self.assertNotIn("isToolNode(n)", params, "还在写第二套判据：应统一用 promptlessNode")
+
+    def test_dangling_bracket_title_is_repaired_and_truncation_is_fixed(self):
+        """标题截断不能停在半个括号上，存量节点也要能补回来。
+
+        「放大 · 视频超分 · RelayVSR 2x（均衡档）」24 字截断后尾巴悬着「（」；
+        shortLabel 截断处若在未闭合括号组内要退回括号前；canvas-tool-flags 对
+        已落盘的这种标题用同一个 shortLabel 重算（幂等，只在确实变了才写）。
+        """
+        mt = (ROOT / "static/js/canvas-media-tools.js").read_text(encoding="utf-8")
+        block = mt.split("function shortLabel(label)")[1].split("function derive(")[0]
+        self.assertIn("lastIndexOf('（')", block, "shortLabel 没处理未闭合的全角左括号")
+        self.assertIn("lastIndexOf('）')", block, "shortLabel 没判断括号是否闭合")
+        self.assertIn("cut = cut.slice(0, open)", block, "截断没退回括号前")
+        self.assertIn("/[（(]\\s*$/", self.js, "存量节点标题末尾悬括号没修")
+        self.assertIn("fixed !== n.title", self.js, "重算标题要先比较再写（否则 1.5s 存盘循环）")
+
 
 if __name__ == "__main__":
     unittest.main()

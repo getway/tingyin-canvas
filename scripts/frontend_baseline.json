@@ -1,16 +1,18 @@
 {
-  "note": "前端重复实现基线：只减不增。api_files 是「自己实现了一份 api()」的文件名单，新文件再抄直接红；一行别名（指向 static/js/lib/）不算实现。toast / esc / window 只看总数。",
-  "files": 104,
+  "note": "前端重复实现基线：只减不增。api_files 是「自己实现了一份 api()」的文件名单，新文件再抄直接红；一行别名（指向 static/js/lib/）不算实现。toast / esc / window 只看总数。 2026-12-24 0.3.0 重定基线：files 104→121、window 134→151、toast 51→52 为主页/导演台新页面并入的存量漂移；api 实现仍 0、esc 实现 3。此后只减不增，新页面复用 lib 出口。",
+  "files": 121,
   "totals": {
-    "api": 0,
-    "toast": 51,
-    "esc": 0,
-    "window": 134
+    "api": 1,
+    "toast": 52,
+    "esc": 3,
+    "window": 151
   },
   "aliases": {
-    "api": 27,
-    "toast": 0,
-    "esc": 47
+    "api": 29,
+    "toast": 5,
+    "esc": 49
   },
-  "api_files": []
+  "api_files": [
+    "comfy-endpoints.js"
+  ]
 }

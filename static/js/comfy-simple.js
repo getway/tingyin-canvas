@@ -138,10 +138,32 @@
     text('csServerUrl', state.url || '还没配执行端：在下面「＋ 新建执行端」粘一个地址');
     text('csStatNodes', state.nodes);
     badge('csServerState', '未检测', '');
+    syncServerSummary();
     /* 左下角状态灯：执行端读得到就说明服务在线（嵌入设置弹窗时侧栏是隐藏的） */
     var dot = $('engineDot');
     if (dot) dot.classList.add('ok');
     text('engineText', '服务在线');
+  }
+
+  function syncServerSummary() {
+    var sum = $('csServerSummary');
+    var body = $('csServerBody');
+    var open = !!(body && !body.hidden);
+    if (!sum) return;
+    var pol = readNcp();
+    var polText = pol.mode === 'fixed' ? '指定渠道' : '随机可用';
+    if (open) {
+      sum.textContent = '管理多台 ComfyUI 分组、新节点默认派单策略与本地 LoRA 扫描目录。';
+    } else {
+      sum.textContent = '默认：' + (state.name || '自动调度') + ' · 新节点策略：' + polText + '（打开右侧开关展开配置）';
+    }
+  }
+  function setServerSecOpen(open) {
+    var sec = $('csServer'), body = $('csServerBody'), sw = $('csServerToggle');
+    if (body) body.hidden = !open;
+    if (sec) sec.classList.toggle('is-open', !!open);
+    if (sw) sw.checked = !!open;
+    syncServerSummary();
   }
 
   async function testLink(btn) {
@@ -274,6 +296,9 @@
   var pool = window.__execPool.mount($('csPool'), {
     intro: false,
     foot: false,
+    title: '执行端机器',
+    countUnit: '台',
+    compactNodes: true,
     toast: toast,
     onData: function (d) {
       paintSummary(d);
@@ -289,11 +314,30 @@
   async function refresh() {
     text('csCount', '检测中…');
     try { if (pool) await pool.refresh(); } catch (e) { /* 组件自己会把错误画在列表里 */ }
-    await Promise.all([loadWorkflows(), loadMemory()]);
+    var jobs = [loadWorkflows(), loadMemory(), loadCloud()];
+    if (window.__comfyEndpoints && window.__comfyEndpoints.reload) jobs.push(window.__comfyEndpoints.reload());
+    await Promise.all(jobs);
     stamp();
   }
 
+  /* 顶部统一端点探测回来后，把默认执行端在线状态顺手同步到摘要徽标（不再总显示「未检测」） */
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('tingyin:comfy-endpoints-loaded', function (ev) {
+      var d = ev && ev.detail;
+      var rows = (d && d.endpoints) || [];
+      if (!rows.length) return;
+      var hit = rows.filter(function (r) { return r.is_default; })[0]
+        || rows.filter(function (r) { return r.url === state.url; })[0]
+        || rows[0];
+      if (!hit || !hit.status) return;
+      if (hit.enabled === false) badge('csServerState', '已停用', 'warn');
+      else badge('csServerState', hit.status.online ? '连接正常' : '离线', hit.status.online ? 'ok' : 'bad');
+    });
+  }
+
   document.addEventListener('click', function (ev) {
+    var jump = ev.target && ev.target.closest ? ev.target.closest('.cs-jump a[href="#csServer"]') : null;
+    if (jump) { setServerSecOpen(true); return; }
     var btn = ev.target && ev.target.closest ? ev.target.closest('[data-act]') : null;
     if (!btn) return;
     /* 执行端组件里的 data-act（new / save / test / vram …）由组件自己处理：
@@ -303,6 +347,7 @@
     if (act === 'refresh') { refresh(); }
     else if (act === 'test') { testLink(btn); }
     else if (act === 'free') { freeVram(btn); }
+    else if (act === 'toggle-server-sec') { setServerSecOpen(!!btn.checked); }
   });
 
   document.addEventListener('change', function (ev) {
@@ -312,17 +357,128 @@
       var sel = $('ncpChannel');
       writeNcp(mode, sel ? sel.value : '');
       renderNcp(state.chRows);
+      syncServerSummary();
       toast(mode === 'fixed' ? '已保存：新节点固定使用所选渠道'
                              : '已保存：新节点默认随机可用');
     } else if (id === 'ncpChannel') {
       writeNcp('fixed', ev.target.value);
       renderNcp(state.chRows);
+      syncServerSummary();
       toast('已保存：新节点固定使用「' + (ev.target.selectedOptions[0] || {}).text + '」');
     }
   });
 
+
+  /* 云端 GPU 入口卡：摘要与「云端 GPU」栏同源（/api/xiangongyun/status），
+     这里只看状态+跳转，不重复一份配置表单。
+     余额保密默认开（服务端 balance_privacy 为真源，localStorage 镜像首帧
+     打码）：余额 ¥ ••••，点眼睛/长按放开 5 秒自动回隐藏。 */
+  var cloudBal = { privacy: (function () {
+      try { return localStorage.getItem('tingyin:balance-privacy') !== '0'; }
+      catch (e) { return true; } })(),
+    revealedUntil: 0, timer: 0, data: null };
+  function cloudBalHidden() {
+    return cloudBal.privacy && Date.now() >= cloudBal.revealedUntil;
+  }
+  function paintCloud() {
+    var el = $('csCloudSum'); var d = cloudBal.data; if (!el || !d) return;
+    var go = $('csCloudGo');
+    if (go) go.hidden = !!d.configured; /* 已配置令牌的用户不再推销注册链接 */
+    if (!d.configured) { el.textContent = '未配置令牌 · 点「打开仙宫云设置」填令牌'; return; }
+    var job = d.job || {};
+    var activePhase = { grabbing: '抢卡中', deploying: '部署中', running: '运行中', failed: '失败' }[job.phase] || '';
+    var phase = activePhase || '空闲';
+    var parts = ['状态：' + phase];
+    /* 已销毁/空闲态不再回显旧实例的 GPU 型号与实例 ID，避免误以为机器还在运行 */
+    if (activePhase && job.gpu_model) parts.push(job.gpu_model);
+    if (activePhase && job.instance_id) parts.push('实例 ' + String(job.instance_id).slice(0, 8));
+    el.textContent = parts.join(' · ');
+    if (d.balance != null) {
+      var hidden = cloudBalHidden();
+      var seg = document.createElement('span');
+      seg.textContent = ' · 余额 ';
+      var amt = document.createElement('span');
+      amt.setAttribute('data-bal-amount', '');
+      amt.title = '长按显示金额';
+      amt.textContent = hidden ? '¥ ••••' : '¥' + Number(d.balance).toFixed(2);
+      seg.appendChild(amt);
+      if (cloudBal.privacy) {
+        var eye = document.createElement('button');
+        eye.type = 'button'; eye.className = 'cs-bal-eye';
+        eye.textContent = hidden ? '👁' : '🙈';
+        eye.setAttribute('aria-label', hidden ? '显示余额（5 秒后自动隐藏）' : '隐藏余额');
+        eye.setAttribute('aria-pressed', String(!hidden));
+        eye.addEventListener('click', function () {
+          if (cloudBalHidden()) revealCloudBal(); else hideCloudBal();
+        });
+        seg.appendChild(eye);
+      }
+      el.appendChild(seg);
+    }
+  }
+  function revealCloudBal() {
+    cloudBal.revealedUntil = Date.now() + 5000;
+    clearTimeout(cloudBal.timer);
+    cloudBal.timer = setTimeout(hideCloudBal, 5000);
+    paintCloud();
+  }
+  function hideCloudBal() {
+    cloudBal.revealedUntil = 0; clearTimeout(cloudBal.timer); paintCloud();
+  }
+  (function bindCloudLongPress() {
+    var t = 0;
+    document.addEventListener('pointerdown', function (ev) {
+      var el = ev.target && ev.target.closest ? ev.target.closest('#csCloudSum [data-bal-amount]') : null;
+      if (!el || !cloudBalHidden()) return;
+      clearTimeout(t); t = setTimeout(revealCloudBal, 450);
+    });
+    ['pointerup', 'pointercancel'].forEach(function (name) {
+      document.addEventListener(name, function () { clearTimeout(t); });
+    });
+  })();
+  async function loadCloud() {
+    var el = $('csCloudSum'); if (!el) return;
+    try {
+      var r = await fetch('/api/xiangongyun/status'); var d = await r.json();
+      if (typeof d.balance_privacy === 'boolean') {
+        cloudBal.privacy = d.balance_privacy;
+      }
+      cloudBal.data = d;
+      paintCloud();
+    } catch (e) { el.textContent = '云端状态读取失败，去仙宫云设置页看'; }
+  }
+  /* 页内锚点滚动（hash / 设置弹窗 postMessage 送 anchor 进来）。 */
+  function scrollToAnchor(id) {
+    if (id === 'csServer') setServerSecOpen(true);
+    var el = id && document.getElementById(id);
+    if (el) setTimeout(function () {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  }
+  if (window.location && window.location.hash) scrollToAnchor(window.location.hash.slice(1));
+  if (window.addEventListener) window.addEventListener('message', function (ev) {
+    if (!window.location || ev.origin !== window.location.origin) return;
+    var d = ev.data || {};
+    if (d.type === 'tingyin:scroll-anchor' && d.anchor) scrollToAnchor(String(d.anchor));
+  });
+  /* 嵌入设置弹窗时，点「打开仙宫云设置」直接切 tab 零刷新跳转 */
+  document.addEventListener('click', function (ev) {
+    var a = ev.target && ev.target.closest ? ev.target.closest('a[href="/settings?tab=xiangongyun"]') : null;
+    if (!a) return;
+    if (window.parent && window.parent !== window && window.parent.__settingsModal && window.parent.__settingsModal.open) {
+      ev.preventDefault();
+      window.parent.__settingsModal.open('xiangongyun');
+    }
+  });
+  loadCloud();
+
+
   /* 纯函数出口：用例直接验算策略读写，不必真在页面上点。 */
   window.__comfySimple = {
-    ncpKey: NCP_KEY, read: readNcp, write: writeNcp, render: renderNcp
+    ncpKey: NCP_KEY, read: readNcp, write: writeNcp, render: renderNcp,
+    openNew: function (preset) {
+      setServerSecOpen(true);
+      if (pool && pool.openNew) pool.openNew(preset);
+    }
   };
 })();

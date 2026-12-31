@@ -93,7 +93,7 @@
   flex: 0 0 auto;
 }
 .prp-step {
-  position: relative; display: flex; align-items: center; gap: 7px;
+  position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
   padding: 4px 6px; border-radius: 8px; cursor: pointer;
 }
 .prp-step:hover { background: var(--h3-pill, #212126); }
@@ -140,9 +140,23 @@
   white-space: pre-wrap; word-break: break-word;
   color: var(--h3-text-2, #c9c9d2);
 }
-.prp-st-err { color: var(--h3-danger, #ff5c5c); font-size: 11.5px; padding: 2px 4px; }
+.prp-st-err {
+  color: var(--h3-danger, #ff5c5c); font-size: 11.5px; padding: 2px 4px;
+  white-space: pre-wrap; word-break: break-word;
+}
 
 /* 产物缩略图：图像类步骤跑完后要能直接看见，而不是一行 URL */
+.prp-batch-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 6px; padding: 3px 4px;
+  font-size: 11px; color: var(--h3-text-2, #a7a7b0);
+}
+.prp-chip.is-accent {
+  border-color: var(--h3-accent, #5b8cff);
+  background: rgba(91, 140, 255, .14);
+  color: var(--h3-text, #ececef);
+}
+.prp-chip.is-accent:hover { background: rgba(91, 140, 255, .26); }
 .prp-thumbs {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
   gap: 6px;
@@ -167,15 +181,112 @@
 .prp-thumb .prp-chip { height: 18px; padding: 0 6px; font-size: 10px; }
 
 /* ---- 确认闸 ---- */
-.prp-gate { padding: 8px 10px 2px; flex: 0 0 auto; max-height: 46%; overflow: auto; }
+.prp-gate { padding: 8px 10px 4px; flex: 0 0 auto; max-height: 46%; overflow: auto; }
+.prp.has-gate .prp-steps { max-height: 122px; }
+.prp.has-gate .prp-gate {
+  flex: 1 1 auto; min-height: 200px; max-height: none;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.prp.has-gate .prp-live {
+  flex: 0 0 auto; min-height: 44px; max-height: 74px;
+  border-top: 1px solid var(--h3-line, rgba(255, 255, 255, .07));
+}
 .prp-gate-card {
   border: 1px solid rgba(224, 176, 84, .42);
   background: rgba(224, 176, 84, .07);
   border-radius: 10px; padding: 9px 10px 10px;
+  display: flex; flex-direction: column; min-height: 0; max-height: 100%;
 }
-.prp-gate-card b { font-size: 12.5px; display: block; margin-bottom: 4px; }
+.prp-gate-h {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  margin-bottom: 6px; flex: 0 0 auto;
+}
+.prp-gate-h b { font-size: 12.5px; margin: 0; }
+.prp-gate-tools { display: flex; gap: 4px; flex: 0 0 auto; }
+.prp-gate-card > b { font-size: 12.5px; display: block; margin-bottom: 4px; }
 .prp-gate-note { margin: 0 0 6px; color: var(--h3-text-2, #a7a7b0); font-size: 11.5px; }
 .prp-gate-hint { margin: 0 0 6px; color: #e0b054; font-size: 11px; }
+.prp-gate-warn {
+  flex: 0 0 auto; margin: 0 0 6px; padding: 6px 8px; border-radius: 8px;
+  background: rgba(224, 176, 84, .12); border: 1px solid rgba(224, 176, 84, .28);
+  font-size: 11px; color: var(--h3-text-2, #c9c9d2);
+}
+.prp-gate-warn b { display: block; font-size: 11px; color: #e0b054; margin-bottom: 2px; }
+.prp-gate-warn ul { margin: 0; padding-left: 15px; }
+.prp-gate-warn li { margin: 1px 0; }
+.prp-gate-scroll { flex: 1 1 auto; min-height: 90px; overflow: auto; padding-right: 2px; }
+.prp-gate-media { max-height: 240px; overflow: auto; }
+
+/* 可视化批量勾选卡（资产 / 分镜槽位） */
+.prp-bcards { display: flex; flex-direction: column; gap: 6px; }
+.prp-bcard {
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .1));
+  background: var(--h3-card-2, rgba(255, 255, 255, .04));
+  border-radius: 8px; padding: 6px 8px;
+  transition: opacity .15s, border-color .15s;
+}
+.prp-bcard.is-off { opacity: .45; }
+.prp-bcard-h { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.prp-bcheck { display: inline-flex; align-items: center; margin: 0; cursor: pointer; }
+.prp-bcheck input { margin: 0; accent-color: var(--h3-accent, #5b8cff); cursor: pointer; }
+.prp-bslot {
+  flex: 0 0 auto; padding: 0 6px; height: 18px; line-height: 18px; border-radius: 5px;
+  font-size: 10.5px; font-weight: 600; font-family: ui-monospace, Menlo, Consolas, monospace;
+  background: rgba(91, 140, 255, .18); color: var(--h3-accent, #5b8cff);
+}
+.prp-bslot.is-img { background: rgba(65, 209, 154, .18); color: var(--h3-ok, #2aa876); }
+.prp-bslot.is-aud { background: rgba(224, 176, 84, .2); color: #d19a38; }
+.prp-bname {
+  flex: 1 1 auto; min-width: 0; font-size: 12px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.prp-btags { display: flex; gap: 4px; flex: 0 0 auto; }
+.prp-pill {
+  padding: 0 5px; height: 17px; line-height: 17px; border-radius: 4px;
+  font-size: 10px; background: var(--h3-pill, rgba(128, 128, 140, .16));
+  color: var(--h3-text-2, #9b9ba8);
+}
+.prp-pill.is-ref { background: rgba(155, 114, 255, .16); color: #9b72ff; }
+.prp-bprev {
+  margin: 4px 0 0; font-size: 11px; color: var(--h3-text-3, #8a8a96);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.prp-bprompt { margin-top: 4px; }
+.prp-bprompt summary {
+  font-size: 11px; color: var(--h3-text-3, #8a8a96); cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; list-style: none;
+}
+.prp-bprompt summary::-webkit-details-marker { display: none; }
+.prp-bprompt summary:hover { color: var(--h3-text-2, #c9c9d2); }
+.prp-bta {
+  width: 100%; box-sizing: border-box; margin-top: 5px; padding: 5px 7px; border-radius: 6px;
+  border: 1px solid var(--h3-line-2, rgba(255, 255, 255, .14));
+  background: var(--h3-panel, rgba(0, 0, 0, .18)); color: var(--h3-text, #ececef);
+  font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; resize: vertical;
+}
+
+/* 章节提要折叠 */
+.prp-secs { display: flex; flex-direction: column; gap: 5px; }
+.prp-sec {
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .1));
+  border-radius: 8px; padding: 4px 8px;
+  background: var(--h3-card-2, rgba(255, 255, 255, .03));
+}
+.prp-sec summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  cursor: pointer; font-size: 11.5px;
+}
+.prp-sec summary em { font-style: normal; font-size: 10.5px; color: var(--h3-text-3, #8a8a96); }
+.prp-sec pre { margin: 5px 0 2px; max-height: 140px; overflow: auto; }
+.prp-raw-fold { margin-top: 6px; font-size: 11px; color: var(--h3-text-3, #8a8a96); }
+.prp-raw-fold summary { cursor: pointer; }
+.prp-btn.is-soft {
+  border-color: rgba(91, 140, 255, .45);
+  background: rgba(91, 140, 255, .12);
+  color: var(--h3-accent, #5b8cff);
+}
+.prp-btn.is-soft:hover { background: rgba(91, 140, 255, .22); }
+
 .prp-json {
   width: 100%; box-sizing: border-box; min-height: 62px; max-height: 180px;
   resize: vertical; padding: 6px 8px; border-radius: 8px;
@@ -183,9 +294,9 @@
   background: var(--h3-card-2, #101013); color: var(--h3-text, #ececef);
   font: 11.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-.prp-json-big { min-height: 120px; }
+.prp-json-big { min-height: 110px; margin-top: 6px; flex: 0 0 auto; }
 .prp-json:focus { outline: none; border-color: var(--h3-accent, #5b8cff); }
-.prp-gate-acts { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+.prp-gate-acts { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; flex: 0 0 auto; }
 
 /* ---- 过程流 ---- */
 .prp-live {

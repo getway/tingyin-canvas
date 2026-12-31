@@ -1,0 +1,20 @@
+/* LightCC 光算云：复用云端 GPU 整页骨架（xiangongyun.css），只换品牌色与入口强调。 */
+.lcc-promo {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  padding: 10px 14px; margin: 12px 0; border-radius: 10px;
+  background: linear-gradient(90deg, rgba(94, 132, 255, .14), rgba(94, 132, 255, .04));
+  border: 1px solid rgba(94, 132, 255, .28);
+  font-size: 13px; line-height: 1.5;
+}
+.lcc-promo b { color: var(--accent, #6c8cff); }
+.lcc-promo a { color: var(--accent, #6c8cff); text-decoration: underline; }
+.lcc-available-gpu {
+  display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px;
+}
+.lcc-available-gpu button {
+  font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px;
+  border: 1px solid var(--line, rgba(128, 128, 128, .3));
+  background: transparent; color: inherit; cursor: pointer;
+}
+.lcc-available-gpu button:hover { border-color: var(--accent, #6c8cff); }
+.lcc-available-gpu button[disabled] { opacity: .45; cursor: not-allowed; }

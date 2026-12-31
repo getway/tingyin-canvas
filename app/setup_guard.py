@@ -28,8 +28,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import secrets
 import tempfile
 import threading
 import time
@@ -47,7 +49,9 @@ _LOOPBACK = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"}
 
 
 def path() -> Path:
-    return config.DATA_DIR / "setup.json"
+    # 走 `pending_data_dir` 而不是 `config.DATA_DIR`：向导里刚改过数据目录时，
+    # 「已完成」标记要落在重启后真正会读的位置，否则就是配完又重来（见 config 注释）。
+    return config.pending_data_dir() / "setup.json"
 
 
 def _load() -> dict[str, Any]:
@@ -102,6 +106,91 @@ def wizard_on() -> bool:
     return bool(getattr(config, "SETUP_WIZARD", False))
 
 
+def auth_required() -> bool:
+    """部署是否通过 `.env` 的 `SIMPLE_AUTH_REQUIRED=1` 强制要求管理员密码。
+
+    云端镜像 / 对外部署用：没有密码时远程先走向导（不要求另开 SETUP_WIZARD），
+    密码步骤不可跳过，访问鉴权也不能在设置里关掉。默认 False，不改本机形态。
+    """
+    return bool(getattr(config, "AUTH_REQUIRED", False))
+
+
+def has_password() -> bool:
+    """`auth.json` 里有没有已设的管理员密码（不看鉴权开关开没开）。"""
+    from . import auth_guard
+
+    return bool(auth_guard.view()["has_password"])
+
+
+def unauthenticated_allowed() -> bool:
+    """setup 接口能不能免鉴权：**只有**「（向导开或强制鉴权）+ 尚无密码 + 鉴权未开」。
+
+    以前是「未完成就免鉴权」——向导默认关、绝大多数部署永远没有 `setup.json`，
+    于是开了 0.0.0.0 + 鉴权的机器，局域网里任何人无凭据就能 POST
+    `/api/setup/account` 接管管理员（P0-1）。收紧后：已有密码或鉴权已开启，
+    `/setup` 与 `/api/setup*` 一律回归正常鉴权；向导合法流程（全新镜像、
+    一个凭据都没有）三步照走。设完密码到 `finish` 之间靠一次性令牌衔接
+    （见 `issue_finish_token`），不靠把免鉴权窗口拖长。
+    `SIMPLE_AUTH_REQUIRED=1` 且密码被清掉（已 done）时同样回到这一格补密码。
+    """
+    if not (wizard_on() or auth_required()):
+        return False
+    if has_password():
+        return False
+    from . import auth_guard
+
+    return not auth_guard.enabled()
+
+
+# ------------------------------------------------------- finish 一次性令牌
+# 向导里刚设完密码的那一刻，浏览器手里还没有 Basic 凭据（从没弹过登录框），
+# 下一步 `POST /api/setup/finish` 若按「已有密码 → 要鉴权」走就会被自己拦住。
+# 解法不是给 finish 开免鉴权窗口（局域网里谁都能抢先收尾），而是 account
+# 成功时发一枚一次性令牌、经 HttpOnly cookie 回到同一个浏览器：finish 只认
+# 「刚在这个浏览器里设过密码」这件事。令牌只存 SHA-256、只活在内存里
+# （重启即失效——那时用刚设的密码登录再 finish 即可）、用一次就作废，
+# 且只对 finish 这一个接口有效，不换任何别的权限。
+FINISH_COOKIE = "tingyin_setup_finish"
+FINISH_TOKEN_TTL = 1800.0           # 30 分钟：够走完最后一步，不够慢慢猜
+_FINISH_TOKENS: dict[str, float] = {}   # sha256(令牌) -> 过期时刻
+
+
+def _finish_key(token: str) -> str:
+    return hashlib.sha256(str(token or "").encode("utf-8", "replace")).hexdigest()
+
+
+def _prune_finish_tokens(now: float) -> None:
+    for key in [k for k, until in list(_FINISH_TOKENS.items()) if until <= now]:
+        _FINISH_TOKENS.pop(key, None)
+
+
+def issue_finish_token() -> str:
+    """发一枚 finish 令牌（明文只经 cookie 回浏览器，服务端只留摘要）。"""
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    with LOCK:
+        _prune_finish_tokens(now)
+        _FINISH_TOKENS[_finish_key(token)] = now + FINISH_TOKEN_TTL
+    return token
+
+
+def finish_token_ok(token: str) -> bool:
+    """这枚令牌能不能用来 finish（只校验、不消费；消费在收尾成功后）。"""
+    if not str(token or "").strip():
+        return False
+    now = time.time()
+    with LOCK:
+        _prune_finish_tokens(now)
+        until = _FINISH_TOKENS.get(_finish_key(token))
+    return bool(until and until > now)
+
+
+def consume_finish_token(token: str) -> None:
+    """finish 成功后作废这枚令牌：一次性，不许重放。"""
+    with LOCK:
+        _FINISH_TOKENS.pop(_finish_key(token), None)
+
+
 def auth_state() -> str:
     """密码那步的结果：set / skipped / none（没走过向导或旧记录）。"""
     record = _load()
@@ -120,16 +209,19 @@ def mark_done(by: str = "setup", auth: str = "") -> dict[str, Any]:
     """
     with LOCK:
         data = _load()
-        data.update(done=True, done_at=int(time.time() * 1000), home=str(config.HOME_ROOT),
+        data.update(done=True, done_at=int(time.time() * 1000),
+                    home=str(config.pending_home_root()),
                     by=str(by or "setup")[:40], auth=str(auth or "")[:16])
         data["version"] = int(data.get("version") or 0) + 1
         _persist(data)
+        _FINISH_TOKENS.clear()      # 设置已完成，衔接令牌一律作废
         return data
 
 
 def reset() -> None:
     """删掉状态 = 回到「没设置过」。只给用例与自救用（远程会重新被要求设置）。"""
     with LOCK:
+        _FINISH_TOKENS.clear()
         try:
             path().unlink()
         except (OSError, SystemExit):
@@ -164,10 +256,13 @@ def required(request: Any) -> bool:
     拿不到来源时宁可放行——把它当远程会让「本机连得上但设置页也进不去」这种
     死锁出现，而本机本来就是零配置的形态。
     """
-    if not wizard_on():
+    if not (wizard_on() or auth_required()):
         return False
     if done():
-        return False
+        # AUTH_REQUIRED=1：已设置过但管理员密码没了（清过 auth.json，或旧数据当初
+        # 跳过了密码）时，远程重新走一遍向导补上；否则设置完成即放行。
+        if not (auth_required() and not has_password()):
+            return False
     if not remote_open():
         return False
     host = client_host(request)
@@ -180,13 +275,18 @@ def can_move() -> bool:
 
 
 def pinned_reason() -> str:
-    """不能改时给用户看的原话（能改就是空串）。"""
+    """不能改时给用户看的原话（能改就是空串）。
+
+    镜像形态把数据目录固定成 `/root/cloud`（`.env` 里写死）就是走这条：用户不该
+    看见「去改 .env」这种运维指令，只要知道「位置已定、不用你选」以及它在不在
+    独立盘上（后半句由 `setup_volumes` 的黄色警告负责）。
+    """
     if config.HOME_SOURCE == "env":
-        return ("数据目录由环境变量 SIMPLE_HOME 指定（当前 %s）。"
-                "要换位置就改这个变量，界面上改不动。" % config.HOME_ROOT)
+        return ("数据目录固定为 %s（由环境变量 SIMPLE_HOME 决定），界面上不提供修改。"
+                % config.HOME_ROOT)
     if config.HOME_SOURCE == "dotenv":
-        return ("数据目录由 .env 里的 SIMPLE_HOME 指定（当前 %s）。"
-                "要换位置就改那一行，界面上改不动。" % config.HOME_ROOT)
+        return ("数据目录固定为 %s（由部署配置里的 SIMPLE_HOME 决定），界面上不提供修改。"
+                "这是这台部署的既定位置，不需要你选。" % config.HOME_ROOT)
     return ""
 
 
@@ -200,6 +300,7 @@ def view(request: Optional[Any] = None) -> dict[str, Any]:
         "done": bool(record["done"]),
         "done_at": record["done_at"],
         "wizard": wizard_on(),
+        "auth_required": auth_required(),
         "required": required(request) if request is not None else False,
         "auth_state": auth_state(),
         "home": str(config.HOME_ROOT),
@@ -216,4 +317,18 @@ def view(request: Optional[Any] = None) -> dict[str, Any]:
             "username": auth["username"],
             "min_password": auth["min_password"],
         },
+    }
+
+
+def public_view(request: Optional[Any] = None) -> dict[str, Any]:
+    """未授权时 `GET /api/setup` 只回这几样：做没做完、要不要先做。
+
+    数据目录绝对路径、用户名、指针位置都属于「进了门才该知道」的信息——
+    以前未授权也能读到，等于给局域网扫描白送部署情报（P0-1）。
+    """
+    return {
+        "done": done(),
+        "wizard": wizard_on(),
+        "auth_required": auth_required(),
+        "required": required(request) if request is not None else False,
     }

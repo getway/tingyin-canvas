@@ -92,6 +92,20 @@ def download_export(job_id: str):
     return FileResponse(path, media_type="application/zip", filename=filename, headers=headers)
 
 
+@router.get("/api/exports")
+def list_exports(limit: int = 50):
+    return {"jobs": [_view(job) for job in exports.list_jobs(limit=limit)]}
+
+
+@router.post("/api/exports/{job_id}/retry")
+def retry_export(job_id: str):
+    _claim_slot()
+    job = exports.retry(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="导出记录不存在，无法重试")
+    return {"job": _view(job)}
+
+
 @router.post("/api/exports/{job_id}/cancel")
 def cancel_export(job_id: str):
     job = exports.cancel(job_id)

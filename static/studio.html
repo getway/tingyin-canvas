@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="/static/images/logo.png" type="image/png">
+<title>AI 创作台</title>
+<link rel="stylesheet" href="/static/css/shell.css">
+<link rel="stylesheet" href="/static/css/app-nav.css">
+<link rel="stylesheet" href="/static/css/studio.css">
+<script src="/static/js/theme-registry.js"></script>
+<script src="/static/js/site-theme.js"></script>
+</head>
+<body class="st-page">
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-name">听音</div>
+      <div class="brand-sub">AI 创作台</div>
+    </div>
+    <div class="side-scroll" id="appNav"></div>
+    <div class="side-foot">
+      <div class="side-meta"><span class="dot"></span><span id="studioSideText">剧本 → 资产 → 分镜 → 画布</span></div>
+    </div>
+  </aside>
+
+  <main class="main st-main">
+    <header class="topbar st-topbar">
+      <h1>AI 创作台</h1>
+      <nav class="st-tabs" id="stViewTabs" role="tablist" aria-label="工作台视图">
+        <button type="button" class="on" data-view="projects" role="tab" aria-selected="true">创作流水线 <span class="st-tab-cnt" id="studioCount">0</span></button>
+        <button type="button" data-view="film" role="tab" aria-selected="false">单步工坊</button>
+        <button type="button" data-view="skills" role="tab" aria-selected="false">Skills 管理</button>
+      </nav>
+      <div class="spacer"></div>
+      <div class="st-ai-bar" id="stAiBar">
+        <span class="st-ai-dot" id="stAiDot" title="AI 助手连通状态"></span>
+        <select id="stAgentSel" class="st-ai-sel" aria-label="当前 AI 助手"></select>
+        <select id="stModelSel" class="st-ai-sel st-ai-model" aria-label="当前模型"></select>
+        <button class="btn ghost sm" type="button" id="btnConfigAgent" title="到设置里管理本机 CLI 或外部 API 助手">配置助手</button>
+        <button class="btn sm" type="button" id="btnOpenChat" title="展开 AI 助手对话面板，自动带入当前项目上下文">✦ AI 助手</button>
+      </div>
+    </header>
+
+    <div class="content st-content" id="studioScroll">
+      <!-- ==================== 视图 1（默认）：分步创作流水线 ==================== -->
+      <section class="st-view-pane" id="viewProjects">
+        <!-- 顶部项目切换条 -->
+        <div class="st-proj-bar" id="projBar">
+          <div class="st-proj-bar-left">
+            <span class="st-badge gold">项目</span>
+            <select id="projSelect" class="st-proj-sel" aria-label="切换项目"></select>
+            <button class="btn sm" type="button" id="btnNew">+ 新建项目</button>
+            <button class="btn ghost sm" type="button" id="btnQuickNovel">从小说导入</button>
+            <button class="btn ghost sm" type="button" id="btnSampleProj">体验《门铃》示例</button>
+          </div>
+          <div class="st-proj-bar-right" id="projBarRight"></div>
+        </div>
+
+        <!-- 集栏：集 chips / 新建·重命名·删除·排序 / 原文切分（studio.js 渲染） -->
+        <div id="episodeBar" hidden></div>
+
+        <!-- 空态引导：无项目时直接开干，不需要多余跳转 -->
+        <div id="projEmptyHero" class="st-empty-hero" hidden>
+          <div class="st-hero-head">
+            <span class="st-badge gold">分步创作 · 每步确认产物 · 工作台 ⇄ 画布自由切换</span>
+            <h2>从一个想法或小说开始，一步步做出完整短片</h2>
+            <p class="st-hint">① 想法/小说 → 确认剧本 → ② 设定画幅/时长/画质/画风 → ③ 提取主角·场景·道具并出九宫格先看效果 → ④ 分镜（可切画布） → ⑤ 分镜+资产批量生成（可切画布） → ⑥ 合成成片</p>
+          </div>
+          <div class="st-hero-form">
+            <div class="st-hero-row">
+              <label>项目名称
+                <input id="heroTitle" type="text" placeholder="例如：雨夜钟表铺 · 12 秒短片">
+              </label>
+              <label>素材来源
+                <select id="heroKind">
+                  <option value="idea">想法 / 一句话故事</option>
+                  <option value="novel">小说片段</option>
+                  <option value="script">已有剧本</option>
+                </select>
+              </label>
+            </div>
+            <label>故事想法 / 小说 / 原文
+              <textarea id="heroText" rows="5" placeholder="粘贴你的故事想法、小说片段或剧本原文……&#10;例如：雨夜的旧钟表铺，短发女修表师盯着柜台上的黄铜铃。她轻轻按了一下，清脆铃声响起，绿木门缓缓推开，她终于露出微笑。"></textarea>
+            </label>
+            <div class="st-actions">
+              <button class="btn" type="button" id="heroCreate">创建项目，进入第 1 步 →</button>
+              <button class="btn ghost" type="button" id="heroSample">载入《门铃》示例直接体验</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 项目列表（点击折叠/展开管理全部项目） -->
+        <div id="projectList" class="st-proj-grid" hidden></div>
+
+        <!-- 当前项目 6 步工作区 -->
+        <div id="projectDetail" class="st-detail" hidden></div>
+      </section>
+
+      <!-- ==================== 视图 2（次级）：单步提示词工坊（14 项技能） ==================== -->
+      <section class="st-view-pane" id="viewFilm" hidden>
+        <div class="st-pack-bar" id="stPackBar">
+          <div class="st-pack-info">
+            <span class="st-badge gold">单步提示词工坊 · 14 技能</span>
+            <span id="stPackText">正在检测 AI 助手与技能包状态…</span>
+          </div>
+          <div class="st-pack-acts">
+            <button class="btn ghost sm" type="button" id="btnInstallPack" hidden>一键装入 AI 助手技能包</button>
+            <button class="btn ghost sm" type="button" id="btnLoadExample">载入《门铃》12 秒范例</button>
+            <button class="btn ghost sm" type="button" id="btnGoNewProj">转为流水线项目</button>
+          </div>
+        </div>
+
+        <div class="st-wb-grid">
+          <aside class="st-wb-nav" aria-label="视频工坊技能目录">
+            <input id="filmSearch" class="st-wb-search" type="search" placeholder="搜索 14 项技能…" aria-label="搜索工坊技能">
+            <div class="st-wb-cats" id="filmCats" role="tablist" aria-label="工坊分类"></div>
+            <div class="st-wb-list" id="filmSkillList">
+              <div class="st-empty">加载技能中…</div>
+            </div>
+          </aside>
+
+          <section class="st-wb-col st-wb-input">
+            <div class="st-wb-head">
+              <div class="st-wb-title-row">
+                <span class="st-badge gold" id="filmSkillTag">tyf-00-director</span>
+                <span class="st-badge" id="filmSkillCat">统筹</span>
+              </div>
+              <h2 id="filmSkillTitle">全流程导演</h2>
+              <p class="st-hint" id="filmHint">按单步规则快速调试或精修一段分镜/生图/视频提示词。</p>
+              <details class="st-rule-box" id="filmRuleBox">
+                <summary>查看本技能执行规则</summary>
+                <pre id="filmRuleText"></pre>
+              </details>
+            </div>
+
+            <div class="st-wb-params">
+              <label>画幅
+                <select id="filmAspect" aria-label="目标画幅">
+                  <option value="16:9">16:9 横屏</option>
+                  <option value="9:16">9:16 竖屏</option>
+                  <option value="1:1">1:1 方形</option>
+                  <option value="4:3">4:3 复古</option>
+                  <option value="21:9">21:9 影院</option>
+                </select>
+              </label>
+              <label>时长
+                <select id="filmDur" aria-label="目标时长">
+                  <option value="6">6 秒</option>
+                  <option value="12" selected>12 秒</option>
+                  <option value="15">15 秒</option>
+                  <option value="30">30 秒</option>
+                  <option value="60">60 秒</option>
+                  <option value="">不限</option>
+                </select>
+              </label>
+              <label>输出格式
+                <select id="filmFmt" aria-label="输出格式">
+                  <option value="">按技能默认</option>
+                  <option value="H3 三段式（T2VA/I2VA/FL2VA）">H3 三段式</option>
+                  <option value="H3 全参考六段式（Ref2VA）">H3 全参考六段式</option>
+                  <option value="通用自然语言视频词">通用自然语言</option>
+                  <option value="单帧静态生图提示词">单帧生图词</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="st-wb-editor">
+              <div class="st-wb-label-row">
+                <label for="filmInput">素材与创作要求</label>
+                <button type="button" class="st-link-btn" id="filmClearIn">清空</button>
+              </div>
+              <textarea id="filmInput" rows="8" maxlength="50000"
+                placeholder="输入待拆解或待精修的提示词……"></textarea>
+            </div>
+
+            <div class="st-wb-actions">
+              <button id="filmRun" class="btn" type="button">✦ AI 助手流式出稿</button>
+              <button id="filmStop" class="btn ghost" type="button" hidden>停止生成</button>
+              <button id="filmChat" class="btn ghost" type="button">带进助手深聊</button>
+              <button id="filmBuild" class="btn ghost" type="button">本地组装</button>
+            </div>
+            <div class="st-wb-status" id="filmStatus" role="status"></div>
+
+            <div class="st-local-box" id="filmLocal" hidden>
+              <div class="st-wb-label-row">
+                <span>本地组装完整指令（未发送给模型）</span>
+                <div>
+                  <button id="filmCopyLocal" type="button" class="st-link-btn">复制全文</button>
+                  <button id="filmCloseLocal" type="button" class="st-link-btn">收起</button>
+                </div>
+              </div>
+              <textarea id="filmPreview" rows="6" readonly aria-label="本地组装指令"></textarea>
+            </div>
+          </section>
+
+          <section class="st-wb-col st-wb-out">
+            <div class="st-wb-label-row">
+              <div>
+                <b>AI 出稿结果</b>
+                <span class="st-out-meta" id="filmOutMeta">等待出稿</span>
+              </div>
+              <div class="st-wb-out-tools">
+                <button type="button" class="st-link-btn" id="filmCopyOut">复制结果</button>
+                <button type="button" class="st-link-btn" id="filmClearOut">清空</button>
+              </div>
+            </div>
+            <textarea id="filmOutput" rows="15"
+              placeholder="点击左侧「AI 助手流式出稿」，内容会实时呈现在这里。"></textarea>
+
+            <div class="st-wb-handoff">
+              <button id="filmNext" class="btn ghost sm" type="button">→ 带入下一步</button>
+              <button id="filmToCanvas" class="btn sm" type="button">一键铺到画布</button>
+              <button id="filmToProject" class="btn ghost sm" type="button">沉淀为项目</button>
+              <button id="filmToggleGen" class="btn ghost sm" type="button">送去生图/视频</button>
+            </div>
+            <div class="st-wb-status" id="filmHandoffMsg" role="status"></div>
+
+            <div class="st-quickgen" id="filmGenBox" hidden>
+              <div class="st-modes" role="tablist" aria-label="直接生成类型">
+                <button type="button" data-mode="image" class="on">图片</button>
+                <button type="button" data-mode="video">视频</button>
+                <button type="button" data-mode="audio">音频</button>
+              </div>
+              <input id="pbRefs" class="st-tool-input" type="text"
+                placeholder="参考素材 URL（可选，逗号分隔）" aria-label="参考素材 URL">
+              <div class="st-actions">
+                <button class="btn sm" type="button" id="pbSubmit">提交生成任务</button>
+                <span class="st-hint" id="pbMsg" role="status"></span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ==================== 视图 3：Skills 管理（同时供设置弹窗 ?embed=1 复用） ==================== -->
+      <section class="st-view-pane st-skills" id="skillsPanel" hidden>
+        <div class="st-sec-head">
+          <p class="st-eyebrow">全流程 Skills 注册表</p>
+          <h2 class="st-sec-title">Skills 管理</h2>
+          <p class="st-hint">变量 {source} {locks} {style} {upstream} {item}；停用后对应阶段拒绝执行。编辑模板仅保存为本机覆盖，随时可恢复默认。</p>
+        </div>
+        <div class="st-card st-pack-card" id="skillsPackCard">
+          <div>
+            <b>AI 助手技能包 · 听音视频工坊（ty-film-lab）</b>
+            <p class="st-hint" id="skillsPackStatus">检测中…</p>
+          </div>
+          <button class="btn sm" type="button" id="btnSkillsInstallPack">一键安装到 AI 助手</button>
+        </div>
+        <div class="st-skill-bar">
+          <div class="st-skill-filters" id="skillFilters" role="tablist" aria-label="Skill 分类"></div>
+          <input id="skillSearch" class="st-search" type="search" placeholder="搜索 Skill…" aria-label="搜索 Skill">
+        </div>
+        <div id="skillsList" class="st-skill-grid"><div class="st-empty">读取中…</div></div>
+      </section>
+    </div>
+    <dialog id="stBridge" aria-labelledby="stBridgeTitle">
+      <div class="st-actions"><span class="st-badge gold">分镜修订</span>
+        <strong id="stBridgeTitle">补镜导演</strong>
+        <button type="button" class="btn ghost sm" data-br="close">关闭</button>
+      </div>
+      <p class="st-hint">以当前编辑框为准。只取勾选的文字，视频留在本地。先检查两处切口，再补中间动作。</p>
+      <div class="br-strip">
+        <section><label><input type="checkbox" data-br="prev">前镜 · 结束状态</label>
+          <textarea rows="5" data-br="before" aria-label="前镜结束状态"></textarea>
+          <div data-br="left"></div></section>
+        <section><b>本镜 · 动作与机位</b>
+          <textarea rows="5" data-br="now" aria-label="本镜动作与机位" placeholder="可留空，让助手推断"></textarea>
+          <label>接法 <select data-br="mode"><option>动作接续</option><option>硬切</option><option>空镜过渡</option><option>遮挡转场</option></select></label>
+        </section>
+        <section><label><input type="checkbox" data-br="next">后镜 · 开始状态</label>
+          <textarea rows="5" data-br="after" aria-label="后镜开始状态"></textarea>
+          <div data-br="right"></div></section>
+      </div>
+      <label>仅允许的台词（请逐字填写，留空无对白）
+        <textarea data-br="lines" rows="2" placeholder="说话人及原话。不要将音效填在这里。"></textarea></label>
+      <details><summary>核对任务全文 · 发送前请脱敏</summary>
+        <textarea data-br="preview" rows="7" readonly aria-label="任务全文"></textarea></details>
+      <div class="st-actions">
+        <button type="button" class="btn sm" data-br="chat">放入助手草稿</button>
+        <button type="button" class="btn ghost sm" data-br="copy">复制任务单</button>
+        <span class="st-hint">不自动发送。助手沿用当前会话，建议先开空白会话。</span>
+      </div>
+      <label>待审视频提示词
+        <textarea data-br="draft" rows="4" placeholder="贴回助手给出的视频词，核对台词与出入点。"></textarea></label>
+      <div class="st-actions">
+        <button type="button" class="btn sm" data-br="apply">填入本镜</button>
+        <button type="button" class="btn ghost sm" data-br="undo">撤销填入</button>
+        <span class="st-hint">只改编辑框。点「保存本镜」才写入项目，刷新后撤销记录清空。</span>
+      </div>
+      <div role="status" data-br="msg"></div>
+    </dialog>
+  </main>
+</div>
+
+<!-- 站内新建项目弹窗（替代浏览器原生 prompt） -->
+<div class="st-modal-mask" id="newProjMask" hidden>
+  <div class="st-modal" role="dialog" aria-modal="true" aria-labelledby="newProjTitle">
+    <h3 id="newProjTitle">新建创作项目</h3>
+    <div class="st-modal-body">
+      <label>项目名称
+        <input id="npTitle" type="text" placeholder="例如：雨夜钟表铺 · 12 秒短片">
+      </label>
+      <label>素材来源类型
+        <select id="npKind">
+          <option value="idea">想法 / 一句话故事</option>
+          <option value="novel">小说片段</option>
+          <option value="script">已有剧本</option>
+        </select>
+      </label>
+      <label>故事想法 / 小说 / 原文
+        <textarea id="npText" rows="6" placeholder="粘贴你的故事想法、小说片段或剧本原文…"></textarea>
+      </label>
+      <div class="st-err" id="npErr"></div>
+    </div>
+    <div class="st-modal-foot">
+      <button class="btn ghost sm" type="button" id="npCancel">取消</button>
+      <button class="btn sm" type="button" id="npSubmit">创建并进入第 1 步</button>
+    </div>
+  </div>
+</div>
+
+<!-- 大图预览灯箱 -->
+<div class="st-modal-mask" id="imgLightbox" hidden>
+  <div class="st-lightbox" role="dialog" aria-modal="true" aria-label="图片预览">
+    <img id="lbImg" src="" alt="预览图">
+    <div class="st-lightbox-foot">
+      <span id="lbCaption"></span>
+      <button class="btn ghost sm" type="button" id="lbClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/js/app-nav.js"></script>
+<script src="/static/js/canvas-dialog.js"></script>
+<script src="/static/js/studio.js"></script>
+<script src="/static/js/settings-modal.js"></script>
+</body>
+</html>

@@ -35,24 +35,32 @@ from . import config
 _TTL = 1.0
 _cache: dict[str, float | str] = {"at": 0.0, "stamp": ""}
 
-# /static/ 开头的引用（src/href/内联 JS 里的字符串都算）：到引号、空白、尖括号为止
-_STATIC_REF = re.compile(r"(/static/[^\"'\s<>()`]+)")
+# /static/ 与扩展 /ext/<id>/static/ 开头的引用：到引号、空白、尖括号为止
+_STATIC_REF = re.compile(r"(/(?:static|ext/[a-z0-9_-]+/static)/[^\"'\s<>()`]+)")
 # 引用里已经带的戳一律抹掉，最后统一补，避免出现 ?v=1&v=2 这种叠罗汉
 _OLD_VER = re.compile(r"([?&])v=[^&\"'\s<>]*")
 
 
 def _scan() -> str:
-    """static/ 树里最新的 mtime → 版本戳。空目录（异常状态）退化成当天日期。"""
+    """static/ 与已加载扩展静态目录里最新的 mtime → 版本戳。"""
     newest = 0.0
-    root = config.STATIC_DIR
-    for base, _dirs, files in os.walk(root):
-        for name in files:
-            try:
-                mtime = os.stat(os.path.join(base, name)).st_mtime
-            except OSError:                      # 扫描期间被删/被占用的文件跳过
-                continue
-            if mtime > newest:
-                newest = mtime
+    roots: list[Path] = [Path(config.STATIC_DIR)]
+    try:
+        from . import ext
+        roots.extend(ext.registry.statics().values())
+    except Exception:                        # noqa: BLE001 - 扩展宿主尚未就绪时只扫主干
+        pass
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for base, _dirs, files in os.walk(root):
+            for name in files:
+                try:
+                    mtime = os.stat(os.path.join(base, name)).st_mtime
+                except OSError:              # 扫描期间被删/被占用的文件跳过
+                    continue
+                if mtime > newest:
+                    newest = mtime
     if not newest:
         newest = _dt.datetime.now().timestamp()
     return _dt.datetime.fromtimestamp(newest).strftime("%Y.%m.%d.%H%M")
@@ -89,6 +97,7 @@ _TAG = '<script>window.__ASSET_V__="%s";</script>'
 #   - save-file.js：统一「另存为」，拦下所有 a[download] 走原生/系统对话框
 #   - message-bell.js：右上角消息铃铛（只挂系统通知；任务归画布活动栏）
 _GLOBAL_TAGS = (
+    ('ext-loader.js', '<script src="/static/js/ext-loader.js" defer></script>'),
     ('global-agent.js', '<script src="/static/js/global-agent.js" defer></script>'),
     ('save-file.js', '<script src="/static/js/save-file.js" defer></script>'),
     ('message-bell.js', '<script src="/static/js/message-bell.js" defer></script>'),
@@ -98,17 +107,21 @@ _GLOBAL_TAGS = (
 _API_TAG = '<script src="/static/js/lib/api.js"></script>'
 # DOM 小工具（static/js/lib/dom.js）：页面里的 `function esc(...)` 同样只是一行别名。
 _DOM_TAG = '<script src="/static/js/lib/dom.js"></script>'
+# UI2 共享层：任务模式分类 / 展示别名 / 意图路由 / 底部 6 槽位参数栏。
+_UI2_TAG = '<script src="/static/js/lib/ui2.js"></script>'
+_FOOTER_TAG = '<script src="/static/js/lib/footer-bar.js"></script>'
 # 版本类型徽标样式（static/css/edition-badge.css）：内部版 / 开源版的区分，20 个页面
 # 共用一份。跟上面两个脚本一样在出口注入，**不逐个改 HTML** —— 徽标标记本身由
 # `app/edition_mark.py` 按包类型现填，样式必须同时到位，否则第一屏是一段裸文字。
 _BADGE_CSS_TAG = '<link rel="stylesheet" href="/static/css/edition-badge.css">'
+_UI2_CSS_TAG = '<link rel="stylesheet" href="/static/css/ui2.css">'
 # 站内弹层样式（static/css/canvas-dialog.css）：canvas-dialog.js 在 20 个页面加载，
 # 但样式过去只有 home.html 自己引 —— 别的页面调 `siteConfirm` / `siteToast` 时，
 # 弹层与角标都是**裸 DOM**（浅底黑字压在深色画布上、没有遮罩层级），看着像坏了。
 # JS 与样式同生共死：跟着脚本一起在出口注入，不逐个改 20 个 HTML。
 _DIALOG_CSS_TAG = '<link rel="stylesheet" href="/static/css/canvas-dialog.css">'
 # 历史变量名：c205 用它断言「出口注入全局助手」，保留别名免得改测试（R12）
-_GLOBAL_AGENT_TAG = _GLOBAL_TAGS[0][1]
+_GLOBAL_AGENT_TAG = _GLOBAL_TAGS[1][1]
 
 
 def render(page: Path, inject_globals: bool = True) -> str:
@@ -120,14 +133,19 @@ def render(page: Path, inject_globals: bool = True) -> str:
     用户打开一个向导却先在控制台看到满屏红字。这是**唯一**的例外，别的页面不要用。
     """
     text = page.read_text(encoding="utf-8")
-    for tag, name in ((_API_TAG, "lib/api.js"), (_DOM_TAG, "lib/dom.js"),
-                      (_BADGE_CSS_TAG, "edition-badge.css"),
-                      (_DIALOG_CSS_TAG, "canvas-dialog.css")):
-        if name in text:
-            continue
-        text, hit = re.subn(r"(<head[^>]*>)", lambda m, tag=tag: m.group(1) + tag, text, count=1)
+    # 按这个顺序拼成一段一次插入：每次单独插到 <head> 后会把后来的排到前面，
+    # ui2.js / footer-bar.js 会比 api.js / dom.js 先跑，它们依赖的库就还没定义。
+    _inject = ((_API_TAG, "lib/api.js"), (_DOM_TAG, "lib/dom.js"),
+               (_UI2_TAG, "lib/ui2.js"),
+               (_FOOTER_TAG, "lib/footer-bar.js"),
+               (_BADGE_CSS_TAG, "edition-badge.css"),
+               (_UI2_CSS_TAG, "ui2.css"),
+               (_DIALOG_CSS_TAG, "canvas-dialog.css"))
+    missing = "".join(tag for tag, name in _inject if name not in text)
+    if missing:
+        text, hit = re.subn(r"(<head[^>]*>)", lambda m, s=missing: m.group(1) + s, text, count=1)
         if not hit:
-            text = tag + text
+            text = missing + text
     for name, tag in (_GLOBAL_TAGS if inject_globals else ()):
         if name in text:
             continue
@@ -136,6 +154,20 @@ def render(page: Path, inject_globals: bool = True) -> str:
             text = text.replace("</body>", tag + "\n</body>", 1)
         else:
             text += tag
+    if inject_globals:
+        ext_styles, ext_head_scripts, ext_scripts = _ext_tags(page.stem)
+        for tag in ext_styles + ext_head_scripts:
+            if tag not in text:
+                text, hit = re.subn(r"(</head>)", lambda m, t=tag: t + "\n" + m.group(1),
+                                    text, count=1)
+                if not hit:
+                    text = tag + text
+        for tag in ext_scripts:
+            if tag not in text:
+                if "</body>" in text:
+                    text = text.replace("</body>", tag + "\n</body>", 1)
+                else:
+                    text += tag
     text = _STATIC_REF.sub(_with_stamp, text)
     tag = _TAG % stamp()
     if "__ASSET_V__" not in text:
@@ -144,3 +176,11 @@ def render(page: Path, inject_globals: bool = True) -> str:
         if not hit:
             text = tag + text
     return text
+
+
+def _ext_tags(page_key: str) -> tuple[list[str], list[str], list[str]]:
+    try:
+        from . import ext
+        return ext.registry.page_inject_tags(page_key)
+    except Exception:                        # noqa: BLE001 - 扩展宿主尚未初始化时静默跳过
+        return [], [], []

@@ -404,12 +404,17 @@
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       const fk = fileKindOf(f) || 'image';
-      /* 1. 先建 blob 占位节点，立刻出现在画布上（落点以鼠标为中心） */
+      /* 1. 先建 blob 占位节点，立刻出现在画布上（落点以鼠标为中心；
+         压住已有节点时经基线 freeSpotAt 挪到最近空位，逐个 push 互避） */
       const blobUrl = fk === 'image' ? URL.createObjectURL(f) : '';
+      const wantX = Math.round(cx - 166 + i * 340), wantY = Math.round(cy - 122);
+      const spot = (window.__h3 && typeof window.__h3.freeSpotAt === 'function')
+        ? window.__h3.freeSpotAt(wantX, wantY, 332, 244)
+        : { x: wantX, y: wantY };
       const node = {
         id: uid(fk === 'video' ? 'vid' : fk === 'audio' ? 'aud' : 'img'),
         type: 'image',
-        x: Math.round(cx - 166 + i * 340), y: Math.round(cy - 122),
+        x: spot.x, y: spot.y,
         w: 332, h: 244,
         nodeKind: 'asset',   // 拖进来的文件是素材，不是生成节点
         images: [{ url: blobUrl || '', kind: fk, name: f.name, _pending: true }],
@@ -504,8 +509,12 @@
            本身就能显示；这里只保证标题/角标正常） */
         if (!el._html) {
           /* 上游还没渲染过这块（节点刚加），手动铺一个最小卡面，等上游 render 接管 */
+          /* 宽高优先读 cardW/cardH（规范尺寸，与基线同口径），缺省才退回 w/h；
+             旧写法直接吃 n.w，宽卡默认 430 会把媒体框铺出卡片（2026-12-26）。 */
+          const pw = Number(n.cardW) || Number(n.w || 332);
+          const ph = Math.max(1, Number(n.cardH) || Number(n.h || 244));
           el.innerHTML = `<div class="h3-node-head"><b>${esc(nodeTitle(n))}</b></div>`
-            + `<div class="h3-card"><div class="h3-media" style="width:${Number(n.w || 332)}px;height:${Number(n.h || 244)}px">`
+            + `<div class="h3-card"><div class="h3-media" style="width:${pw}px;height:${ph}px">`
             + (it.url ? `<img src="${esc(it.url)}" alt="" style="object-fit:contain">` : `<div class="h3-ph"><span>上传中…</span></div>`)
             + `<span class="nux-up-tag">导入中…</span></div></div>`;
           el._html = 'nux-pending:' + it.url;
@@ -523,7 +532,7 @@
   function boot() {
     if (document.querySelector('style[data-nux]')) return;
     /* CSS 走独立文件（h3.html 已引入）；这里只挂 DOM 与事件 */
-    document.body.appendChild(bar);
+    (document.getElementById('h3app') || document.body).appendChild(bar);
 
     /* 1. 拖文件进画布：capture 阶段挂在 document 上，不与参考条 #panelRefs
           的既有 drop 打架（参考条自己 stopPropagation 与否都先到我这）。

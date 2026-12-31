@@ -44,7 +44,10 @@
     var(--h-bg);
 }
 .home-shell .side{background:var(--h-side);backdrop-filter:blur(14px)}
-.home-shell .side-meta{padding-top:10px}
+.home-shell .side-meta{
+  display:flex;align-items:center;gap:6px;padding:8px 10px 2px;
+  font-size:11px;color:var(--h-mute);white-space:nowrap;
+}
 
 /* 顶栏：融进首屏，不画分隔线，只留一条极淡的底影，滚动时才显形。 */
 .home-topbar{
@@ -82,13 +85,6 @@
   flex:none;font:inherit;font-size:10.5px;color:var(--h-mute);letter-spacing:.04em;
   padding:2px 7px;border-radius:6px;border:1px solid var(--h-line-2);background:var(--h-wash);
 }
-.hero-go{
-  flex:none;width:38px;height:38px;display:grid;place-items:center;border-radius:10px;
-  background:linear-gradient(180deg,#8fa8ff,#5f7dfb);color:#fff;
-  box-shadow:0 6px 18px -8px rgba(95,125,251,.9);
-}
-.hero-go:hover{filter:brightness(1.08)}
-.hero-go svg{width:16px;height:16px}
 
 .hero-wall{
   position:relative;z-index:1;height:clamp(400px,60vh,600px);border-radius:22px;overflow:hidden;
@@ -339,26 +335,61 @@
 /* ══════════════════ 搜索下拉 · 最近翻页 · 封面拼贴（后加的三样） ══════════════════
    样式集中放在这里，别散进上面的老段落里：老段落是上一版的观感基准，
    混进去以后想再整段回退就分不清哪条是哪版的。 */
-.hero-search{position:relative}
-#homeMatches{
-  position:absolute;left:0;right:0;top:calc(100% + 8px);z-index:30;
-  max-height:min(52dvh,340px);overflow:auto;padding:6px;
-  border-radius:14px;background:var(--h-panel-2);border:1px solid var(--h-line-2);
-  box-shadow:0 28px 56px -26px rgba(0,0,0,.95);
+.hero-search{position:relative;cursor:text}
+#heroSearch [hidden]{display:none!important}
+#heroSearch{width:min(38vw,470px);height:38px}
+#heroSearch:focus-within{border-color:var(--h-accent);box-shadow:0 0 0 3px var(--accent-soft)}
+#heroSearch input::placeholder{color:var(--h-dim)}
+#heroSearch button{cursor:pointer;background:transparent;border:none;color:var(--h-dim);font:inherit}
+#heroSearch .hm-clear{font-size:19px;border-radius:50%;width:23px;line-height:22px;padding:0}
+#homeSearchPanel{
+  position:absolute;right:0;top:calc(100% + 10px);width:min(540px,60vw);
+  display:flex;flex-direction:column;max-height:min(630px,calc(100dvh - 100px));
+  overflow:hidden;cursor:default;z-index:30;
+  background:var(--h-panel-2);color:var(--text);border:1px solid var(--h-line-2);
+  border-radius:16px;box-shadow:0 24px 70px -16px rgb(0 0 0 / .54);font-size:13px
 }
-#homeMatches[hidden]{display:none}
-.hm-item,.hm-all{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px;color:var(--text)}
-.hm-item:is(:hover,[aria-selected="true"]),.hm-all:hover{background:var(--h-wash-2)}
-.hm-kind{
-  flex:none;height:20px;padding:0 7px;border-radius:6px;display:inline-flex;align-items:center;
-  font-size:10px;letter-spacing:.03em;color:var(--h-dim);border:1px solid var(--h-line-2);
+.hm-scopes,.hm-foot{flex:none;display:flex;align-items:center}
+.hm-scopes{padding:11px 13px;gap:5px;border-bottom:1px solid var(--h-line)}
+#heroSearch .hm-scopes button{padding:0 13px;line-height:30px;border-radius:8px;white-space:nowrap}
+#heroSearch button:hover:not(:disabled){background:var(--h-wash-2);color:var(--text)}
+#heroSearch .hm-scopes [aria-pressed=true]{background:var(--accent-soft);color:var(--h-accent);font-weight:600}
+#homeMatches{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:5px 8px 9px;scrollbar-width:thin}
+.hm-heading{font-size:11.5px;color:var(--h-dim);padding:10px 10px 5px;letter-spacing:.03em}
+.hm-empty{padding:42px 12px;text-align:center;color:var(--h-dim)}
+.hm-item{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:10px;color:var(--text)}
+.hm-item:is(:hover,[aria-selected=true]){background:var(--h-wash-2)}
+.hm-item[aria-selected=true]{box-shadow:inset 2px 0 var(--h-accent)}
+.hm-icon{display:grid;place-items:center;position:relative;overflow:hidden;flex:none;width:36px;height:36px;
+  background:var(--accent-soft);color:var(--h-accent);border-radius:9px;font-weight:600}
+.hm-icon img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.hm-icon svg{width:18px;height:18px}
+.hm-icon[data-kind=insp]{color:color-mix(in srgb,var(--text) 35%,#b890ff);background:#a878ff20}
+.hm-icon[data-kind=page]{background:var(--h-wash-2);color:var(--h-dim)}
+.hm-txt{min-width:0;display:flex;flex-direction:column;gap:3px}
+.hm-txt b,.hm-txt small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.45}
+.hm-txt b{font-weight:500}
+.hm-txt small{font-size:11.5px;color:var(--h-dim)}
+.hm-txt mark{background:none;color:var(--h-accent);font-weight:600}
+.hm-arrow{margin-left:auto;opacity:0;font-size:17px;color:var(--h-accent)}
+.hm-item:is(:hover,[aria-selected=true]) .hm-arrow{opacity:1}
+.hm-foot{gap:8px;padding:10px 17px;min-height:40px;border-top:1px solid var(--h-line);color:var(--h-dim);font-size:11.5px}
+.hm-keys,.hm-pager{margin-left:auto}
+#heroSearch .hm-pager button{padding:5px 10px;border-radius:6px}
+#heroSearch .hm-pager button:disabled{opacity:.5;cursor:default}
+@media(max-width:950px){
+  #heroSearch{width:auto;flex:1}
+  #homeSearchPanel{width:min(510px,calc(100vw - 250px))}
+  .hm-keys{display:none}
 }
-.hm-kind.is-canvas{color:#cfe0ff;border-color:rgba(124,156,255,.5)}
-.hm-kind.is-insp{color:#e6d9ff;border-color:rgba(179,157,255,.45)}
-.hm-txt{min-width:0;display:flex;flex-direction:column;gap:2px}
-.hm-txt b{font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hm-txt small{font-size:10.5px;color:var(--h-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hm-all{margin-top:4px;padding-top:11px;border-top:1px solid var(--h-line);font-size:12px;color:var(--h-accent)}
+@media(max-width:720px){
+  #homeSearchPanel{position:fixed;top:62px;right:10px;left:10px;width:auto;max-height:calc(100dvh - 82px)}
+  .home-topbar.stuck:has(#homeSearchPanel:not([hidden])){backdrop-filter:none}
+  .hm-scopes{padding:9px;gap:2px}
+  #heroSearch .hm-scopes button{padding:0;flex:1;font-size:12px}
+  #heroSearch input{font-size:16px}
+  #heroSearch input::placeholder{font-size:13px}
+}
 
 .recent-controls{display:flex;gap:6px}
 .recent-controls button{

@@ -6,27 +6,43 @@
     "megapixels": [
       {
         "value": 0.4,
-        "label": "480p · 0.4MP"
+        "label": "480P · 0.4MP",
+        "pixels": "864×480"
       },
       {
         "value": 0.7,
-        "label": "720p · 0.7MP",
+        "label": "640P · 0.7MP",
+        "pixels": "1152×640",
         "default": true
       },
       {
         "value": 1.0,
-        "label": "720p+ · 1.0MP"
+        "label": "768P · 1.0MP",
+        "pixels": "1376×768"
       },
       {
         "value": 1.5,
-        "label": "1080p · 1.5MP"
+        "label": "928P · 1.5MP",
+        "pixels": "1664×928"
+      },
+      {
+        "value": 1.8,
+        "label": "1024P · 1.8MP",
+        "pixels": "1824×1024"
+      },
+      {
+        "value": 2.0,
+        "label": "1088P · 2.0MP",
+        "pixels": "1920×1088"
       }
     ],
     "standard_tiers": [
-      {"id": "480p", "mp": 0.4, "label": "480p · 0.4MP"},
-      {"id": "720p", "mp": 0.7, "label": "720p · 0.7MP"},
-      {"id": "720p+", "mp": 1.0, "label": "720p+ · 1.0MP"},
-      {"id": "1080p", "mp": 1.5, "label": "1080p · 1.5MP"}
+      {"id": "480p", "mp": 0.4, "label": "480P · 0.4MP", "pixels": "864×480"},
+      {"id": "720p", "mp": 0.7, "label": "640P · 0.7MP", "pixels": "1152×640"},
+      {"id": "720p+", "mp": 1.0, "label": "768P · 1.0MP", "pixels": "1376×768"},
+      {"id": "1080p", "mp": 1.5, "label": "928P · 1.5MP", "pixels": "1664×928"},
+      {"id": "1024p", "mp": 1.8, "label": "1024P · 1.8MP", "pixels": "1824×1024"},
+      {"id": "1088p", "mp": 2.0, "label": "1088P · 2.0MP", "pixels": "1920×1088"}
     ],
     "duration": {
       "min": 1,
@@ -36,8 +52,9 @@
       "options": [5, 10, 15],
       "clamp": [
         1,
-        30
-      ]
+        null
+      ],
+      "note": "时长不设上限（min 是下限，clamp 第二项 null = 不设上限）；max 只是滑轨默认刻度"
     }
   },
   "image": {

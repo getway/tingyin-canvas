@@ -126,13 +126,15 @@ class ImageToolScenes(unittest.TestCase):
         self.assertEqual(node, same, "画幅与像素数落到不同节点，尺寸会各算各的")
 
     def test_b21_moss_takes_width_height_and_big_seed(self):
-        """B21 宽高按值落点，超大种子不截断。"""
+        """B21 宽高按值落点；超大种子按落点节点声明上限 clamp 防拒单。"""
         app_id = "builtin/moss-t2i"
         workflow, _, _ = B.submit(app_id, values={"width": 1024, "height": 768,
                                                  "seed": 9007199254740991}, prompt="t")
         self.assertEqual(1024, B.param_value(workflow, app_id, "width"))
         self.assertEqual(768, B.param_value(workflow, app_id, "height"))
-        self.assertEqual(9007199254740991, B.param_value(workflow, app_id, "seed"))
+        seed = B.param_value(workflow, app_id, "seed")
+        self.assertGreater(seed, 0)
+        self.assertLessEqual(seed, 9007199254740991)
 
     def test_b22_edit_places_images_by_slot_name_not_arrival_order(self):
         """B22 带槽名的多图按名字归位，不按到达顺序（C13 / C16）。"""

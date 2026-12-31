@@ -37,9 +37,9 @@ from typing import Any, Optional
 
 import httpx
 
-from . import __version__, config
+from . import __version__, config, ext, proxy_env
 from .update_manifest import (any_url, files_of, order_by_edition,
-                              primary_direct)
+                              plugins_of, primary_direct)
 
 # 查询结果的四种定性。ok 之外都不是「已是最新」，只是「这次没得到答案」。
 OK = "ok"
@@ -106,7 +106,8 @@ def compare(left: str, right: str) -> int:
 # 这里列成白名单并原样透传 —— 认得它们的调用方能用上，认不得的读不到也不影响。
 # 只收标量：清单是外部数据，不该让一个嵌套对象混进 `/api/update` 的结果里。
 EXTRA_FIELDS = ("force", "mandatory", "min_supported", "size", "sha256",
-                "published_at", "hosted", "channel", "below_floor")
+                "published_at", "hosted", "channel", "below_floor",
+                "previous_version", "rollback_url")
 
 # 渠道：稳定版清单不该把开发版推给普通用户，反过来开发版可以收到正式版。
 # 判据只有一个 —— 版本串里的预发布后缀（`0.2.42-dev.11` 的 `dev`），不另开配置：
@@ -173,7 +174,8 @@ def _fetch(url: str, timeout: float) -> tuple[str, Any]:
         "Accept": "application/vnd.github+json, application/json",
     }
     try:
-        with httpx.Client(timeout=httpx.Timeout(timeout), follow_redirects=True) as client:
+        with httpx.Client(timeout=httpx.Timeout(timeout), follow_redirects=True,
+                          **proxy_env.httpx_kwargs(url)) as client:
             response = client.get(url, headers=headers)
     except Exception as exc:  # noqa: BLE001 - 网络问题一律归到「没查成」
         return UNREACHABLE, f"连不上更新服务（{type(exc).__name__}）"
@@ -189,6 +191,43 @@ def _fetch(url: str, timeout: float) -> tuple[str, Any]:
         return OK, response.json()
     except (ValueError, json.JSONDecodeError):
         return ERROR, "更新服务的响应不是合法 JSON"
+
+
+_ROLLBACK_HINT = ("升级前保留旧版安装包；新版异常时先关画布、装回旧版，"
+                  "数据目录不动即可回滚。下载校验不通过不要安装，删包重下。")
+
+
+def _edition_kind() -> str:
+    import os
+    if os.environ.get("SIMPLE_EDITION", "").strip().lower() == "cloud":
+        return "cloud"
+    return "internal" if ext.registry.has_internal_extension() else "open"
+
+
+def _plugin_updates(declared: list[dict], latest: str) -> list[dict]:
+    """插件小版提示：清单声明了更新的插件版本，或插件大版本落后线上主干。
+
+    规则：主干/UI/插件统一 0.3.x、patch 可不同 —— patch 不同不提示，
+    只在声明版本更高或 major.minor 落后时提示。
+    """
+    installed = ext.registry.list_extensions()
+    by_id = {str(d.get("id")): d for d in declared}
+    out = []
+    for rec in installed:
+        cur = str(rec.get("release_version") or rec.get("version") or "")
+        if not parse_version(cur):
+            continue
+        want = by_id.get(str(rec.get("id") or ""))
+        if want and compare(want["version"], cur) > 0:
+            out.append({"id": rec.get("id"), "name": want["name"],
+                        "current": cur, "latest": want["version"],
+                        "url": want.get("url", ""), "sha256": want.get("sha256", "")})
+            continue
+        a, b = parse_version(cur), parse_version(latest)
+        if a and b and a[0][:2] < b[0][:2]:
+            out.append({"id": rec.get("id"), "name": rec.get("name") or rec.get("id"),
+                        "current": cur, "latest": latest, "url": "", "sha256": ""})
+    return out
 
 
 def _blank(current: str) -> dict:
@@ -211,10 +250,15 @@ def _blank(current: str) -> dict:
         "blocked_by_channel": False,
         "checked_at": 0.0,
         "message": "",
+        "source": "",
+        "edition": _edition_kind(),
+        "plugin_updates": [],
+        "rollback_hint": _ROLLBACK_HINT,
     }
 
 
-def _verdict(base: dict, info: dict, files: list[dict], current: str) -> dict:
+def _verdict(base: dict, info: dict, files: list[dict], current: str,
+             declared_plugins: list[dict] | None = None) -> dict:
     """清单 + 本机版本 → 结论：有没有更新、能不能提示、说哪句话。"""
     files = order_by_edition(files)
     remote_channel = str(info.get("channel") or "").strip().lower()
@@ -231,6 +275,10 @@ def _verdict(base: dict, info: dict, files: list[dict], current: str) -> dict:
     base["direct_url"] = primary_direct(files)
     base["channel"] = remote_channel
     base["state"] = OK
+    base["plugin_updates"] = _plugin_updates(declared_plugins or [], info["version"])
+    if base["edition"] == "cloud" and compare(info["version"], current) > 0:
+        base["message"] = (f"云端版有新镜像 {info['version']}（当前 {current}）："
+                           "重开实例选新镜像即可，数据在云盘不丢")
     # 自建清单的附加语义（强制更新 / 最低支持版本 / 校验值）直接落进结果。
     # **本地不重算 force**：判定依赖服务端那条 min_supported 规则，本地没有这份
     # 知识，重算只会把「必须升级」误判成「可选升级」。
@@ -247,7 +295,8 @@ def _verdict(base: dict, info: dict, files: list[dict], current: str) -> dict:
             f"当前是 {base['local_channel']} 渠道，不提示升级")
     elif delta > 0:
         base["available"] = True
-        base["message"] = f"有新版本 {info['version']}（当前 {current}）"
+        if base["edition"] != "cloud":
+            base["message"] = f"有新版本 {info['version']}（当前 {current}）"
     elif delta == 0:
         base["message"] = f"已是最新版本（{current}）"
     else:
@@ -282,17 +331,25 @@ def _payload(url: str = "", timeout: float = 0.0, current: str = "") -> dict:
         return base
 
     state, payload = _fetch(url, timeout or config.UPDATE_TIMEOUT)
+    source = "github" if "api.github.com" in url else "hub"
     if state != OK:
-        # 这里的消息不能出现「已是最新」：没查成就是没查成
-        base.update(state=state, message=payload)
-        return base
+        fallback = str(getattr(config, "UPDATE_FALLBACK_URL", "") or "").strip()
+        if fallback and fallback != url:
+            f_state, f_payload = _fetch(fallback, timeout or config.UPDATE_TIMEOUT)
+            if f_state == OK and normalize(f_payload):
+                state, payload, source = OK, f_payload, "github"
+        if state != OK:
+            # 这里的消息不能出现「已是最新」：没查成就是没查成
+            base.update(state=state, message=payload, source=source)
+            return base
 
     info = normalize(payload)
     if not info:
-        base.update(state=ERROR, message="更新清单里没有版本号")
+        base.update(state=ERROR, message="更新清单里没有版本号", source=source)
         return base
 
-    return _verdict(base, info, files_of(payload), current)
+    base["source"] = source
+    return _verdict(base, info, files_of(payload), current, plugins_of(payload))
 
 
 def status(force: bool = False) -> dict:

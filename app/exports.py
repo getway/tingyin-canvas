@@ -77,7 +77,7 @@ def artifact(job_id: str) -> Path:
 
 
 def submit(kind: str = "h3", project: str = "", canvas_ids: list[str] | None = None,
-           job_id: str = "") -> dict:
+           job_id: str = "", retry_of: str = "") -> dict:
     ids = [str(item).strip() for item in (canvas_ids or []) if str(item).strip()][:50]
     if ids:
         label = f"画布 {ids[0][:8]}…" if len(ids) == 1 else f"{len(ids)} 台画布"
@@ -86,7 +86,9 @@ def submit(kind: str = "h3", project: str = "", canvas_ids: list[str] | None = N
     else:
         label = "全部画布"
     job = job_store.create("export", job_id=job_id, sources=[label],
-                           project=str(project or "").strip()[:80], stage="collect")
+                           project=str(project or "").strip()[:80], stage="collect",
+                           export_kind=kind, canvas_ids=ids, retry_of=retry_of,
+                           scope="canvas" if ids else ("project" if str(project or "").strip() else "all"))
     threading.Thread(target=_run, args=(job["id"], kind, job["project"], ids),
                      daemon=True).start()
     return job_store.get(job["id"]) or job
@@ -111,12 +113,17 @@ def _run(job_id: str, kind: str, project: str, canvas_ids: list[str]) -> None:
         shutil.move(str(temp), str(target))
         size = int(stats.get("size") or 0)
         job_store.finish(
-            job_id, "succeeded", stage="finalize", current="",
+            job_id, "partial" if stats.get("partial") else "succeeded",
+            stage="finalize", current="",
             filename=filename_for(kind, stats.get("scope") or "all",
                                   project, stats.get("canvas_title") or ""),
             canvases=int(stats.get("canvases") or 0),
             assets=int(stats.get("assets") or 0),
             missing=int(stats.get("missing") or 0),
+            missing_urls=list(stats.get("missing_urls") or [])[:50],
+            failed_assets=list(stats.get("failed_assets") or [])[:50],
+            skipped_entries=list(stats.get("skipped_canvases") or [])[:50],
+            scope=str(stats.get("scope") or ""), package_path=target.name,
             bytes=size, total_bytes=size, done_bytes=size,
             error="",
         )
@@ -133,7 +140,7 @@ def _run(job_id: str, kind: str, project: str, canvas_ids: list[str]) -> None:
 def download(job_id: str) -> Optional[tuple[Path, str, dict]]:
     """给下载路由：只有「已完成且产物还在」才发；其余返回 None（由路由给原因）。"""
     job = job_store.get(job_id)
-    if not job or job.get("status") != "succeeded":
+    if not job or job.get("status") not in ("succeeded", "partial"):
         return None
     path = artifact(job_id)
     if not path.is_file():
@@ -148,6 +155,15 @@ def get(job_id: str) -> Optional[dict]:
 def list_jobs(active_only: bool = False, limit: int = 50) -> list[dict]:
     return job_store.list_jobs(kind="export", active_only=active_only, limit=limit,
                                include_items=False)
+
+
+def retry(job_id: str) -> Optional[dict]:
+    """按记录里的范围参数重新导出（缺素材补齐后一键重跑）。"""
+    job = job_store.get(job_id)
+    if not job or job.get("kind") != "export":
+        return None
+    return submit(str(job.get("export_kind") or "h3"), project=str(job.get("project") or ""),
+                  canvas_ids=list(job.get("canvas_ids") or []), retry_of=job_id)
 
 
 def cancel(job_id: str) -> Optional[dict]:

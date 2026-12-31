@@ -306,6 +306,7 @@
                 '<input type="range" id="mksFeather" min="0" max="40" step="1"><em id="mksFeatherVal"></em></div>' +
               '<div class="mks-mini">' +
                 '<button type="button" data-mks-act="undo" title="撤销上一笔（Ctrl+Z）">撤销</button>' +
+                '<button type="button" data-mks-act="fill" title="把闭合描边围起来的内部也选上（描一圈边时用）">填充内部</button>' +
                 '<button type="button" data-mks-act="invert" title="反选选区">反选</button>' +
                 '<button type="button" data-mks-act="clear" title="清空选区">清空</button>' +
               '</div>' +
@@ -454,6 +455,7 @@
       channelId: String(node.channelId || ''),
       last: null, drag: null, lasso: null, rect: null, hover: null,
       raf: 0, pat: null, geomRect: null, edge: null,
+      hollow: '', hollowSig: '',
       g: { scale: 1, ox: 0, oy: 0, dw: 0, dh: 0 },
       w: 0, h: 0
     };
@@ -803,6 +805,91 @@
   }
 
   /* ------------------------------ 蒙版操作 ------------------------------ */
+
+  /* 补「被选区完全围住」的内部。判据是连通性，不是形状：从画布四条边出发走不到的
+     非选区 = 圈在里面 → 涂上；圈有缺口就都走得到，一律不动（不强改用户意图）。
+     alpha 是长度 w*h 的选区强度（0~255），原地改写；返回补了多少像素。 */
+  function fillAlphaHoles(w, h, alpha) {
+    var n = w * h, i;
+    var sel = new Uint8Array(n), out = new Uint8Array(n);
+    var before = 0;
+    for (i = 0; i < n; i++) if (alpha[i] > 8) { sel[i] = 1; before++; }
+    if (!before) return { added: 0, before: 0 };
+    var stack = new Int32Array(n), sp = 0;
+    function want(p) {
+      if (sel[p] || out[p]) return;
+      out[p] = 1;
+      stack[sp++] = p;
+    }
+    for (var x = 0; x < w; x++) { want(x); want((h - 1) * w + x); }
+    for (var y = 0; y < h; y++) { want(y * w); want(y * w + w - 1); }
+    while (sp) {
+      var p = stack[--sp];
+      var px = p % w, py = (p - px) / w;
+      if (px > 0) want(p - 1);
+      if (px < w - 1) want(p + 1);
+      if (py > 0) want(p - w);
+      if (py < h - 1) want(p + w);
+    }
+    var added = 0;
+    for (i = 0; i < n; i++) if (!sel[i] && !out[i]) { alpha[i] = 255; added++; }
+    return { added: added, before: before };
+  }
+
+  /* 把当前选中区当「一圈描边」补成实心块，保留补前/补后两张快照以支持撤销。 */
+  function fillHoles() {
+    if (!st || !st.mask) return 0;
+    var w = st.w, h = st.h, n = w * h;
+    var before = st.mctx.getImageData(0, 0, w, h);
+    var alpha = new Uint8Array(n);
+    for (var i = 0; i < n; i++) alpha[i] = before.data[i * 4 + 3];
+    var r = fillAlphaHoles(w, h, alpha);
+    if (!r.added) {
+      toast('没有可填的内部：选区不是闭合的一圈，或者已经涂满了');
+      return 0;
+    }
+    var after = st.mctx.getImageData(0, 0, w, h);
+    for (var j = 0; j < n; j++) {
+      var o = j * 4;
+      after.data[o] = 255; after.data[o + 1] = 255; after.data[o + 2] = 255;
+      after.data[o + 3] = alpha[j];
+    }
+    st.mctx.putImageData(after, 0, 0);
+    st.ops = [{ t: 'raw', data: before }, { t: 'raw', data: after }];
+    repaintMask();
+    syncInfo();
+    toast('已填上圈内 ' + r.added + ' 像素（原选区 ' + r.before + '）');
+    return r.added;
+  }
+
+  /* 提交前的提醒（不拦）：在 128 宽探针上跑连通性检测，能补面积 ≥ 现选区 25% 才提示。 */
+  function hollowProbe() {
+    if (!st || !st.mask || !st.w) return '';
+    var pw = 128, ph = Math.max(1, Math.round(128 * st.h / st.w));
+    var c = document.createElement('canvas');
+    c.width = pw; c.height = ph;
+    var cx = c.getContext('2d');
+    cx.drawImage(st.mask, 0, 0, pw, ph);
+    var data = cx.getImageData(0, 0, pw, ph).data;
+    var n = pw * ph, alpha = new Uint8Array(n), sel = 0;
+    for (var i = 0; i < n; i++) {
+      alpha[i] = data[i * 4 + 3];
+      if (alpha[i] > 8) sel++;
+    }
+    if (!sel) return '';
+    var r = fillAlphaHoles(pw, ph, alpha);
+    if (!r.added || r.added < sel * 0.25) return '';
+    return '选区像一圈描边 — 点「填充内部」把圈内一起选上';
+  }
+
+  function refreshHollow() {
+    if (!st) return;
+    var sig = (st.ops.length || 0) + ':' + st.w + 'x' + st.h;
+    if (st.hollowSig === sig) return;
+    st.hollowSig = sig;
+    st.hollow = hollowProbe();
+  }
+
   function maskHasInk() {
     if (!st || !st.mask) return false;
     var probe = document.createElement('canvas');
@@ -1279,8 +1366,12 @@
       /* 画布尺寸变了，采样长边的建议值跟着走（提示只是文案，不动用户已选的值） */
       syncMaxSide();
     } else {
-      info.textContent = '原图 ' + st.w + '×' + st.h + ' · ' +
+      refreshHollow();
+      var mine = '原图 ' + st.w + '×' + st.h + ' · ' +
         (st.ops.length ? st.ops.length + ' 步选区' : '还没涂选区');
+      if (st.hollow) mine += ' · ' + st.hollow;
+      info.textContent = mine;
+      if (info.classList) info.classList.toggle('warn', !!st.hollow);
     }
   }
 
@@ -1440,6 +1531,7 @@
     if (!st) return;
     if (act === 'pad-reset' || act === 'pad-symmetric' || act === 'pad-center') unpinStage();
     if (act === 'undo') undo();
+    else if (act === 'fill') fillHoles();
     else if (act === 'invert') invertMask();
     else if (act === 'clear') clearMask();
     else if (act === 'import') $('mksFile').click();
@@ -1694,6 +1786,22 @@
         label: mode.label, seed: params.seed
       }
     };
+    var label = pendingLabel(mode);
+    var detail = {
+      modelId: body.model_id,
+      label: label,
+      workflow: (binding && binding.app && binding.app.workflow) || '',
+      params: params,
+      refs: imageUrl ? String(imageUrl).split('/').pop() : '',
+      taskId: ''
+    };
+    /* 失败卡「重试」按这份说明原样再提交（同一张占位卡继续用） */
+    var retrySpec = { url: '/api/gen/tasks', body: body, kind: 'image',
+                      label: label, detail: detail };
+    if (holder) {
+      holder.pending = holder.pending || {};
+      holder.pending.retry = retrySpec;
+    }
     return fetch('/api/gen/tasks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1705,16 +1813,17 @@
       });
     }).then(function (task) {
       if (!task || !task.task_id) throw new Error('提交没有返回任务号');
+      detail.taskId = task.task_id;
       /* 交互口径（12-12 用户）：「点生成直接新扩一个节点，当前页面关闭即可」。
          占位卡已经先摆好了，这里把任务号补上、弹窗立刻关 —— 进度长在卡上（__cgp），
          产物回来由 __mt.trackPending 填进同一张卡，失败则留在卡上标红；刷新后 resumePending
          接着轮询。弹窗不再留着干等，用户可以直接接着排下一张。 */
       if (holder) {
-        var label = pendingLabel(mode);
-        holder.pending = { label: label, taskId: task.task_id, t0: Date.now(), kind: 'image' };
+        holder.pending = { label: label, taskId: task.task_id, t0: Date.now(),
+                           kind: 'image', detail: detail, retry: retrySpec };
         var hh = h3();
         if (hh && hh.scheduleSave) { try { hh.scheduleSave(); } catch (e) { } }
-        mt().trackPending(holder, task.task_id, label, 'image');
+        mt().trackPending(holder, task.task_id, label, 'image', retrySpec);
       } else {
         spawnPending(mode, task.task_id, hostNode, outPx);
       }
@@ -1726,7 +1835,9 @@
       if (holder) {
         var m = mt();
         if (m && m.markFailed) {
-          try { m.markFailed(holder, pendingLabel(mode), err && err.message || err); } catch (e) { }
+          try {
+            m.markFailed(holder, label, err && err.message || err, detail, retrySpec);
+          } catch (e) { }
         }
       }
       fail(err);
@@ -1830,6 +1941,8 @@
       clampPadPair: clampPadPair,
       padVisible: padVisible,
       suggestMaxSide: suggestMaxSide,
+      fillAlphaHoles: fillAlphaHoles,
+      fillHoles: fillHoles,
       channelOptions: channelOptions,
       upscale: upscaleViaLink
     };

@@ -194,6 +194,8 @@ ROOT_ALLOWED_DIRS = {
     "skill-sources",
     # 桌面板（Tauri 壳 + 打包脚本）与开发者文档：都是要随仓库发布的正式内容
     "desktop", "docs",
+    # 内置扩展（新版 UI 默认集成所有版本，bundled-extensions/ui-theme）与手机壳源码
+    "bundled-extensions", "android-shell", "android-offline",
     # CI：tag 推送时自动打 Windows 安装包（.github/workflows/build-winexe.yml）
     ".github",
     # 版本化的 git hook：master 分支保护（pre-commit / pre-push），
@@ -206,11 +208,11 @@ ROOT_ALLOWED_DIRS = {
     ".box-agent", ".box-agent-scratch", ".playwright-cli",
 }
 ROOT_ALLOWED_FILES = {
-    ".env", ".env.example", ".gitignore", ".gitignore.local", ".gitattributes",
+    ".env", ".env.example", ".git", ".gitignore", ".gitignore.local", ".gitattributes",
     "AGENTS.md", "LICENSE", "NOTICE",
     "LICENSING.md", "PRIVACY.md",
     "README.md", "requirements.txt", "requirements-dev.txt", "requirements-lock.txt",
-    "run.py", "run.bat", "run.sh", "serve.py",
+    "run.py", "run.bat", "run.sh", "serve.py", "ops.sh",
     # AI 抓取入口（llmstxt.org 约定）：必须放根目录，agent 才会按 /llms.txt 直接取到；
     # 内容是 docs/ 的索引与 MCP 接入摘要，不是草稿。
     "llms.txt",
@@ -230,7 +232,9 @@ SCRATCH_RX = re.compile(r"^(?:tmp[_-]|temp[_-]|scratch|debug[_-]|untitled|new[_-
 MEDIA_RX = re.compile(r"\.(?:png|jpe?g|webp|gif|mp4|mov|webm)$", re.I)
 # `docs/images/` 是 README 与文档正文用的界面截图：属文档内容，不是「产品资源」。
 # 判据是「它在正文里被引用」，所以只放行这一个目录，别处照样提示。
-MEDIA_ALLOWED = ("static", "desktop/src-tauri/icons", "docs/images")
+MEDIA_ALLOWED = ("static", "desktop/src-tauri/icons", "docs/images",
+                 # 安卓壳的启动图标（mipmap 各密度）同桌面图标，是构建输入不是截图。
+                 "android-shell/res", "android-offline/res")
 
 # 构建产物目录：生成物由 `npx tauri build` / PyInstaller 产出，不该进版本库也不该被检查。
 # 这些目录里的 png/scratch 名字都是产物内部结构，不是人的手滑。
@@ -409,19 +413,23 @@ def check_requirements(paths: list[Path], rep: Report) -> None:
 
 
 def _open_drops() -> tuple[str, ...]:
-    """开源树按清单被剔除的路径（`app/edition.py` 是唯一来源，这里不另抄一份）。
-
-    文档里提到它们是「有意的缺席」——开源树没有这些东西，但得说清它们是什么、
-    为什么不在（AGENTS §4.5）。这种缺席不该被当成死链，否则开源树每次自检都红，
-    门禁会退化成噪音。
-    """
-    try:
-        if str(ROOT) not in sys.path:
-            sys.path.insert(0, str(ROOT))
-        from app import edition
-    except (ImportError, SyntaxError):
-        return ()
-    return tuple(p.rstrip("/") for p in edition.open_drop_paths())
+    """已迁出到独立扩展仓库的历史路径：文档说明里保留引用不算死链。"""
+    return (
+        "app/doubao",
+        "app/webchat",
+        "app/agent_providers/deepseek_web.py",
+        "app/routes_webchat.py",
+        "app/tasks_doubao.py",
+        "static/doubao.html",
+        "static/js/doubao.js",
+        "static/css/doubao.css",
+        "static/js/canvas-nomark.js",
+        "tests/test_doubao.py",
+        "scripts/doubao_probe.py",
+        "scripts/doubao_picker_check.py",
+        "scripts/cdp_nomark_menu_check.py",
+        "desktop/doubao-host",
+    )
 
 
 def check_doc_paths(paths: list[Path], rep: Report) -> None:
@@ -482,6 +490,49 @@ def check_workflows(paths: list[Path], rep: Report) -> None:
                      + "；".join(dict.fromkeys(bad))[:150])
 
 
+def _gitignore_fallback(rels: list[str]) -> set[str]:
+    """git 不可用时按 .gitignore 文本粗判忽略（只覆盖本仓实际用到的写法）。
+
+    支持：`/a/b/`（根锚定目录）、`a/b/`（任意层级目录后缀）、`**/x/`、
+    无斜杠的单段名。否定规则（`!`）不处理——本仓 .gitignore 里没有，
+    真加了否定规则就该回到真实 git 仓库里跑这道门禁。
+    """
+    try:
+        lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return set()
+    patterns = []
+    for line in lines:
+        pat = line.strip()
+        if pat and not pat.startswith(("#", "!")):
+            patterns.append(pat)
+    hit: set[str] = set()
+    for rel in rels:
+        parts = rel.split("/")
+        for pat in patterns:
+            anchored = pat.startswith("/")
+            body = pat.strip("/")
+            if not body:
+                continue
+            if body.startswith("**/"):
+                seg = body[3:].strip("/")
+                if seg in parts:
+                    hit.add(rel)
+                    break
+            elif "/" in body:
+                if anchored:
+                    if rel == body or rel.startswith(body + "/"):
+                        hit.add(rel)
+                        break
+                elif rel == body or rel.startswith(body + "/") or ("/" + body + "/") in ("/" + rel + "/"):
+                    hit.add(rel)
+                    break
+            elif body in parts:
+                hit.add(rel)
+                break
+    return hit
+
+
 def _git_ignored(paths: list[Path]) -> set[str]:
     """批量问 `git check-ignore`：这些路径是否命中 `.gitignore`（返回 posix 相对路径）。
 
@@ -496,9 +547,11 @@ def _git_ignored(paths: list[Path]) -> set[str]:
         proc = subprocess.run(["git", "check-ignore", "-z", "--stdin"], cwd=str(ROOT),
                               input=payload, capture_output=True)
     except (OSError, subprocess.SubprocessError):
-        return set()
+        return _gitignore_fallback(rels)
     if proc.returncode not in (0, 1):  # 0=有命中的，1=一个都没有，其它=git 用不了
-        return set()
+        # 非 git 工作树（如快照同步的合并目录）里 git 直接报错；此时退回
+        # 解析 .gitignore 文本本身，否则私有目录与缓存会被误报成没盖住。
+        return _gitignore_fallback(rels)
     return {chunk.decode("utf-8", "replace").replace("\\", "/")
             for chunk in proc.stdout.split(b"\0") if chunk}
 

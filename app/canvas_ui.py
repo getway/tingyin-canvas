@@ -53,16 +53,24 @@ def raw() -> dict:
 
 
 def _icon(label: str, long_side: int = 28) -> list[int]:
-    """按比例算出小图标的长宽（面板里画的是比例，不是像素）。"""
+    """按比例算出小图标的长宽（面板里画的是比例，不是像素）。
+
+    按 32 px 网格取整（与分辨率档同一套网格）：28 网格会把 4:3（28×21）和
+    3:4（21×28）的差抹成「横得不够横、竖得不够竖」，32 网格下是 28×21 / 21×28 再
+    换成 18 方框内的 18×13.5 / 13.5×18，一眼分得出横竖。
+    """
     hit = RATIO_RE.match(str(label or ""))
     if not hit:
         return [long_side, long_side]
     rw, rh = float(hit.group(1)), float(hit.group(2))
     if not rw or not rh:
         return [long_side, long_side]
+    # 32 网格：长边 32，短边按真实比例四舍五入（4:3 → 32×24、3:4 → 24×32、9:16 → 18×32，
+    # 96×32/54=56.9→57 这类不取整成 56：四舍五入才是真比例，前端再内接到 18 方框）
+    grid = 32.0
     if rw >= rh:
-        return [long_side, max(6, round(long_side * rh / rw))]
-    return [max(6, round(long_side * rw / rh)), long_side]
+        return [int(grid), max(6, int(round(grid * rh / rw)))]
+    return [max(6, int(round(grid * rw / rh))), int(grid)]
 
 
 def _short_label(label: str) -> str:
@@ -169,12 +177,15 @@ def spec() -> dict:
     """
     data = raw()
     from . import gen_catalog
-    video_rows = [row for row in gen_catalog.models() if row.get("kind") in ("video-h3", "video-generic")]
-    image_rows = gen_catalog.models(kind="image")
+    video_rows = [row for row in gen_catalog.models(on_canvas=True)
+                  if row.get("kind") in ("video-h3", "video-generic")]
+    image_rows = gen_catalog.models(kind="image", on_canvas=True)
     audio = gen_catalog.default_model("audio") or {}
     video = (gen_catalog.default_model("video-h3")
              or gen_catalog.default_model("video-generic") or {})
     image = gen_catalog.default_model("image") or {}
+    # 图片编辑（i2i 槽位）单独一份默认：新建编辑节点按它建，换过模型后跟着变
+    edit = _slot_default("i2i")
     anchor = anchor_tool()
     anchor_slot = _anchor_slot(anchor)
     video_ui = data.get("video") if isinstance(data.get("video"), dict) else {}
@@ -210,12 +221,22 @@ def spec() -> dict:
         # 区域排版的分类与默认格位（canvas-layout-tidy.js 读这份，不在前端写死清单）
         "layout_zones": list(data.get("layout_zones") or []),
         "defaults": {"video": _tool_brief(video), "audio": _tool_brief(audio),
-                     "image": _tool_brief(image or {}),
+                     "image": _tool_brief(image or {}), "edit": _tool_brief(edit),
                      # 接续模板：工作流 + 源视频落点，补丁层（h3-anchor-source）读这两个
                      "anchor": {"workflow": str(anchor.get("workflow") or ""),
                                 "label": str(anchor.get("short") or anchor.get("label") or ""),
                                 "slot": str(anchor_slot or "")}},
     }
+
+
+def _slot_default(slot: str) -> dict:
+    """能力槽位默认条目（如 i2i = 图片编辑）；没有就回空。"""
+    from . import gen_catalog, workflow_registry
+    try:
+        mid = workflow_registry.default_for_kind(slot)
+    except Exception:  # noqa: BLE001 - 注册表读不到不该让画布规格 500
+        return {}
+    return (gen_catalog.model(mid) or {}) if mid else {}
 
 
 def anchor_tool() -> dict:

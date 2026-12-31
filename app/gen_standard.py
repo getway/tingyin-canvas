@@ -89,8 +89,33 @@ def ratio_value(ratio: Any) -> float:
     return 1.0
 
 
+def video_mp_tiers() -> tuple[float, ...]:
+    """视频清晰度档位（MP）的唯一数据源：`param_standard.json.tiers.video`。
+
+    坐标标准面六档：480p=`0.4`、720p=`0.7`、720p+=`1.0`（720p 的 aliases）、
+    1080p=`1.5`、1024p=`1.8`、1088p=`2.0`；以前各文件各写一份 `(0.7, 1.0, 1.5)`，
+    把 480p 漏在目录/首页外面，节点却能从画布标准档位选到 480p。这里统一按标准面读，改表即改所有入口。
+    """
+    table = (spec().get("tiers") or {}).get("video") or {}
+    out: set[float] = set()
+    for item in table.get("options") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("mp") is not None:
+            try:
+                out.add(float(item["mp"]))
+            except (TypeError, ValueError):
+                pass
+        for key in (item.get("aliases") or {}):
+            try:
+                out.add(float(key))
+            except (TypeError, ValueError):
+                pass
+    return tuple(sorted(out)) or (0.4, 0.7, 1.0, 1.5, 1.8, 2.0)
+
+
 def video_tier_of(mp: Any) -> str:
-    """H3 的 MP 档 → 对外标准档（1.0MP 标 720p+，不假称 1080p）。
+    """H3 的 MP 档 → 对外标准档 id（稳定键：1.0MP 标 720p+，不改名，厂商契约/画布存值都用它）。
 
     映射只在 `param_standard.json.tiers.video` 里维护；应用页、画布、工作流换算
     都读这里，避免三处各写一份 MP→档名表，改一个档就错位。
@@ -118,6 +143,31 @@ def video_tier_of(mp: Any) -> str:
         if gap is None or diff < gap:
             best, gap = str(item.get("id") or ""), diff
     return best
+
+
+def video_tier_label(mp: Any) -> str:
+    """H3 的 MP 档 → 界面显示名（分辨率参照表的真实短边 + 16:9 像素）。
+
+    显示名单独走 `param_standard.json.tiers.video.mp_labels`，与稳定 id（video_tier_of）
+    分开：id 要留给厂商契约和旧画布，显示名按参照表说真话（0.7MP=640P 1152×640）。
+    """
+    table = (spec().get("tiers") or {}).get("video") or {}
+    labels = table.get("mp_labels") or {}
+    try:
+        value = float(mp)
+    except (TypeError, ValueError):
+        return ""
+    for key, label in labels.items():
+        try:
+            if abs(float(key) - value) < 0.0001:
+                return str(label)
+        except (TypeError, ValueError):
+            continue
+    tier = video_tier_of(value)
+    for item in table.get("options") or []:
+        if str(item.get("id")) == tier:
+            return str(item.get("label") or tier)
+    return tier
 
 
 def _round_to(value: float, step: int) -> int:

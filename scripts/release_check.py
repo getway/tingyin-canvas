@@ -185,8 +185,8 @@ def check_live_all() -> dict:
     """打包前把内置工作流逐条真跑一遍（2026-12-01 用户拍板）。
 
     wf_matrix 只组装、live_comfy 默认档只查 /object_info，都到不了「这台机器真能
-    出产物」这一层。发出去的安装包带的是这 14 条模板，打包前必须全部真跑通过：
-    产物存在、类型正确。占 GPU 十几分钟，所以 --full 才跑；平时用 --quick。
+    出产物」这一层。发出去的安装包里的随包模板，打包前必须全部真跑通过：
+    产物存在、类型正确。真跑清单与ship清单双向核对；--full 才跑，平时用 --quick。
     """
     proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "live_all_check.py")],
                           cwd=str(ROOT), capture_output=True, text=True,
@@ -194,7 +194,7 @@ def check_live_all() -> dict:
     lines = (proc.stdout or proc.stderr or "").strip().splitlines()
     tail = next((ln for ln in reversed(lines) if ln.strip()), "")
     if proc.returncode == 0:
-        return item("live_all", "内置工作流全量真跑", OK, tail or "14 条全部通过")
+        return item("live_all", "内置工作流全量真跑", OK, tail or "随包清单全部通过")
     if proc.returncode == 2 or "连不上 ComfyUI" in tail:
         return item("live_all", "内置工作流全量真跑", FAIL, "ComfyUI 离线，打包前必须先真跑",
                     "起 ComfyUI 后重跑：python scripts/live_all_check.py")
@@ -218,7 +218,10 @@ def check_workflow_matrix() -> dict:
     if proc.returncode == 0:
         return item("workflow_matrix", "工作流素材矩阵", OK,
                     next((ln for ln in reversed(lines) if ln.strip()), "全部通过"))
-    if "ConnectionError" in (proc.stderr or "") or "NewConnectionError" in (proc.stderr or ""):
+    # httpx 抛 ConnectError、requests 抛 ConnectionError/NewConnectionError，
+    # app 层统一包成 ComfyError——三者都是「ComfyUI 没起」，按离线跳过而非矩阵失败。
+    if any(mark in (proc.stderr or "") for mark in
+           ("ConnectionError", "NewConnectionError", "ConnectError", "ComfyError")):
         return item("workflow_matrix", "工作流素材矩阵", SKIP, "ComfyUI 离线，跳过",
                     "起 ComfyUI 后重跑：python scripts/wf_matrix_test.py")
     bad = [ln for ln in lines if ln.startswith("[")]

@@ -134,6 +134,11 @@ def _app_of(model: dict, promoted: set[str], slots: dict[str, str] | None = None
         "multimodal": bool(model.get("multimodal")),
         "params_count": int(model.get("param_count") or 0),
         "enabled": model.get("enabled") is not False,
+        # 占位符无映射（需自备映射）：目录标注透传，应用库摆「需自备映射」徽标
+        "available": model.get("available") is not False,
+        "unavailable_reason": str(model.get("unavailable_reason") or ""),
+        # 上画布节点：false = 不出现在画布模型选择里（应用库与直接调用不受影响）
+        "on_canvas": model.get("on_canvas") is not False,
         "promoted": mid in promoted,
         # 能力槽位：有 slot 才能在应用库直接「设为默认」；外部模型没有本地工作流，留空
         "slot": "" if source == "external" else slot,

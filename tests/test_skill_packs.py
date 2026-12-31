@@ -41,6 +41,7 @@ unittest.addModuleCleanup(shutil.rmtree, _TEMP_ROOT, True)
 os.environ["SIMPLE_HOME"] = ""
 os.environ["SIMPLE_DATA_DIR"] = str(_TEMP_ROOT / "data")
 
+from app import skill_pack_sync as sps  # noqa: E402
 from app import skill_packs as sp  # noqa: E402
 from app import skill_standard as std  # noqa: E402
 
@@ -527,6 +528,79 @@ class ExamplesTests(unittest.TestCase):
         _reset()
         got = sp.install_from_dir(str(suite))
         self.assertEqual(len(got["skills"]), 2)
+
+
+class AttributionTests(Base):
+    def test_third_party_readme_repo_and_license_extracted(self):
+        (self.src / "README.md").write_text(
+            "# Demo Pack\n\nRepo: https://github.com/octocat/demo-pack\nLicense: [MIT](LICENSE)\n",
+            encoding="utf-8",
+        )
+        pack = sp.install_from_dir(str(self.src), "demo-pack")
+        attr = pack["attribution"]
+        self.assertEqual(attr["origin"], "third_party")
+        self.assertEqual(attr["url"], "https://github.com/octocat/demo-pack")
+        self.assertEqual(attr["author"], "octocat")
+        self.assertEqual(attr["license"].upper(), "MIT")
+
+    def test_builtin_pack_attribution(self):
+        pack = sp.install_from_dir("builtin:ty-film-lab")
+        attr = pack["attribution"]
+        self.assertEqual(attr["origin"], "builtin")
+        self.assertEqual(attr["author"], "听音")
+        self.assertEqual(attr["license"], "Apache-2.0")
+
+
+class RemoteSyncTests(Base):
+    def test_parse_repo_url_enforces_https_and_host_allowlist(self):
+        ok = sps.parse_repo_url("https://github.com/lixiaoxiao9888-create/forest-laoli-h3.git")
+        self.assertEqual(ok["host"], "github.com")
+        self.assertEqual(ok["repo"], "forest-laoli-h3")
+        self.assertEqual(ok["url"], "https://github.com/lixiaoxiao9888-create/forest-laoli-h3")
+
+        for bad in (
+            "http://github.com/a/b",
+            "https://127.0.0.1/a/b",
+            "https://evil.example.com/a/b",
+            "https://user:pass@github.com/a/b",
+            "https://github.com/a/b?x=1",
+            "https://github.com/only-owner",
+        ):
+            with self.subTest(url=bad):
+                with self.assertRaises(sp.PackError):
+                    sps.parse_repo_url(bad)
+
+    def test_strip_zip_wrapper_flattens_github_archive(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("owner-demo-abc1234/README.md", "# Demo\nhttps://github.com/owner/demo\nMIT")
+            zf.writestr("owner-demo-abc1234/demo/SKILL.md", SKILL_MD)
+        stripped = sps._strip_zip_wrapper(buf.getvalue())
+        with zipfile.ZipFile(io.BytesIO(stripped)) as zf:
+            names = set(zf.namelist())
+        self.assertEqual(names, {"README.md", "demo/SKILL.md"})
+
+    def test_update_pack_rejects_builtin_and_updates_via_zip_fallback(self):
+        sp.install_from_dir("builtin:tingyin-director")
+        with self.assertRaises(sp.PackError) as ctx:
+            sps.update_pack("tingyin-director")
+        self.assertEqual(ctx.exception.status, 400)
+
+        (self.src / "README.md").write_text(
+            "# Demo\nhttps://github.com/octocat/demo\nMIT\n", encoding="utf-8")
+        sp.install_from_dir(str(self.src), "demo")
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("README.md", "# Demo v2\nhttps://github.com/octocat/demo\nMIT\n")
+            zf.writestr("demo/SKILL.md", SKILL_MD.replace('version: "1.0"', 'version: "2.0"'))
+        with mock.patch.object(sps.shutil, "which", return_value=None), \
+                mock.patch.object(sps, "_download_zip", return_value=buf.getvalue()):
+            res = sps.update_pack("demo")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["via"], "zip-download")
+        self.assertEqual(res["pack"]["skills"][0]["version"], "2.0")
+        self.assertTrue(list(sp.trash().iterdir()), "更新前旧版必须留底回收站")
 
 
 class UninstallTests(Base):

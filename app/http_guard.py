@@ -39,7 +39,7 @@ FORBIDDEN_HEADERS = frozenset({
 # 错误体里出现这些键就当失败，即使状态码是 200
 ERROR_KEYS = ("error", "errors", "err", "fail_reason", "error_message")
 # 有些服务商 200 + {"code": 40001}：code 非 0 且非 2xx 数字就算失败
-CODE_KEYS = ("code", "errcode", "status_code", "error_code")
+CODE_KEYS = ("code", "errcode", "err_code", "status_code", "error_code")
 SUCCESS_CODES = (0, 200, "0", "200", "success", "ok", "SUCCESS", "OK")
 
 # 成本提示：只认「明确币种符号/代码 + 数字」，绝不把 code=403 当成金额。
@@ -143,13 +143,21 @@ def body_error(text: str, ctype: str = "") -> str:
         if name not in data:
             continue
         code = data.get(name)
-        if code in SUCCESS_CODES:
+        if code in SUCCESS_CODES or code in ("", None):
             continue
         if isinstance(code, int) and 200 <= code < 300:
             continue
-        msg = data.get("msg") or data.get("message") or data.get("detail") or ""
+        msg = data.get("msg") or data.get("message") or data.get("err_msg") or data.get("detail") or ""
         detail = str(msg).strip()[:200]
         return f"上游返回 code={code}{('：' + detail) if detail else ''}"
+    # MiniMax 海螺形态：HTTP 200 + base_resp.status_code!=0 才是业务错误
+    # （余额不足/参数错都这样回），只认顶层会报「没找到任务号」丢真因。
+    base_resp = data.get("base_resp")
+    if isinstance(base_resp, dict):
+        code = base_resp.get("status_code")
+        if code not in (None, 0, "0", 200, "200"):
+            msg = str(base_resp.get("status_msg") or "").strip()[:200]
+            return f"上游返回 status_code={code}{('：' + msg) if msg else ''}"
     # 明确的业务失败标记
     for name in ("success", "ok", "succeeded"):
         if data.get(name) is False:
@@ -527,22 +535,39 @@ def balance_of(raw: Any, path: str) -> dict[str, Any]:
 
 
 def _walk(data: Any, path: str) -> Any:
-    """按 `a.b.c` / `a.b[].c` 取值。
+    """按 `a.b.c` / `a.b[].c` / `a.b[0].c` 取值。
 
     `b[]` 只是「b 是数组」的书写标记：取到 list 后，后续部分对每个元素逐项取，
     结果是 list。少了这一支，`data.results[].url` 这种最常见的产物路径会永远
     解析成 None——表现为「任务明明成功了，却说产物地址为空」。
+
+    `b[0]` 是取数组第 n 个（chat 契约的 `choices[0].message.content` 就是
+    这种写法）；不支持它时文本模型回填恒为空、任务还标成功。
     """
-    cur = data
+    # 路径拆成 token 串：名字是 str，[n] 是 int，[] 标记直接丢弃。
+    tokens: list[Any] = []
     for part in [p for p in str(path or "").split(".") if p]:
-        key = part[:-2] if part.endswith("[]") else part
-        if isinstance(cur, dict):
-            cur = cur.get(key)
-        elif isinstance(cur, list):
-            if key.isdigit() and int(key) < len(cur):
-                cur = cur[int(key)]
+        match = re.fullmatch(r"([^\[\]]*)((?:\[\d*\])*)", part)
+        if not match:                       # 怪写法（如 a[x]）按原样当 key
+            tokens.append(part)
+            continue
+        if match.group(1):
+            tokens.append(match.group(1))
+        tokens.extend(int(n) for n in re.findall(r"\[(\d+)\]", match.group(2)))
+    cur = data
+    for token in tokens:
+        if isinstance(token, int):
+            if isinstance(cur, list) and token < len(cur):
+                cur = cur[token]
             else:
-                cur = [x.get(key) if isinstance(x, dict) else None for x in cur]
+                return None
+        elif isinstance(cur, dict):
+            cur = cur.get(token)
+        elif isinstance(cur, list):
+            if token.isdigit() and int(token) < len(cur):
+                cur = cur[int(token)]
+            else:
+                cur = [x.get(token) if isinstance(x, dict) else None for x in cur]
         else:
             return None
     return cur

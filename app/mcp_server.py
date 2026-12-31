@@ -40,7 +40,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from . import __version__, config, diag, live_spec
+from . import __version__, config, diag, ext, live_spec
 
 VERSION = 1
 SERVER_NAME = "listening-canvas"
@@ -258,6 +258,15 @@ def tool_rows(read_only: Optional[bool] = None) -> list[dict[str, Any]]:
         item = copy.deepcopy(row)
         item["write"] = row["name"] in WRITE_TOOLS
         rows.append(item)
+    for spec in ext.registry.mcp_tools().values():
+        if only_read and spec.write:
+            continue
+        rows.append({
+            "name": spec.name,
+            "description": spec.description,
+            "inputSchema": copy.deepcopy(spec.schema or {"type": "object", "properties": {}}),
+            "write": bool(spec.write),
+        })
     return rows
 
 
@@ -271,6 +280,19 @@ def _flatten(result: dict[str, Any]) -> dict[str, Any]:
 
 def _call(name: str, args: dict[str, Any], base_url: str) -> dict[str, Any]:
     cfg = _ensure()
+    ext_tool = ext.registry.mcp_tools().get(name)
+    if ext_tool is not None:
+        if cfg["read_only"] and ext_tool.write:
+            return {"content": [{"type": "text", "text":
+                                 "只读模式已开启：这个扩展工具会写入数据。"
+                                 "在「设置 → MCP 服务」里关掉只读再来。"}],
+                    "isError": True}
+        try:
+            out = ext_tool.handler(args or {})
+            return _flatten(out if isinstance(out, dict) and "content" in out else {"result": out})
+        except Exception as exc:  # noqa: BLE001
+            diag.note("mcp_server.ext", detail=f"{name}: {exc}")
+            return {"content": [{"type": "text", "text": f"扩展工具调用失败：{exc}"}], "isError": True}
     if cfg["read_only"] and name in WRITE_TOOLS:
         return {"content": [{"type": "text", "text":
                              "只读模式已开启：这个工具会改画布。"
@@ -317,6 +339,14 @@ def authorize(authorization: str, query_token: str, header_token: str,
     return True, "", ""
 
 
+
+from . import mcp_resources
+
+_resources = mcp_resources.resources
+_resource_text = mcp_resources.resource_text
+_prompts = mcp_resources.prompts
+_prompt_text = mcp_resources.prompt_text
+
 # ------------------------------------------------------------------ JSON-RPC
 
 def _error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
@@ -332,7 +362,7 @@ def _initialize(msg_id: Any, params: dict[str, Any]) -> dict[str, Any]:
     version = asked if asked in PROTOCOLS else PROTOCOLS[0]
     return _ok(msg_id, {
         "protocolVersion": version,
-        "capabilities": {"tools": {"listChanged": False}},
+        "capabilities": {"tools": {"listChanged": False}, "resources": {"listChanged": False}, "prompts": {"listChanged": False}},
         "serverInfo": {"name": SERVER_NAME, "title": SERVER_TITLE, "version": __version__},
         "instructions": INSTRUCTIONS,
     })
@@ -372,9 +402,24 @@ def handle(message: Any, *, base_url: str = "", client: str = "") -> Optional[di
         result = _call(name, args, base_url)
         bump(name, not result.get("isError"), client, time.time() - started)
         return _ok(msg_id, result)
-    if method in ("resources/list", "prompts/list"):
-        # 只做工具，不假装有资源/提示词：说没有比返回半个空壳更让人放心
-        return _ok(msg_id, {"resources": []} if method.startswith("resources") else {"prompts": []})
+    if method == "resources/list":
+        return _ok(msg_id, {"resources": _resources()})
+    if method == "resources/read":
+        uri = str(params.get("uri") or "")
+        text = _resource_text(uri)
+        if text is None:
+            return _error(msg_id, -32602, "没有这个资源：%s" % uri[:120])
+        return _ok(msg_id, {"contents": [{"uri": uri, "mimeType": "text/markdown",
+                                          "text": text}]})
+    if method == "prompts/list":
+        return _ok(msg_id, {"prompts": _prompts()})
+    if method == "prompts/get":
+        name = str(params.get("name") or "")
+        body = _prompt_text(name)
+        if body is None:
+            return _error(msg_id, -32602, "没有这个提示词技能：%s" % name[:80])
+        return _ok(msg_id, {"description": name, "messages": [
+            {"role": "user", "content": {"type": "text", "text": body}}]})
     if not method:
         return _error(msg_id, -32600, "缺 method")
     if is_note:
@@ -422,29 +467,5 @@ def flush() -> None:
 # ------------------------------------------------------------------ 自检
 
 def selfcheck() -> dict[str, Any]:
-    """在进程内跑一遍 initialize + tools/list：不经过网络，证明「开关打开后就真能用」。
-
-    不调任何工具——自检不该产生副作用（生成任务、写画布都不行）。
-    """
-    cfg = _ensure()
-    started = time.time()
-    if not cfg["enabled"]:
-        return {"ok": False, "detail": "开关是关的：打开后端点才开始接客", "ms": 0,
-                "tools": 0, "write_tools": 0}
-    try:
-        init = handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                       "params": {"protocolVersion": PROTOCOLS[0], "capabilities": {},
-                                  "clientInfo": {"name": "selfcheck", "version": "1"}}})
-        row = handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-    except Exception as exc:                            # noqa: BLE001
-        return {"ok": False, "detail": f"自检异常：{exc}", "ms": 0, "tools": 0, "write_tools": 0}
-    tools = ((row or {}).get("result") or {}).get("tools") or []
-    info = ((init or {}).get("result") or {}).get("serverInfo") or {}
-    ok = bool(info) and bool(tools)
-    detail = (f"握手成功：{info.get('title') or info.get('name')} v{info.get('version')}"
-              f" · 开放 {len(tools)} 个工具") if ok else "握手没有拿到 serverInfo / 工具清单"
-    if cfg["read_only"]:
-        detail += f"（只读模式，{len(WRITE_TOOLS)} 个写工具已隐藏）"
-    return {"ok": ok, "detail": detail, "ms": int((time.time() - started) * 1000),
-            "tools": len(tools), "write_tools": 0 if cfg["read_only"] else len(WRITE_TOOLS),
-            "protocol": ((init or {}).get("result") or {}).get("protocolVersion", "")}
+    """在进程内跑一遍 initialize + tools/list：不经过网络，证明「开关打开后就真能用」。"""
+    return mcp_resources.run_selfcheck(_ensure(), PROTOCOLS, WRITE_TOOLS, handle)

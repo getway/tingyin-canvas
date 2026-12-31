@@ -16,7 +16,8 @@
  *     从上到下、从左到右 —— 与基线 upstreamRefList 的连线顺序同口径，
  *     所以提示词里的 <Picture 1> 就是最上面那张。
  *   · 建完清空多选（选中集交给基线单选：新节点），避免「+」一直挂着旧选中。
- *   · 选中集外圈一道虚线圆角框（视觉上的「自动分组」，不改画布数据），每个选中节点
+ *   · 选中集外圈一道虚线圆角框（视觉上的「自动分组」，不改画布数据），框左上角
+ *     标「已选 N 个 · W×H」（世界坐标尺寸，UX 22），每个选中节点
  *     再画一条汇聚到「+」的预览连线 —— 与用户截图同款。预览连线只画在本脚本的覆盖层，
  *     **绝不写 state.connections、也不调 renderWires**，否则会被当成真连线存盘。
  *
@@ -26,17 +27,21 @@
  *     connectBridge / linkReason / commit），不复制第二份实现；
  *     __ab 不在时退回基线 __h3.addXxxNodeAt（会顺手开完整面板）。
  *   · 扩展类型（自定义节点，如合成台）走 window.__extNodes.create，装了才列进菜单；
+ *     长视频（内置 longform）不在扩展清单里，单独列一项，委托 __longform.createFromSelection
+ *     （与多选浮条 / 右键菜单同一个入口：先开创建对话框，确认后建节点并挂素材）；
  *   · 「+」与菜单挂 body（不在 #board 子树里）：msel / groups 的 document 捕获 onDown
  *     对 board 外的 target 一律早退，所以点它不会清掉选中；
  *   · 全屏浮层（#panel / #lightbox / 对比浮层 .cmp-mask）开着时让位，远景态不出。
  *
  * 约束（AGENTS.md R3 / R10）：h3-canvas.js / h3-canvas.css 一行不改；原生 ES，
  * 无构建链、无 CDN。样式在 canvas-multi-plus.css（h3.html 里 <link>，不带版本串）。
+ * 配色（2026-12-19 用户）：多选「+」/ 选区框 / 预览连线统一走 --mp-c 暖琥珀实心色，
+ * 与单选节点的 --h3-accent 空心蓝圈区分，避免两颗「+」并排时认不出哪颗是组合版。
  */
 (function () {
   'use strict';
 
-  var VERSION = '2026.12.06.2';
+  var VERSION = '2026.12.23.1';
   var MIN = 2;              /* 至少两个才出 + */
   var GAP = 96;             /* 新节点离包围盒右缘的世界坐标间距 */
   var HOT_MS = 600;         /* 交互后保持逐帧刷新的时长 */
@@ -46,10 +51,16 @@
   var AVOID = 38;           /* 与节点自己的右 + 号撞位时往下让多少 */
 
   var btn = null, menu = null;
-  var decor = null, frame = null, wires = null;
+  var decor = null, frame = null, wires = null, frameLabel = null;
+  var ghost = null, connectHint = null;
   var decorSig = '', decorWires = 0;
-  var menuOpen = false;
+  var menuOpen = false, dropAt = null, suppressClickUntil = 0;
   var rafOn = false, hotUntil = 0;
+  var drag = {
+    pending: false, dragging: false, listening: false, raf: 0,
+    ids: [], downX: 0, downY: 0, startX: 0, startY: 0, lastX: 0, lastY: 0,
+    hoverId: '', hoverBadId: ''
+  };
 
   /* ------------------------------- 基础工具 ------------------------------- */
   function h3() { return window.__h3 || null; }
@@ -201,6 +212,23 @@
     var root = document.documentElement;
     return !!(root && root.getAttribute && root.getAttribute('data-h3-far') === '1');
   }
+  /* 屏幕坐标 → 世界坐标（与 canvas-asset-bridge.js 同公式） */
+  function screenToWorld(cx, cy) {
+    var s = st(), b = boardRect();
+    var v = (s && s.view) || { x: 0, y: 0, s: 1 };
+    var scale = Number(v.s) || 1;
+    return { x: (cx - b.left - (Number(v.x) || 0)) / scale, y: (cy - b.top - (Number(v.y) || 0)) / scale };
+  }
+  function nodeTitle(n) {
+    if (!n) return '目标节点';
+    if (n.title) return String(n.title);
+    if (n.label) return String(n.label);
+    if (n.name) return String(n.name);
+    if (n.type === 'minimax') return '视频节点';
+    if (n.type === 'voice') return '音频节点';
+    if (n.type === 'prompt') return '文本节点';
+    return '图片节点';
+  }
   /* 节点自己的右 + 号（hover 才有）与本按钮撞位就让开 */
   function plusRect() {
     var el = document.querySelector('.ab-plus-r');
@@ -228,6 +256,11 @@
     wires.className = 'mp-wires';
     wires.setAttribute('aria-hidden', 'true');
     decor.appendChild(wires);
+    /* 包围盒标签（UX 22）：数量 + 世界尺寸。样式在 canvas-multi-plus.css 的
+       .mp-frame-label（多选琥珀色系）；JS 只管文字与 transform。decor pointer-events:none。 */
+    frameLabel = document.createElement('div');
+    frameLabel.className = 'mp-frame-label';
+    decor.appendChild(frameLabel);
   }
   function setVar(el, k, v) {
     var s = v.toFixed(1) + 'px';
@@ -252,9 +285,13 @@
     setVar(frame, '--mp-fh', (r.bottom - r.top) + FRAME_PAD * 2);
     var ex = cx - b.left, ey = cy - b.top;
     var parts = [];
+    /* 2026-12-27：已经随父节点收起（隐藏）的子段/缺失段不再画预览线 —— 它们 DOM 上
+       已经 display:none，rect 照样是旧位置，线会从画布空白处冒出来并拖到「+」。
+       展开 = 子节点重新可见，线自动回来；父节点自己是「整组引用」的锚点，照画。
+       标签里的「已选 N 个」只数选中的（框选本来就框不到隐藏节点）。 */
     ids.forEach(function (id) {
       var el = nodeEl(id);
-      if (!el) return;
+      if (!el || (typeof el.getClientRects === 'function' && !el.getClientRects().length)) return;   /* 收起隐藏 → 不画线 */
       var nr = el.getBoundingClientRect();
       if (!nr.width || !nr.height) return;
       var sx = nr.right - b.left, sy = nr.top + nr.height / 2 - b.top;
@@ -264,6 +301,17 @@
         + ' ' + (ex - k).toFixed(1) + ' ' + ey.toFixed(1)
         + ' ' + ex.toFixed(1) + ' ' + ey.toFixed(1) + '"/>');
     });
+    /* 标签贴框左上角外侧；框顶贴近画布上缘时挪到框内，别被覆盖层裁掉 */
+    if (frameLabel) {
+      var wb = worldBox(ids);
+      var text = '已选 ' + ids.length + ' 个'
+        + (wb ? ' · ' + Math.round(wb.w) + '×' + Math.round(wb.h) : '');
+      if (frameLabel.textContent !== text) frameLabel.textContent = text;
+      var lx = Math.max(2, r.left - FRAME_PAD - b.left);
+      var ly = r.top - FRAME_PAD - b.top - 26;
+      if (ly < 2) ly = r.top - FRAME_PAD - b.top + 4;
+      frameLabel.style.transform = 'translate3d(' + lx.toFixed(1) + 'px,' + ly.toFixed(1) + 'px,0)';
+    }
     decorWires = parts.length;
     var sig = parts.join('');
     if (sig !== decorSig) {
@@ -273,6 +321,258 @@
     if (decor.hidden) decor.hidden = false;
   }
 
+  /* ------------------------------- 拖线连到已有节点 / 拖到空白新建 ------------------------------- */
+  function ensureDragUi() {
+    if (!ghost) {
+      ghost = document.createElement('div');
+      ghost.className = 'mp-ghost';
+      ghost.hidden = true;
+      ghost.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(ghost);
+    }
+    if (!connectHint) {
+      connectHint = document.createElement('div');
+      connectHint.className = 'mp-connect-hint';
+      connectHint.hidden = true;
+      document.body.appendChild(connectHint);
+    }
+  }
+  function paintGhost(x1, y1, x2, y2, stateCls) {
+    ensureDragUi();
+    var dx = Math.min(180, Math.max(40, Math.abs(x2 - x1) * 0.45));
+    var d = 'M ' + x1.toFixed(1) + ' ' + y1.toFixed(1)
+      + ' C ' + (x1 + dx).toFixed(1) + ' ' + y1.toFixed(1)
+      + ', ' + (x2 - dx).toFixed(1) + ' ' + y2.toFixed(1)
+      + ', ' + x2.toFixed(1) + ' ' + y2.toFixed(1);
+    ghost.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg"><path class="mp-ghost-line'
+      + (stateCls ? ' ' + stateCls : '') + '" d="' + d + '"/></svg>';
+    if (ghost.hidden) ghost.hidden = false;
+  }
+  function hideGhost() {
+    if (ghost && !ghost.hidden) { ghost.hidden = true; ghost.innerHTML = ''; }
+  }
+  function setDragHover(id, badId) {
+    id = id || ''; badId = badId || '';
+    if (drag.hoverId === id && drag.hoverBadId === badId) return;
+    var prev = drag.hoverId && nodeEl(drag.hoverId);
+    if (prev) prev.classList.remove('ab-connect-target');
+    var prevBad = drag.hoverBadId && nodeEl(drag.hoverBadId);
+    if (prevBad) prevBad.style.outline = '';
+    var next = id && nodeEl(id);
+    if (next) next.classList.add('ab-connect-target');
+    var nextBad = badId && nodeEl(badId);
+    if (nextBad) nextBad.style.outline = '2px solid rgba(255,92,92,.85)';
+    drag.hoverId = id;
+    drag.hoverBadId = badId;
+  }
+  /* 评估把选中集连到 targetId 的可行性：只要至少 1 条能连就允许放手批量连线 */
+  function evalTarget(targetId, ids) {
+    var s = st(), A = ab();
+    if (!s) return { ok: false, id: '', okCount: 0, total: ids.length, reason: '画布未就绪' };
+    if (!targetId || !nodeById(targetId)) return { ok: false, id: '', okCount: 0, total: ids.length, reason: '空白' };
+    var idSet = {};
+    ids.forEach(function (x) { idSet[String(x)] = true; });
+    if (idSet[String(targetId)]) {
+      return { ok: false, id: targetId, okCount: 0, total: ids.length, reason: '节点已在当前选区中' };
+    }
+    var okCount = 0, firstReason = '';
+    ids.forEach(function (id) {
+      var reason = '';
+      if (A && typeof A.linkReason === 'function') {
+        try { reason = A.linkReason(s, id, targetId) || ''; } catch (e) { reason = ''; }
+      } else if (String(id) === String(targetId)) {
+        reason = '不能连到自己';
+      } else if ((s.connections || []).some(function (c) {
+        return String(c.from) === String(id) && String(c.to) === String(targetId);
+      })) {
+        reason = '这两个节点已经连过';
+      }
+      if (!reason) okCount += 1;
+      else if (!firstReason) firstReason = reason;
+    });
+    return {
+      ok: okCount > 0, id: targetId, okCount: okCount, total: ids.length,
+      reason: okCount > 0 ? '' : (firstReason || '不可连接')
+    };
+  }
+  function resolveTargetAt(x, y, ids) {
+    var hit = null;
+    try { hit = typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : null; } catch (e) { }
+    var id = '';
+    var port = hit && hit.closest && hit.closest('.ab-plus, .ab-plus-zone');
+    if (port && port.dataset && port.dataset.abId) id = port.dataset.abId;
+    if (!id) {
+      var node = hit && hit.closest && hit.closest('.h3-node');
+      if (node && node.dataset && node.dataset.id) id = node.dataset.id;
+    }
+    return evalTarget(id, ids || drag.ids);
+  }
+  /* 批量把选中集连到已有节点：优先委托 canvas-groups.js 的 linkTo（含参考图上限校验），
+     没装时用资产桥的 linkReason + connectBridge 就地完成，不依赖浮条脚本。 */
+  function linkTo(targetId, customIds) {
+    var s = st(), A = ab(), H = h3();
+    var ids = sortIds(customIds && customIds.length ? customIds : selection());
+    if (!s || !targetId) return { linked: 0, skipped: [] };
+    if (ids.length < MIN) { toast('先选中至少 ' + MIN + ' 个节点（Ctrl/⌘ + 框选）', true); return { linked: 0, skipped: [] }; }
+    var target = nodeById(targetId);
+    if (!target) { toast('目标节点已经不在画布上', true); return { linked: 0, skipped: [] }; }
+    if (!customIds && window.__grp && typeof window.__grp.linkTo === 'function') {
+      try { return window.__grp.linkTo(targetId); } catch (e) { /* 落到内置兜底 */ }
+    }
+    var linked = 0, skipped = [];
+    ids.forEach(function (id) {
+      var reason = '';
+      if (A && typeof A.linkReason === 'function') {
+        try { reason = A.linkReason(s, id, targetId) || ''; } catch (e) { reason = ''; }
+      } else if (String(id) === String(targetId)) {
+        reason = '不能连到自己';
+      } else if ((s.connections || []).some(function (c) {
+        return String(c.from) === String(id) && String(c.to) === String(targetId);
+      })) {
+        reason = '这两个节点已经连过';
+      }
+      if (reason) { skipped.push(reason); return; }
+      if (A && typeof A.connectBridge === 'function') A.connectBridge(s, id, targetId);
+      else (s.connections || (s.connections = [])).push({ id: uid('conn'), from: id, to: targetId });
+      linked += 1;
+    });
+    if (linked) {
+      if (H && typeof H.renderWires === 'function') { try { H.renderWires(); } catch (e) { } }
+      if (H && typeof H.scheduleSave === 'function') { try { H.scheduleSave(); } catch (e) { } }
+    }
+    var tally = {};
+    skipped.forEach(function (r) { tally[r] = (tally[r] || 0) + 1; });
+    var parts = Object.keys(tally).map(function (r) { return r + (tally[r] > 1 ? ' ×' + tally[r] : ''); });
+    toast('已连 ' + linked + ' 条到「' + nodeTitle(target) + '」'
+      + (skipped.length ? '，跳过 ' + skipped.length + ' 条（' + parts.join('；') + '）' : ''),
+      linked === 0);
+    pulse(300);
+    return { linked: linked, skipped: skipped };
+  }
+  function dragFrame() {
+    if (!drag.pending || !drag.dragging) return;
+    var t = resolveTargetAt(drag.lastX, drag.lastY, drag.ids);
+    var badId = (!t.ok && t.id && t.reason && t.reason !== '空白') ? t.id : '';
+    setDragHover(t.ok ? t.id : '', badId);
+    var hint = t.ok
+      ? ('松手将 ' + (t.okCount === t.total ? t.total : (t.okCount + '/' + t.total))
+        + ' 个节点连到「' + nodeTitle(nodeById(t.id)) + '」 · Esc 取消')
+      : badId
+        ? (t.reason + '，松手不会连接 · Esc 取消')
+        : ('松手在空白处新建并连接 ' + drag.ids.length + ' 个节点 · Esc 取消');
+    ensureDragUi();
+    if (connectHint.textContent !== hint) connectHint.textContent = hint;
+    paintGhost(drag.startX, drag.startY, drag.lastX, drag.lastY, t.ok ? 'is-valid' : (badId ? 'is-invalid' : ''));
+  }
+  function scheduleDragFrame() {
+    if (drag.raf) return;
+    if (typeof requestAnimationFrame !== 'function') { dragFrame(); return; }
+    drag.raf = requestAnimationFrame(function () { drag.raf = 0; dragFrame(); });
+  }
+  function enterDragMode() {
+    drag.dragging = true;
+    ensureDragUi();
+    document.body.classList.add('ab-connecting-mode');
+    var layer = document.getElementById('nodeLayer');
+    if (layer) layer.classList.add('ab-linking');
+    if (btn) btn.classList.add('is-active');
+    connectHint.hidden = false;
+    scheduleDragFrame();
+  }
+  function cancelDrag(keepGhost) {
+    if (drag.raf && typeof cancelAnimationFrame === 'function') {
+      try { cancelAnimationFrame(drag.raf); } catch (e) { }
+    }
+    drag.raf = 0;
+    if (drag.listening) unbindDrag();
+    document.body.classList.remove('ab-connecting-mode');
+    var layer = document.getElementById('nodeLayer');
+    if (layer) layer.classList.remove('ab-linking');
+    setDragHover('', '');
+    if (btn) btn.classList.remove('is-active');
+    if (connectHint) connectHint.hidden = true;
+    if (!keepGhost) hideGhost();
+    drag.pending = false;
+    drag.dragging = false;
+    drag.ids = [];
+  }
+  function onDragMove(e) {
+    if (!drag.pending) return;
+    if (drag.dragging && e.buttons === 0) { cancelDrag(); return; }
+    drag.lastX = e.clientX || 0;
+    drag.lastY = e.clientY || 0;
+    if (!drag.dragging) {
+      var dist = Math.abs(drag.lastX - drag.downX) + Math.abs(drag.lastY - drag.downY);
+      if (dist < 4) return;
+      enterDragMode();
+    }
+    scheduleDragFrame();
+  }
+  function onDragUp(e) {
+    if (!drag.pending) return;
+    var wasDragging = drag.dragging;
+    var ids = drag.ids.slice();
+    var sx = drag.startX, sy = drag.startY;
+    var x = e.clientX || drag.lastX, y = e.clientY || drag.lastY;
+    suppressClickUntil = Date.now() + 260;
+    if (wasDragging) {
+      var t = resolveTargetAt(x, y, ids);
+      if (t.ok) {
+        cancelDrag();
+        linkTo(t.id);
+      } else if (t.id && t.reason && t.reason !== '空白') {
+        cancelDrag();
+        toast(t.reason + '，未连接', true);
+      } else {
+        /* 拖到空白松手：保留从 + 到落点的虚线并在落点弹出新建菜单，与单选 + 同口径 */
+        cancelDrag(true);
+        paintGhost(sx, sy, x, y, '');
+        openMenu({ sx: x, sy: y });
+      }
+      return;
+    }
+    cancelDrag();
+    if (menuOpen) closeMenu(); else openMenu();
+  }
+  function onDragKey(e) {
+    if (e.key === 'Escape' || e.key === 'Esc') {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelDrag();
+    }
+  }
+  function onDragCancel() { cancelDrag(); }
+  var DRAG_EVENTS = [
+    ['pointermove', onDragMove], ['pointerup', onDragUp],
+    ['pointercancel', onDragCancel], ['blur', onDragCancel], ['keydown', onDragKey]
+  ];
+  function bindDrag() {
+    if (drag.listening) return;
+    drag.listening = true;
+    DRAG_EVENTS.forEach(function (pair) { window.addEventListener(pair[0], pair[1], true); });
+  }
+  function unbindDrag() {
+    if (!drag.listening) return;
+    drag.listening = false;
+    DRAG_EVENTS.forEach(function (pair) { window.removeEventListener(pair[0], pair[1], true); });
+  }
+  function startDrag(e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    var ids = selection();
+    if (ids.length < MIN) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var br = btn ? btn.getBoundingClientRect() : null;
+    drag.pending = true;
+    drag.dragging = false;
+    drag.ids = ids;
+    drag.downX = drag.lastX = e.clientX || 0;
+    drag.downY = drag.lastY = e.clientY || 0;
+    drag.startX = (br && br.width) ? (br.left + br.width / 2) : drag.downX;
+    drag.startY = (br && br.height) ? (br.top + br.height / 2) : drag.downY;
+    bindDrag();
+  }
+
   /* ------------------------------- 按钮 ------------------------------- */
   function ensureBtn() {
     if (btn) return btn;
@@ -280,17 +580,17 @@
     btn.type = 'button';
     btn.className = 'mp-plus';
     btn.hidden = true;
-    btn.setAttribute('aria-label', '引用选中的节点，新建下游节点');
+    btn.setAttribute('aria-label', '引用选中的节点，点击新建或拖线连到目标节点');
     btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">'
       + '<path d="M12 5v14M5 12h14"/></svg>';
     document.body.appendChild(btn);
+    btn.addEventListener('pointerdown', startDrag);
+    btn.addEventListener('mousedown', function (e) { e.stopPropagation(); });
     btn.addEventListener('click', function (e) {
       e.preventDefault();
       e.stopPropagation();
+      if (Date.now() < suppressClickUntil) return;
       if (menuOpen) closeMenu(); else openMenu();
-    });
-    ['mousedown', 'pointerdown'].forEach(function (t) {
-      btn.addEventListener(t, function (e) { e.stopPropagation(); });
     });
     return btn;
   }
@@ -306,7 +606,7 @@
     if (btn.style.getPropertyValue('--mp-y') !== sy) btn.style.setProperty('--mp-y', sy);
   }
   function paint() {
-    if (!btn || menuOpen) return;          /* 菜单开着时按钮原地不动 */
+    if (!btn || menuOpen || drag.dragging) return;  /* 菜单开着或拖线中按钮原地不动 */
     var ids = selection();
     if (ids.length < MIN || overlayOpen() || farView()) { hide(); return; }
     var r = selRect(ids);
@@ -328,7 +628,7 @@
     if (btn.hidden) btn.hidden = false;
     putAt(cx - BTN / 2, cy - BTN / 2);
     paintDecor(ids, r, cx, cy);
-    var t = titleOf(ids) + '，新建下游节点';
+    var t = titleOf(ids) + ' · 点击新建或连线，拖到节点直接连线，拖到空白就地新建';
     if (btn.title !== t) btn.title = t;
   }
 
@@ -338,7 +638,9 @@
     image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="4.5" width="17" height="15" rx="2.4"/><path d="M4 16l4.6-4.4 3.6 3.4 3-2.8 4.8 4.6"/><circle cx="9" cy="9.4" r="1.5"/></svg>',
     video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5.5" width="13" height="13" rx="2.4"/><path d="M16 10.5l5-2.8v8.6l-5-2.8z"/></svg>',
     audio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v4M8 7v10M12 4.5v15M16 7.5v9M20 10.5v3"/></svg>',
-    ext: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/><path d="M10.5 7h3a2 2 0 0 1 2 2v4.5"/></svg>'
+    lf: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2.2"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
+    ext: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/><path d="M10.5 7h3a2 2 0 0 1 2 2v4.5"/></svg>',
+    link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.5 5.43"/><path d="M14 11a5 5 0 0 0-7.07 0L4.81 13.12a5 5 0 0 0 7.07 7.07L13.5 18.57"/></svg>'
   };
 
   /* 菜单项：内置四类 + 扩展类型（装了才列）。
@@ -355,6 +657,7 @@
       { k: 'image', label: '图片生成', icon: ICON.image, on: true },
       { k: 'edit', label: '图片编辑', icon: ICON.image, on: hasImage, why: hasImage ? '' : '选中的节点里没有图片' },
       { k: 'video', label: '视频生成', icon: ICON.video, on: true },
+      { k: 'longform', label: '长视频', icon: ICON.lf, on: true },
       { k: 'voice', label: '音频生成', icon: ICON.audio, on: hasAudio, why: hasAudio ? '' : '音频生成要一条参考音频，选中的节点里没有' }
     ];
     var en = window.__extNodes;
@@ -376,15 +679,28 @@
     menu.hidden = true;
     document.body.appendChild(menu);
     menu.addEventListener('click', function (e) {
+      var lb = e.target.closest ? e.target.closest('[data-mp-link]') : null;
+      if (lb && !lb.disabled) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu();
+        if (window.__grp && typeof window.__grp.startLink === 'function') {
+          window.__grp.startLink();
+        } else {
+          toast('直接从「+」拖线到目标节点即可批量连线');
+        }
+        return;
+      }
       var b = e.target.closest ? e.target.closest('[data-mp]') : null;
       if (!b || b.disabled) return;
       e.preventDefault();
       e.stopPropagation();
       var k = b.getAttribute('data-mp');
+      var atDrop = dropAt ? { x: dropAt.w.x, y: dropAt.w.y } : null;
       closeMenu();
       /* create 现在是 async（建编辑节点前要先问目录「哪个工具吃得下这几张」），
          失败别静默：菜单已关，用户只看到一个没动的画布。 */
-      create(k).catch(function (err) {
+      create(k, atDrop).catch(function (err) {
         try { toast('新建节点失败：' + ((err && err.message) || err), true); } catch (e) { }
       });
     });
@@ -395,26 +711,36 @@
   }
   function placeMenu() {
     if (!menu || menu.hidden || !btn) return;
-    var r = btn.getBoundingClientRect();
     var b = boardRect();
     var mw = menu.offsetWidth || 190, mh = menu.offsetHeight || 260;
     var M = 8;
-    /* 先贴按钮右侧，放不下翻到左侧；两侧都不够就夹进画布可视区（宁可离按钮远一点，
-       也不能被视口裁掉半截 —— 裁掉的菜单项点不到）。 */
-    var left = r.right + 10;
-    if (left + mw > b.right - M) left = r.left - mw - 10;
-    if (left < b.left + M) left = Math.min(b.right - mw - M, Math.max(b.left + M, r.right + 10));
-    var top = r.top - 8;
-    if (top + mh > b.bottom - M) top = b.bottom - mh - M;
-    if (top < b.top + M) top = b.top + M;
+    var left, top;
+    if (dropAt) {
+      /* 拖到空白松手：菜单落在松手位置，越界再夹回画布可视区 */
+      left = Math.min(b.right - mw - M, Math.max(b.left + M, dropAt.sx + 8));
+      top = Math.min(b.bottom - mh - M, Math.max(b.top + M, dropAt.sy - 12));
+    } else {
+      var r = btn.getBoundingClientRect();
+      /* 先贴按钮右侧，放不下翻到左侧；两侧都不够就夹进画布可视区（宁可离按钮远一点，
+         也不能被视口裁掉半截 —— 裁掉的菜单项点不到）。 */
+      left = r.right + 10;
+      if (left + mw > b.right - M) left = r.left - mw - 10;
+      if (left < b.left + M) left = Math.min(b.right - mw - M, Math.max(b.left + M, r.right + 10));
+      top = r.top - 8;
+      if (top + mh > b.bottom - M) top = b.bottom - mh - M;
+      if (top < b.top + M) top = b.top + M;
+    }
     var ls = Math.round(left) + 'px', ts = Math.round(top) + 'px';
     if (menu.style.left !== ls) menu.style.left = ls;
     if (menu.style.top !== ts) menu.style.top = ts;
   }
-  function openMenu() {
+  function openMenu(atPos) {
     var ids = selection();
     if (ids.length < MIN) return;
     if (btn && btn.hidden) { paint(); if (btn.hidden) return; }   /* 没出 + 就别开菜单 */
+    dropAt = (atPos && typeof atPos.sx === 'number' && typeof atPos.sy === 'number')
+      ? { sx: atPos.sx, sy: atPos.sy, w: screenToWorld(atPos.sx, atPos.sy) }
+      : null;
     var m = ensureMenu();
     m.innerHTML = '<div class="mp-menu-title">' + esc(titleOf(ids)) + '</div>'
       + itemsOf(ids).map(function (it) {
@@ -422,7 +748,12 @@
           + (it.on ? '' : ' disabled')
           + (it.why ? ' title="' + esc(it.why) + '"' : '')
           + '>' + (it.icon || '') + '<span>' + esc(it.label) + '</span></button>';
-      }).join('');
+      }).join('')
+      + (dropAt ? ''
+        : '<div class="mp-menu-sep"></div>'
+          + '<button type="button" class="mp-menu-link" data-mp-link="1" title="点击画布上已有节点，把选中的节点批量连过去">'
+          + ICON.link + '<span>连到已有节点…</span></button>'
+          + '<div class="mp-menu-hint">也可从「+」直接拖线到节点或空白处</div>');
     m.hidden = false;
     menuOpen = true;
     if (btn) btn.classList.add('is-open');
@@ -431,6 +762,8 @@
   }
   function closeMenu() {
     if (menu) menu.hidden = true;
+    dropAt = null;
+    hideGhost();
     if (!menuOpen) return;
     menuOpen = false;
     if (btn) btn.classList.remove('is-open');
@@ -463,15 +796,31 @@
     });
   }
 
-  async function create(kind) {
+  async function create(kind, atWorld) {
     var s = st();
     var ids = sortIds(selection());
     if (!s || !s.canvas) { toast('画布未就绪', true); return null; }
     if (ids.length < MIN) { toast('先选中至少 ' + MIN + ' 个节点（Ctrl/⌘ + 框选）', true); return null; }
     var box = worldBox(ids);
     if (!box) { toast('选中的节点已经不在画布上', true); return null; }
+    var hasDrop = !!(atWorld && Number.isFinite(Number(atWorld.x)) && Number.isFinite(Number(atWorld.y)));
+    var anchorX = hasDrop ? Math.round(Number(atWorld.x)) : Math.round(box.right + GAP);
+    var anchorY = hasDrop ? Math.round(Number(atWorld.y)) : Math.round(box.cy);
     var label = kind;
     itemsOf(ids).forEach(function (it) { if (it.k === kind) label = it.label; });
+
+    /* 长视频要先在创建对话框里选配方 / 总时长 / 是否 AI 分段，确认后才建节点并挂素材，
+       所以不在这儿就地建一个空 longform —— 委托 canvas-longform 同一个入口（多选浮条 /
+       右键菜单也走它），避免两套创建逻辑。 */
+    if (kind === 'longform') {
+      var lfApi = window.__longform;
+      if (!lfApi || typeof lfApi.createFromSelection !== 'function') {
+        toast('长视频组件未加载', true);
+        return null;
+      }
+      lfApi.createFromSelection(ids);
+      return null;
+    }
 
     var A = ab(), H = h3();
     var made = null, rendered = false;
@@ -485,11 +834,11 @@
       }
       var size = Array.isArray(decl['x-size']) ? decl['x-size'] : [];
       var ch = Number(size[1]) || 240;
-      made = en.create(typeId, { x: Math.round(box.right + GAP), y: Math.round(box.cy - ch / 2) });
+      made = en.create(typeId, { x: anchorX, y: Math.round(anchorY - ch / 2) });
       rendered = true;                       /* 扩展类型自己整页重绘过 */
     } else if (A && typeof A.addImageGenNode === 'function') {
-      /* 资产桥的建节点入口收「中心点」；先落中心，再按真实尺寸贴到包围盒右侧 */
-      var at = { x: Math.round(box.right + GAP + 200), y: Math.round(box.cy) };
+      /* 资产桥的建节点入口收「中心点」；先落中心，再按真实尺寸贴到包围盒右侧或拖放落点 */
+      var at = { x: anchorX + 200, y: anchorY };
       if (kind === 'prompt') made = A.addPromptNode(s, at);
       else if (kind === 'image') made = A.addImageGenNode(s, at);
       else if (kind === 'edit') {
@@ -511,15 +860,15 @@
       else if (kind === 'voice') made = A.addVoiceNode(s, at);
       if (made) {
         var mh = Number(made.h) || (made.type === 'prompt' ? 120 : 200);
-        made.x = Math.round(box.right + GAP);
-        made.y = Math.round(box.cy - mh / 2);
+        made.x = anchorX;
+        made.y = Math.round(anchorY - mh / 2);
       }
     } else if (H && typeof H.addImageGenNodeAt === 'function') {
       /* 资产桥没加载：退回基线入口（会顺手开完整面板），提示词节点基线没导出就自己推 */
-      var p = { x: Math.round(box.right + GAP + 166), y: Math.round(box.cy) };
+      var p = { x: anchorX + 166, y: anchorY };
       if (kind === 'prompt') {
-        made = { id: uid('prompt'), type: 'prompt', x: Math.round(box.right + GAP),
-                 y: Math.round(box.cy - 60), text: '', nodeKind: 'gen' };
+        made = { id: uid('prompt'), type: 'prompt', x: anchorX,
+                 y: Math.round(anchorY - 60), text: '', nodeKind: 'gen' };
         s.nodes.push(made);
         s.selId = made.id;
         if (H.render) H.render();
@@ -612,7 +961,7 @@
     window.addEventListener('wheel', function () { pulse(320); }, { capture: true, passive: true });
     window.addEventListener('resize', function () { pulse(320); });
     window.addEventListener('keydown', onKey, true);
-    window.addEventListener('blur', function () { closeMenu(); });
+    window.addEventListener('blur', function () { cancelDrag(); closeMenu(); });
     var n = 0;
     var t = setInterval(function () {
       n += 1;
@@ -630,10 +979,14 @@
       open: openMenu,
       close: closeMenu,
       create: create,
+      linkTo: linkTo,
+      evalTarget: function (targetId) { return evalTarget(targetId, selection()); },
+      dragging: function () { return drag.dragging; },
       items: function () { return itemsOf(selection()); },
       title: function () { return titleOf(selection()); },
       visible: function () { return !!(btn && !btn.hidden); },
-      decor: function () { return { frame: !!(decor && !decor.hidden), wires: decorWires }; },
+      decor: function () { return { frame: !!(decor && !decor.hidden), wires: decorWires,
+        label: frameLabel ? frameLabel.textContent : '' }; },
       menuOpen: function () { return menuOpen; }
     };
   }

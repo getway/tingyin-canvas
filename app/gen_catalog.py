@@ -25,7 +25,8 @@ from typing import Any, Optional
 
 from . import capability as capability_mod
 from . import capability_profile
-from . import config, diag, domains, edition, ops as ops_def, param_panel, workflow_builtin
+from . import (config, diag, domains, edition, ext, native_models, native_remote, native_setup,
+               ops as ops_def, param_panel, tela_studio, workflow_builtin)
 
 KINDS = ("video-h3", "image", "video-generic", "upscale", "audio")
 # 后处理类 kind：按 capability 做粗粒度别名回退时不算「生成模型」。
@@ -43,9 +44,7 @@ POSTPROCESS_KINDS = ("upscale",)
 # 兼容层保留：`data/gen_catalog.json` 仍按 id 覆盖/追加，能盖掉内置条目的门面。
 CATALOG: list[dict] = []
 
-# provider 也只留本地 ComfyUI：H3 专用引擎与云端厂商都跟着内置条目一起撤了。
-# 想接云端，用「模型接入」页登记（`data/providers.json`），或往
-# `data/gen_providers.json` 追加（存在即合并），不改这份代码。
+# 独立推理按需注册，云端连接来自用户配置。
 PROVIDERS: list[dict] = [
     # label 只说类别不说机器位置：comfy-local 是自托管 ComfyUI，也能跑云端执行端。
     # 写「本地」会让云端任务在厂商标签上被误读成跑在本机。
@@ -69,7 +68,6 @@ VENDOR_LABELS: dict[str, str] = {
     "liblib": "LiblibAI",
     "krea": "Krea",
     "jimeng": "即梦",
-    "doubao": "豆包",
     "kling": "可灵",
     "vidu": "Vidu",
     "openai": "OpenAI",
@@ -91,6 +89,9 @@ def vendor_label(provider_id: str) -> str:
     hit = VENDOR_LABELS.get(pid.lower())
     if hit:
         return hit
+    ext_ch = ext.registry.channel_provider_of(pid)
+    if ext_ch and ext_ch.label:
+        return ext_ch.label
     row = provider_of(pid)
     if row and row.get("label"):
         return str(row["label"])
@@ -129,6 +130,10 @@ def providers() -> list[dict]:
     raw = _read_json(config.GEN_PROVIDERS_FILE, {})
     extra = raw.get("providers") if isinstance(raw, dict) else None
     rows = _merge(PROVIDERS, extra if isinstance(extra, list) else [])
+    if native_setup.enabled() or native_remote.settings():
+        rows.append(dict(native_models.PROVIDER))
+    if tela_studio.enabled():
+        rows.append(tela_studio.provider_row())
     for row in rows:
         if row.get("id") == "comfy-local":
             row["base"] = config.COMFY_URL
@@ -533,12 +538,16 @@ def enrich(row: dict) -> dict:
     # vendor_label 是给人看的品牌名。provider_label 保留但归一到品牌名——
     # 以前会原样露出小写 id，用户在三处看到三种写法（2026-11-16）。
     out["vendor"] = pid.lower()
-    out["vendor_label"] = str(VENDOR_LABELS.get(pid.lower()) or label or "")
+    ext_ch = ext.registry.channel_provider_of(pid)
+    out["vendor_label"] = str(VENDOR_LABELS.get(pid.lower()) or (ext_ch.label if ext_ch else "") or label or "")
     out["provider_label"] = out["vendor_label"] or pid
     # 云端 / 外部模型卡预检：provider 的 key 没配就标 needs_config，
     # 前端不用一个个点进去试错才知道「这个点开必失败」。
     # 浏览器渠道（豆包等）没有 API Key 这回事：可用性看本机浏览器的连接状态，
     # 这里不标 needs_config —— 标了会在画布菜单里显示「密钥未配」，用户无处去配。
+    # 「是否上画布节点」：false = 不出现在画布的模型选择里（工具下拉 / 模型菜单 /
+    # 视频预设）；应用库、生成链路按 id 直接调用不受影响。缺省一律当 true。
+    out["on_canvas"] = out.get("on_canvas") is not False
     if source == "browser" or (out.get("capabilities") or {}).get("browser"):
         out["needs_config"] = False
     elif source in ("cloud", "external") and out.get("protocol_v2"):
@@ -589,7 +598,7 @@ def _filter_kind(rows: list[dict], kind: str) -> list[dict]:
 
 def models(kind: str = "", provider: str = "", capability: str = "",
            source_kind: str = "", billing: str = "", purpose: str = "",
-           include_hidden: bool = False) -> list[dict]:
+           include_hidden: bool = False, on_canvas: bool = False) -> list[dict]:
     """统一目录（带缓存）：数据源没变就直接给上一次的结果。
 
     为什么必须缓存：这里是全站最热的调用 —— 画布启动的 `/api/canvas/resources/ui`
@@ -623,6 +632,10 @@ def models(kind: str = "", provider: str = "", capability: str = "",
         hidden = workflow_registry.hidden_ids()
         if hidden:
             rows = [row for row in rows if str(row.get("id")) not in hidden]
+    # 画布侧调用点带 on_canvas=True：应用里关了「上画布节点」的条目只从画布选择器摘掉，
+    # 目录本身仍可按 id 解析（老画布绑定、生成链路照旧）。
+    if on_canvas:
+        rows = [row for row in rows if row.get("on_canvas") is not False]
     if kind:
         rows = _filter_kind(rows, kind)
     if provider:
@@ -653,7 +666,8 @@ def _source_paths() -> list:
     全 stat 也只要几十微秒，而漏掉的那个会变成用户报的「我明明改了默认模型」。
     """
     from . import provider_store, workflow_registry
-    paths = [config.GEN_CATALOG_FILE, config.EXTERNAL_MODELS_FILE,
+    paths = [native_remote.path(), native_setup.settings_path(), tela_studio.settings_path(), config.GEN_CATALOG_FILE,
+             config.EXTERNAL_MODELS_FILE,
              provider_store.path(), workflow_builtin.spec_path(),
              capability_profile.spec_path()]
     paths.extend(_WORKFLOW_FILES)
@@ -764,19 +778,8 @@ def _build_models() -> list[dict]:
     except Exception as exc:  # noqa: BLE001 - 同上，坏 providers.json 不让目录 500
         diag.note("gen_catalog.provider_store", exc)
         registered = []
-    # 豆包渠道（本机浏览器 CDP）的模型也是目录的一等条目：数据在 doubao/catalog，
-    # 这里只并表。浏览器渠道不需要 API Key，enrich 里按 capabilities.browser 跳过
-    # needs_config，可用性由渠道连接状态决定。
-    #
-    # 开源包里这一整块不存在，先按能力判据跳过：不跳的话每次拉目录都会进 except，
-    # `diag.note` 记一条「浏览器渠道没装好」——日志里天天一条假故障，真故障就淹了。
-    browsers = []
-    if edition.available("doubao"):
-        try:
-            from .doubao import catalog as doubao_catalog
-            browsers = doubao_catalog.rows()
-        except Exception as exc:  # noqa: BLE001 - 浏览器渠道没装好不该让整个目录 500
-            diag.note("gen_catalog.doubao", exc)
+    # 扩展渠道（如本机浏览器渠道）声明的模型行，由 `app/ext` 注册表提供。
+    browsers = ext.registry.gen_models()
     # 厂商插件声明的型号**只补充、不新增**：装一个包就等于往应用库里塞二三十张卡，
     # 用户没勾过的型号凭什么出现在他的应用页（2026-12-10 截图：装完 ToAPIs 白得 20 个应用）。
     # 插件声明的作用是「给采纳的条目补门面与参数」，是否算「我添加的」由他在模型接入里
@@ -798,7 +801,7 @@ def _build_models() -> list[dict]:
     # 这类重复会让画布出现两条同 id 的卡。用户连接（registered）放在最后，
     # 让它的协议 / 计费 / Key 状态覆盖插件出厂声明；`extra` 仍是最高优先级。
     combined = (workflow_builtin.apps() + CATALOG + external + vendor_models
-                + browsers + registered)
+                + browsers + registered + native_models.rows() + tela_studio.rows())
     rows = _merge(_merge([], combined), extra if isinstance(extra, list) else [])
     # 合并完再补门面：登记行压在插件声明上面（协议 / 计费 / Key 状态要以连接为准），
     # 但显示名与离线估价这类「给谁看」的字段，插件包里的更准。
@@ -880,7 +883,7 @@ def default_model(kind: str) -> Optional[dict]:
     （哪怕没标 default）压过内置的默认位——内置模板是随仓库分发的门面，
     用户本地装好的才是真的能跑的那条。
     """
-    rows = models(kind=kind)
+    rows = models(kind=kind, on_canvas=True)
     from . import workflow_registry  # 延迟导入：注册表反向读 gen_catalog.models()
     preferred = workflow_registry.default_for_kind(kind)
     if preferred:
@@ -908,7 +911,8 @@ def video_presets() -> dict:
     - 前端（画布 modelPill / 设置页 / 应用库）都读这一份，不再各维护一套下拉。
     """
     from . import workflow_registry  # 延迟导入：注册表反向读 models()
-    rows = [r for r in models(capability="video") if r.get("kind") not in POSTPROCESS_KINDS]
+    rows = [r for r in models(capability="video", on_canvas=True)
+            if r.get("kind") not in POSTPROCESS_KINDS]
     # 能力矩阵里用户选的默认视频工作流（video-h3）；没有就退目录 default 标记
     preferred = ""
     try:

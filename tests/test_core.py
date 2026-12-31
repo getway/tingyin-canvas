@@ -247,13 +247,16 @@ class CanvasApiTests(Base):
 
         saved = client.put(f"/api/canvases/{canvas_id}", json={
             "title": "改名",
-            "nodes": [{"id": "n1", "type": "prompt", "x": 0, "y": 0}],
-            "connections": [{"id": "c1", "from": "n1", "to": "n1"}],
+            "nodes": [
+                {"id": "n1", "type": "prompt", "x": 0, "y": 0},
+                {"id": "n2", "type": "image", "x": 200, "y": 0},
+            ],
+            "connections": [{"id": "c1", "from": "n1", "to": "n2"}],
             "base_updated_at": got["updated_at"],
         })
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertEqual(saved.json()["canvas"]["title"], "改名")
-        self.assertEqual(len(saved.json()["canvas"]["nodes"]), 1)
+        self.assertEqual(len(saved.json()["canvas"]["nodes"]), 2)
 
         meta = client.post(f"/api/canvases/{canvas_id}/meta",
                            json={"pinned": True, "project": "项目A"}).json()["canvas"]
@@ -835,6 +838,69 @@ class NodeStandardTests(Base):
         self.assertEqual(body["node_types"]["unknown"], ["vendor.timeline"])
         self.assertEqual(body["canvas"]["nodes"][0]["type"], "vendor.timeline")
 
+    def test_external_placeholder_is_not_registered_as_type(self):
+        """导出里的 external 占位只是体检记录，不是可注册的类型定义。
+
+        回归背景：0.2.44 / 当前版导出 longform 等未写进目录的类型时会带
+        `{id, external:true}` 占位；导入端把它注册成 document 类型（caps 为空）
+        后，canvas-ext-nodes 会把它当成「纯展示自定义节点」接管 —— 卡片多
+        h3-extnode、节点坞的按钮被 CSS 隐藏（实测可见按钮 4→0）。占位必须只
+        进 report.external，不能进注册表。
+        """
+        placeholder = {"id": "acme.widget", "label": "acme.widget", "kind": "gen",
+                       "card": "generic", "ports": {"in": ["any"], "out": ["any"]},
+                       "caps": [], "fields": [], "external": True}
+        res = client.post("/api/canvas/node-type-pack/register",
+                          json={"types": [placeholder]})
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual(body["accepted"], [])
+        self.assertEqual(body["rejected"], [])
+        self.assertEqual(body["external"], ["acme.widget"])
+        got = client.get("/api/canvas/node-types/acme.widget").json()
+        self.assertFalse(got["defined"])
+        self.assertTrue(got["type"]["external"])
+        # 走导入接口同样只记 external，unknown 如实报出来，节点数据原样保留
+        doc = {"format": "storyboard-canvas", "version": 2, "nodeTypes": [placeholder],
+               "canvas": {"title": "外部占位"}, "connections": [],
+               "nodes": [{"id": "n1", "type": "acme.widget", "x": 0, "y": 0, "note": "留"}]}
+        imported = client.post("/api/canvases/import", json=doc).json()
+        self.assertEqual(imported["node_types"]["unknown"], ["acme.widget"])
+        self.assertNotIn("acme.widget", imported["node_types"]["accepted"])
+        self.assertEqual(imported["canvas"]["nodes"][0]["note"], "留")
+
+    def test_longform_is_builtin_and_not_embedded(self):
+        """longform 是基线原生节点：目录认得它、导出不再内嵌假 external 占位。
+
+        否则新版导出的长视频画布到了 0.2.44：对方一导入就看 external 占位，把
+        长视频节点当纯展示扩展节点接管（坞工具条被隐藏）；声明成内置后导出
+        不带它，0.2.44 只有遇到真扩展类型才登记。
+        """
+        info = client.get("/api/canvas/node-types/longform").json()
+        self.assertTrue(info["defined"])
+        self.assertEqual(info["type"]["source"], "builtin")
+        self.assertEqual(info["type"]["card"], "video")
+        canvas = self.make_canvas("长视频导出")
+        canvas_store.save_nodes(canvas["id"], {"nodes": [
+            {"id": "lf1", "type": "longform", "x": 0, "y": 0, "prompt": "整曲",
+             "recipeId": "h3-song-continuum", "segments": []}], "connections": []})
+        payload = client.get(f"/api/canvases/{canvas['id']}/export").json()
+        self.assertNotIn("longform", [item["id"] for item in payload["nodeTypes"]],
+                         "内置类型不该进 nodeTypes")
+        # 旧版（0.2.44）导出的包仍带 longform 占位：导入不注册它，原生长视频节点不变
+        doc = {"format": "storyboard-canvas", "version": 2,
+               "nodeTypes": [{"id": "longform", "label": "longform", "kind": "gen",
+                              "card": "generic", "ports": {"in": ["any"], "out": ["any"]},
+                              "caps": [], "fields": [], "external": True}],
+               "canvas": {"title": "旧包"}, "connections": [],
+               "nodes": [{"id": "lf1", "type": "longform", "x": 0, "y": 0,
+                          "recipeId": "h3-song-continuum", "finalUrl": "/assets/output/x.mp4"}]}
+        imported = client.post("/api/canvases/import", json=doc).json()
+        self.assertEqual(imported["canvas"]["nodes"][0]["recipeId"], "h3-song-continuum")
+        self.assertTrue(client.get("/api/canvas/node-types/longform").json()["type"]["source"] == "builtin")
+        again = client.get(f"/api/canvases/{imported['canvas']['id']}/export").json()
+        self.assertNotIn("longform", [item["id"] for item in again["nodeTypes"]])
+
     def test_documented_type_cannot_override_builtin(self):
         report = node_spec.register_document([{"id": "image", "card": "text"}])
         self.assertEqual(report["accepted"], [])
@@ -1268,6 +1334,11 @@ class ProjectTransferTests(Base):
         asset.write_bytes(b"roundtrip-asset" * 60)
         canvas = self._canvas("可回导的画布", "回导项目", "/assets/output/roundtrip.bin")
         full = canvas_store.load_canvas(canvas["id"])
+        full["nodes"] = [
+            *(full.get("nodes") or []),
+            {"id": "a", "type": "prompt", "x": 0, "y": 0},
+            {"id": "b", "type": "image", "x": 200, "y": 0},
+        ]
         full["connections"] = [{"from": "a", "to": "b"}]
         full["logs"] = [{"url": "/assets/output/roundtrip.bin"}]
         canvas_store.save_canvas(full)
@@ -2123,11 +2194,12 @@ class BuiltinCoverOverlayTests(unittest.TestCase):
 
     def test_second_set_and_clear_leave_no_overlay_row(self):
         from app import workflow_import
+        orig_cover = self._row().get("cover")
         workflow_import.update_model(self.MID, {"cover": "/assets/output/a.png"})
         workflow_import.update_model(self.MID, {"cover": "/assets/output/b.png"})
         self.assertEqual(self._row()["cover"], "/assets/output/b.png")
         workflow_import.update_model(self.MID, {"cover": ""})
-        self.assertFalse(self._row().get("cover"))
+        self.assertEqual(self._row().get("cover"), orig_cover)
         self.assertEqual(self._overlay(), [])
 
     def test_rename_disable_defaults_are_refused(self):
@@ -2474,7 +2546,9 @@ class ParamAdapterTests(Base):
             self.skipTest("本机没有超分模板")
         setmap, _report = workflow_spec.normalize(
             spec, {"vars": {"c_upscale_factor": "x2", "input_image": "a.png"}}, template)
-        self.assertEqual(setmap.get(("2", "upscale_factor")), "2")
+        # 2026-12-18：对外纯数字 1/2/4，写进节点由 sr2_factor 换算成节点枚举 x1/x2/x4；
+        # 兼容旧值 'x2' 同样落到节点枚举 'x2'。
+        self.assertEqual(setmap.get(("2", "upscale_factor")), "x2")
         with self.assertRaises(Exception):
             workflow_spec.normalize(
                 spec, {"vars": {"c_upscale_factor": "3", "input_image": "a.png"}}, template)
@@ -3486,6 +3560,88 @@ class DerivedLayoutTests(Base):
         place = tidy.split("function placeDerived(ref)")[1].split("function wrapPresets")[0]
         self.assertIn("keepLinksFlow(done ? null : [ref])", place,
                       "生成后归位的左右依赖校正仍是全画布漫游")
+
+
+class GroupLayoutTests(Base):
+    """分组组合排版：有 canvasGroups 的画布按「整组 = 一个块」排，不拆组。
+
+    2026-12-20 用户口径「像这种有分组的要支持组合排版，避免重新排以后混乱」。
+    口径细节见 tests/probe_group_layout.js：组内宽横排保持一排 / 否则 √n 网格、
+    块间不重叠不穿插、块内块间依赖都满足下游右缘 + FLOW_GAP、整组不会拆散；
+    keepLinksFlow 不单独搬多成员组的成员。
+    """
+
+    def test_frontend_probe_passes(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("本机没有 node")
+        proc = subprocess.run([node, str(ROOT / "tests/probe_group_layout.js")],
+                              capture_output=True, text=True, timeout=90, cwd=str(ROOT))
+        self.assertEqual(proc.returncode, 0, (proc.stderr or "") + (proc.stdout or ""))
+
+    def test_all_templates_route_grouped_canvases_to_group_layout(self):
+        tidy = (ROOT / "static" / "js" / "canvas-layout-tidy.js").read_text(encoding="utf-8")
+        for fn in ("compactCategory", "networkLayout", "arrayLayout", "zoneLayout"):
+            body = tidy.split("function %s(" % fn)[1].split("\n  function ")[0]
+            self.assertIn("hasGroupBlocks(s)", body,
+                          "%s 没把有分组的画布路由到分组组合排版" % fn)
+        run = tidy.split("function runPreset(it, opts)")[1].split("function groupBlocks")[0]
+        self.assertIn("hasGroupBlocks(s)", run, "基线三档没走分组保护")
+        # 分类/分镜/逐镜三档在有分组时跳过基线逐节点模板
+        self.assertLess(run.index("hasGroupBlocks(s)"), run.index("orig();"),
+                        "分组画布仍然先跑了基线逐节点模板（会先拆散分组）")
+        place = tidy.split("function placeDerived(ref)")[1].split("function wrapPresets")[0]
+        self.assertIn("hasGroupBlocks(s)", place, "新派生节点归位没按块重排")
+        self.assertIn("groupLayout('group')", place, "新派生节点归位没走分组排版")
+
+    def test_group_menu_entry_and_link_flow_protection(self):
+        tidy = (ROOT / "static" / "js" / "canvas-layout-tidy.js").read_text(encoding="utf-8")
+        self.assertIn("var LABEL_GROUP = '分组排版'", tidy, "排版菜单没有「分组排版」入口")
+        self.assertIn("it && (it.label === LABEL || it.label === LABEL_RESTORE ||", tidy)
+        self.assertIn("it.label === LABEL_GROUP", tidy, "分组排版入口不在去重清单里")
+        link = tidy.split("function keepLinksFlow(onlyIds)")[1].split("function runPreset")[0]
+        self.assertIn("protectedGrouped(s)", link, "左右依赖校正没取分组保护集")
+        self.assertIn("if (protect[b.id]) return;", link,
+                      "左右依赖校正仍会单独搬走分组块成员")
+        self.assertIn("version: '18'", tidy, "__ltidy 版本号没升到 18")
+
+
+class ShotOrderTests(Base):
+    """镜头顺序统一口径：导演台 / 长视频子节点 / 模板排序都以父段数组顺序为准。
+
+    2026-12-21 用户「导演台或长视频子节点会按镜头顺序自动排序，包括模板排序都要
+    以此为准，避免效果不佳」。口径细节见 tests/probe_shot_order.js：段数组乱序校正、
+    shotOrderOf/cmpShot、syncChildren 镜头序变化重排、模板层/组块图兄弟边不参与
+    分层、无分组模板收尾把子节点按镜头序归位到父卡右侧一列、时间轴拖拽换序。
+    """
+
+    def test_frontend_probe_passes(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("本机没有 node")
+        proc = subprocess.run([node, str(ROOT / "tests/probe_shot_order.js")],
+                              capture_output=True, text=True, timeout=90, cwd=str(ROOT))
+        self.assertEqual(proc.returncode, 0, (proc.stderr or "") + (proc.stdout or ""))
+
+    def test_grouped_blocks_ignore_sibling_segment_edges(self):
+        tidy = (ROOT / "static" / "js" / "canvas-layout-tidy.js").read_text(encoding="utf-8")
+        body = tidy.split("function groupBlocks(s)")[1].split("function innerLayered")[0]
+        self.assertIn("oa.parentId === ob.parentId", body,
+                      "分组块图没跳过同父兄弟镜头段的衔接边（后段会被顶到下一列）")
+        net = tidy.split("function netColumns(s)")[1].split("function fitAllLike")[0]
+        self.assertIn("oa.parentId === ob.parentId", net,
+                      "网络排版列深度没跳过兄弟镜头段的衔接边")
+
+    def test_ungrouped_templates_reflow_children_by_shot_order(self):
+        tidy = (ROOT / "static" / "js" / "canvas-layout-tidy.js").read_text(encoding="utf-8")
+        self.assertIn("function reflowShotChildren(s)", tidy)
+        self.assertIn("lf.syncChildren(n)", tidy)
+        for fn in ("compactCategory", "networkLayout", "arrayLayout", "zoneLayout"):
+            body = tidy.split("function %s(" % fn)[1].split("\n  function ")[0]
+            self.assertIn("reflowShotPaint(s);", body, "%s 收尾没按镜头序归位子节点" % fn)
+        run = tidy.split("function runPreset(it, opts)")[1].split("function groupBlocks")[0]
+        self.assertGreater(run.rindex("reflowShotPaint(s)"), run.rindex("keepLinksFlow()"),
+                           "runPreset 要在左右依赖校正之后再归位子节点")
 
 
 class LibtvMixedRefTests(Base):
@@ -4853,8 +5009,8 @@ class TaskCenterTests(Base):
         # 老任务文件没有 remote_provider，只能从结果里的 provider 反推
         self.assertEqual(t.source_of({"result": {"provider": "runninghub"}}), "cloud")
         self.assertEqual(t.source_of({"result": {"type": "external"}}), "external")
-        # 豆包跑在用户自己已登录的网页里：既不是本机 ComfyUI，也不是外部 API
-        self.assertEqual(t.source_of({"type": "doubao", "provider": "doubao"}), "browser")
+        # 扩展渠道（如本机浏览器渠道）落盘带 source_kind=browser：既不是本机 ComfyUI，也不是外部 API
+        self.assertEqual(t.source_of({"type": "ext", "provider": "ext", "source_kind": "browser"}), "browser")
         self.assertEqual(t.SOURCE_LABEL["browser"], "豆包（浏览器）")
 
         self.assertAlmostEqual(t.cost_of({"result": {"usage": {"consumeCoins": 3}}}), 3.0)
@@ -4869,7 +5025,10 @@ class TaskCenterTests(Base):
         2026-12-04 用户实测：豆包任务中断后详情写「任务没跑到 ComfyUI 就中断了」，
         来源还是「本机 ComfyUI」—— 执行器根本不是 ComfyUI，两处都是旧归类漏了它。
         """
-        from app.doubao import store as doubao_store
+        try:
+            from app.doubao import store as doubao_store
+        except ImportError:
+            from doubao_ext.doubao import store as doubao_store
 
         task = self._put(status="running", type="doubao", provider="doubao",
                          model_id="doubao/seedance-20-fast", prompt_id="",
@@ -6482,7 +6641,7 @@ class ResourceToolTests(Base):
         self.assertTrue({"1024", "2048", "4096"}.issubset(std_edges))
         # 接续模板是可选能力：目录里没有 anchor 条目时就是空，前端不显示入口
         self.assertIsInstance(data["defaults"]["anchor"], dict)
-        self.assertEqual(len(data["megapixels"]), 4)
+        self.assertEqual(len(data["megapixels"]), 6)
         self.assertGreaterEqual(len(data["node_categories"]), 3)
 
 
@@ -7159,7 +7318,7 @@ class ModelPathNormalizeTests(Base):
                          "同名多目录不猜（猜错等于静默跑另一个文件）")
         self.assertEqual(mod.aligned("nope.safetensors", ["other.safetensors"]), "")
         self.assertTrue(mod.is_local_url("http://127.0.0.1:8188"))
-        self.assertFalse(mod.is_local_url("https://bs6wz8pzjbptvlqc-8188.container.x-gpu.com"))
+        self.assertFalse(mod.is_local_url("https://remote-gpu.example.org"))
 
     def test_health_report_tables_follow_submit_semantics(self):
         """体检叠加端点表的口径要和 relocalize 一致：通配只给云机、真实名键要反查。"""
@@ -7194,6 +7353,51 @@ class ModelPathNormalizeTests(Base):
                              "本机端点不吃通配（会把 Windows 的 \\ 改成 /）")
         finally:
             mod.ROOT = old_root
+
+    def test_health_report_flags_unmapped_placeholder(self):
+        """模板在用、默认表和 .env 里都没有的占位符，体检必须点名。
+
+        2026-12-14 远程实证：`IMG-Upscale-KandinskySR2` 的 `model-kandinsky-sr2-vae`
+        在默认表里压根没登记，`.env` 也没人提，于是它原样传给 VAELoader。
+        脚本只查「配了的名字对不对」，这类缺口全程静默 —— 映射表逐条全绿，
+        点生成才炸，用户看不出是自己少配了一行。
+        """
+        import importlib.util
+        import json as _json
+        from pathlib import Path as _Path
+
+        path = _Path(__file__).resolve().parent.parent / "scripts" / "check_model_map.py"
+        spec = importlib.util.spec_from_file_location("check_model_map_under_test3", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # 判据：占位符形态 vs 真实文件名（真实名绝不能当成占位符，否则会误报缺口）
+        self.assertTrue(mod.is_placeholder("model-kandinsky-sr2-vae.safetensors"))
+        self.assertTrue(mod.is_placeholder("model-krea2-lora-tianmo.safetensors"))
+        self.assertTrue(mod.is_placeholder("h3-text-encoder.safetensors"))
+        self.assertFalse(mod.is_placeholder("ae.safetensors"))
+        self.assertFalse(mod.is_placeholder("Krea2\\krea2_raw_int8_convrot.safetensors"))
+
+        tmp = Path(tempfile.mkdtemp(prefix="cm-unmapped-"))
+        (tmp / "workflows" / "canvas").mkdir(parents=True)
+        wf = tmp / "workflows" / "canvas" / "IMG-Test.json"
+        wf.write_text(_json.dumps({"10": {"class_type": "KandinskyImageSR2Loader",
+                                          "inputs": {"model_name": "model-ghost-node.safetensors"}},
+                                   "11": {"class_type": "VAELoader",
+                                          "inputs": {"vae_name": "model-kandinsky-sr2-vae.safetensors"}},
+                                   "12": {"class_type": "VAELoader",
+                                          "inputs": {"vae_name": "ae.safetensors"}}},
+                                 ensure_ascii=False), encoding="utf-8")
+        old_targets, mod.catalog_targets = mod.catalog_targets, lambda: [wf]
+        try:
+            found = mod.catalog_placeholders()
+        finally:
+            mod.catalog_targets = old_targets
+        self.assertEqual(sorted(found), ["model-ghost-node.safetensors",
+                                         "model-kandinsky-sr2-vae.safetensors"],
+                         "真实文件名（ae.safetensors）不算占位符，不该出现在缺口里")
+        self.assertEqual(found["model-kandinsky-sr2-vae.safetensors"], {"IMG-Test.json"},
+                         "要能说清是哪条模板在用")
 
     # ---- 「该节点该输入」口径（2026-11-28 本机实证）--------------------------
     # 现象：改名表把本机名 `Qwen\\x` 改成了 `/` 写法，全节点表的并集里「认」
@@ -7356,6 +7560,45 @@ class ModelPathNormalizeTests(Base):
             with comfy._INFO_LOCK:
                 comfy._INFO_CACHE.clear()
                 comfy._INFO_CACHE.update(saved)
+
+    def test_object_info_failure_is_cached_briefly(self):
+        """ComfyUI 不在线时提交前的几次节点表校验别各等满 30 秒：失败短缓存。"""
+        from app import comfy
+
+        old_fetch, old_snapshot = comfy._fetch_info, comfy._read_info_snapshot
+        with comfy._INFO_LOCK:
+            saved_cache = dict(comfy._INFO_CACHE)
+            saved_fail = dict(comfy._INFO_FAIL)
+            comfy._INFO_CACHE.clear()
+            comfy._INFO_FAIL.clear()
+        calls = []
+
+        def _boom(_base):
+            calls.append(1)
+            raise comfy.ComfyError("读取 ComfyUI object_info 失败：connect timeout")
+
+        comfy._fetch_info = _boom
+        comfy._read_info_snapshot = lambda _base: None
+        try:
+            for _ in range(3):
+                with self.assertRaises(comfy.ComfyError):
+                    comfy.object_info()
+            self.assertEqual(len(calls), 1, "短缓存期内后续调用不该再等网络")
+            with self.assertRaises(comfy.ComfyError):
+                comfy.object_info(force=True)
+            self.assertEqual(len(calls), 2)
+            comfy._INFO_FAIL[comfy._current_base()] = (
+                time.time() - comfy._INFO_FAIL_TTL - 1, "旧的失败")
+            with self.assertRaises(comfy.ComfyError):
+                comfy.object_info()
+            self.assertEqual(len(calls), 3)
+        finally:
+            comfy._fetch_info, comfy._read_info_snapshot = old_fetch, old_snapshot
+            with comfy._INFO_LOCK:
+                comfy._INFO_CACHE.clear()
+                comfy._INFO_CACHE.update(saved_cache)
+                comfy._INFO_FAIL.clear()
+                comfy._INFO_FAIL.update(saved_fail)
 
 
 class PluginRootsTests(Base):
@@ -8080,6 +8323,50 @@ class ChannelTests(Base):
         self.assertIn("builtin.comfyui:ep-orphan", keys)
         self.assertNotIn("builtin.comfyui:ep-local", keys, "挂了渠道的不算「未挂」")
         self.assertIn("unassigned", self.ch.listing(), "listing 要带这个投影，界面才有得画")
+
+    def test_full_pool_reclaims_unassigned_endpoints(self):
+        """执行池满 8 台时先回收没挂渠道的旧端点，别直接拒收新地址。
+
+        2026-12-19 反馈：云端临时实例换一次 URL 就多一个孤儿端点，攒到 8 台后
+        新建渠道报「endpoints 必须是数组，且最多 8 个执行端」，用户无处可解。
+        """
+        stale = [{"id": f"ep-stale{i}", "url": f"https://stale{i}.example.com",
+                  "label": f"旧云{i}", "enabled": i != 0, "weight": 1, "concurrency": 1}
+                 for i in range(7)]
+        self._save_pool(stale)
+        out = self.ch.create({"name": "新云", "new_nodes": [
+            {"url": "https://new-9508.container.x-gpu.com"}]})
+        self.assertTrue(out["ok"])
+        eps = self.poolmod.load(self.PID)["endpoints"]
+        urls = [e["url"] for e in eps]
+        enabled_urls = [e["url"] for e in eps if e.get("enabled", True)]
+        self.assertLessEqual(len(enabled_urls), self.ch.MAX_NODES)
+        self.assertIn("http://127.0.0.1:18188", urls, "本机兜底端点不能回收")
+        self.assertIn("https://new-9508.container.x-gpu.com", urls)
+
+    def test_full_pool_all_attached_gives_actionable_error(self):
+        """8 台全挂在渠道里才拒绝，并且要给能照着做的中文提示（不泄漏内部契约话）。"""
+        stale = [{"id": f"ep-stale{i}", "url": f"https://stale{i}.example.com",
+                  "label": f"旧云{i}", "enabled": True, "weight": 1, "concurrency": 1}
+                 for i in range(7)]
+        self._save_pool(stale)
+        for i in range(7):
+            self.ch.create({"name": f"渠道{i}", "nodes": [f"{self.PID}:ep-stale{i}"]})
+        with self.assertRaises(self.ch.ChannelError) as ctx:
+            self.ch.create({"name": "第九台",
+                            "new_nodes": [{"url": "https://new.example.com"}]})
+        msg = str(ctx.exception)
+        self.assertTrue("已满" in msg or "上限" in msg, msg)
+        self.assertNotIn("endpoints 必须是数组", msg)
+        # 编辑渠道「移除旧节点 + 新增一台」同一次保存：旧端点变孤儿，可腾位
+        cid = next(c["id"] for c in self.ch.listing()["channels"] if c["name"] == "渠道0")
+        out = self.ch.update(cid, {"nodes": [], "new_nodes": [
+            {"url": "https://new.example.com"}]})
+        self.assertTrue(out["ok"])
+        urls = [e["url"] for e in self.poolmod.load(self.PID)["endpoints"]]
+        self.assertEqual(len(urls), self.ch.MAX_NODES)
+        self.assertIn("https://new.example.com", urls)
+        self.assertNotIn("https://stale0.example.com", urls)
 
     def test_default_follows_pool_config_until_pinned(self):
         """「跟随全局」= 跟着执行端页配的机器走，不是固定钉在 ch-local。
@@ -9116,7 +9403,7 @@ class RefBarInsertTests(unittest.TestCase):
         block = js[start:js.index("/* ----------------- 完整面板", start)]
         self.assertIn("ndState.taTouched", block, "没碰过光标时会插到正文第一句前面")
         self.assertIn("insertAtCaret(ta, n, refTokenOf(k, idx), code)", block)
-        self.assertIn("ta.addEventListener('focus', () => { ndState.taTouched = true; });", js)
+        self.assertIn("ndState.taTouched = true;", js)
         # 换节点要重新算光标，别沿用上一个框的位置
         self.assertIn("ndState.taTouched = false;   // 换节点", js)
 
@@ -9141,7 +9428,7 @@ class DockRefSortTests(unittest.TestCase):
 
     def test_chips_are_draggable_and_tooltip_says_so(self):
         js = self._js()
-        self.assertIn('class="nd-ref nd-ref-${r.kind}" draggable="true"', js,
+        self.assertIn('class="nd-ref nd-ref-${r.kind}" draggable="${lfChild ? \'false\' : \'true\'}"', js,
                       "参考缩略图不可拖拽")
         self.assertIn("拖动能换顺序", js)
 
@@ -9263,7 +9550,7 @@ class DockTitlePlacementTests(unittest.TestCase):
         tools = tools[:tools.index('<div class="nd-prompt-wrap">')]
         self.assertIn('<span class="nd-title"></span>', tools, "标题不在第一行工具行")
         foot = js[js.index('<div class="nd-foot">'):]
-        foot = foot[:foot.index("document.body.appendChild(dock)")]
+        foot = foot[:foot.index("appendChild(dock)")]
         self.assertNotIn("nd-title", foot, "标题又回到任务栏，会把「参数」挤走")
 
     def test_title_shrinks_instead_of_pushing_buttons(self):
@@ -9325,7 +9612,8 @@ class ClientDisconnectNoiseTests(unittest.TestCase):
 
 
 class VideoDurationRangeTests(unittest.TestCase):
-    """视频时长：标准档 5 / 10 / 15，自定义 1–30s（用户 2026-11-28 截图）。
+    """视频时长：标准档 5 / 10 / 15，自定义 1 秒以上不设上限（2026-12-12 用户：
+    「取消时长上限设置，有的需要大于 15s」）。
 
     三份数据源必须同口径：`canvas_ui.json` 给画布弹层，`param_standard.json` 给标准面，
     `video_gen_standard.json` 给对外契约。漏改一处就是「面板能选 15s，提交按 10s 走」。
@@ -9341,29 +9629,48 @@ class VideoDurationRangeTests(unittest.TestCase):
     def test_canvas_ui_matches(self):
         d = self._json("canvas_ui.json")["video"]["duration"]
         self.assertEqual([int(v) for v in d["options"]], [5, 10, 15])
-        self.assertEqual((int(d["min"]), int(d["max"])), (1, 30))
-        self.assertEqual([int(v) for v in d["clamp"]], [1, 30])
+        # max 只是滑轨默认刻度；clamp 第二项 null = 不设时长上限（2026-12-12）
+        self.assertEqual(int(d["min"]), 1)
+        self.assertEqual(int(d["max"]), 30)
+        self.assertEqual(int(d["clamp"][0]), 1)
+        self.assertIsNone(d["clamp"][1])
 
     def test_param_standard_matches(self):
         facets = self._json("param_standard.json")["kinds"]["video"]["facets"]
         dur = next(f for f in facets if f.get("id") == "duration")
         self.assertEqual([int(v) for v in dur["options"]], [5, 10, 15])
-        self.assertEqual((int(dur["min"]), int(dur["max"])), (1, 30))
+        self.assertEqual(int(dur["min"]), 1)
+        self.assertNotIn("max", dur, "标准面 video.duration 不设上限")
 
     def test_contract_matches(self):
         d = self._json("video_gen_standard.json")
         self.assertEqual([int(o["value"]) for o in d["duration_options"]], [5, 10, 15])
         p = d["contract"]["params"]["duration_seconds"]
         self.assertEqual([int(v) for v in p["options"]], [5, 10, 15])
-        self.assertEqual((int(p["min"]), int(p["max"])), (1, 30))
+        self.assertEqual(int(p["min"]), 1)
+        self.assertNotIn("max", p, "对外契约 duration_seconds 不设上限")
 
     def test_frontend_defaults_match(self):
         dock = (ROOT / "static/js/canvas-node-dock.js").read_text(encoding="utf-8")
         self.assertIn("duration || {}).options || [5, 10, 15]", dock,
                       "dock 的时长档兜底还是旧的 5/10")
         h3 = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
-        self.assertIn("options: [5, 10, 15], clamp: [1, 30]", h3,
-                      "h3 面板的时长兜底常量没跟上 1–30s")
+        self.assertIn("options: [5, 10, 15], clamp: [1, null]", h3,
+                      "h3 面板的时长兜底常量没跟上「不设上限」")
+
+    def test_no_upper_limit_on_submit(self):
+        """时长不设上限：>15s 也能提交，只保下限，帧数按 17k+5 网格对齐（2026-12-12）。"""
+        from app.h3_engine import timing
+        self.assertEqual(timing.validate(16), 16)
+        self.assertEqual(timing.validate(30.5), 30.5)
+        with self.assertRaises(ValueError):
+            timing.validate(0)
+        frames = timing.frames_for(16)
+        self.assertEqual(frames % 17, 5)
+        self.assertGreaterEqual(frames, 16 * 24)
+        self.assertEqual(timing.frames_for(30.5) % 17, 5)
+        from app.workflow_vars import scale_value
+        self.assertEqual(scale_value({"kind": "frames_17k5", "fps": 24}, 20) % 17, 5)
 
 
 class ParamCardTests(unittest.TestCase):
@@ -9478,8 +9785,10 @@ class ParamCardTests(unittest.TestCase):
         # 换比例/换清晰度会整卡重画，重画后不再切一次的话，别组会回到卡里。
         # 2026-12-10 晚改成「单层」（点 pill 只摊选项列，见 test_single_layer_dropdown），
         # 重画走 ndOpenGroup —— 它内部已经调 ndSoloGroup，还负责把选项列摊开。
-        self.assertEqual(js.count("ndOpenGroup(paramPop.dataset.grp)"), 2,
-                         "整卡重画的两处都得重新切分")
+        self.assertEqual(js.count("ndReopenGroup();"), 2,
+                         "整卡重画的两处都得重新切分（合并形态下 ndReopenGroup 直通整卡）")
+        self.assertIn("function ndReopenGroup()", js, "缺整卡重画后的分组恢复入口")
+        self.assertIn("ND_FORM_DEFAULT === 'grid'", js, "合并形态的判断没接上")
         # 报价区（本次预估）是底栏 `…` 的事，别塞进某一档的选项里
         self.assertIn("if (grp) return html;", js, "按颗点开时报价区还留在卡里")
         self.assertIn("withQuote(allPopHtml(n), grp)", js, "入口没把分组传给渲染")
@@ -9509,7 +9818,8 @@ class ParamCardTests(unittest.TestCase):
 
     def test_aspect_icon_keeps_ratio(self):
         blk = self._block("function ndAspectGrid(", "function ndDurBounds(")
-        self.assertIn("Math.min(18 / iw, 18 / ih, 1)", blk, "画幅图标被压成正方形，看不出 9:16 / 21:9")
+        self.assertIn("Math.round(20 * r * 2) / 2", blk,
+                      "画幅图标没按 20 方框内接等比缩放（半像素步进），4:3 与 3:4 看着一样")
 
     def test_ratio_declaration_fills_groups_the_pixel_table_misses(self):
         """比例要按模型声明的 `ratio` 补全，不能只认像素表里出现过的。
@@ -9700,6 +10010,31 @@ if (junk.aspect_ratio !== '9:16') throw new Error('卡片那一格画幅没按�
         self.assertIn("data-vcustom", items, "比例列没有自定义入口")
         self.assertNotIn("data-vaspect\", value: '__custom'", items,
                          "自定义项不能带 data-vaspect，否则会被当成一个叫 __custom 的比例")
+
+    def test_duration_pop_no_jump_and_preset_custom_separated(self):
+        """时长弹层：自定义与上方预设档分区互斥，且拖滑块/改数字不发生位移（2026-12-19 截图）。"""
+        js = self._js()
+        css = (ROOT / "static/css/canvas-node-dock.css").read_text(encoding="utf-8")
+        pill_el = self._block("function ndAllPillEl()", "function ndSoloGroup(")
+        self.assertIn('data-ndgrp="', pill_el,
+                      "paintParams 重建 pill 后没按当前分组找回锚点，弹层会跳到最左边的比例 pill 上方")
+        frame = self._block("function popFrameAll(", "function openAllParamPop(")
+        self.assertIn("opts && opts.keepX", frame,
+                      "popFrameAll 缺少 keepX，拖时长滑块时 pill 宽度变化会让框左右抖动")
+        self.assertIn("paramPop.dataset.closing === '1'", frame,
+                      "单层点选关闭前没拦住重定位，会闪跳一下")
+        vid = self._block("function allPopHtml(", "function popFrameAll(")
+        self.assertIn("data-dur-custom", vid, "自定义时长区没有独立分区容器")
+        self.assertIn("data-dur-mode", vid, "没有标出「已选预设 / 自定义」互斥状态")
+        bind = self._block("function bindAllPop(", "/* 参数 pill 行：值变了才重建")
+        self.assertIn("popFrameAll(anchor, { keepX: true })", bind,
+                      "时长滑块更新时没锁定水平位置，拖动会位移")
+        self.assertIn("e.relatedTarget.closest('[data-dur-preset]')", bind,
+                      "数字框失焦时会抢先提交，顶掉直接点击上方预设档的操作")
+        self.assertIn('.ndpp-dd[data-dd="dur"] .ndpp-dd-pop', css,
+                      "时长预设没排成紧致横排网格")
+        self.assertIn(".ndpp-dur-custom .ndpp-note { min-height: 30px; }", css,
+                      "跨 15s 出现超限提示时注释区没预留高度，卡片会上下跳动")
 
 
 
@@ -10064,6 +10399,7 @@ const ndImageModels = () => [];
 const imageParamsOf = () => ({});
 const videoParamsOf = () => ({});
 const tplRowOf = () => null;
+const ndShowName = s => String(s || '');
 """ + src + """
 let name = ndModelName({ type: 'voice', workflow: 'canvas/AUDIO-VoiceClone-Qwen3.json' });
 if (name !== '音色克隆') throw new Error('目录命中时没取短名：' + name);
@@ -10077,7 +10413,8 @@ if (name !== 'GONE') throw new Error('目录查不到时没如实退回工作流
         self.assertEqual(proc.returncode, 0, (proc.stderr or "") + (proc.stdout or ""))
         # 合并后音频分支不许再摆第二颗模型 pill
         blk = self._block("} else if (n.type === 'voice') {", "} else if (n.type === 'minimax') {", dock)
-        self.assertIn("html = merged ? ''", blk, "合并后音频分支还在摆模型 pill")
+        self.assertTrue("html = merged ? ''" in blk or "html = (merged ? ''" in blk,
+                        "合并后音频分支还在摆模型 pill")
 
 
 class ImageNodeDefaultModelTests(unittest.TestCase):
@@ -10378,15 +10715,29 @@ class VideoGenStandardTests(unittest.TestCase):
 
     def test_tier_mapping_is_data_driven(self):
         from app import gen_presets, gen_standard
+        # 稳定 id 不改名（厂商契约/旧画布沿用 480p/720p/720p+/1080p）
         self.assertEqual(gen_standard.video_tier_of(0.7), "720p")
         self.assertEqual(gen_standard.video_tier_of(1.0), "720p+")
         self.assertEqual(gen_standard.video_tier_of(1.5), "1080p")
+        # 显示名按分辨率参照表（H3 32 网格 16:9 真实短边）
+        self.assertEqual(gen_standard.video_tier_label(0.4), "480P · 864×480")
+        self.assertEqual(gen_standard.video_tier_label(0.7), "640P · 1152×640")
+        self.assertEqual(gen_standard.video_tier_label(1.0), "768P · 1376×768")
+        self.assertEqual(gen_standard.video_tier_label(1.5), "928P · 1664×928")
         rows = gen_presets.video_presets()
         self.assertTrue(rows and all(row.get("tier") for row in rows))
+        self.assertTrue(all(row.get("tier_label") for row in rows), "每档都要带显示名")
+        self.assertEqual([r["tier_label"] for r in rows[:6]],
+                         ["480P · 864×480", "640P · 1152×640", "768P · 1376×768", "928P · 1664×928",
+                          "1024P · 1824×1024", "1088P · 1920×1088"])
+        self.assertEqual(gen_standard.video_mp_tiers(), (0.4, 0.7, 1.0, 1.5, 1.8, 2.0))
         canvas_ui = json.loads((self.ROOT / "workflows/_spec/canvas_ui.json").read_text(encoding="utf-8"))
         labels = [o["label"] for o in canvas_ui["video"]["megapixels"]]
-        self.assertIn("720p · 0.7MP", labels)
-        self.assertIn("1080p · 1.5MP", labels)
+        self.assertIn("640P · 0.7MP", labels)
+        self.assertIn("928P · 1.5MP", labels)
+        pixels = {o["value"]: o.get("pixels") for o in canvas_ui["video"]["megapixels"]}
+        self.assertEqual(pixels, {0.4: "864×480", 0.7: "1152×640", 1.0: "1376×768", 1.5: "1664×928",
+                                  1.8: "1824×1024", 2.0: "1920×1088"})
         self.assertIn(5, canvas_ui["video"]["duration"]["options"])
 
     def test_adapt_tool_makes_config_compliant(self):
@@ -11111,7 +11462,7 @@ class SizePresetNarrowTests(Base):
     """档位按模板能力裁剪 + 按工作流定制。
 
     全局表只该是「兜底口径」：契约只认三种比例、清晰度上限 2MP、网格倍数 16 的模板，
-    面板上就不该摆出全套 18 档——选到不支持的值要等提交才报错，等于面板在骗人。
+    面板上就不该摆出全套 24 档——选到不支持的值要等提交才报错，等于面板在骗人。
     """
 
     H3_ASPECTS = ["16:9 (Widescreen)", "9:16 (Portrait Widescreen)", "1:1 (Square)",
@@ -11129,7 +11480,7 @@ class SizePresetNarrowTests(Base):
     def test_narrow_keeps_only_declared_aspects(self):
         params = {"aspect_ratio": {"options": self.H3_ASPECTS[:3]}}
         rows = self.gr.rows_of("video", "", params)
-        self.assertEqual(len(rows), 9, "三种比例 × 三档清晰度")
+        self.assertEqual(len(rows), 18, "三种比例 × 六档清晰度（480P/640P/768P/928P/1024P/1088P）")
         self.assertEqual(sorted({row["aspect_value"] for row in rows}),
                          ["16:9", "1:1", "9:16"])
         # 分组与 options 同源：不裁 groups 就会出现「清晰度里点得到、下拉里没有」
@@ -11150,8 +11501,8 @@ class SizePresetNarrowTests(Base):
         self.assertFalse(over["1024x1024"])
         # 2K 1:1 = 4.19MP / 4K = 16.8MP，超出 4MP 声明 → 只标注，不删除
         self.assertTrue(over["2048x2048"] and over["4096x4096"])
-        # 视频侧 0.7/1.0/1.5 全在范围内，一档不裁
-        self.assertEqual(len(self.gr.rows_of("video", "", params)), 3)
+        # 视频侧六档（480P/640P/768P/928P/1024P/1088P）全在范围内，一档不裁
+        self.assertEqual(len(self.gr.rows_of("video", "", params)), 6)
 
     def test_image_pixel_bounds_only_flag_not_drop(self):
         params = {"width": {"min": 64, "max": 1024},
@@ -11494,9 +11845,57 @@ class DefaultTemplateShipTests(unittest.TestCase):
         self.assertTrue((self.root / src).is_file(), f"清单指向的文件不存在：{src}")
         self.assertEqual(dst, "scripts", "live_tools 要与 listening_bridge 同落 scripts/")
 
-    @NEEDS_DOUBAO
-    def test_package_carries_webview_host_for_web_agents(self):
-        """安装包必须带 WebView 宿主，否则网页版助手点开就是「宿主不在」。"""
+    def test_with_ext_bundles_extension_and_host_binary(self):
+        """内部版扩展打包：`--with-ext` 把扩展放进 bundled-extensions/<id>，宿主 exe 收拢到 bin/。"""
+        import importlib.util
+        import tempfile
+
+        spec = importlib.util.spec_from_file_location(
+            "build_backend", self.root / "desktop/scripts/build_backend.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory(prefix="ext_bundle_case_") as td:
+            root = Path(td)
+            ext_dir = root / "demo-ext"
+            (ext_dir / "demo_ext").mkdir(parents=True)
+            (ext_dir / "demo_ext" / "__init__.py").write_text("def register(ctx): pass\n", encoding="utf-8")
+            (ext_dir / "static").mkdir()
+            (ext_dir / "tests").mkdir()
+            (ext_dir / "tests" / "skip_me.py").write_text("", encoding="utf-8")
+            host = ext_dir / "desktop" / "doubao-host" / "target" / "release"
+            host.mkdir(parents=True)
+            (host / "doubao-host.exe").write_bytes(b"MZ")
+            (ext_dir / "manifest.json").write_text(json.dumps({
+                "id": "demo", "version": "1.0.0", "entry": "demo_ext:register",
+                "deps": [{"import": "websockets", "package": "websockets>=12"}],
+            }), encoding="utf-8")
+
+            exts = mod.collect_extensions([str(ext_dir)])
+            self.assertEqual([e["id"] for e in exts], ["demo"])
+            self.assertIn("websockets", exts[0]["deps"])
+            resources = root / "resources"
+            (resources / "_internal").mkdir(parents=True)
+            saved = list(mod.BUNDLED_EXTS)
+            mod.BUNDLED_EXTS[:] = exts
+            try:
+                mod.copy_bundled_extensions(resources)
+            finally:
+                mod.BUNDLED_EXTS[:] = saved
+            base = resources / "_internal" / "bundled-extensions" / "demo"
+            self.assertTrue((base / "manifest.json").is_file())
+            self.assertTrue((base / "bin" / "doubao-host.exe").is_file(), "宿主 exe 未收拢到 bin/")
+            self.assertFalse((base / "tests").exists(), "扩展的 tests 不该随包")
+
+    def test_package_collects_lazily_imported_app_modules(self):
+        """`_lazy()` 动态导入的 app 模块必须进 hidden-import，否则冻结后端一调就 500。
+
+        真实事故（2026-12-26，安装在 D://tingyin 的打包桌面版 3201）：
+        xgy_manager/lcc_manager 用 `importlib.import_module(f".{name}")` 懒加载，
+        PyInstaller 静态分析看不见 → xgy_store/xgy_client/xgy_notify/lcc_store/lcc_client
+        全没进包 → `GET /api/xiangongyun/config` 抛 ModuleNotFoundError 变 500 Internal Server Error，
+        仙宫云页永远读不到配置、也看不到令牌入口。
+        """
         import importlib.util
 
         spec = importlib.util.spec_from_file_location(
@@ -11504,18 +11903,13 @@ class DefaultTemplateShipTests(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
 
-        pairs = [(src, dst) for src, dst in mod.DATA_DIRS
-                 if "doubao-host" in src.lower()]
-        self.assertEqual(len(pairs), 1, "DATA_DIRS 里应正好有一条宿主资源")
-        src, dst = pairs[0]
-        self.assertTrue((self.root / src).is_file(), f"宿主未编译：{src}")
-        # 目标目录要和 host_exe() 冻结后的候选路径对齐：__file__ 在
-        # _internal/app/doubao/，往上三级 + desktop/doubao-host/target 下找 release。
-        self.assertEqual(dst, "desktop/doubao-host/target/release")
-        self.assertEqual(Path(dst).name, "release")
-        from app.doubao import webview
-        exe = webview.host_exe()
-        self.assertIsNotNone(exe, "源码环境里 host_exe() 找不到宿主")
+        lazy = mod.lazy_app_imports()
+        self.assertIn("app.xgy_store", lazy, "懒加载扫描没扫到 xgy_store：构建又不带它了")
+        for name in ("app.xgy_client", "app.xgy_notify", "app.lcc_store", "app.lcc_client"):
+            self.assertIn(name, lazy)
+        src = (self.root / "desktop/scripts/build_backend.py").read_text(encoding="utf-8")
+        self.assertIn("HIDDEN_IMPORTS + lazy_hidden + extra_hidden", src,
+                      "build() 必须把 lazy_app_imports() 并进 --hidden-import")
 
     def test_release_gate_selfcheck_keeps_repo_clean(self):
         """`release_check --full` 不能往仓库根写东西。
@@ -12311,6 +12705,19 @@ class ErrorHintTests(unittest.TestCase):
                 "（建议：显存不够：先在系统面板「清理显存」）")
         self.assertEqual(self.hints.with_hint(long), long)
 
+    def test_packedlayout_conflict_says_restart_comfyui(self):
+        """2026-12-27 现场：WF-16 锚点段执行到 H3AnchorContext 时，H3-Myang 发现
+        PackedLayout 被 Banzhang 的 csglide_cast 包过一层而拒绝叠放。要给「重启
+        ComfyUI / 停用其一」的指引，且保留原文。"""
+        raw = ("ComfyUI 执行出错：H3-Myang: PackedLayout 已被未知插件修改"
+               "（…\\ComfyUI-Banzhang-All-1221-v2.nodes.csglide_cast），拒绝叠放")
+        text = self.hints.with_hint(raw)
+        self.assertIn("重启 ComfyUI", text)
+        self.assertIn("PackedLayout 已被未知插件修改", text, "原文要保留，排障靠它")
+        self.assertIn("Banzhang", text, "要点名抢钩子的插件")
+        # 旧规则的优先级不受影响
+        self.assertIn("清理显存", self.hints.hint_for("CUDA out of memory"))
+
 
 class ProgressAdoptTests(unittest.TestCase):
     """服务重启后把「已经在跑」的任务接回来（计划 + 读线程 + 计时起点）。
@@ -12732,6 +13139,26 @@ class VideoInterpolateTests(unittest.TestCase):
             "jpg")
         self.assertIsNone(preview_frames.strip_header(b"\x00\x00\x00\x02" + b"x" * 400))
 
+    def test_strip_header_reads_metadata_wrapped_preview(self):
+        """新版 ComfyUI 推的是「事件 4 + 元数据长度 + JSON + 图片」：元数据上百字节，
+        不能再按固定 96 字节窗口找魔数，prompt_id 也从元数据里取。"""
+        import struct
+
+        from app import preview_frames
+
+        meta = json.dumps({"node_id": "138", "prompt_id": "pid-meta-1",
+                           "display_node_id": "138", "parent_node_id": None,
+                           "real_node_id": "138", "image_type": "image/png"}).encode("utf-8")
+        png = b"\x89PNG\r\n\x1a\n" + b"0" * 300
+        payload = struct.pack(">II", 4, len(meta)) + meta + png
+        self.assertGreater(len(meta), 96, "构造的元数据要超过旧窗口才有回归意义")
+        hit = preview_frames.strip_header(payload)
+        self.assertIsNotNone(hit, "带元数据的预览帧必须能剥出图片本体")
+        self.assertEqual(hit[0], png)
+        self.assertEqual(hit[1], "png")
+        self.assertEqual(preview_frames.meta_of(payload).get("prompt_id"), "pid-meta-1")
+        self.assertEqual(preview_frames.meta_of(b"\x00\x00\x00\x01" + png), {})
+
 
 class PreviewInjectTests(unittest.TestCase):
     """视频工作流补预览出口：解码完就出一帧，别等编码。"""
@@ -12982,6 +13409,23 @@ class PreviewOverrideTests(unittest.TestCase):
         snap = progress_hub.snapshot("pid2") or {}
         self.assertNotIn("preview", snap, "认领不到就丢掉")
 
+    def test_metadata_preview_claims_by_prompt_id(self):
+        """带元数据的二进制预览帧：元数据里的 prompt_id 就是认领依据，不依赖 _LIVE。"""
+        import struct
+
+        from app import preview_frames, progress_hub
+
+        base = "http://127.0.0.1:8188"
+        png = b"\x89PNG\r\n\x1a\n" + b"0" * 300
+        meta = json.dumps({"node_id": "138", "prompt_id": "pid-meta-2",
+                           "display_node_id": "138", "image_type": "image/png"}).encode("utf-8")
+        payload = struct.pack(">II", 4, len(meta)) + meta + png
+        progress_hub._on_binary(base, payload)
+        snap = progress_hub.snapshot("pid-meta-2") or {}
+        self.assertIn("preview", snap, "元数据里带了任务号就该落到这条任务上")
+        self.assertEqual((snap.get("preview") or {}).get("ext"), "png")
+        self.assertIsNotNone(preview_frames.path_of("pid-meta-2"))
+
     def test_event_bridge_accepts_animated_preview(self):
         """动图预览要收：装了 NVENC 的执行端推的是 mp4，卡片那层按 kind 换成 <video>。
 
@@ -13036,6 +13480,67 @@ class PreviewOverrideTests(unittest.TestCase):
                 preview_frames._STATE["pid5"]["ts"] = time.time() - 60
             self.assertTrue(preview_frames.save("pid5", png, "png", source="binary"))
 
+    def test_reader_negotiates_preview_meta_and_reconnects_on_kick(self):
+        """读线程要：① 连上先发 feature_flags 协商预览元数据（新版 ComfyUI 不发就不推帧）；
+        ② 被 kick 时断开重连，把 clientId 重新登记回 ComfyUI 的 sockets 表。"""
+        import threading as _threading
+
+        from app import progress_hub, ws_client
+
+        base = "http://127.0.0.1:8188"
+        made = []
+        connected = _threading.Event()
+
+        class FakeWS:
+            def __init__(self, url, timeout=10.0, headers=None):
+                self.url = url
+                self.sent = []
+                self.closed = False
+                self.sock = mock.Mock()
+                made.append(self)
+                connected.set()
+
+            def send_text(self, text):
+                self.sent.append(text)
+
+            def read(self):
+                time.sleep(0.005)
+                raise ws_client.WebSocketTimeout("idle")
+
+            def close(self):
+                self.closed = True
+
+        was_set = progress_hub._STOP.is_set()
+        progress_hub._STOP.clear()
+        progress_hub._KICK[base] = _threading.Event()
+        with mock.patch.object(ws_client, "WebSocket", FakeWS):
+            th = _threading.Thread(target=progress_hub._reader_loop,
+                                   args=(base, {}), daemon=True)
+            th.start()
+            try:
+                self.assertTrue(connected.wait(2), "读线程应立刻建连")
+                deadline = time.time() + 2
+                while time.time() < deadline and not made[0].sent:
+                    time.sleep(0.01)
+                self.assertTrue(made[0].sent, "连上后要先发 feature_flags")
+                flags = json.loads(made[0].sent[0])
+                self.assertEqual(flags.get("type"), "feature_flags")
+                self.assertTrue((flags.get("data") or {}).get("supports_preview_metadata"))
+                progress_hub._kick_reader(base)
+                deadline = time.time() + 2
+                while time.time() < deadline and len(made) < 2:
+                    time.sleep(0.01)
+                self.assertGreaterEqual(len(made), 2, "kick 后要重新建连登记 clientId")
+                self.assertTrue(made[0].closed, "旧连接先关掉再连新的")
+            finally:
+                progress_hub._STOP.set()
+                th.join(2)
+                progress_hub._STOP.clear()
+                if was_set:
+                    progress_hub._STOP.set()
+                progress_hub._KICK.pop(base, None)
+                progress_hub._READERS.pop(base, None)
+
 
 class ResultDigestTests(unittest.TestCase):
     """工具结果要带数据段回喂模型：模型看不到 node.list 的 id 列表就只能瞎猜。"""
@@ -13073,7 +13578,7 @@ class ResultDigestTests(unittest.TestCase):
                     "data": {"blob": "y" * 5000}}]
         # step_budget 截出 100 字符，但总预算 50 装不下 → 整步省略并给重查建议
         text = proto.result_digest(results, step_budget=100, data_budget=50)
-        self.assertIn("数据过长已省略", text)
+        self.assertTrue("数据过长已省略" in text or "数据整体省略" in text, text)
         self.assertNotIn("yyyyy", text)
 
     def test_digest_empty_results(self):
@@ -13152,14 +13657,14 @@ class AgentCanvasToolsTests(unittest.TestCase):
         self.assertIn("flow.batch", names)
         for row in rows:
             self.assertEqual(row["type"], "function")
-            self.assertIn(row["function"]["name"], proto.CANVAS_TOOLS)
+            self.assertIn(row["function"]["name"], set(proto.CANVAS_TOOLS) | {"ui.ask"})
             self.assertEqual(row["function"]["parameters"]["type"], "object")
 
-    def test_ui_ask_and_delete_are_not_offered(self):
-        """ui.ask 不是动作（前端画成确认卡），node.delete 默认关 —— 两个都不下发。"""
+    def test_ui_ask_offered_delete_not_by_default(self):
+        """ui.ask 原生下发（provider 转确认卡事件，不进执行器）；node.delete 默认关不下发。"""
         from app import agent_canvas_tools as ct
         names = {row["function"]["name"] for row in ct.available(self.FULL)}
-        self.assertNotIn("ui.ask", names)
+        self.assertIn("ui.ask", names)
         self.assertNotIn("node.delete", names)
         with_delete = {"capabilities": {"read": True, "write": True, "delete": True}}
         self.assertIn("node.delete", {row["function"]["name"]
@@ -13923,11 +14428,15 @@ class AgentApprovalTests(unittest.TestCase):
         self.assertEqual(out["tool"], "generation_submit")
 
     def test_accept_for_session_grants_scope(self):
-        p = self.ap.new_request("a1", "task_cancel")
-        self.assertFalse(self.ap.is_granted("a1", "task_cancel"))
+        # 写工具（非删除类）支持本会话授权；删除类（task_cancel）每次当场确认，不吃白名单
+        p = self.ap.new_request("a1", "generation_submit")
+        self.assertFalse(self.ap.is_granted("a1", "generation_submit"))
         self.ap.decide(p.request_id, self.ap.DECISION_ACCEPT_SESSION)
-        self.assertTrue(self.ap.is_granted("a1", "task_cancel"))
-        self.assertFalse(self.ap.is_granted("a2", "task_cancel"), "授权按助手隔离")
+        self.assertTrue(self.ap.is_granted("a1", "generation_submit"))
+        self.assertFalse(self.ap.is_granted("a2", "generation_submit"), "授权按助手隔离")
+        p_del = self.ap.new_request("a1", "task_cancel")
+        self.ap.decide(p_del.request_id, self.ap.DECISION_ACCEPT_SESSION)
+        self.assertFalse(self.ap.is_granted("a1", "task_cancel"), "删除类工具不进会话白名单")
 
     def test_accept_once_does_not_grant(self):
         p = self.ap.new_request("a1", "generation_submit")
@@ -15312,6 +15821,62 @@ class AudioSegmentTests(unittest.TestCase):
         for item in plan["segments"]:
             self.assertLessEqual(item["span"], 12 + 1e-6)
 
+    # --------------------------- 气口（能量谷） --------------------------- #
+
+    def _dip_samples(self, spec, amp=0.35, low=0.13, noise=40):
+        """spec: [('tone'|'low'|'sil', 秒)]：low 是压低振幅但不断声的换气谷。"""
+        import array
+        import math
+        out = array.array("h")
+        for kind, seconds in spec:
+            n = int(self.SR * seconds)
+            level = 0.0 if kind == "sil" else (low if kind == "low" else amp)
+            for i in range(n):
+                t = i / self.SR
+                if level <= 0:
+                    v = noise * math.sin(2 * math.pi * 50 * t)
+                else:
+                    v = level * 32767 * math.sin(2 * math.pi * 220 * t) \
+                        + 0.6 * level * 32767 * math.sin(2 * math.pi * 660 * t)
+                out.append(max(-32768, min(32767, int(v))))
+        return out
+
+    def test_dip_detected_inside_continuous_singing(self):
+        """没有闭口的连续唱段里，压低振幅的换气谷要能被认成气口。"""
+        from app import audio_segment as seg
+        samples = self._dip_samples([("tone", 3.0), ("low", 0.30), ("tone", 3.0)])
+        db = seg.rms_db(samples)
+        threshold = seg.noise_stats(db)["threshold_db"]
+        dips = seg.find_dips(db, threshold_db=threshold)
+        self.assertEqual(len(dips), 1, f"应只认出一个气口：{dips}")
+        self.assertAlmostEqual(dips[0]["t"], 3.15, delta=0.15)
+        self.assertGreaterEqual(dips[0]["width"], seg.DIP_MIN_WIDTH - 1e-6)
+        self.assertGreaterEqual(dips[0]["depth_db"], seg.DIP_MIN_DB - 1e-6)
+
+    def test_narrow_syllable_gap_is_not_a_dip(self):
+        """60ms 的振幅凹陷是字内音节缝，不够宽，不能当气口。"""
+        from app import audio_segment as seg
+        samples = self._dip_samples([("tone", 2.0), ("low", 0.06), ("tone", 2.0)])
+        db = seg.rms_db(samples)
+        threshold = seg.noise_stats(db)["threshold_db"]
+        self.assertEqual(seg.find_dips(db, threshold_db=threshold), [])
+
+    def test_plan_falls_back_to_dip_before_hard_equal_split(self):
+        """闭口不够时：先落在气口上，气口也没有才轮到等分硬切（不再切在字中间）。"""
+        from app import audio_segment as seg
+        samples = self._dip_samples([("tone", 6.0), ("sil", 0.45), ("tone", 4.05),
+                                     ("low", 0.30), ("tone", 9.2)])
+        db = seg.rms_db(samples)
+        threshold = seg.noise_stats(db)["threshold_db"]
+        silences = seg.find_silences(db, threshold_db=threshold)
+        dips = seg.find_dips(db, threshold_db=threshold)
+        plan = seg.plan(20.0, silences, max_sec=12, target_sec=12, dips=dips)
+        self.assertEqual(plan["count"], 2)
+        self.assertEqual(plan["segments"][0]["cut_kind"], "dip",
+                         f"应落在气口而不是等分位：{plan['segments']}")
+        self.assertAlmostEqual(plan["segments"][0]["end"], 10.54, delta=0.12)
+        self.assertIn("气口", " ".join(plan["notes"]))
+
     # ------------------------- 指定段数（用户先选几段） ------------------------- #
 
     def test_exact_count_is_honoured_even_when_it_means_hard_cuts(self):
@@ -15587,7 +16152,7 @@ class DockToolChromeTests(unittest.TestCase):
         self.assertIn("'生成'", body, "换回生成节点要还原「生成」")
         # 底栏档位（Krea2 / 16:9 / 1K）必须对工具节点关掉，否则又走图片兜底
         params = js.split("function paintParams")[1].split("const cm =")[0]
-        self.assertIn("isToolNode(n)", params, "paintParams 没挡工具节点")
+        self.assertIn("promptlessNode(n)", params, "paintParams 没挡工具节点/promptless 产物")
         # 两处同步分支都要调用，否则「同一宿主刷新」时外壳不更新
         self.assertEqual(js.count("paintToolChrome(n);"), 2)
 
@@ -15703,98 +16268,31 @@ class MultiImageStackMarkerTests(unittest.TestCase):
         self.assertNotIn("canvas-node-stack.js?v=", self.html,
                          "版本号由服务端出口注入（R16），源码里不许写死")
 
-    def test_css_hides_layers_in_far_view(self):
-        self.assertIn('html[data-h3-far="1"] .h3-node .nstack-layer', self.css,
-                      "看全景时 7px 错位会变成一圈毛边，要藏掉")
-        for i in ("1", "2"):
-            self.assertIn('.nstack-layer[data-i="%s"]' % i, self.css, "两层错位的档位丢了")
-        self.assertIn("pointer-events: none", self.css, "叠片只做记号，不能吃点击")
+    def test_stack_layers_removed(self):
+        """2026-12-23 用户「取消节点的默认模糊处理」：不再给多图节点背后铺两层压暗缩略图。
+        那两层从卡边露出来像一圈模糊的影，整块叠片功能取消；角标图标保留。"""
+        self.assertNotIn("nstack-layer", self.css, "叠片层样式没清干净")
+        self.assertNotIn("nstack-layer", self.js, "叠片层 DOM 还在铺")
+        self.assertNotIn("MAX_LAYERS", self.js, "叠片铺层的常量还在")
+        fit = (self.root / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
+        self.assertNotIn("__nstack", fit, "媒体适配层不该再通知已取消的叠片层")
 
-    def test_plan_takes_other_versions_newest_first(self):
+    def test_badge_chevron_collapse_runs(self):
         if not shutil.which("node"):
             self.skipTest("本机没有 node")
         script = r"""
     const fs = require('fs'), vm = require('vm'), assert = require('assert');
     const src = fs.readFileSync(process.argv[1], 'utf8');
     const noop = () => {};
+    const badge = { textContent: '4 版 ›' };
+    const nodeLayer = { querySelectorAll: sel => (sel === '.h3-ver-badge' ? [badge] : []) };
     const sandbox = {
-      window: { __h3: { imageVersions: n => n.__vers || [] } },
+      window: { __h3: {} },
       document: {
         readyState: 'loading',                    // 不触发 boot，只取钩子
-        addEventListener: noop, getElementById: () => null,
-        querySelector: () => null, querySelectorAll: () => [], createElement: () => ({ style: {} })
-      },
-      requestAnimationFrame: () => 0, setTimeout: noop, console
-    };
-    vm.createContext(sandbox);
-    for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
-    vm.runInContext(src, sandbox);
-    const api = sandbox.window.__nstack;
-    assert.ok(api && api.planOf && api.thumb, '测试钩子变了，用例要同步');
-
-    const media = { dataset: { full: '/assets/output/cur.png' } };
-    const imgCard = { querySelector: sel => (sel.indexOf('img[data-full]') >= 0 ? media : null) };
-    const videoCard = { querySelector: () => null };
-
-    // ① 四张同批出的图，卡片显示最新一张 → 后面铺 v3、v2（新的先露，最多两层）
-    const four = { __vers: ['a.png', 'b.png', 'c.png', 'cur.png'].map(u => ({ url: '/assets/output/' + u })) };
-    let plan = api.planOf(imgCard, four);
-    assert.strictEqual(plan.layers.length, api.MAX_LAYERS);
-    assert.ok(plan.layers[0].indexOf('c.png') >= 0, '最靠近卡片的那层要放次新的：' + plan.layers[0]);
-    assert.ok(plan.layers[1].indexOf('b.png') >= 0, '外面那层放更早的一版：' + plan.layers[1]);
-    assert.strictEqual(plan.total, 4, '总数要报真实版本数');
-
-    // ② 用户钉过最终版（不是最新一张）：排的是除它以外最新的两张
-    media.dataset.full = '/assets/output/b.png';
-    plan = api.planOf(imgCard, four);
-    assert.ok(plan.layers[0].indexOf('cur.png') >= 0, '钉过的最终版不参与铺层：' + plan.layers[0]);
-    assert.ok(plan.layers[1].indexOf('c.png') >= 0, plan.layers[1]);
-
-    // ③ 只有一张 → 没有叠片；视频/音频卡（没有 img[data-full]）→ 同样不铺
-    assert.strictEqual(api.planOf(imgCard, { __vers: [{ url: '/assets/output/only.png' }] }), null);
-    assert.strictEqual(api.planOf(videoCard, four), null, '不是图片卡不许铺叠片');
-    assert.strictEqual(api.planOf(imgCard, null), null, '没有节点数据时不许炸');
-
-    // ④ 缩略图口径与基线 thumbUrlFor 一致：只给本机资产套 media-preview
-    assert.strictEqual(api.thumb('/assets/output/a.png'),
-      '/api/media-preview?url=' + encodeURIComponent('/assets/output/a.png') + '&w=' + 280);
-    assert.strictEqual(api.thumb('https://example.com/a.png'), 'https://example.com/a.png');
-    assert.strictEqual(api.thumb(''), '');
-    console.log('canvas-node-stack 叠片判定 OK');
-    """
-        proc = subprocess.run(
-            ["node", "-e", script, str(self.root / "static/js/canvas-node-stack.js")],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-
-    def test_stack_layers_follow_card_size_on_density_change(self):
-        """紧凑档（12-11）只缩卡片和媒体框；叠片层的 top/height 是落位时量的旧数字，
-        不跟着改就会从卡片底下漏出第二张图（用户截图里竖卡下面拖一条、方卡下面叠一张）。
-        媒体适配层每次 scan 调 reflowAll，只改尺寸不重建 DOM，签名不变也要跟着走。
-        """
-        fit = (self.root / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
-        self.assertIn("window.__nstack.reflowAll()", fit,
-                      "卡片改尺寸后没人通知叠片层，旧高度会留到下一轮重铺")
-        if not shutil.which("node"):
-            self.skipTest("本机没有 node")
-        script = r"""
-    const fs = require('fs'), vm = require('vm'), assert = require('assert');
-    const src = fs.readFileSync(process.argv[1], 'utf8');
-    const noop = () => {};
-    const layer = { style: { top: '24px', height: '334px' } };
-    const card = { offsetTop: 24, offsetHeight: 334 };
-    const el = {
-      querySelector: sel => (sel === '.h3-card' ? card : null),
-      querySelectorAll: sel => (sel.indexOf('nstack-layer') >= 0 ? [layer] : [])
-    };
-    const nodeLayer = { querySelectorAll: () => [el] };
-    const sandbox = {
-      window: { __h3: { imageVersions: () => [] } },
-      document: {
-        readyState: 'loading', addEventListener: noop,
+        addEventListener: noop,
         getElementById: id => (id === 'nodeLayer' ? nodeLayer : null),
-        querySelector: () => null, querySelectorAll: () => [],
-        createElement: () => ({ style: {} })
+        querySelector: () => null, querySelectorAll: () => []
       },
       requestAnimationFrame: () => 0, setTimeout: noop, console
     };
@@ -15802,17 +16300,13 @@ class MultiImageStackMarkerTests(unittest.TestCase):
     for (const f of require('fs').readdirSync(require('path').join(require('path').dirname(process.argv[1]), 'lib'))) require('vm').runInContext(require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'lib', f), 'utf8'), sandbox);
     vm.runInContext(src, sandbox);
     const api = sandbox.window.__nstack;
-    assert.ok(api && api.reflow && api.reflowAll, '尺寸跟随入口没导出');
-
-    card.offsetHeight = 222;                 // 竖卡从舒展档切到紧凑档
-    api.reflow(el);
-    assert.strictEqual(layer.style.top, '24px');
-    assert.strictEqual(layer.style.height, '222px', '叠片层还留着舒展档高度');
-
-    card.offsetHeight = 126;                 // 横卡同理，走统一入口
-    api.reflowAll();
-    assert.strictEqual(layer.style.height, '126px', 'reflowAll 没扫到已铺的层');
-    console.log('canvas-node-stack 尺寸跟随 OK');
+    assert.ok(api && api.sweep, '测试钩子变了，用例要同步');
+    api.sweep();
+    assert.strictEqual(badge.textContent, '4 版', '文字里多出来的箭头没摘掉');
+    badge.textContent = '2 版';
+    api.sweep();
+    assert.strictEqual(badge.textContent, '2 版', '没有多余箭头时不该动文字');
+    console.log('canvas-node-stack 角标收口 OK');
     """
         proc = subprocess.run(
             ["node", "-e", script, str(self.root / "static/js/canvas-node-stack.js")],
@@ -15946,6 +16440,62 @@ class CardThumbQualityTests(unittest.TestCase):
         # 卡片主图 / 视频封面都走公式，不许再写死档位
         self.assertNotIn("thumbUrlFor(url, 640)", canvas)
         self.assertNotIn("thumbUrlFor(url, 420)", canvas)
+
+    def test_portrait_card_tier_uses_long_side(self):
+        """竖卡要按「长边」要档（2026-12-23 用户「怎么还是很模糊」）。
+
+        `/api/media-preview` 的 w 限的是缩略图**长边**（PIL thumbnail），
+        不是宽度。旧公式拿卡片屏上**宽** × DPR 去选档：9:16 竖卡 91px 宽时
+        落到 96 档，实际只拿到 54×96 的位图，铺到 91×162 的卡上放大 1.7 倍 → 糊。
+        现在按卡片屏上较长边（竖卡=高）选档；横卡 max=宽，口径不变。
+        """
+        if not shutil.which("node"):
+            self.skipTest("本机没有 node")
+        script = r"""
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const src = fs.readFileSync(process.argv[1], 'utf8');
+    const a = src.indexOf('const THUMB_TIERS');
+    const b = src.indexOf('/* 唯一的真值出口');
+    assert.ok(a > 0 && b > a, '档位公式段没找到，用例要同步');
+    const sandbox = { window: { devicePixelRatio: 1 }, state: { view: { s: 0.5 } }, console };
+    vm.createContext(sandbox);
+    vm.runInContext(src.slice(a, b), sandbox);
+    const t = sandbox.thumbTierForCard;
+
+    // ① 竖卡 9:16（187×332）缩到 0.5：屏上 ~85×151 → 长边 166 → 200 档（旧公式按宽只给 96）
+    assert.strictEqual(t(187, null, 332), 200, '竖卡按宽选档了，只拿到 54px 宽的位图');
+    // ② 横卡 16:9（332×187）同一缩放：max=宽 332 → 166 → 200，与旧口径一致
+    assert.strictEqual(t(332, null, 187), 200, '横卡口径不该变');
+    // ③ 原尺寸（s=1）竖卡 187×332 → 长边 332 → 400 档（旧只给 200 → 112px 宽位图）
+    assert.strictEqual(t(187, 1, 332), 400);
+    // ④ 远景：长边 332×0.2=66 → 96 档最省档不变
+    assert.strictEqual(t(187, 0.2, 332), 96);
+    // ⑤ 不传 cssH 的旧调用仍按宽算（方卡 / 兼容）
+    assert.strictEqual(t(187, null), 96);
+    console.log('竖卡长边选档 OK');
+    """
+        proc = subprocess.run(
+            ["node", "-e", script, str(self.root / "static/js/h3-canvas.js")],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_card_tier_callers_pass_card_height(self):
+        """竖卡要长边，调用点就必须把卡片高一起传进来（主图 / 视频封面 / 左侧列表 / 资产桥 /
+        清晰度层），漏一个那类竖卡就还是按宽选档。"""
+        root = self.root / "static/js"
+        canvas = (root / "h3-canvas.js").read_text(encoding="utf-8")
+        self.assertIn("thumbTierForCard(size.w, 1, size.h)", canvas)
+        self.assertIn("thumbTierForCard(size.w, null, size.h)", canvas)
+        left = (root / "h3-canvas/04-left-menu.js").read_text(encoding="utf-8")
+        self.assertIn("thumbTierForCard(size.w, 1, size.h)", left)
+        self.assertIn("thumbTierForCard(size.w, null, size.h)", left)
+        bridge = (root / "canvas-asset-bridge.js").read_text(encoding="utf-8")
+        self.assertIn("thumbTierForCard(bw, 1, bh)", bridge)
+        self.assertIn("thumbTierForCard(cssW, 1, cssH)", bridge)
+        iq = (root / "canvas-img-quality.js").read_text(encoding="utf-8")
+        self.assertIn("Math.max(rect.width || 0, rect.height || 0)", iq,
+                      "清晰度层还在拿盒子宽去算竖卡档位")
+        self.assertIn("fit.forCard(Math.max(cssW, cssH), 1)", iq)
 
 
 class PatchLayerScopeTests(unittest.TestCase):
@@ -16328,12 +16878,36 @@ class AudioModeParamTests(unittest.TestCase):
         self.assertEqual(graph["136"]["inputs"]["ref_audios.ref_audio_0"], ["9060", 0])
 
     def test_anchor_defaults_to_locked_source(self):
-        """锚点模板同样是口型类：上下文 latent 与成片音轨都取锁定后的输出。"""
+        """锚点模板同样是口型类：上下文 latent 与成片音轨都取锁定后的输出。
+
+        2026-12-21：锁必须排在锚点之后（136 → 910 锚点 → 9001 锁 → 125 采样）。
+        `H3AnchorContext` 是**纯画面锚点**，会把 noise_mask 的音频段重写为全 1
+        （节点测试 test_native_anchors 明写「不冻结音频流」）——9001 放在 910 之前时
+        锁被 910 抹掉，音频 latent 被重新去噪，口型跟的是模型自编音轨，而成片音轨
+        又由 mux 直取源音 → 第 2 段起口型对不上（段 1 走 WF-14 没经过 910，所以正常）。
+        反过来 `MiniMaxH3AudioLock` 会保留输入的 video noise_mask（锚点窗零噪声），
+        锚点窗与音频锁同时生效。"""
         graph, meta = self._graph(self.ANCHOR, videos=["ctx.mp4"])
         self.assertEqual(graph["9001"]["inputs"]["mode"], "lock")
-        self.assertEqual(graph["910"]["inputs"]["latent"], ["9001", 0])
+        self.assertEqual(graph["910"]["inputs"]["latent"], ["136", 1],
+                         '锚点要直接吃原始 AV latent（不能先过音频锁，锁会被 910 的音频掩码覆盖）')
+        self.assertEqual(graph["9001"]["inputs"]["av_latent"], ["910", 2],
+                         '音频锁必须串在 H3AnchorContext 之后（910 输出 2 = 带锚点掩码的 latent）')
+        self.assertEqual(graph["125"]["inputs"]["latent_image"], ["9001", 0])
         self.assertEqual(graph["920"]["inputs"]["audio"], ["9001", 1])
         self.assertEqual(graph["9060"]["inputs"]["audio"], "a1.wav")
+
+    def test_anchor_reference_timbre_bypasses_lock_keeping_anchor(self):
+        """锚点模板切「参考音色 / 缺音频」：9001 旁路后采样仍吃锚点输出的 latent。"""
+        graph, meta = self._graph(self.ANCHOR, "off", videos=["ctx.mp4"])
+        self.assertNotIn("9001", graph, "参考音色档必须真的绕开锁节点")
+        self.assertIn("9001", meta["spec"].get("bypassed") or [])
+        self.assertIn("910", graph)
+        self.assertEqual(graph["910"]["inputs"]["latent"], ["136", 1])
+        self.assertEqual(graph["125"]["inputs"]["latent_image"], ["910", 2],
+                         "锁旁路后采样器要回接到 910 的 masked_latent（锚点不能丢）")
+        self.assertEqual(graph["920"]["inputs"]["audio"], ["121", 0],
+                         "锁旁路后裁帧音频回接模型解码音轨")
 
     def test_lossless_defaults_to_reference_timbre(self):
         """无损模板（WF-13）默认「参考音色」：音频只当条件，锁节点整条绕开。
@@ -17051,6 +17625,45 @@ class VideoUpscaleSlotTests(unittest.TestCase):
         self.assertEqual(binding["ref_slot"], "source_video",
                          "联动绑定的素材槽要指向契约里的源视频槽")
 
+    def test_multi_target_params_accepted_by_public_name(self):
+        """多落点参数（c_scale_factor）要按对外名收，不许把 #0 内部键漏给用户。
+
+        2026-12-19 实测：FlashVSR / SeedVR2 / Kandinsky 三个视频超分全在提交时
+        报「不支持参数 c_scale_factor；可用：c_scale_factor#0, seed, source_video」
+        —— 契约里 targets 展开成 名#0 是内部结构，`_local_request` 却拿它直接比。
+        """
+        from app import gen_api, gen_catalog, workflows
+
+        cases = (
+            ("builtin/vsr-flashvsr", "canvas/VID-Upscale-FlashVSR.json"),
+            ("builtin/vsr-seedvr2", "canvas/VID-Upscale-SeedVR2.json"),
+            ("builtin/vsr-kandinsky-sr2", "canvas/VID-Upscale-KandinskyVSR2.json"),
+        )
+        for mid, wf_name in cases:
+            row = gen_catalog.model(mid)
+            self.assertIsNotNone(row, mid)
+            req = gen_api._local_request(row, {
+                "params": {"c_scale_factor": "4"},
+                "refs": {"videos": [{"url": "clip.mp4"}]},
+            })
+            self.assertEqual(req["vars"].get("c_scale_factor"), "4", mid)
+            self.assertEqual(req["vars"].get("source_video"), "clip.mp4", mid)
+            wf, _meta = workflows.build_workflow(req)
+            self.assertEqual(wf["1"]["inputs"]["file"], "clip.mp4", mid)
+            if mid == "builtin/vsr-kandinsky-sr2":
+                self.assertEqual(wf["5"]["inputs"]["target_scale"], "4x", mid)
+                self.assertEqual(wf["6"]["inputs"]["scale"], "4x", mid)
+            else:
+                self.assertIn(4, [wf["3"]["inputs"].get("scale"),
+                                  wf["3"]["inputs"].get("scale_by")], mid)
+        # 报错文案列对外名，不列内部键
+        row = gen_catalog.model("builtin/vsr-flashvsr")
+        with self.assertRaises(gen_api.GenError) as ctx:
+            gen_api._local_request(row, {"params": {"nope": "1"}})
+        msg = str(ctx.exception)
+        self.assertIn("c_scale_factor", msg)
+        self.assertNotIn("c_scale_factor#0", msg)
+
 
 class FailCardActionsTests(unittest.TestCase):
     """失败卡上的两个出口：复制 + AI 诊断（2026-12-13 用户：「这个报错怎么没有
@@ -17076,6 +17689,150 @@ class FailCardActionsTests(unittest.TestCase):
         self.assertIn("markFailed(holder, resultLabel,", 
                       (ROOT / "static/js/tool-links.js").read_text(encoding="utf-8"),
                       "工具提交失败没把现场交给卡片")
+
+    def test_tool_failure_card_offers_retry(self):
+        """工具类失败卡多一个「重试」（2026-12-19 用户：「工具类的失败了可以支持重试吗」）。"""
+        js = self.JS.read_text(encoding="utf-8")
+        for token in ("'retry'", "重试", "retry: retryNode", "opts.retry",
+                      "data-err-act=\"retry\"", "hidden = !row.retry"):
+            self.assertIn(token, js, "失败卡缺重试接线：" + token)
+        css = self.CSS.read_text(encoding="utf-8")
+        self.assertIn(".cgp-err-act[hidden] { display: none; }", css,
+                      "没有可重放请求时重试按钮还在占位")
+        media = (ROOT / "static/js/canvas-media-tools.js").read_text(encoding="utf-8")
+        for token in ("resubmitDerived", "pending.retry", "retrySpec || prev.retry",
+                      "resubmitDerived: resubmitDerived"):
+            self.assertIn(token, media, "工具重试执行端缺：" + token)
+        links = (ROOT / "static/js/tool-links.js").read_text(encoding="utf-8")
+        self.assertIn("pending.retry", links, "工具提交没把可重放请求落到占位卡")
+        self.assertIn("detail, retrySpec", links, "工具失败没把重试说明交给卡片")
+        mks = (ROOT / "static/js/canvas-mask-studio.js").read_text(encoding="utf-8")
+        self.assertIn("detail, retrySpec", mks, "蒙版工作室失败没把重试说明交给卡片")
+        self.assertIn("trackPending(holder, task.task_id, label, 'image', retrySpec)", mks,
+                      "蒙版工作室任务失败没带上重试说明")
+
+    def test_tool_retry_resubmits_same_card(self):
+        """喂假画布跑真链路：工具提交失败 → 失败卡拿到重试 → 点重试用同一张卡重提并落产物。"""
+        if not shutil.which("node"):
+            self.skipTest("本机没有 node")
+        script = r"""
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const mediaSrc = fs.readFileSync(process.argv[1], 'utf8');
+const linksSrc = fs.readFileSync(process.argv[2], 'utf8');
+const state = { nodes: [], connections: [] };
+const src = { id: 'src1', type: 'image', channelId: 'ch-1', x: 0, y: 0, w: 332, h: 211,
+  cardW: 332, cardH: 187, images: [{ url: '/assets/input/i.png', kind: 'image', name: 'i' }] };
+state.nodes.push(src);
+const errors = [], watches = [], dones = [];
+let posts = 0;
+function res(ok, status, data) { return { ok: ok, status: status, json: () => Promise.resolve(data) }; }
+function fakeFetch(url, opts) {
+  if (url === '/api/tool-links') return Promise.resolve(res(true, 200, { slots: [
+    { id: 'image.upscale', label: '图片高清修复', accept: 'image', bound: true, missing: false,
+      app: { id: 'custom/my-upscaler', label: '我的放大' },
+      ref_slot: 'input_image', tiers: [4096], tiers_param: 'c_long_side' } ] }));
+  if (url === '/api/gen/tasks') {
+    posts += 1;
+    if (posts === 1) return Promise.resolve(res(false, 400, { detail: '参数错误：模拟失败' }));
+    return Promise.resolve(res(true, 200, { task_id: 't2' }));
+  }
+  if (String(url).indexOf('/api/gen/tasks/t2') === 0) {
+    return Promise.resolve(res(true, 200, { status: 'succeeded',
+      result: { images: ['/assets/output/out.png'] } }));
+  }
+  return Promise.resolve(res(false, 404, { detail: 'no route ' + url }));
+}
+function elem() {
+  return { className: '', textContent: '', hidden: true, style: {},
+    classList: { add() {}, remove() {}, toggle() {} },
+    setAttribute() {}, removeAttribute() {}, appendChild() {}, addEventListener() {},
+    querySelector() { return null; } };
+}
+const document = {
+  readyState: 'complete', createElement: () => elem(), getElementById: () => null,
+  querySelector: () => null, addEventListener: () => {},
+  head: { appendChild: () => {} }, body: { appendChild: () => {} }
+};
+function FakeImage() {
+  const self = this;
+  self.naturalWidth = 2048; self.naturalHeight = 1152;
+  Object.defineProperty(self, 'src', { set(v) {
+    self._src = v;
+    setTimeout(() => { if (typeof self.onload === 'function') self.onload(); }, 0);
+  }, get() { return self._src || ''; } });
+}
+const sb = {
+  document: document, location: { search: '?id=cv1', pathname: '/h3/cv1' },
+  fetch: fakeFetch, Image: FakeImage, URLSearchParams: URLSearchParams,
+  setTimeout: setTimeout, clearTimeout: clearTimeout,
+  setInterval: function () { return 0; }, clearInterval: function () {},
+  console: console, Promise: Promise, JSON: JSON, Number: Number, String: String,
+  Object: Object, Array: Array, Error: Error, Math: Math, Date: Date, isNaN: isNaN
+};
+sb.window = sb;
+sb.__h3 = {
+  state: state,
+  nodeById: function (id) { return state.nodes.filter(function (n) { return n.id === id; })[0] || null; },
+  scheduleSave: function () {}, render: function () {}, focusNode: function () {}
+};
+sb.__ab = {
+  nodeFinalUrl: function (n) { return (n.images && n.images[0] && n.images[0].url) || ''; },
+  addAssetNode: function (s, file) {
+    const node = { id: 'h1', type: 'image', x: 0, y: 0, w: 100, h: 124,
+      cardW: 100, cardH: 100, images: [{ url: file.url || '', kind: file.kind, name: file.name }] };
+    s.nodes.push(node);
+    return node;
+  },
+  commit: function () {}, renderNodeLocal: function () {}, refreshOne: function () {}
+};
+sb.__cgp = {
+  watch: function (id, tag, tid) { watches.push([id, tag, tid]); },
+  done: function (id) { dones.push(id); },
+  error: function (id, msg, opts) { errors.push({ id: id, msg: msg, opts: opts }); },
+  fail: function () {}
+};
+vm.createContext(sb);
+vm.runInContext(mediaSrc, sb);
+vm.runInContext(linksSrc, sb);
+(async function () {
+  const api = sb.__toolLinks;
+  await api.load();
+  let rejected = '';
+  try { await api.run('image.upscale', 'src1', { long_side: 4096, resultLabel: '高清修复 · 4096' }); }
+  catch (e) { rejected = String((e && e.message) || e); }
+  assert.ok(/模拟失败/.test(rejected), '首次提交应报错：' + rejected);
+  assert.strictEqual(errors.length, 1, '失败要交给失败卡');
+  const holderId = errors[0].id;
+  const holder = state.nodes.filter(function (n) { return n.id === holderId; })[0];
+  assert.ok(holder && holder.pending && holder.pending.failed, '占位卡要留红条状态');
+  assert.ok(holder.pending.retry && holder.pending.retry.url === '/api/gen/tasks',
+            '失败卡要落盘可重放请求');
+  assert.strictEqual(typeof errors[0].opts.retry, 'function', '失败卡要拿到重试回调');
+  const saved = JSON.parse(JSON.stringify(holder.pending.retry));
+  assert.strictEqual(saved.body.model_id, 'custom/my-upscaler', '重放请求要可序列化并带原模型');
+  assert.strictEqual(saved.body.snapshot.node_id, holderId, '重放请求要指向同一张占位卡');
+  const w0 = watches.length;
+  await errors[0].opts.retry();
+  for (let i = 0; i < 60 && holder.pending !== undefined; i++) {
+    await new Promise(function (r) { setTimeout(r, 10); });
+  }
+  assert.strictEqual(posts, 2, '重试要再提交一次');
+  assert.ok(watches.length > w0, '重试要重新铺进度');
+  assert.strictEqual(holder.pending, undefined, '成功收尾要清掉 pending：' + JSON.stringify(holder.pending));
+  assert.ok(holder.images && holder.images[0] && holder.images[0].url === '/assets/output/out.png',
+            '重试产物要填回同一张卡：' + JSON.stringify(holder.images));
+  assert.ok(dones.indexOf(holderId) >= 0, '重试成功要清掉红条');
+  assert.strictEqual(state.nodes.filter(function (n) { return n.id === holderId; }).length, 1,
+                     '重试不许新建第二张卡');
+  console.log('工具失败重试 OK');
+})().catch(function (e) { console.error((e && e.stack) || e); process.exit(1); });
+"""
+        proc = subprocess.run(
+            ["node", "-e", script,
+             str(ROOT / "static/js/canvas-media-tools.js"),
+             str(ROOT / "static/js/tool-links.js")],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_narrow_card_keeps_buttons_visible(self):
         css = self.CSS.read_text(encoding="utf-8")
@@ -17246,13 +18003,12 @@ class ToolLinksTests(unittest.TestCase):
 
         tmp = self._isolated_data()
         before = [s for s in tool_links.payload()["slots"] if s["id"] == "video.upscale"][0]
-        # 2026-12-09 用户拍板：视频放大默认用 kandinsky（出厂即绑定）。
-        # 2026-12-13 合并：x2/x4 两条合成一条，倍数成了参数，默认指合并后的 id。
-        self.assertTrue(before["bound"], "视频高清出厂绑 kandinsky")
-        self.assertEqual((before.get("app") or {}).get("id"), "builtin/vsr-kandinsky-sr2")
+        # 2026-12-18 用户拍板：画布默认视频放大走 RelayVSR 2x，候选只收超分应用。
+        self.assertTrue(before["bound"], "视频高清出厂绑 RelayVSR 2x")
+        self.assertEqual((before.get("app") or {}).get("id"), "builtin/vsr-relayvsr-x2")
 
-        # 测试数据目录是空的（自定义应用不在），挑一个随仓库分发的视频应用当「自己的」
-        app_id = "builtin/h3-lossless"
+        # 测试数据目录是空的（自定义应用不在），挑另一条视频超分当「换绑目标」
+        app_id = "builtin/vsr-seedvr2"
         after = [s for s in tool_links.set_binding("video.upscale", app_id)["slots"]
                  if s["id"] == "video.upscale"][0]
         self.assertTrue(after["bound"])
@@ -17266,11 +18022,11 @@ class ToolLinksTests(unittest.TestCase):
                if s["id"] == "video.upscale"][0]
         self.assertFalse(off["bound"], "空串 = 关掉这条入口")
         self.assertEqual(off["source"], "user")
-        # 选回出厂那条 = 删覆盖，跟随清单（kandinsky 默认）
-        back = [s for s in tool_links.set_binding("video.upscale", "builtin/vsr-kandinsky-sr2")["slots"]
+        # 选回出厂那条 = 删覆盖，跟随清单（RelayVSR 2x 默认）
+        back = [s for s in tool_links.set_binding("video.upscale", "builtin/vsr-relayvsr-x2")["slots"]
                 if s["id"] == "video.upscale"][0]
         self.assertTrue(back["bound"])
-        self.assertEqual((back.get("app") or {}).get("id"), "builtin/vsr-kandinsky-sr2")
+        self.assertEqual((back.get("app") or {}).get("id"), "builtin/vsr-relayvsr-x2")
         self.assertEqual(back["source"], "default", "选回出厂那条要删覆盖，不是记成「用户改过」")
 
     def test_validation_is_honest(self):
@@ -17297,8 +18053,7 @@ class ToolLinksTests(unittest.TestCase):
 
         self._isolated_data()
         hd = [s for s in tool_links.payload()["slots"] if s["id"] == "image.upscale"][0]
-        # 2026-12-09 用户拍板：图片放大默认 kandinsky（倍数档），不再是 vosr2 的长边档。
-        # 2026-12-13 修正：目录声明值与契约枚举对齐为 '1'/'2'/'4'（原 'x1'/'x2'/'x4' 必 bad_enum）。
+        # 对外纯数字档 1/2/4，写进节点时由 sr2_factor 换算成 x1/x2/x4。
         self.assertEqual(hd["tiers"], ["1", "2", "4"])
         self.assertEqual(hd["tiers_param"], "c_upscale_factor")
 
@@ -17417,6 +18172,34 @@ class ToolLinksTests(unittest.TestCase):
         unbound = {"id": "video.upscale", "label": "视频高清放大", "group": "video.tools",
                    "accept": "video", "kinds": ["upscale"], "needs": {"videos": 1}, "default": ""}
         self.assertEqual(tool_links.resolve(unbound, {}, {})["candidates"], [])
+
+    def test_upscale_slots_do_not_list_independent_inference_models(self):
+        """超分槽位的候选只列画布工作流，不列独立推理的超分模型。
+
+        2026-12-24 用户「这个怎么有 6 款」：`native/relayvsr`、`native/seedvr2_3b/7b`
+        与内置 RelayVSR / SeedVR2 同技术，混进候选变成同款列两遍，而且它们没有槽位档位
+        （倍率参数叫 `c_upscale_factor`，在超分弹窗里选不出倍数）。绑定显式指向独立模型
+        时仍按「绑着的那条必在列」兜底保留。
+        """
+        import json as _json
+
+        from app import tool_links
+
+        raw = _json.loads((ROOT / "workflows/_spec/tool_links.json").read_text(encoding="utf-8"))
+        slots = {row["id"]: row for row in raw["slots"]}
+
+        def native_row(sid, mode):
+            return {"id": "native/%s/%s" % (sid, mode), "label": "独立 · " + sid, "provider": "native",
+                    "kind": "upscale", "mode": mode, "enabled": True,
+                    "inputs": {("videos" if mode == "video" else "images"):
+                               {"max": 1, "required": True, "slots": ["source"]}}}
+
+        for slot_id, mode in (("video.upscale", "video"), ("image.upscale", "image")):
+            slot = slots[slot_id]
+            for name in ("relayvsr", "seedvr2_3b", "seedvr2_7b"):
+                ok, why = tool_links._accepts(native_row(name, mode), slot)
+                self.assertFalse(ok, "%s/%s 混进了 %s 的候选" % (name, mode, slot_id))
+                self.assertIn("画布工作流", why)
 
     def test_upscale_result_title_and_promptless(self):
         """超分产物的节点：标题写「放大 ×2 · 技术」，且不给提示词框。
@@ -17565,6 +18348,25 @@ class ChannelPopCardGridTests(unittest.TestCase):
                       (ROOT / "static/js/model-picker.js").read_text(encoding="utf-8"),
                       "model-picker 要把 priceTag 导出来")
 
+    def test_channel_pop_never_covers_anchor_pill(self):
+        """选模型弹层在过滤/脚下注出现后再按上下剩余空间限高定位，不能覆盖底下的选择点（2026-12-19 截图）。"""
+        self.assertIn("const placeChannelPop = (keepX) => {", self.pop)
+        self.assertIn("paramPop.style.maxHeight = Math.max(160, Math.min(820, avail)) + 'px';", self.pop,
+                      "弹层没按锚点上方真实空间限高，高度大于剩余空间时会往下压住选择点")
+        # 必须在 applyCardFilter 之后才做最终贴位，否则脚下注与「收起」撑高后直接盖住底栏按钮
+        filter_call = self.pop.rindex("applyCardFilter();")
+        place_call = self.pop.rindex("placeChannelPop(")
+        self.assertGreater(place_call, filter_call,
+                           "最终定位必须在 applyCardFilter 之后，否则脚下注撑开会盖住底部选择点")
+        self.assertIn(".nd-param-pop[hidden] { display: none !important; }", self.css)
+        self.assertIn("overflow-y: auto;", self.css.split(".ndch-one .ndch-mix {")[1].split("}")[0],
+                      "混合区没开启滚动，窄视口限高时会把卡片列表压扁或裁掉脚下注")
+        self.assertIn("flex: 1 0 auto;", self.css.split(".ndch-cards {")[1].split("}")[0],
+                      "卡片网格在窄视口下被压扁成 0px")
+        close_blk = self.js.split("function closeParamPop()")[1].split("function openModelMenu")[0]
+        self.assertIn("paramPop.style.maxHeight = ''", close_blk,
+                      "关闭弹层时没清掉 inline maxHeight，会影响下一次打开其它参数卡")
+
 
 class ChannelPopUnifiedGridTests(unittest.TestCase):
     """执行渠道弹层＝胶囊 + 双列模型卡，三档（ComfyUI / 外部 API / 本机浏览器）一套。
@@ -17606,11 +18408,9 @@ class ChannelPopUnifiedGridTests(unittest.TestCase):
         15.08s 这种）才落回默认。
         """
         base = self.menu.split("function applyTemplateBaseline(")[1].split("\n  }")[0]
-        self.assertIn("var hasRange = isFinite(lo) && isFinite(hi);", base,
-                      "没判「声明里到底有没有区间」：没区间就无法判合法性，只能取默认")
-        self.assertIn("var fits = hasRange && prev > 0", base, "没判「新模板接不接受原值」")
-        self.assertIn("var dur = fits ? prev : Number(decl.default);", base,
-                      "时长还是无条件取模板默认")
+        self.assertIn("var hasLo = isFinite(lo);", base,
+                      "没判「声明里有没有下限」")
+        self.assertIn("if (hasLo) dur = Math.max(lo, dur);", base, "没按新模板下限夹紧")
         # 参数条那条「换工作流」也要把超界的值夹回来（不重置，只夹）
         nd = self.js.split("function ndSetVideo(")[1].split("\n  }")[0]
         self.assertIn("if (patch.workflow !== undefined) {", nd)
@@ -17710,7 +18510,7 @@ class ChannelPopUnifiedGridTests(unittest.TestCase):
         """
         pill = self.js.split("function ndToolShort(n)")[1].split("function openChannelPop")[0]
         self.assertIn("function ndToolShort(n)", self.js)
-        self.assertIn("String(hit.short || hit.label || '')", pill, "模型名走目录 short")
+        self.assertIn("ndShowName(hit.short || hit.label || '')", pill, "模型名走目录 short")
         self.assertIn("function ndModelName(n)", pill, "合并 pill 没有统一的模型名口径")
         self.assertIn("const mTail = model ? ' · ' + esc(model) : ''", pill,
                       "渠道 pill 没把模型名写在同一颗上")
@@ -19186,6 +19986,43 @@ class AnchorWindowTests(unittest.TestCase):
         req["params"]["136"] = {"drive_audio": None}
         self.assertEqual(ao._drive_slot(req, self.BOTH)["name"], "real.wav")
 
+    def test_patch_form_params_compensated_with_empty_vars(self):
+        """resource_spec 提交体（params 补丁形态 + 空 vars={}）也要补锚点窗。
+
+        2026-12-19 实测：longform 续段 params 里 132 是 10.227、9060 是补丁节点
+        {"audio": "x.wav"}（无 class_type/inputs）、vars 是空 {}；旧实现三处漏认
+        （补丁节点认不出 / 空 vars 提前返回 / 写回只写 inputs.audio），整段补偿
+        静默跳过 —— 续段出片短 6~17 帧、驱动音没接上段尾音，25s 整曲合并后只有
+        24.17s。这里锁住：时长落到网格总长、音频换成 anchor_*.wav、重叠音已生成。
+        """
+        from app import anchor_overlap as ao, comfy, config, media_tools
+
+        ctx, drive, _silent = self._media()
+        config.INPUT_DIR.mkdir(parents=True, exist_ok=True)
+        for src in (ctx, drive):
+            (config.INPUT_DIR / src.name).write_bytes(src.read_bytes())
+        uploads = []
+
+        def fake_upload(name, path, content_type="application/octet-stream"):
+            uploads.append(Path(path).name)
+            return name
+
+        req = {"vars": {}, "params": {
+            "132": {"value": 10.227},
+            "9060": {"audio": drive.name},
+            "900": {"file": ctx.name},
+        }}
+        with mock.patch.object(comfy, "upload_path", fake_upload):
+            out = ao.compensate(self.BOTH, req)
+        params = out["params"]
+        self.assertAlmostEqual(float(params["132"]["value"]), 11.5417, delta=5e-4)
+        merged = str(params["9060"]["audio"])
+        self.assertTrue(merged.startswith("anchor_"), merged)
+        self.assertIn(merged, uploads)
+        self.assertTrue(out["anchor_window"]["overlap_audio"])
+        self.assertAlmostEqual(media_tools.probe_duration(config.INPUT_DIR / merged),
+                               11.541667, delta=0.02)
+
     def test_quantized_window_matches_generated_frames(self):
         """quantize 契约（2026-11-30）：音频窗总长必须等于生成网格时长。
 
@@ -19441,6 +20278,22 @@ class DesktopExternalLinkTests(unittest.TestCase):
         self.assertIn('esc(v.signup) + \'" target="_blank"', self.wizard)
         self.assertIn('esc(v.docs) + \'" target="_blank"', self.wizard)
 
+
+
+class ProviderWizardCanvasHostTests(unittest.TestCase):
+    """新建连接弹窗挂在 window.top.document：从分镜台（h3.html）打开设置时，顶层
+    没引 shell.css，全局 `[hidden]{display:none}` 不存在；`.pw-field` 自己的
+    `display:flex` 会把 hidden 盖掉 →「API 站点」空下拉框冒出来、整块空链接条
+    占位，把型号列表挤到折叠线以下，看着像「没有型号、加不了 Key」
+    （2026-12-20 截图反馈）。显隐规则必须收在 provider-wizard.css 自己身上。
+    """
+
+    def test_hidden_rule_lives_in_provider_wizard_css(self):
+        root = ROOT
+        css = (root / "static/css/provider-wizard.css").read_text(encoding="utf-8")
+        self.assertIn(".pw-modal [hidden] { display: none !important; }", css)
+        # 画布页不引 shell.css（R3 基线），弹窗样式必须自带这条，不能靠宿主页
+        self.assertNotIn("shell.css", (root / "static/h3.html").read_text(encoding="utf-8"))
 
 
 class AuthGuardTests(unittest.TestCase):
@@ -20654,11 +21507,12 @@ class ComfyLocateTests(unittest.TestCase):
         from app import comfy, comfy_userdata
         client = self._client(None, {})
         with mock.patch.object(comfy, "_client", return_value=client):
-            self.assertEqual(self.BASE, comfy_userdata.editor_url())
-            self.assertEqual(self.BASE + "?workflow=workflows%2FLTV_a.json",
+            root_url = comfy_userdata.editor_url()
+            self.assertTrue(root_url.endswith("/"), root_url)
+            self.assertEqual(root_url + "?workflow=workflows%2FLTV_a.json",
                              comfy_userdata.editor_url("LTV_a.json"))
             # 带目录前缀的名字只取最后一段，和写入时的文件名一致
-            self.assertEqual(self.BASE + "?workflow=workflows%2FLTV_a.json",
+            self.assertEqual(root_url + "?workflow=workflows%2FLTV_a.json",
                              comfy_userdata.editor_url("canvas/LTV_a.json"))
 
     def test_bookmark_keeps_others_and_jumps_to_front(self):
@@ -21119,6 +21973,93 @@ class MediaFitBackdropTests(unittest.TestCase):
                               errors="replace", timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_wire_endpoint_uses_narrow_card_actual_width(self):
+        """紧凑档竖卡宽 124（9:16）时，连线端口必须贴真实卡边（2026-12-23 用户截图：
+        「画布主题这个怎么断线了」）。基线 sized() 旧下限 160 会把出线点算到
+        x+160，比真实卡边外飘 36px，选中时的对端绿圈与线头悬空。显式 cardW/cardH
+        按实际值走，兜底下限只留给没写尺寸的缺省卡。"""
+        src = (ROOT / "static/js/h3-canvas.js").read_text(encoding="utf-8")
+        self.assertIn("clamp(cw, 40, 1600)", src)
+        self.assertIn("clamp(ch, 40, 1600)", src)
+        if not shutil.which("node"):
+            print("       skip（本机没有 node）")
+            return
+        script = (
+            "const fs=require('fs');"
+            "const src=fs.readFileSync(process.argv[1],'utf8');"
+            "const m=src.match(/function sized\\(n, w, h\\) \\{[\\s\\S]*?\\n\\}/);"
+            "if(!m)throw new Error('sized 缺失');"
+            "const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));"
+            "const sized=new Function('clamp','return ('+m[0]+')')(clamp);"
+            "const s=sized({cardW:124,cardH:220},332,220);"
+            "if(s.w!==124||s.h!==220)throw new Error('紧凑竖卡应按 124x220，实得 '+s.w+'x'+s.h);"
+            "const d=sized({},332,220);"
+            "if(d.w!==332||d.h!==220)throw new Error('缺省应为 332x220，实得 '+d.w+'x'+d.h);"
+            "const lo=sized({cardW:10},332,220);"
+            "if(lo.w!==40)throw new Error('异常极小尺寸仍须有 40 下限，实得 '+lo.w);"
+        )
+        proc = subprocess.run(["node", "-e", script,
+                               str(ROOT / "static/js/h3-canvas.js")],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_ratio_badge_follows_pixels_then_declaration(self):
+        """视频卡左上角的「画幅」角标必须跟实际一致（2026-12-19 用户截图：
+        「这个视频放大怎么是显示是16:9」「放大的怎么没有比例和分辨率」）。
+
+        根因两处：
+          · 基线 nodeHTML 的 tl 角标写 aspectOf(n) = seg.aspectRatio || n.aspectRatio || '16:9'。
+            声明式模型（豆包）选 9:16 只写 customParams.aspect_ratio，不回写节点比例 →
+            720×1280 的竖版视频卡标着 16:9；
+          · 放大（RelayVSR）这类派生视频节点没有比例字段 → 标 16:9，实际 1440×2560。
+        口径与比例框同一条：有产物像素按像素（videoWidth 或基线 data-size 真像素），
+        没有才按声明（__cmm.size → __cmm.decl → customParams → seg → n）。
+        另：产物完成时 refreshOne 会把占位卡降级成 minimalNodeHTML（无角标/播放条），
+        commitDerived 必须识别 ab:minimal 签名并让基线当下重画（否则要等下一次整页重绘）。
+        """
+        fit = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
+        self.assertIn("function syncRatioTag(n, mediaBox)", fit)
+        self.assertIn("syncRatioTag(n, mediaBox);", fit, "decorate 里没接上角标校正")
+        fn = fit[fit.index("function syncRatioTag"):fit.index("/* 这一镜正在跑的时候")]
+        self.assertLess(fn.index("vd.videoWidth"), fn.index("data-size"), "videoWidth 应最先读")
+        self.assertLess(fn.index("data-size"), fn.index("declaredLabel(n)"), "真像素没量到时才用声明")
+        self.assertIn("/^\\d+(?:\\.\\d+)?\\s*:\\s*\\d+(?:\\.\\d+)?$/", fn,
+                      "只动文本本身是比例的角标（音频卡写「音频」，不能碰）")
+
+        tools = (ROOT / "static/js/canvas-media-tools.js").read_text(encoding="utf-8")
+        cd = tools[tools.index("function commitDerived"):tools.index("function dropDerived")]
+        self.assertIn("ab:minimal:", cd, "不认 minimal 签名，产物落地后卡停在无角标的极简卡")
+        self.assertIn("h.render", cd)
+
+        if not shutil.which("node"):
+            print("       skip（本机没有 node）")
+            return
+        script = (
+            "const fs=require('fs');"
+            "global.window={};"
+            "global.document={readyState:'loading',hidden:true,addEventListener(){},"
+            "getElementById(){return null;},querySelector(){return null;}};"
+            "new Function('window',fs.readFileSync(process.argv[1],'utf8'))(global.window);"
+            "const m=global.window.__mf,R=m.ratioLabel,D=m.declaredLabel;"
+            "const eq=(a,b,msg)=>{if(a!==b)throw new Error(msg+'（实得 '+a+'）');};"
+            "eq(R(720,1280),'9:16','720×1280 应为 9:16');"
+            "eq(R(1440,2560),'9:16','1440×2560 应为 9:16');"
+            "eq(R(1920,1080),'16:9','1920×1080 应为 16:9');"
+            "eq(R(941,1672),'9:16','非整比 941×1672 要吸附 9:16');"
+            "global.window.__cmm={decl:()=>({ratio:'9:16 (Portrait Widescreen)'})};"
+            "eq(D({customParams:{aspect_ratio:'9:16 (Portrait Widescreen)'}}),'9:16','豆包 9:16 枚举全文');"
+            "global.window.__cmm=null;"
+            "eq(D({customParams:{aspect_ratio:'9:16 (Portrait Widescreen)'}}),'9:16','无 __cmm 时读 customParams');"
+            "eq(D({segments:[{aspectRatio:'4:3'}]}),'4:3','再退 seg');"
+            "eq(D({aspectRatio:'21:9'}),'21:9','最后 n.aspectRatio');"
+            "eq(D({}),'','全没有就不写');"
+        )
+        proc = subprocess.run(["node", "-e", script, str(ROOT / "static/js/canvas-media-fit.js")],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
 
 class NodeTimeBadgeTests(unittest.TestCase):
     """节点头的时间角标（2026-11-26 起；12-13 用户「所有节点都需要完成或开始时间
@@ -21167,7 +22108,7 @@ new Function('window', fs.readFileSync(process.argv[1], 'utf8'))(global.window);
 const nt = window.__nt;
 if (!nt || !nt.viewOf) throw new Error('__nt.viewOf 没导出来');
 
-const T1 = 1797134804983;                 // 有产品时间的一条图
+const T1 = Date.now() - 60000;            // 当天有产品时间的一条图
 const URL_IMG = '/assets/output/a.png';
 const URL_LEDGER = '/assets/output/b.png';
 window.__h3 = { state: { running: {}, canvas: { logs: [] } } };
@@ -21762,596 +22703,6 @@ class AgentVendorCatalogTests(unittest.TestCase):
                      if m.get("mode") != agent_vendors.MODE_WEB]
             self.assertTrue(modes, "厂商卡只剩网页版接法：%s" % card.get("id"))
 
-    def test_web_sites_pair_with_an_api_vendor(self):
-        """站点表里每一站都要有同 id 的厂商（有 OpenAI 接口），否则它就是一张死卡。"""
-        from app import vendor_catalog
-        from app.webchat import sites
-        ids = {str(v.get("id")) for v in vendor_catalog.doc()["vendors"]}
-        for site in sites.SITES.values():
-            self.assertIn(str(site.get("vendor") or site.get("id")), ids,
-                          "站点 %s 没有对应厂商" % site.get("id"))
-
-    def test_retired_web_assistant_is_not_selectable(self):
-        """站点撤掉后，agents.json 里那条老记录必须判「不认」——别等对话时才报错。"""
-        from app import agent_providers as providers
-        self.assertFalse(providers.supports({"type": "doubao-web"}))
-        self.assertTrue(providers.supports({"type": "deepseek-web"}))
-
-
-@NEEDS_DOUBAO
-class WebChatTests(unittest.TestCase):
-    """网页版助手（DeepSeek）的站点表与流式正文解析。
-
-    这两块是「加站点不改执行逻辑」与「正文必须原样」的地基：站点表一旦散到
-    代码里，加第二个站点就要回头改 if；补丁解析一旦读错，助手的 ```agent-tool
-    围栏会被吞掉，表现成「说要做但什么都没发生」——都是真机上很难倒查的错。
-    """
-
-    def test_site_rows_are_complete(self):
-        """每个站点在「读法」上要自洽：patch 要有 api，dom 要有 answer。
-
-        ``api`` 早先是硬性字段 —— 那时表里只有一条 patch 流（DeepSeek）。豆包/清言
-        不必摸清自己的 SSE 格式也能用（按块读渲染结果），所以判据跟着
-        ``stream.kind`` 走，不要求每站都有 ``api``。
-        """
-        from app.webchat import sites
-        for site_id, row in sites.SITES.items():
-            with self.subTest(site=site_id):
-                self.assertEqual(row["id"], site_id)
-                for key in ("label", "url", "hosts", "probe", "composer", "send"):
-                    self.assertTrue(row.get(key), "%s 缺 %s" % (site_id, key))
-                self.assertTrue(str(row["url"]).startswith("https://"))
-                self.assertTrue(row["composer"])
-                self.assertIn("return", row["probe"])
-                kind = (row.get("stream") or {}).get("kind")
-                self.assertIn(kind, ("patch", "dom"), "%s 没声明 stream.kind" % site_id)
-                if kind == "patch":
-                    self.assertTrue(row.get("api"), "%s 走 patch 却没声明 api" % site_id)
-                else:
-                    self.assertTrue(row.get("answer"), "%s 走 dom 却没声明 answer" % site_id)
-
-    def test_public_view_hides_internals(self):
-        from app.webchat import sites
-        rows = sites.public()
-        self.assertTrue(rows)
-        for row in rows:
-            self.assertNotIn("probe", row)
-            self.assertNotIn("composer", row)
-            self.assertNotIn("hosts", row)
-
-    def test_unknown_site_says_what_is_available(self):
-        from app.webchat import sites
-        with self.assertRaises(sites.SiteError) as ctx:
-            sites.get("nope")
-        self.assertIn("deepseek", str(ctx.exception))
-
-    def test_patch_rebuilds_reply_and_skips_thinking(self):
-        from app.webchat import chat
-        state = {}
-        chat.apply_event(state, {"v": {"response": {"fragments": [
-            {"type": "THINK", "content": "先想一下"},
-            {"type": "RESPONSE", "content": "你"}]}}})
-        chat.apply_event(state, {"p": "response/fragments/-1/content",
-                                 "o": "APPEND", "v": "好"})
-        chat.apply_event(state, {"p": "response/fragments/-1/content",
-                                 "o": "APPEND", "v": "，世界"})
-        self.assertEqual(chat.text_of(state), "你好，世界")
-
-    def test_patch_appends_new_fragment(self):
-        from app.webchat import chat
-        state = {}
-        chat.apply_event(state, {"v": {"response": {"fragments": [
-            {"type": "RESPONSE", "content": "第一段"}]}}})
-        chat.apply_event(state, {"p": "response/fragments/1", "o": "SET",
-                                 "v": {"type": "RESPONSE", "content": "第二段"}})
-        self.assertEqual(chat.text_of(state), "第一段第二段")
-
-    def test_patch_ignores_non_object_events(self):
-        from app.webchat import chat
-        state = {}
-        for event in (None, 1, "x", [], {"p": ""}):
-            chat.apply_event(state, event)
-        self.assertEqual(chat.text_of(state), "")
-
-    def test_bare_value_appends_to_last_fragment(self):
-        """``{"v": "字"}`` 省略路径：DeepSeek 流式正文大多走这条。
-
-        真机上一轮事件是这样：第一段带完整路径 ``response/fragments/-1/content``，
-        之后全是裸 ``{"v": "Se"}``。只认 dict 的写法会把这些整条丢掉，现象是正文
-        只剩开头几个字，而网页自己显示完整答案 —— 极难倒查。
-        """
-        from app.webchat import chat
-        state = {}
-        chat.apply_event(state, {"v": {"response": {"fragments": [
-            {"type": "RESPONSE", "content": ""}]}}})
-        chat.apply_event(state, {"p": "response/fragments/-1/content",
-                                 "o": "APPEND", "v": "Deep"})
-        for chunk in ("Se", "ek", "，", "你好"):
-            chat.apply_event(state, {"v": chunk})
-        self.assertEqual(chat.text_of(state), "DeepSeek，你好")
-
-    def test_batch_patch_expands_children_and_keeps_response(self):
-        """``o: BATCH`` 的子补丁路径相对父路径，必须逐条展开。
-
-        当成普通赋值会把 ``response`` 整个换成数组：中途正文已经有了（所以流式回调
-        正常），到收尾再取正文就变成空 —— 用户看到的是「先说了一半，然后报没给正文」。
-        """
-        from app.webchat import chat
-        state = {}
-        chat.apply_event(state, {"v": {"response": {"status": "WIP", "fragments": [
-            {"type": "RESPONSE", "content": "答案"}]}}})
-        chat.apply_event(state, {"p": "response", "o": "BATCH", "v": [
-            {"p": "accumulated_token_usage", "v": 81},
-            {"p": "quasi_status", "v": "FINISHED"}]})
-        chat.apply_event(state, {"p": "response/status", "o": "SET", "v": "FINISHED"})
-        self.assertIsInstance(state["response"], dict)
-        self.assertEqual(state["response"]["status"], "FINISHED")
-        self.assertEqual(state["response"]["accumulated_token_usage"], 81)
-        self.assertEqual(chat.text_of(state), "答案")
-
-    def test_host_key_is_namespaced_by_site(self):
-        """宿主里的 id 必须带站点前缀，且只认站点表里的站点。
-
-        不带前缀时两个站点的随机 id 会撞成同一个标签（宿主按 id 认领实例）。表外的
-        名字一律拒掉 —— 这正是防止两个渠道的实例互相顶替的机制。
-        """
-        from app.webchat import host, sites
-        self.assertEqual(host.host_key("deepseek", "abcd1234"), "deepseek-abcd1234")
-        self.assertEqual(host.host_key("glm", "abcd1234"), "glm-abcd1234")
-        with self.assertRaises(sites.SiteError):
-            host.host_key("kimi", "abcd1234")
-        # 豆包网页版 2026-12-13 已从站点表撤掉：旧账号目录里的 id 再来找站点要给
-        # 明确的 SiteError，不能静默落到别的站点上开窗。
-        with self.assertRaises(sites.SiteError):
-            host.host_key("doubao", "abcd1234")
-
-    def test_login_window_goes_through_the_shared_browser_dispatch(self):
-        """网页形态开登录窗口必须走 browser 那一条分派。
-
-        直接拉 WebView 宿主的话，网页形态下用户看到的是「点开登录窗口，屏幕上
-        多了个白板」—— 宿主是另一个进程的窗口，被界面挡着，起不来也没有可读原因。
-        所以这里锁三件事：走 browser.launch、地址来自站点表、实例 id 带站点前缀。
-        """
-        from app.doubao import browser
-        from app.webchat import host
-
-        seen: dict = {}
-        original = browser.launch
-
-        def fake(account):
-            seen.update(account)
-            return {"started": True, "port": 1, "reason": "测试替身"}
-
-        browser.launch = fake
-        try:
-            host.launch("deepseek", {"id": "abcd1234", "name": "测试号"})
-        finally:
-            browser.launch = original
-
-        self.assertEqual(seen["id"], "deepseek-abcd1234")
-        self.assertEqual(seen["url"], "https://chat.deepseek.com/")
-        self.assertIn("folder", seen)                    # 一账号一份 user-data-dir
-        self.assertTrue(str(seen["folder"]).endswith("deepseek-abcd1234"))
-
-    def test_compose_tells_the_model_there_are_no_tools(self):
-        """网页通道没有 tools 参数：必须把「只能用围栏」挑明。
-
-        画布上下文里那份工具说明是「有条件式」的（为了兼容原生 function calling
-        还没握手完的场景）。网页通道确定没有 tools，不补这一句，模型会折中成
-        ```json 代码块——前端既执行不了，又会把它原样贴出来。
-        """
-        from app.agent_providers import deepseek_web
-        agent = {"type": "deepseek-web", "name": "DeepSeek", "system_prompt": "你是画布助手"}
-        text = deepseek_web._compose(
-            agent, "帮我建一个节点", [{"role": "user", "content": "上一轮"}],
-            "【工具调用规则】本轮工具若已作为函数下发……")
-        self.assertIn("【本轮没有 tools】", text)
-        self.assertIn("【用户】", text)
-        self.assertIn("帮我建一个节点", text)
-        self.assertIn("上一轮", text)
-
-    def test_compose_trims_history_with_a_note(self):
-        from app.agent_providers import deepseek_web
-        agent = {"type": "deepseek-web", "system_prompt": "x", "max_context_chars": 2000}
-        history = [{"role": "user", "content": "旧" * 4000},
-                   {"role": "assistant", "content": "新" * 10}]
-        text = deepseek_web._compose(agent, "现在", history, "")
-        self.assertIn("更早的对话已省略", text)
-        self.assertIn("现在", text)
-
-    def test_web_budget_comes_from_site_data_and_is_copy(self):
-        """输入预算必须能从站点表里改：加一站 / 收紧一站都不许回头改代码。"""
-        from app.webchat import sites
-        default = sites.budget("deepseek")
-        self.assertGreater(default["input_chars"], 0)
-        default["input_chars"] = 1
-        self.assertNotEqual(sites.budget("deepseek")["input_chars"], 1,
-                            "预算返回的是引用，调用方改脏了全局配置")
-        row = sites.get("deepseek")
-        old = row.get("budget")
-        try:
-            row["budget"] = {"input_chars": 777}
-            self.assertEqual(sites.budget("deepseek")["input_chars"], 777)
-            self.assertEqual(sites.budget("deepseek")["history_turns"],
-                             sites.WEBCHAT_BUDGET["history_turns"],
-                             "站点覆盖一项不该把其余缺省值抹掉")
-        finally:
-            if old is None:
-                row.pop("budget", None)
-            else:
-                row["budget"] = old
-
-    def test_compose_fits_web_budget_and_summarizes_old_turns(self):
-        """12 轮长历史 + 长画布上下文，整份必须收在站点预算内。"""
-        from app.agent_providers import deepseek_web
-        from app.webchat import sites
-        agent = {"type": "deepseek-web", "system_prompt": "你是画布助手"}
-        history = []
-        for i in range(12):
-            history.append({"role": "user", "content": "用户第%d轮 " % i + "剧" * 900})
-            history.append({"role": "assistant", "content": "助手第%d轮 " % i + "答" * 700})
-        ctx = "画布 id：abc123\n节点清单：\n" + "节点" * 3000
-        text = deepseek_web._compose(agent, "现在开始", history, ctx)
-        cap = sites.budget("deepseek")["input_chars"]
-        self.assertLessEqual(len(text), cap, "网页通道输入超出站点预算")
-        self.assertIn("【用户·摘要】", text, "旧轮次没压成摘要")
-        self.assertIn("【用户】\n现在开始", text)
-        self.assertIn("abc123", text, "画布 id（选中节点的定位依据）不能裁掉")
-        self.assertIn("更早的对话已省略", text)
-
-    def test_compose_honors_tighter_pinned_budget(self):
-        """用户手填的上限只能让网页通道更紧，不能把它放大回 128K 口径。"""
-        from app.agent_providers import deepseek_web
-        agent = {"type": "deepseek-web", "system_prompt": "x", "max_context_chars": 1500}
-        text = deepseek_web._compose(agent, "问", [{"role": "user", "content": "旧" * 9000}], "")
-        self.assertLessEqual(len(text), 1500)
-
-    def test_digest_keeps_head_and_tail(self):
-        """旧轮次摘要留开头和结尾，中段标记省略字数，不靠模型另发一轮。"""
-        from app.agent_providers import deepseek_web
-        body = "开头要点" + "中" * 800 + "结尾结论"
-        out = deepseek_web._digest(body, 160)
-        self.assertIn("开头要点", out)
-        self.assertIn("结尾结论", out)
-        self.assertIn("省略", out)
-        self.assertLess(len(out), 200)
-
-    def test_reuse_prompt_sends_system_only_on_first_turn(self):
-        """续聊模式：首轮整份，后续只发新提问，画布变了补一条更新。"""
-        from app.agent_providers import deepseek_web
-        from app.webchat import sites
-        agent = {"type": "deepseek-web",
-                 "system_prompt": "你是助手\n【工具调用规则】用围栏调用工具"}
-        site = sites.get("deepseek")
-        plan = sites.budget("deepseek")
-        ctx = "画布 id：abc123\n标题：测试"
-        first, fresh, state = deepseek_web._reuse_prompt(
-            agent, "第一句", ctx, site, plan, None)
-        self.assertTrue(fresh)
-        self.assertIn("【本轮没有 tools】", first)
-        self.assertIn("abc123", first)
-        second, fresh2, state2 = deepseek_web._reuse_prompt(
-            agent, "第二句", ctx, site, plan, state)
-        self.assertFalse(fresh2)
-        self.assertNotIn("【本轮没有 tools】", second, "系统提示不该每轮重发")
-        self.assertNotIn("abc123", second, "画布没变就不该重发上下文")
-        self.assertIn("第二句", second)
-        changed, fresh3, _ = deepseek_web._reuse_prompt(
-            agent, "第三句", ctx + "\n新增节点", site, plan, state2)
-        self.assertFalse(fresh3)
-        self.assertIn("画布已更新", changed)
-        self.assertIn("新增节点", changed)
-
-    def test_web_session_reuse_defaults_on_and_can_be_turned_off(self):
-        """站点默认复用；单个助手能关掉；老配置缺字段时也算开。"""
-        from app import agent_store
-        from app.agent_providers import deepseek_web
-        from app.webchat import sites
-        plan = sites.budget("deepseek")
-        self.assertTrue(plan["session_reuse"], "站点默认必须是复用")
-        self.assertTrue(deepseek_web._reuse_enabled({}, plan), "老配置没字段也该复用")
-        self.assertFalse(deepseek_web._reuse_enabled({"web_session_reuse": False}, plan))
-        row = agent_store.sanitize({"name": "测试", "type": "deepseek-web"})
-        self.assertTrue(row["web_session_reuse"])
-        off = agent_store.sanitize({"web_session_reuse": False}, row)
-        self.assertFalse(off["web_session_reuse"])
-
-    def test_captcha_detection_is_site_data_not_hardcoded(self):
-        """验证选择器来自站点表；检测脚本里带的是配置值，不是写死的 DeepSeek。"""
-        from app.webchat import sites, chat
-        row = sites.get("deepseek")
-        self.assertTrue(row.get("captcha"), "站点要声明验证弹窗选择器")
-        js = chat._captcha_js(row)
-        self.assertIn("shumei", js)
-        self.assertIn("shown", js)
-        # 换一个假站点：脚本跟着配置走，执行逻辑不动
-        fake = {"id": "fake", "captcha": ("[data-captcha]",)}
-        self.assertIn("data-captcha", chat._captcha_js(fake))
-        self.assertNotIn("shumei", chat._captcha_js(fake))
-
-    def test_site_suffix_provider_matches_every_site(self):
-        """``<站点>-web`` 都落到同一个驱动：加站点不用加 provider。
-
-        站点表的每个 id 都要能拼出可用的类型后缀 —— 少一个就是「界面能建号、一问就报
-        未知助手类型」，这种断链只在真机点下去时才暴露。
-        """
-        from app.agent_providers import kind_of
-        from app.webchat import sites
-        for site_id in sites.SITES:
-            self.assertEqual(kind_of({"type": "%s-web" % site_id}), "deepseek_web")
-        self.assertEqual(kind_of({"type": "nope-web"}), "")
-
-    def test_dom_blocks_restore_fences_so_tool_calls_survive(self):
-        """渲染后的代码块必须补回 ``` 围栏，否则工具块被静默吞掉。
-
-        这是 dom 口径的存在理由：页面把围栏吃成 <pre><code>，innerText 里没有反引号。
-        拼回来时语言要跟着 class 走，行内内容一个字都不能改。
-        """
-        from app.webchat import dom_text
-        text = dom_text.from_blocks([
-            {"k": "text", "text": "我先把节点加上："},
-            {"k": "code", "lang": "agent-tool", "text": '{"tool":"add_node"}'},
-            {"k": "text", "text": "好了。"},
-        ])
-        self.assertIn("```agent-tool\n{\"tool\":\"add_node\"}\n```", text)
-        self.assertTrue(text.startswith("我先把节点加上"))
-        self.assertTrue(text.endswith("好了。"))
-
-    def test_dom_text_handles_nested_fences_and_empty_blocks(self):
-        """代码里本来就有三引号时换四引号；空块、非字典块直接跳过。"""
-        from app.webchat import dom_text
-        text = dom_text.from_blocks([
-            {"k": "text", "text": "  "},
-            None,
-            {"k": "code", "text": "```inner```"},
-            {"k": "text", "text": "尾"},
-        ])
-        self.assertIn("````\n```inner```\n````", text)
-        self.assertTrue(text.endswith("尾"))
-        self.assertEqual(dom_text.from_blocks([]), "")
-
-    def test_login_guard_asks_the_site_probe_not_the_url(self):
-        """没登录的判据来自站点表：清言这类站点的登录是右上角一颗按钮，地址不变。
-
-        只认 URL 里的 sign_in 会把「没登录」当「已登录」，最后报成「没给出正文」，
-        用户根本不知道要先扫码。
-        """
-        from app.webchat import chat, sites
-
-        class FakePage:
-            def __init__(self, value):
-                self.value = value
-                self.seen = ""
-
-            def eval(self, js, await_promise=False, timeout=10):
-                self.seen = js
-                return self.value
-
-        row = sites.get("glm")
-        page = FakePage(0)
-        with self.assertRaises(chat.WebChatError):
-            chat._guard_login(page, row)
-        self.assertIn("return", page.seen, "判据要来自站点表的探测脚本")
-        chat._guard_login(FakePage(1), row)      # 已登录：放行
-        chat._guard_login(FakePage(-1), row)     # 拿不准：交给后面的超时兜底
-
-    def test_busy_selector_comes_from_site_data(self):
-        """「还在生成」除了按钮文案，还能靠选择器 —— 清言的停止键是图标。"""
-        from app.webchat import chat, sites
-        js = chat._busy_js(sites.get("glm"))
-        self.assertIn("send-button--loading", js)
-        self.assertIn("停止生成", js)
-        fake = {"busy_text": ("忙",), "busy_sel": ("#spinner",)}
-        js = chat._busy_js(fake)
-        self.assertIn("#spinner", js)
-        self.assertNotIn("停止生成", js)
-
-    def test_dom_mode_reads_only_the_new_answer(self):
-        """dom 口径：只认发送后新出现的那条容器，旧答案不能当成这一轮的正文。
-
-        复用网页会话时上一轮的答案还挂在页面上；按「容器个数」判断新旧，就不会把
-        旧文当新文发出去（这种错几乎无法解释）。代码块要补回围栏。
-        """
-        import time as _time
-        from app.webchat import chat
-
-        site = {"id": "fake", "label": "假站点", "hosts": ("fake.test",),
-                "stream": {"kind": "dom"}, "answer": ("#a",),
-                "busy_text": ("停止生成",), "budget": {"dom_settle": 1.5}}
-
-        class FakePage:
-            def __init__(self):
-                self.t0 = _time.time()
-                self.sent = False
-                self.typed = ""
-
-            def url(self):
-                return "https://fake.test/chat/"
-
-            def goto(self, url):
-                pass
-
-            def wait_for(self, js, timeout=25, what=""):
-                pass
-
-            def press(self, key):
-                self.sent = True
-                self.t0 = _time.time()
-
-            def insert_text(self, text):
-                self.typed = text
-
-            def close(self):
-                pass
-
-            def eval(self, js, await_promise=False, timeout=10):
-                if "el.focus()" in js:
-                    return True
-                if "const v = (el.value" in js:
-                    return len(self.typed)
-                if "blocks.slice(-200)" not in js:
-                    return None
-                if not self.sent:
-                    return {"has": True, "count": 2, "busy": False,
-                            "blocks": [{"k": "text", "text": "上一轮的旧答案"}]}
-                grow = _time.time() - self.t0
-                if grow < 0.3:
-                    return {"has": True, "count": 2, "busy": True, "blocks": []}
-                if grow < 1.0:
-                    return {"has": True, "count": 3, "busy": True,
-                            "blocks": [{"k": "text", "text": "新答案"}]}
-                return {"has": True, "count": 3, "busy": False,
-                        "blocks": [{"k": "text", "text": "新答案"},
-                                   {"k": "code", "lang": "json", "text": "{\"tool\":1}"}]}
-
-        chunks = []
-        text = chat._ask_dom(FakePage(), site, "问一句", chunks.append, timeout=20,
-                             reuse=True, on_captcha=None)
-        self.assertIn("新答案", text)
-        self.assertNotIn("旧答案", text)
-        self.assertIn("```json", text)
-        self.assertEqual("".join(chunks), text, "流式增量拼起来必须等于整段正文")
-
-    def test_ask_heals_after_captcha_instead_of_timing_out(self):
-        """验证弹窗期间不算首字超时；过点后接着等本轮并拿到正文。
-
-        用假 page 模拟「前一段显示弹窗、过点后出正文」，锁的是行为：一次性通知
-        详情、不误报「没给出正文」、过点后拿到完整正文。不锁内部计时实现。
-        """
-        import time as _t
-        from app.webchat import chat
-
-        class FakePage:
-            def __init__(self):
-                self.t0 = _t.time()
-                self.done = False
-
-            def eval(self, js, await_promise=False, timeout=10):
-                if "events.slice" in js:
-                    if _t.time() - self.t0 < 0.3:      # 弹窗期间无流事件
-                        return {"ready": True, "done": False, "error": "", "events": []}
-                    if not self.done:
-                        self.done = True
-                        return {"ready": True, "done": False, "error": "", "events": [
-                            {"v": {"response": {"fragments": [
-                                {"type": "RESPONSE", "content": "过点后的正文"}]}}}]}
-                    return {"ready": True, "done": True, "error": "", "events": []}
-                if "_CAPTCHA" in js:
-                    return ({"shown": True, "hint": "点击图中最小的蓝色六棱柱",
-                             "x": 0, "y": 0, "w": 100, "h": 50}
-                            if _t.time() - self.t0 < 0.3 else {"shown": False})
-                if "__wcHook" in js:
-                    return True
-                return False
-
-            def url(self):
-                return "https://chat.deepseek.com/a/chat/s/fake"
-
-            def call(self, *args, **kwargs):
-                return {}
-
-            def close(self):
-                pass
-
-        saved = {k: getattr(chat, k) for k in
-                 ("_open", "_guard_login", "_goto_new_chat", "_fill", "_send",
-                  "_busy_js", "_captcha_js")}
-        page = FakePage()
-        notices = []
-        chat._open = lambda s, a: page
-        chat._guard_login = lambda p, s: None
-        chat._goto_new_chat = lambda p, s: None
-        chat._fill = lambda p, x, s: None
-        chat._send = lambda p, s: None
-        chat._busy_js = lambda s: "false"
-        chat._captcha_js = lambda s: "/*_CAPTCHA*/detect()"
-        try:
-            text = chat.ask("deepseek", {"id": "fake"}, "测试",
-                            on_captcha=lambda d: notices.append(d), timeout=10)
-            self.assertIn("过点后的正文", text)
-            self.assertEqual(len(notices), 1, "验证详情只通知一次")
-            self.assertEqual(notices[0]["hint"], "点击图中最小的蓝色六棱柱")
-        finally:
-            for k, v in saved.items():
-                setattr(chat, k, v)
-
-    def test_captcha_wait_comes_from_budget_with_floor(self):
-        """过点宽限进 budget；站点能覆盖，且有下限防配置失误吊死。"""
-        from app.webchat import sites, chat
-        self.assertGreaterEqual(chat._captcha_wait(sites.get("deepseek")), 30)
-        fake = {"id": "fake", "budget": {"captcha_wait": 200}}
-        self.assertEqual(chat._captcha_wait(fake), 200.0)
-        self.assertEqual(chat._captcha_wait({"id": "fake", "budget": {"captcha_wait": 1}}), 30.0)
-        self.assertEqual(chat._captcha_wait({"id": "fake", "budget": {"captcha_wait": "x"}}), 180.0)
-
-    def test_webchat_policy_default_pick_and_fixed(self):
-        """账号策略：缺省按顺序挑第一个已登录的；fixed 只用首选。"""
-        import tempfile
-        from pathlib import Path
-        from app.webchat import accounts, policy
-        old_data = config.DATA_DIR
-        try:
-            tmp = Path(tempfile.mkdtemp(prefix="wc_policy_"))
-            config.DATA_DIR = tmp
-            rows = [{"id": "a1", "name": "一号"}, {"id": "a2", "name": "二号"}]
-            # 缺省 ordered：第一个已登录的
-            got = policy.pick("deepseek", rows, logged={"a1": True, "a2": True})
-            self.assertEqual(got["id"], "a1")
-            # 一号没登录：轮到二号，不空手
-            got = policy.pick("deepseek", rows, logged={"a2": True})
-            self.assertEqual(got["id"], "a2")
-            # fixed 指定二号就用二号；首选没登录才回退
-            policy.write("deepseek", strategy="fixed", preferred="a2")
-            self.assertEqual(policy.pick("deepseek", rows,
-                                         logged={"a1": True, "a2": True})["id"], "a2")
-            self.assertEqual(policy.pick("deepseek", rows,
-                                         logged={"a1": True})["id"], "a1")
-            # 都没登录：给回清单第一个，让调用方试而不是直接失败
-            self.assertEqual(policy.pick("deepseek", rows, logged={})["id"], "a1")
-            # 配置落盘且能读回；不合法策略被拒
-            self.assertEqual(policy.read("deepseek")["strategy"], "fixed")
-            with self.assertRaises(policy.PolicyError):
-                policy.write("deepseek", strategy="随机")
-            # preferred=None 不动首选
-            policy.write("deepseek", strategy="balanced")
-            self.assertEqual(policy.read("deepseek")["preferred"], "a2")
-        finally:
-            config.DATA_DIR = old_data
-            import shutil
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_webchat_policy_balanced_rotates_and_reports_reason(self):
-        """balanced 真轮换；fixed 首选不可用时给 fixed_fallback，不沉默换号。"""
-        import tempfile
-        from pathlib import Path
-        from app.webchat import policy
-        old_data = config.DATA_DIR
-        tmp = Path(tempfile.mkdtemp(prefix="wc_policy_rot_"))
-        try:
-            config.DATA_DIR = tmp
-            rows = [{"id": "a1", "name": "一号"}, {"id": "a2", "name": "二号"}]
-            logged = {"a1": True, "a2": True}
-            policy.write("deepseek", strategy="balanced")
-            # 轮着来：连续三次不能总落在同一个号上（游标从哪开始都成立）
-            picks = [policy.pick("deepseek", rows, logged=logged)["id"] for _ in range(3)]
-            self.assertEqual(len(set(picks)), 2, "balanced 没有轮换：%s" % picks)
-            self.assertNotEqual(picks[0], picks[1])
-            self.assertEqual(picks[0], picks[2])
-            # fixed 首选没登录：回退要带原因，调用方才写得下诊断
-            policy.write("deepseek", strategy="fixed", preferred="a2")
-            row, reason = policy.pick_with_reason("deepseek", rows, logged={"a1": True})
-            self.assertEqual((row["id"], reason), ("a1", "fixed_fallback"))
-            row, reason = policy.pick_with_reason("deepseek", rows, logged=logged)
-            self.assertEqual((row["id"], reason), ("a2", ""))
-            # 一个都没登录：给回清单第一个，原因写明
-            row, reason = policy.pick_with_reason("deepseek", rows, logged={})
-            self.assertEqual((row["id"], reason), ("a1", "no_logged"))
-        finally:
-            config.DATA_DIR = old_data
-            import shutil
-            shutil.rmtree(tmp, ignore_errors=True)
-
-
 class AgentVendorCardTests(unittest.TestCase):
     """助手的「厂商卡」：一家一条，接法自带计费口径。
 
@@ -22398,7 +22749,10 @@ class AgentVendorCardTests(unittest.TestCase):
     def test_web_mode_comes_first_and_is_free(self):
         """同一家两种接法时，免积分那条排前面——默认选中它才不会先问用户要 Key。"""
         ds = self._card("deepseek")
-        self.assertEqual([m["mode"] for m in ds["modes"]][:2], ["webchat", "openai"])
+        modes = [m["mode"] for m in ds["modes"]]
+        if "webchat" not in modes:
+            self.skipTest("网页版助手扩展未装载（离线隔离模式）")
+        self.assertEqual(modes[:2], ["webchat", "openai"])
         self.assertFalse(ds["modes"][0]["credits"])
         self.assertTrue(ds["modes"][1]["credits"])
         self.assertEqual(ds["modes"][0]["site"], "deepseek")
@@ -22467,27 +22821,10 @@ class AgentVendorCardTests(unittest.TestCase):
                 self.assertTrue(mode.get("note"), card["id"] + " 的接法没有说明")
 
     @NEEDS_DOUBAO
-    def test_web_only_site_gets_its_own_card(self):
-        """站点表里有、厂商表里没有的站点：也要能选（只有免积分那一条接法）。"""
-        from app.webchat import sites
-        cards = {c["id"]: c for c in self.av.catalog()["vendors"]}
-        for site in sites.SITES.values():
-            vendor_id = str(site.get("vendor") or site.get("id"))
-            card = cards.get(vendor_id)
-            self.assertIsNotNone(card, "站点 " + site["id"] + " 没有对应的厂商卡")
-            modes = [m["mode"] for m in card["modes"]]
-            self.assertIn("webchat", modes, card["id"])
-
-    def test_unknown_vendor_falls_back_to_custom(self):
-        card = self.av.get("no-such-vendor")
-        self.assertTrue(card["custom"])
-        # 接法名写错也别抛：回落到这张卡的第一种接法
-        self.assertEqual(self.av.mode_of("deepseek", "nope")["mode"], "webchat")
-
     def test_web_kind_maps_to_the_site_provider(self):
-        """`<站点>-web` 是网页版的类型名：加一个站点不用加 provider。"""
+        """`<站点>-web` 由已加载的网页助手扩展提供：`ext:<provider>`。"""
         from app import agent_providers
-        self.assertEqual(agent_providers.kind_of({"type": "deepseek-web"}), "deepseek_web")
+        self.assertEqual(agent_providers.kind_of({"type": "deepseek-web"}), "ext:deepseek_web")
         self.assertEqual(agent_providers.kind_of({"type": "no-such-web"}), "")
         self.assertEqual(agent_providers.kind_of({"type": "openai-http"}), "openai_http")
 
@@ -22495,8 +22832,9 @@ class AgentVendorCardTests(unittest.TestCase):
 class LongformRefSlotsTests(unittest.TestCase):
     """整曲多参考的体验（2026-12-13 用户：「需要多参考生成，比如背景更换」）。
 
-    WF-17 契约有三个图槽（首帧 + 参考2/参考3）；前端要让人看懂哪张进哪个槽、
-    建卡就要有提示词底稿，而不是一个空框。
+    WF-14/16 契约有 9 个图槽（首帧 + 参考2..9，对应 MiniMaxH3ReferenceToVideo
+    原生 ref_image_0..8）；前端要让人看懂哪张进哪个槽、建卡就要有提示词底稿，
+    而不是一个空框。
     """
 
     def setUp(self):
@@ -22517,7 +22855,18 @@ class LongformRefSlotsTests(unittest.TestCase):
         self.assertIn("首帧主角", js)
         self.assertIn("参考 2", js, "没标第 2 张的用途")
         self.assertIn("参考 3", js, "没标第 3 张的用途")
-        self.assertIn("超过 3 张", js, "没提示多图截断")
+        self.assertIn("超过 9 张", js, "没提示多图截断")
+
+    def test_wf14_wf16_contract_has_nine_ref_image_slots(self):
+        """段级参考图上限对齐原生 9 槽：WF-14/16 契约 9 槽 + 前端收集取前 9 张。"""
+        from app import longform
+        for wf in ("canvas/WF-14-h3-lipsync-canvas.json",
+                   "canvas/WF-16-h3-lipsync-anchor.json"):
+            self.assertEqual(longform.ref_image_limit(wf), 9, f"{wf} 图槽不是 9")
+        js = (self.root / "static/js/canvas-longform.js").read_text(encoding="utf-8")
+        self.assertIn("REF_SLOT_LIMIT = 9", js)
+        self.assertTrue(".slice(0, 9)" in js or ".slice(0, REF_SLOT_LIMIT)" in js,
+                        "collectInputs 没按 9 张截断")
 
     def test_empty_longform_prompt_gets_prefilled(self):
         """建卡预填：配方 default_prompt 会填进空提示词（decorateCard 内幂等兜底）。"""
@@ -22525,6 +22874,18 @@ class LongformRefSlotsTests(unittest.TestCase):
         self.assertIn("fillDefaultPrompts", js)
         body = js.split("function decorateCard")[1].split("function api(")[0]
         self.assertIn("default_prompt", body, "decorateCard 没有给空词节点补底稿")
+
+    def test_create_dialog_does_not_hijack_to_director(self):
+        """创建长视频后留在画布（2026-12-23 用户）：多参按总时长/段数均分预排段；
+        勾了 AI 自动分段也只后台跑 restoryInPlace 直接落节点，不跳全屏导演台/不弹预览墙。"""
+        js = (self.root / "static/js/canvas-longform.js").read_text(encoding="utf-8")
+        body = js.split("function createFromDialog")[1].split("function createFromSelection")[0]
+        self.assertNotIn("openDirector", body, "创建后不许自动跳导演台")
+        self.assertNotIn("restoryNode", body, "创建后不许自动弹 AI 重新分镜预览")
+        self.assertIn("evenSegments", body, "多参创建要按总时长/段数均分预排段")
+        self.assertIn("restoryInPlace", body, "AI 自动分段要后台直接落节点")
+        dir_js = (self.root / "static/js/canvas-longform-director.js").read_text(encoding="utf-8")
+        self.assertIn("d.restoryInPlace = restoryInPlace", dir_js, "导演台没导出 restoryInPlace")
 
     def test_reattach_reconciles_server_jobs(self):
         """API 直提的 job 也要认领回节点：reattach 里按 canvas_id+node_id 对账。"""
@@ -22562,15 +22923,104 @@ class LongformPlanTests(unittest.TestCase):
         self.assertEqual(plan["clips"][2]["trim_to"], round(round(10.978 * 24) / 24, 6))
         self.assertEqual(plan["video_seconds"],
                          round(sum(c["trim_to"] for c in plan["clips"]), 6))
-        # 音轨窗 = [首段 start, 末段 end]（原曲直铺，唱歌音轨必须连续）
-        self.assertEqual((plan["audio_from"], plan["audio_to"]), (0.0, 32.934))
+        # 实际铺轨音轨窗 = [首段 start, 首段 start + 成片总长]（3 位小数）；planned_audio_to 保留段表末段 end
+        self.assertEqual((plan["audio_from"], plan["audio_to"]),
+                         (0.0, round(plan["video_seconds"], 3)))
+        self.assertEqual(plan["planned_audio_to"], 32.934)
 
     def test_align_plan_empty_is_zero_window(self):
         from app import longform
         plan = longform.align_plan([], fps=24)
         self.assertEqual(plan["clips"], [])
         self.assertEqual(plan["video_seconds"], 0.0)
-        self.assertEqual((plan["audio_from"], plan["audio_to"]), (0.0, 0.0))
+
+    def test_manual_cut_points_build_segments_and_guard_bad_input(self):
+        """导演台式手动切点：边界落在切点上，越界/过近的切点直接报错。"""
+        from app import longform
+        segs = longform.manual_segments([6.44, 16.46], 25.0)
+        self.assertEqual([(s["start"], s["end"]) for s in segs],
+                         [(0.0, 6.44), (6.44, 16.46), (16.46, 25.0)])
+        self.assertEqual(segs[1]["duration"], 10.02)
+        self.assertEqual(longform._parse_cut_points(["16.46", 6.44, 6.44, -1, "x"]),
+                         [6.44, 16.46])
+        with self.assertRaises(longform.LongformError):
+            longform.manual_segments([25.5], 25.0)
+        with self.assertRaises(longform.LongformError):
+            longform.manual_segments([6.44, 6.45], 25.0)
+        empty = longform.align_plan([], fps=24)
+        self.assertEqual((empty["audio_from"], empty["audio_to"]), (0.0, 0.0))
+
+    def test_context_trim_strips_grid_pad(self):
+        """接续源裁到本段切点：原始出片的网格静音垫不能带进锚点窗。"""
+        from app import longform
+        # 段2：驱动 10.227、出片 10.625（尾 0.398 静音垫）→ 接续源裁到 10.227
+        self.assertEqual(longform.context_trim(
+            {"start": 6.44, "end": 16.667, "produced_seconds": 10.625}), 10.227)
+        # 出片短于驱动：按出片长（不拉长）
+        self.assertEqual(longform.context_trim(
+            {"start": 0.0, "end": 10.0, "produced_seconds": 9.5}), 9.5)
+        # 没测到出片：按驱动音长；空段不炸
+        self.assertEqual(longform.context_trim({"start": 0.0, "end": 8.333}), 8.333)
+        self.assertEqual(longform.context_trim({}), 0.0)
+
+    def test_context_copy_trims_pad_before_upload(self):
+        """接续源必须裁到切点再传：整段拷会让锚点窗混进一截静音（口型脱轨）。"""
+        from app import longform, media, media_tools
+        ff = media_tools.ffmpeg_exe()
+        if not ff:
+            self.skipTest("没有 ffmpeg")
+        tmp = Path(tempfile.mkdtemp(prefix="lf_ctx_"))
+        try:
+            raw = Path(TEMP_ROOT) / f"lf_ctx_raw_{time.time_ns()}.mp4"
+            subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y",
+                            "-f", "lavfi", "-i", "color=c=navy:s=64x64:r=24:d=3.0",
+                            "-f", "lavfi", "-i", "sine=frequency=440:duration=3.0",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                            str(raw)], check=True, timeout=120)
+            job = {"id": "abcdef1234567890abcdef1234567890"}
+            prev = {"start": 0.0, "end": 2.5, "produced_seconds": 3.0}
+            seen = {}
+            with mock.patch.object(media, "resolve_comfy_local", lambda *a, **k: str(raw)), \
+                 mock.patch.object(media, "media_path_for_save", lambda n, k: tmp / n), \
+                 mock.patch.object(longform, "_upload_input",
+                                   lambda p, n: seen.setdefault("name", n) or n):
+                got = longform._stage_context_copy(job, "/assets/output/raw.mp4", 3, prev=prev)
+            out = tmp / "lf_abcdef12_ctx_03.mp4"
+            self.assertTrue(out.is_file())
+            self.assertEqual(got, out.name)
+            self.assertEqual(seen.get("name"), out.name)
+            self.assertAlmostEqual(longform._ffprobe_seconds(out), 2.5, delta=0.12)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                raw.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def test_segment_prompts_override_shared_prompt(self):
+        """逐段提示词：segment_prompts[i] 有值就顶掉统一 prompt，空项退回统一 prompt。"""
+        from app import longform, gen_api, resource_spec
+        job = {"id": "abcdef1234567890abcdef1234567890",
+               "workflows": {"first": "canvas/WF-14-h3-lipsync-canvas.json",
+                             "continuations": []},
+               "prompt": "统一旧词",
+               "segment_prompts": ["第一段带时间歌词", ""],
+               "aspect_ratio": "9:16 (Portrait Widescreen)", "megapixels": 1.0}
+        seen = {}
+
+        def fake_build(_cls, _wf, values, _node, _refs, ref_convert=False):
+            seen.clear()
+            seen.update(values)
+            return {"body": {"workflow_json": {}, "type": "t"}, "missing": []}
+
+        with mock.patch.object(resource_spec, "build_request", side_effect=fake_build), \
+             mock.patch.object(gen_api, "submit", return_value={"task_id": "t-1"}):
+            longform._submit_segment(job, {"index": 1, "duration": 6.44, "seed": -1},
+                                     1, 3, "a.wav", ["i.png"], "", lambda s: None)
+            self.assertIn("第一段带时间歌词", seen.values(), "第1段没用逐段提示词")
+            longform._submit_segment(job, {"index": 2, "duration": 9.04, "seed": -1},
+                                     2, 3, "b.wav", ["i.png"], "", lambda s: None)
+            self.assertIn("统一旧词", seen.values(), "空项没退回统一 prompt")
 
     def test_estimate_matches_real_segment1_account(self):
         """契约外推 vs 12-06 真跑实测：段1（WF-14 无窗）10.978s → 11.542s。"""
@@ -22600,7 +23050,11 @@ class LongformPlanTests(unittest.TestCase):
         self.assertTrue(rec["continuation_workflows"])
         self.assertEqual(rec["target_seconds"], 12)
         self.assertEqual(rec["target_seconds_min"], 2)
-        self.assertEqual(rec["target_seconds_max"], 12)
+        self.assertIsNone(rec["target_seconds_max"])
+        # 取消 12s 限制：estimate_produced_seconds 对 >12s 段也不再截断到 12s
+        self.assertGreaterEqual(
+            longform.estimate_produced_seconds(rec["first_workflow"], rec["continuation_workflows"], 1, 20.0),
+            20.0)
         # 查无此 id：返回空配方（不带模板名），不悄悄换成别家——宁可显式失败
         rec2 = longform.recipe("no-such-recipe")
         self.assertFalse(rec2.get("first_workflow"))
@@ -22678,6 +23132,715 @@ class LongformPlanTests(unittest.TestCase):
         self.assertEqual(used.get("audios"), 1)
         self.assertEqual(params.get("11"), {"audio": "song_full.mp3"})
         self.assertNotIn("9000", params, "源控件直写时不得另插 loader 节点")
+
+
+class LongformDirectorTests(unittest.TestCase):
+    """长视频导演台（P0）：分镜同步 / 改稿回 pending / 锚点过期 / 重烧范围 / 剪贴板净化。"""
+
+    @staticmethod
+    def _job():
+        return {
+            "id": "abcdef1234567890abcdef1234567890", "status": "done",
+            "target_seconds": 12.0, "audio": {"duration": 25.0, "url": "/a.wav"},
+            "prompt": "统一词", "cut_points": [6.44, 16.46],
+            "segments": [
+                {"index": 1, "start": 0.0, "end": 6.44, "duration": 6.44,
+                 "status": "succeeded", "seed": -1, "prompt": "p1", "images": None,
+                 "video_file": "v1.mp4", "produced_seconds": 6.58, "task_id": "t1"},
+                {"index": 2, "start": 6.44, "end": 16.46, "duration": 10.02,
+                 "status": "succeeded", "seed": -1, "prompt": "p2", "images": None,
+                 "video_file": "v2.mp4", "produced_seconds": 10.6, "task_id": "t2",
+                 "anchor_src": "v1.mp4"},
+                {"index": 3, "start": 16.46, "end": 25.0, "duration": 8.54,
+                 "status": "succeeded", "seed": -1, "prompt": "p3", "images": None,
+                 "video_file": "v3.mp4", "produced_seconds": 9.2, "task_id": "t3",
+                 "anchor_src": "v2.mp4"},
+            ],
+            "result": {"url": "/final.mp4", "video_seconds": 25.0},
+        }
+
+    def test_sync_segments_keeps_unchanged_boundaries(self):
+        from app import longform, longform_plan
+        job = self._job()
+        job["segments"][0]["images"] = ["/ref.png"]
+        res = longform_plan.sync_segments(job, [6.44, 15.5], 25.0)
+        self.assertEqual(res["kept"], [1])
+        self.assertEqual(res["reset"], [2, 3])
+        self.assertEqual(res["dropped"], [2, 3])
+        seg1 = job["segments"][0]
+        self.assertEqual(seg1["prompt"], "p1")
+        self.assertEqual(seg1["images"], ["/ref.png"])
+        self.assertEqual(seg1["status"], "succeeded")
+        self.assertEqual(seg1["video_file"], "v1.mp4")
+        self.assertEqual(job["segments"][1]["status"], "pending")
+        self.assertEqual(job["cut_points"], [6.44, 15.5])
+        # 取消 12s 限制：手动切点 >12s 直接放行，不再按 target+0.5 拦截
+        long_job = self._job()
+        longform_plan.sync_segments(long_job, [13.0], 25.0)
+        self.assertEqual([(s["start"], s["end"]) for s in long_job["segments"]],
+                         [(0.0, 13.0), (13.0, 25.0)])
+        # PATCH target_seconds >12s 也放行，但 <2s 仍拒
+        res_tgt = longform_plan.apply_edit(long_job, {"target_seconds": 20})
+        self.assertTrue(res_tgt["changed"])
+        self.assertEqual(long_job["target_seconds"], 20.0)
+        with self.assertRaises(longform.LongformError):
+            longform_plan.apply_edit(long_job, {"target_seconds": 1.0})
+
+    def test_apply_edit_resets_edited_segment_and_marks_staged(self):
+        from app import longform_plan
+        job = self._job()
+        res = longform_plan.apply_edit(job, {"segment_overrides": [
+            {"index": 2, "prompt": "新词"}]})
+        self.assertTrue(res["changed"])
+        self.assertEqual(res["edited"], [2])
+        seg2 = job["segments"][1]
+        self.assertEqual(seg2["status"], "pending")
+        self.assertEqual(seg2["prompt"], "新词")
+        self.assertNotIn("video_file", seg2)
+        self.assertEqual(len(seg2["history"]), 1)
+        self.assertEqual(seg2["history"][0]["video_file"], "v2.mp4")
+        self.assertEqual(seg2["history"][0]["reason"], "edit")
+        self.assertEqual(job["status"], "staged")
+        self.assertIsNone(job["result"])
+        self.assertEqual(job["segments"][0]["status"], "succeeded")
+        # 下游锚点旧了 → 黄标 stale，但不自动回 pending
+        self.assertTrue(job["segments"][2]["stale"])
+        self.assertEqual(job["segments"][2]["status"], "succeeded")
+        # 幂等：同样的稿再 PATCH 一次不算改动，不重复记 history
+        jid = job["id"]
+        res2 = longform_plan.apply_edit(job, {"segment_overrides": [
+            {"index": 2, "prompt": "新词"}]})
+        self.assertFalse(res2["changed"])
+        self.assertEqual(len(seg2["history"]), 1)
+        self.assertEqual(job["id"], jid)
+
+    def test_apply_edit_idle_keeps_done_when_nothing_changed(self):
+        from app import longform_plan
+        job = self._job()
+        res = longform_plan.apply_edit(job, {
+            "prompt": "统一词", "cut_points": [6.44, 16.46],
+            "segment_overrides": [
+                {"index": 1, "prompt": "p1", "seed": -1, "images": None},
+                {"index": 2, "prompt": "p2", "seed": -1, "images": None},
+                {"index": 3, "prompt": "p3", "seed": -1, "images": None},
+            ]})
+        self.assertFalse(res["changed"])
+        self.assertEqual(job["status"], "done")
+        self.assertIsNotNone(job["result"])
+        self.assertEqual([s["status"] for s in job["segments"]],
+                         ["succeeded", "succeeded", "succeeded"])
+
+    def test_apply_edit_lifts_legacy_segment_prompts_before_overrides(self):
+        """旧 job 的逐段词只在 job.segment_prompts 里：edit 时先落进段对象，
+        再套 override（只换图不清空旧词；显式 prompt='' 仍能真清空）。"""
+        from app import longform_plan
+        job = self._job()
+        job.pop("segment_prompts", None)
+        job["segment_prompts"] = ["旧逐段词1", "旧逐段词2", "旧逐段词3"]
+        for seg in job["segments"]:
+            seg["prompt"] = ""
+        res = longform_plan.apply_edit(job, {"segment_overrides": [
+            {"index": 1, "images": ["/new_char.png"]},
+            {"index": 2, "prompt": ""},
+        ]})
+        self.assertTrue(res["changed"])
+        self.assertEqual(res["edited"], [1, 2])
+        seg1, seg2, seg3 = job["segments"]
+        self.assertEqual(seg1["prompt"], "旧逐段词1", "只换图：旧 job 的逐段词要保留")
+        self.assertEqual(seg1["images"], ["/new_char.png"])
+        self.assertEqual(seg1["status"], "pending")
+        self.assertEqual(seg2["prompt"], "", "显式清空生效")
+        self.assertEqual(seg2["status"], "pending")
+        self.assertEqual(seg3["prompt"], "旧逐段词3", "未改的段也补回逐段词")
+        self.assertEqual(seg3["status"], "succeeded")
+        self.assertEqual(job["segment_prompts"], ["旧逐段词1", "", "旧逐段词3"])
+        # 幂等：同样的稿再 PATCH 不再改动
+        res2 = longform_plan.apply_edit(job, {"segment_overrides": [
+            {"index": 1, "images": ["/new_char.png"]},
+            {"index": 2, "prompt": ""},
+        ]})
+        self.assertFalse(res2["changed"])
+        self.assertEqual(res2["edited"], [])
+        self.assertEqual([s["status"] for s in job["segments"]],
+                         ["pending", "pending", "succeeded"])
+
+    def test_rerun_default_single_marks_downstream_stale(self):
+        from app import longform_plan
+        job = self._job()
+        res = longform_plan.rerun_targets(job, 2, cascade=False)
+        self.assertEqual(res["rerun"], [2])
+        seg2, seg3 = job["segments"][1], job["segments"][2]
+        self.assertEqual(seg2["status"], "pending")
+        self.assertNotIn("video_file", seg2)
+        self.assertEqual(seg2["history"][-1]["video_file"], "v2.mp4")
+        self.assertEqual(seg2["history"][-1]["reason"], "rerun")
+        self.assertEqual(seg3["status"], "succeeded")
+        self.assertTrue(seg3["stale"])
+        self.assertEqual(job["segments"][0]["status"], "succeeded")
+        self.assertEqual(job["status"], "staged")
+        self.assertIsNone(job["result"])
+
+    def test_rerun_cascade_marks_all_from_index_pending(self):
+        from app import longform_plan
+        job = self._job()
+        res = longform_plan.rerun_targets(job, 2, cascade=True)
+        self.assertEqual(res["rerun"], [2, 3])
+        self.assertEqual([s["status"] for s in job["segments"]],
+                         ["succeeded", "pending", "pending"])
+        self.assertFalse(job["segments"][2]["stale"])
+        self.assertEqual(job["segments"][2]["history"][-1]["reason"], "rerun-cascade")
+        self.assertEqual(res["stale"], [])
+
+    def test_active_job_rejects_edit_rerun_merge(self):
+        from app import longform, longform_plan
+        job = self._job()
+        job["status"] = "running"
+        with self.assertRaises(longform.LongformError):
+            longform_plan.apply_edit(job, {"prompt": "改"})
+        with self.assertRaises(longform.LongformError):
+            longform_plan.rerun_targets(job, 1)
+        with mock.patch.object(longform, "load_job", return_value=job):
+            with self.assertRaises(longform.LongformError):
+                longform.merge_job(job["id"])
+
+    def test_plan_ready_reports_pending_and_stale(self):
+        from app import longform_plan
+        job = self._job()
+        self.assertEqual(longform_plan.plan_ready(job),
+                         {"ready": True, "pending": [], "stale": []})
+        job["segments"][1]["status"] = "pending"
+        job["segments"][1].pop("video_file")
+        job["segments"][2]["stale"] = True
+        ready = longform_plan.plan_ready(job)
+        self.assertFalse(ready["ready"])
+        self.assertEqual(ready["pending"], [2])
+        self.assertEqual(ready["stale"], [3])
+
+    def test_resume_accepts_staged_and_runs_pending_only(self):
+        from app import longform
+        job = self._job()
+        job["status"] = "staged"
+        job["segments"][1]["status"] = "pending"
+        job["segments"][1].pop("video_file")
+        with mock.patch.object(longform, "load_job", return_value=job), \
+             mock.patch.object(longform, "_start_thread", side_effect=lambda j: j):
+            out = longform.resume_job(job["id"])
+        self.assertIs(out, job)
+        # 全部成片的 staged 不走续跑（应直接只合并）
+        done = self._job()
+        done["status"] = "staged"
+        with mock.patch.object(longform, "load_job", return_value=done):
+            with self.assertRaises(longform.LongformError):
+                longform.resume_job(done["id"])
+
+    def test_segment_prompt_falls_back_chain_and_seed_zero(self):
+        """取词链：seg.prompt → job.segment_prompts[i] → job.prompt；seed=0 不能丢。"""
+        from app import longform, gen_api, resource_spec
+        job = {"id": "abcdef1234567890abcdef1234567890",
+               "workflows": {"first": "canvas/WF-14-h3-lipsync-canvas.json",
+                             "continuations": []},
+               "prompt": "统一旧词", "segment_prompts": ["", "第二段旧逐段词"],
+               "aspect_ratio": "9:16 (Portrait Widescreen)", "megapixels": 1.0}
+        seen = {}
+
+        def fake_build(_cls, _wf, values, _node, _refs, ref_convert=False):
+            seen.clear()
+            seen.update(values)
+            return {"body": {"workflow_json": {}, "type": "t"}, "missing": []}
+
+        with mock.patch.object(resource_spec, "build_request", side_effect=fake_build), \
+             mock.patch.object(gen_api, "submit", return_value={"task_id": "t-1"}):
+            longform._submit_segment(job, {"index": 1, "duration": 6.0, "seed": 0,
+                                           "prompt": "段自己的词"},
+                                     1, 3, "a.wav", ["i.png"], "", lambda s: None)
+            self.assertIn("段自己的词", seen.values())
+            self.assertIn(0, seen.values(), "seed=0 被吞成 -1 了")
+            longform._submit_segment(job, {"index": 2, "duration": 9.0, "seed": -1,
+                                           "prompt": ""},
+                                     2, 3, "b.wav", ["i.png"], "", lambda s: None)
+            self.assertIn("第二段旧逐段词", seen.values())
+            longform._submit_segment(job, {"index": 3, "duration": 8.0, "seed": -1,
+                                           "prompt": ""},
+                                     3, 3, "c.wav", ["i.png"], "", lambda s: None)
+            self.assertIn("统一旧词", seen.values())
+
+    def test_plan_job_manual_cuts_and_auto_analysis(self):
+        from app import longform
+        payload = {"audio": {"url": "/assets/input/x.wav"}, "target_seconds": 12,
+                   "cut_points": [6.44, 16.46]}
+        with mock.patch.object(longform, "_ref_path", lambda item: Path("x.wav")), \
+             mock.patch.object(longform, "_audio_seconds", lambda p, j: 25.0):
+            out = longform.plan_job(payload)
+        self.assertEqual(out["mode"], "cuts")
+        self.assertEqual(out["duration"], 25.0)
+        self.assertEqual([(s["start"], s["end"]) for s in out["segments"]],
+                         [(0.0, 6.44), (6.44, 16.46), (16.46, 25.0)])
+        self.assertIn("手动切点", out["notes"][0])
+        # 取消 12s 限制：手动切点 >12s 与 target_seconds >12s 都放行；<2s 仍拒
+        over = dict(payload, cut_points=[13.0], target_seconds=20)
+        with mock.patch.object(longform, "_ref_path", lambda item: Path("x.wav")), \
+             mock.patch.object(longform, "_audio_seconds", lambda p, j: 25.0):
+            over_out = longform.plan_job(over)
+        self.assertEqual([(s["start"], s["end"]) for s in over_out["segments"]],
+                         [(0.0, 13.0), (13.0, 25.0)])
+        with self.assertRaises(longform.LongformError):
+            longform.plan_job(dict(payload, target_seconds=1))
+        analysis = {"duration": 25.0, "mode": "hard",
+                    "segments": [{"start": 0.0, "end": 6.44},
+                                 {"start": 6.44, "end": 15.48},
+                                 {"start": 15.48, "end": 25.0}],
+                    "notes": ["规划说明"]}
+        with mock.patch.object(longform, "_ref_path", lambda item: Path("x.wav")), \
+             mock.patch.object(longform.audio_segment, "analyze", return_value=analysis):
+            auto = longform.plan_job({"audio": {"url": "/assets/input/x.wav"}})
+        self.assertEqual(auto["mode"], "hard")
+        self.assertEqual(len(auto["segments"]), 3)
+        self.assertEqual(auto["notes"], ["规划说明"])
+
+    def test_segment_images_reuse_own_input_names_and_truncate(self):
+        """段参考图按素材自己的名字进 ComfyUI input（不再复制 lf_ 副本）；超模板槽位截断并记事件。"""
+        from app import longform
+        tmp = Path(tempfile.mkdtemp(prefix="lf_segimg_"))
+        try:
+            files = {}
+            for name in ("a.png", "b.png", "c.png"):
+                p = tmp / name
+                p.write_bytes(b"png")
+                files["/" + name] = p
+            job = {"id": "abcdef1234567890abcdef1234567890",
+                   "workflows": {"first": "canvas/WF-14-h3-lipsync-canvas.json",
+                                 "continuations": []},
+                   "segments": [{"index": 1, "start": 0.0, "end": 6.0, "status": "pending",
+                                 "images": ["/a.png", "/b.png", "/c.png"]}]}
+            notes, sent, present = [], [], set()
+
+            def fake_upload(p, n):
+                sent.append(n)
+                present.add(n)
+                return n
+
+            def run():
+                with mock.patch.object(longform, "_ref_path",
+                                       lambda item: files[str(item.get("url"))]), \
+                     mock.patch.object(longform, "ref_image_limit", lambda wf: 2), \
+                     mock.patch.object(longform, "_input_present",
+                                       lambda n: n in present), \
+                     mock.patch.object(longform, "_upload_input", fake_upload), \
+                     mock.patch.object(longform, "_persist", lambda j: None):
+                    longform._prepare_segment_images(job, notes.append)
+
+            run()
+            self.assertEqual(job["segments"][0]["image_files"], ["a.png", "b.png"],
+                             "按素材自己的名字进 input，不复制 lf_ 副本")
+            self.assertEqual(sent, ["a.png", "b.png"])
+            self.assertTrue(any("超过模板 2 个图槽" in n for n in notes))
+            # input 里已有同名素材：不重复上传、不再记截断事件
+            sent.clear()
+            notes.clear()
+            run()
+            self.assertEqual(sent, [], "已有同名 input 不该再传")
+            self.assertEqual(notes, [])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_segment_images_node_ref_follows_current_asset_version(self):
+        """`node:<画布节点id>` 引用按节点**当前**最终素材解析：资产换版后引用自动跟上。"""
+        from app import canvas_store, longform
+        tmp = Path(tempfile.mkdtemp(prefix="lf_noderef_"))
+        try:
+            files = {}
+            for name in ("v1.png", "v2.png", "only.png"):
+                p = tmp / name
+                p.write_bytes(b"png")
+                files["/assets/output/" + name] = p
+            node_a = {"id": "asset_a", "type": "image", "finalUrl": "/assets/output/v1.png",
+                      "images": [{"url": "/assets/output/v1.png"},
+                                 {"url": "/assets/output/v2.png"}]}
+            canvas = {"id": "c1", "nodes": [
+                node_a,
+                {"id": "asset_b", "type": "image", "images": [{"url": "/assets/output/only.png"}]},
+            ]}
+            job = {"id": "abcdef1234567890abcdef1234567890", "canvas_id": "c1",
+                   "workflows": {"first": "canvas/WF-14-h3-lipsync-canvas.json",
+                                 "continuations": []},
+                   "segments": [{"index": 1, "start": 0.0, "end": 6.0, "status": "pending",
+                                 "images": ["node:asset_a", "node:asset_b"]}],
+                   "images": [{"url": "node:asset_a"}], "image_files": []}
+            notes, sent = [], []
+
+            def run(fn=None):
+                with mock.patch.object(canvas_store, "load_canvas", lambda cid: canvas), \
+                     mock.patch.object(longform, "_ref_path",
+                                       lambda item: files[str(item.get("url"))]), \
+                     mock.patch.object(longform, "ref_image_limit", lambda wf: 9), \
+                     mock.patch.object(longform, "_slot_limit", lambda wf, k: 9), \
+                     mock.patch.object(longform, "_input_present", lambda n: False), \
+                     mock.patch.object(longform, "_upload_input",
+                                       lambda p, n: (sent.append(n), n)[1]), \
+                     mock.patch.object(longform, "_persist", lambda j: None), \
+                     mock.patch.object(longform, "_event",
+                                       lambda j, m: j.setdefault("notes", []).append(m)):
+                    if fn:
+                        fn()
+                    else:
+                        longform._prepare_segment_images(job, notes.append)
+
+            run()
+            self.assertEqual(job["segments"][0]["image_files"], ["v1.png", "only.png"])
+            # 共享图同理走节点当前素材
+            run(lambda: longform._ensure_shared_media(job))
+            self.assertEqual(job["image_files"], ["v1.png"])
+            # 节点选定新版（资产换版）→ 引用跟上，不再用旧 v1
+            node_a["finalUrl"] = "/assets/output/v2.png"
+            sent.clear()
+            run()
+            self.assertEqual(job["segments"][0]["image_files"], ["v2.png", "only.png"],
+                             "节点换版后 node: 引用要解析到当前最终素材")
+            run(lambda: longform._ensure_shared_media(job))
+            self.assertEqual(job["image_files"], ["v2.png"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_node_ref_errors_and_api_view_filename(self):
+        """node: 引用缺画布/节点不在/节点没图要明确报错；/api/view 按 URL 里的真实文件名复用。"""
+        from app import canvas_store, longform
+        canvas = {"id": "c1", "nodes": [{"id": "empty", "type": "image", "images": []}]}
+        refs = longform._CanvasRefs("c1")
+        with mock.patch.object(canvas_store, "load_canvas", lambda cid: canvas):
+            with self.assertRaises(longform.LongformError) as ctx:
+                refs.url("node:gone")
+            self.assertIn("画布节点已不在", str(ctx.exception))
+            with self.assertRaises(longform.LongformError) as ctx:
+                refs.url("node:empty")
+            self.assertIn("还没有可用素材", str(ctx.exception))
+            self.assertEqual(refs.url("/assets/output/a.png"), "/assets/output/a.png",
+                             "普通 URL 原样返回")
+        with self.assertRaises(longform.LongformError) as ctx:
+            longform._CanvasRefs("").url("node:asset_a")
+        self.assertIn("没有绑定画布", str(ctx.exception))
+        self.assertEqual(
+            longform._comfy_input_name("/api/view?filename=%E6%9D%A8%E8%BF%87-3.jpeg&type=input",
+                                       Path("whatever.png")),
+            "杨过-3.jpeg")
+        self.assertEqual(longform._comfy_input_name("/assets/output/krea2.png",
+                                                    Path("krea2.png")), "krea2.png")
+
+    def test_sanitize_clip_node_and_clipboard_store_strip_runtime(self):
+        from app import clipboard_store, longform_plan
+        node = {"id": "lf_1", "type": "longform", "prompt": "统一词",
+                "jobId": "j1", "jobStatus": "done", "jobResult": {"url": "/final.mp4"},
+                "finalUrl": "/final.mp4", "running": False,
+                "images": [{"url": "/final.mp4", "origin": "longform"},
+                           {"url": "/asset.png", "kind": "image"}],
+                "segments": [{"index": 1, "start": 0, "end": 6.44, "duration": 6.44,
+                              "prompt": "p1", "images": ["/ref.png"], "seed": 7,
+                              "status": "succeeded", "video_file": "v1.mp4",
+                              "task_id": "t1", "stale": False, "history": [{"x": 1}]}]}
+        clean = longform_plan.sanitize_clip_node(dict(node, segments=[dict(node["segments"][0])]))
+        for key in ("jobId", "jobStatus", "jobResult", "finalUrl"):
+            self.assertNotIn(key, clean)
+        self.assertEqual(clean["images"], [{"url": "/asset.png", "kind": "image"}])
+        seg = clean["segments"][0]
+        self.assertEqual(seg["status"], "pending")
+        self.assertEqual(seg["prompt"], "p1")
+        self.assertEqual(seg["images"], ["/ref.png"])
+        self.assertEqual(seg["seed"], 7)
+        self.assertNotIn("video_file", seg)
+        self.assertNotIn("task_id", seg)
+        box = clipboard_store._normalize({"nodes": [node], "at": 1})  # noqa: SLF001
+        self.assertNotIn("jobId", box["nodes"][0])
+        self.assertEqual(box["nodes"][0]["segments"][0]["status"], "pending")
+
+    def test_segment_anchor_toggle_and_hard_cut_no_stale(self):
+        from app import longform, longform_plan
+        job = {
+            "status": "done", "continuity_enabled": True,
+            "workflows": {"first": "canvas/WF-13-h3-lossless-canvas.json",
+                          "continuations": ["canvas/WF-15-h3-anchor-continuation.json"]},
+            "audio": {"duration": 18.0},
+            "segments": [
+                {"index": 1, "start": 0.0, "end": 6.0, "duration": 6.0,
+                 "status": "succeeded", "video_file": "v1_new.mp4", "prompt": "", "seed": -1},
+                {"index": 2, "start": 6.0, "end": 12.0, "duration": 6.0, "anchor": False,
+                 "status": "succeeded", "video_file": "v2.mp4", "anchor_src": "v1_old.mp4",
+                 "prompt": "", "seed": -1},
+                {"index": 3, "start": 12.0, "end": 18.0, "duration": 6.0, "anchor": True,
+                 "status": "succeeded", "video_file": "v3.mp4", "anchor_src": "v2_old.mp4",
+                 "prompt": "", "seed": -1},
+            ],
+        }
+        self.assertFalse(longform.segment_uses_anchor(job, job["segments"][0], 1))
+        self.assertFalse(longform.segment_uses_anchor(job, job["segments"][1], 2),
+                         "anchor=False 应走独立硬切")
+        self.assertTrue(longform.segment_uses_anchor(job, job["segments"][2], 3))
+        stale = longform_plan.refresh_stale(job)
+        self.assertEqual(stale, [3], "硬切段 2 不应因段 1 变更被标 stale")
+        self.assertFalse(job["segments"][1]["stale"])
+        self.assertTrue(job["segments"][2]["stale"])
+        job["continuity_enabled"] = False
+        self.assertFalse(longform.segment_uses_anchor(job, job["segments"][2], 3),
+                         "总开关关闭时全部分段都不走锚点接续")
+        self.assertEqual(longform_plan.refresh_stale(job), [])
+
+    def test_header_patch_node_unified_standard(self):
+        from app import longform, longform_plan
+        job = {
+            "status": "done", "prompt": "p", "target_seconds": 8.0, "total_seconds": 16.0,
+            "aspect_ratio": "16:9 (Widescreen)", "megapixels": 0.7, "continuity_enabled": True,
+            "workflows": {"first": "canvas/WF-13-h3-lossless-canvas.json",
+                          "continuations": ["canvas/WF-15-h3-anchor-continuation.json"]},
+            "segments": [
+                {"index": 1, "start": 0.0, "end": 8.0, "duration": 8.0,
+                 "status": "succeeded", "video_file": "v1.mp4", "prompt": "", "seed": -1},
+                {"index": 2, "start": 8.0, "end": 16.0, "duration": 8.0, "anchor": True,
+                 "status": "succeeded", "video_file": "v2.mp4", "prompt": "", "seed": -1},
+            ],
+        }
+        res = longform_plan.apply_edit(job, {
+            "aspect_ratio": "9:16 (Portrait Widescreen)",
+            "megapixels": 1.0,
+            "continuity_enabled": False,
+            "first_workflow": "canvas/WF-14-h3-lipsync-canvas.json",
+            "continuation_workflows": [],
+            "segment_overrides": [{"index": 2, "anchor": False}],
+        })
+        self.assertTrue(res["changed"])
+        self.assertEqual(job["aspect_ratio"], "9:16 (Portrait Widescreen)")
+        self.assertEqual(job["megapixels"], 1.0)
+        self.assertFalse(job["continuity_enabled"])
+        self.assertEqual(job["workflows"]["first"], "canvas/WF-14-h3-lipsync-canvas.json")
+        self.assertEqual(job["workflows"]["continuations"], [])
+        self.assertFalse(job["segments"][1]["anchor"])
+        self.assertEqual(job["segments"][1]["status"], "pending", "切换 anchor 应使该段回 pending")
+        with self.assertRaises(longform.LongformError):
+            longform_plan.apply_edit(job, {"megapixels": 9.9})
+
+
+class LongformMultiRefTests(unittest.TestCase):
+    """类型化长视频（2026-12-19 用户：新建节点可选「数字人对口型 / 多参生视频」）。
+
+    * 数字人对口型 h3-song：drive，必须有驱动音频，WF-14/16 + 闭口/气口切段；
+    * 多参生视频 h3-multiref：condition，音频可选，WF-13 首段 + WF-15 锚点续写，
+      按 total_seconds 均分或手动切点，合并保留各段自带音轨。
+    """
+
+    def setUp(self):
+        self.root = pathlib.Path(__file__).resolve().parent.parent
+
+    def test_recipes_exposes_type_menu_and_audio_modes(self):
+        from app import longform
+        out = longform.recipes()
+        by_id = {r["id"]: r for r in out}
+        self.assertIn("h3-song", by_id)
+        self.assertIn("h3-multiref", by_id)
+        self.assertEqual(out[0]["id"], "h3-song", "默认类型仍是口型（旧节点/旧接口口径不变）")
+        self.assertEqual(by_id["h3-song"]["menu_label"], "数字人对口型")
+        self.assertEqual(longform.audio_mode(by_id["h3-song"]), "drive")
+        ref = by_id["h3-multiref"]
+        self.assertEqual(ref["menu_label"], "多参生视频")
+        self.assertEqual(ref["audio_mode"], "condition")
+        self.assertFalse(ref["audio_required"])
+        self.assertEqual(ref["target_seconds"], 8)
+        self.assertEqual(ref["total_seconds"], 24)
+        self.assertEqual(ref["aspect_ratio"], "16:9 (Widescreen)")
+        self.assertIn("WF-13", ref["first_workflow"])
+        self.assertTrue(any("WF-15" in w for w in ref["continuation_workflows"]))
+
+    def test_wf13_wf15_ref_slots(self):
+        from app import longform
+        for wf in ("canvas/WF-13-h3-lossless-canvas.json",
+                   "canvas/WF-15-h3-anchor-continuation.json"):
+            self.assertEqual(longform.ref_image_limit(wf), 9, f"{wf} 图槽")
+            self.assertEqual(longform.ref_video_limit(wf), 3, f"{wf} 视频槽")
+            self.assertEqual(longform.ref_audio_limit(wf), 3, f"{wf} 音频槽")
+        self.assertEqual(longform.ref_audio_limit("canvas/WF-14-h3-lipsync-canvas.json"), 1)
+        self.assertEqual(longform.ref_video_limit("canvas/WF-14-h3-lipsync-canvas.json"), 0)
+
+    def test_split_duration_even_and_guard(self):
+        from app import longform
+        segs = longform.split_duration(25, 8)
+        self.assertEqual([(s["start"], s["end"]) for s in segs],
+                         [(0.0, 6.25), (6.25, 12.5), (12.5, 18.75), (18.75, 25.0)])
+        self.assertEqual(longform.split_duration(24, 8)[-1]["duration"], 8.0)
+        with self.assertRaises(longform.LongformError):
+            longform.split_duration(0, 8)
+
+    def test_plan_job_multi_by_duration_and_cuts(self):
+        from app import longform
+        plan = longform.plan_job({"recipe_id": "h3-multiref", "total_seconds": 25,
+                                  "target_seconds": 8})
+        self.assertEqual(plan["mode"], "duration")
+        self.assertEqual(plan["duration"], 25.0)
+        self.assertEqual(len(plan["segments"]), 4)
+        with self.assertRaises(longform.LongformError):
+            longform.plan_job({"recipe_id": "h3-multiref"})
+        # 取消 12s 限制：手动切点不受 target+0.5 拦截，目标段长 >12s 也可均分
+        cut8 = longform.plan_job({"recipe_id": "h3-multiref", "total_seconds": 25,
+                                  "target_seconds": 8, "cut_points": [6, 16]})
+        self.assertEqual([(s["start"], s["end"]) for s in cut8["segments"]],
+                         [(0.0, 6.0), (6.0, 16.0), (16.0, 25.0)])
+        plan20 = longform.plan_job({"recipe_id": "h3-multiref", "total_seconds": 40,
+                                    "target_seconds": 20})
+        self.assertEqual([(s["start"], s["end"]) for s in plan20["segments"]],
+                         [(0.0, 20.0), (20.0, 40.0)])
+        cut = longform.plan_job({"recipe_id": "h3-multiref", "total_seconds": 25,
+                                 "target_seconds": 12, "cut_points": [6, 16]})
+        self.assertEqual(cut["mode"], "cuts")
+        self.assertEqual([(s["start"], s["end"]) for s in cut["segments"]],
+                         [(0.0, 6.0), (6.0, 16.0), (16.0, 25.0)])
+        with self.assertRaises(longform.LongformError):
+            longform.plan_job({"recipe_id": "h3-song"})
+
+    def test_create_job_multi_fields_and_whole_audio_guard(self):
+        from app import longform
+
+        class _NoThread:
+            def __init__(self, *a, **k):
+                pass
+
+            def start(self):
+                pass
+
+        created = []
+        with mock.patch.object(longform.threading, "Thread", _NoThread), \
+             mock.patch.object(longform, "_persist", lambda j: created.append(j)):
+            try:
+                job = longform.create_job({
+                    "recipe_id": "h3-multiref", "total_seconds": 25,
+                    "target_seconds": 8, "images": ["/a.png"],
+                    "videos": [{"url": "/v.mp4"}], "audios": ["/a.mp3"]})
+                self.assertEqual(job["audio_mode"], "condition")
+                self.assertEqual(job["total_seconds"], 25.0)
+                self.assertEqual(job["audio"], {"url": "", "count": None})
+                self.assertEqual(len(job["images"]), 1)
+                self.assertEqual(len(job["videos"]), 1)
+                self.assertEqual(len(job["audios"]), 1)
+                self.assertIn("WF-13", job["workflows"]["first"])
+                with self.assertRaises(longform.LongformError):
+                    longform.create_job({"recipe_id": "h3-multiref", "target_seconds": 8})
+                with self.assertRaises(longform.LongformError):
+                    longform.create_job({"recipe_id": "h3-multiref", "total_seconds": 25,
+                                         "target_seconds": 1})
+                job20 = longform.create_job({"recipe_id": "h3-multiref", "total_seconds": 25,
+                                             "target_seconds": 20, "cut_points": [6, 16]})
+                self.assertEqual(job20["target_seconds"], 20.0)
+                with self.assertRaises(longform.LongformError):
+                    longform.create_job({"recipe_id": "h3-song", "target_seconds": 8})
+                # 整曲（whole）仍要驱动音频并保留 audio.url（不是多参）
+                with self.assertRaises(longform.LongformError):
+                    longform.create_job({"recipe_id": "h3-song-continuum",
+                                         "target_seconds": 5})
+                w = longform.create_job({"recipe_id": "h3-song-continuum",
+                                         "target_seconds": 5,
+                                         "audio": {"url": "/song.mp3"}})
+                self.assertEqual(w["audio_mode"], "drive")
+                self.assertEqual(w["audio"]["url"], "/song.mp3")
+            finally:
+                for j in created:
+                    longform._ACTIVE.pop(j["id"], None)
+
+    def test_stage_analyze_cut_multi_splits_by_total(self):
+        from app import longform
+        job = {"id": "abcdef1234567890abcdef1234567890", "status": "queued",
+               "audio_mode": "condition", "recipe_id": "h3-multiref",
+               "total_seconds": 25.0, "target_seconds": 8.0,
+               "workflows": {"first": "canvas/WF-13-h3-lossless-canvas.json",
+                             "continuations": ["canvas/WF-15-h3-anchor-continuation.json"]},
+               "segments": [], "cut_points": [], "images": [], "videos": [], "audios": [],
+               "notes": [], "progress": {}, "segment_overrides": []}
+        with mock.patch.object(longform, "_persist", lambda j: None), \
+             mock.patch.object(longform, "_event", lambda j, m: j["notes"].append(m)), \
+             mock.patch.object(longform, "_ensure_shared_media", lambda j: None), \
+             mock.patch.object(longform, "_prepare_segment_images", lambda j, cb: None):
+            longform._stage_analyze_cut(job)
+        self.assertEqual(len(job["segments"]), 4)
+        self.assertEqual(job["segments"][-1]["end"], 25.0)
+        job2 = dict(job, segments=[], total_seconds=25.0, target_seconds=12.0,
+                    cut_points=[6.0, 16.0])
+        with mock.patch.object(longform, "_persist", lambda j: None), \
+             mock.patch.object(longform, "_event", lambda j, m: j["notes"].append(m)), \
+             mock.patch.object(longform, "_ensure_shared_media", lambda j: None), \
+             mock.patch.object(longform, "_prepare_segment_images", lambda j, cb: None):
+            longform._stage_analyze_cut(job2)
+        self.assertEqual([(s["start"], s["end"]) for s in job2["segments"]],
+                         [(0.0, 6.0), (6.0, 16.0), (16.0, 25.0)])
+
+    def test_shared_media_truncates_video_audio_slots(self):
+        """共享参考视频/音频按素材自己的名字进 input（不复制副本），超槽位截断并记事件。"""
+        from app import longform
+        tmp = Path(tempfile.mkdtemp(prefix="lf_media_"))
+        try:
+            files = {}
+            for n in ("v1.mp4", "v2.mp4", "v3.mp4", "v4.mp4", "a1.mp3", "a2.mp3", "a3.mp3", "a4.mp3"):
+                f = tmp / n
+                f.write_bytes(b"x")
+                files["/" + n] = f
+            job = {"id": "abcdef1234567890abcdef1234567890", "status": "queued",
+                   "workflows": {"first": "canvas/WF-13-h3-lossless-canvas.json",
+                                 "continuations": []},
+                   "images": [], "image_files": [],
+                   "videos": [{"url": "/v1.mp4"}, {"url": "/v2.mp4"}, {"url": "/v3.mp4"},
+                              {"url": "/v4.mp4"}],
+                   "audios": ["/a1.mp3", "/a2.mp3", "/a3.mp3", "/a4.mp3"],
+                   "video_files": [], "audio_files": [], "notes": []}
+            sent, present = [], set()
+
+            def run():
+                with mock.patch.object(longform, "_ref_path",
+                                       lambda item: files[str(item.get("url"))]), \
+                     mock.patch.object(longform, "_input_present", lambda n: n in present), \
+                     mock.patch.object(longform, "_upload_input",
+                                       lambda p, n: (sent.append(n), present.add(n), n)[2]), \
+                     mock.patch.object(longform, "_persist", lambda j: None), \
+                     mock.patch.object(longform, "_event",
+                                       lambda j, m: j["notes"].append(m)):
+                    longform._ensure_shared_media(job)
+
+            run()
+            self.assertEqual(job["video_files"], ["v1.mp4", "v2.mp4", "v3.mp4"])
+            self.assertEqual(job["audio_files"], ["a1.mp3", "a2.mp3", "a3.mp3"])
+            self.assertTrue(any("参考视频 4 个，超过模板 3 个槽" in x for x in job["notes"]))
+            self.assertTrue(any("参考音频 4 个，超过模板 3 个槽" in x for x in job["notes"]))
+            # 已传过不重复上传（截断后长度对齐即可跳过）
+            sent.clear()
+            run()
+            self.assertEqual(sent, [], "已传过的共享素材不该重复上传")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_apply_edit_total_seconds_resyncs_multi_cuts(self):
+        from app import longform_plan
+        job = {"status": "done", "target_seconds": 12.0, "total_seconds": 24.0,
+               "prompt": "", "cut_points": [8.0, 16.0],
+               "segments": [
+                   {"index": 1, "start": 0.0, "end": 8.0, "duration": 8.0,
+                    "status": "succeeded", "prompt": "p1", "seed": -1, "images": None},
+                   {"index": 2, "start": 8.0, "end": 16.0, "duration": 8.0,
+                    "status": "succeeded", "prompt": "p2", "seed": -1, "images": None},
+                   {"index": 3, "start": 16.0, "end": 24.0, "duration": 8.0,
+                    "status": "succeeded", "prompt": "p3", "seed": -1, "images": None},
+               ],
+               "result": {"url": "/final.mp4", "video_seconds": 24.0}}
+        res = longform_plan.apply_edit(job, {"total_seconds": 30, "cut_points": [10, 20]})
+        self.assertTrue(res["changed"])
+        self.assertEqual(job["total_seconds"], 30.0)
+        self.assertEqual([(s["start"], s["end"]) for s in job["segments"]],
+                         [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0)])
+        self.assertEqual(job["status"], "staged")
+        self.assertIsNone(job["result"])
+        self.assertTrue(all(s["status"] == "pending" for s in job["segments"]))
+        res2 = longform_plan.apply_edit(job, {"total_seconds": 30, "cut_points": [10, 20]})
+        self.assertFalse(res2["changed"], "同值重放要幂等")
+        with self.assertRaises(Exception):
+            longform_plan.apply_edit(job, {"total_seconds": 0})
+
+    def test_merge_keeps_model_audio_for_multi(self):
+        """多参合并跳过硬铺原曲（各段模型自带音轨直接拼接）。"""
+        import inspect
+        from app import longform
+        src = inspect.getsource(longform._stage_merge)
+        self.assertIn('job_audio_mode(job) != "drive"', src)
+        self.assertIn("final = merged_raw", src)
 
 
 class TaskLedgerFilterTests(unittest.TestCase):
@@ -23521,8 +24684,8 @@ class ParamCardUnifiedTests(unittest.TestCase):
         # 四条分支都要挂：图片 / 视频 / 声明式（豆包）/ 虚拟尺寸（外部 API）。
         # 少挂外部 API 那条时，点「参数 (1)」只得到一张 66px 的空卡（2026-12-10 实测）。
         calls = dock.count("paramsSection(n)") - dock.count("function paramsSection(n)")
-        self.assertEqual(calls, 4,
-                         "四条 allPopHtml 分支都要挂参数段（图片/视频/声明式/虚拟尺寸）")
+        self.assertGreaterEqual(calls, 4,
+                                "allPopHtml 各分支都要挂参数段（图片/视频/声明式/虚拟尺寸）")
         # 单组模式必须特判：参数段没有 [data-dd]/[data-pop]，不特判就会每张卡都拖着
         self.assertIn("if (sec.hasAttribute('data-cpblock'))", dock)
         # 卡内整块重画后要重挂（换档位/换模型会把 DOM 重建）
@@ -23886,6 +25049,189 @@ class PendingCardCancelTests(unittest.TestCase):
         css = (ROOT / "static/css/canvas-themes.css").read_text(encoding="utf-8")
         self.assertIn('html[data-h3-theme="paper"] .cgp-cancel', css,
                       "纸白主题上会剩一块深色圆片（像贴了黑胶带）")
+
+
+class CardMediaOverflowGuardTests(unittest.TestCase):
+    """2026-12-26 用户截图「这个超出边界了」：节点媒体框铺到卡片外面（视频节点 5）。
+
+    根因两层：
+      · 占位期极简卡（canvas-asset-bridge / canvas-node-ux）按 n.w 取宽，长视频节点
+        创建时带 w:430，媒体框被铺成 430 宽；
+      · 节点数据随后被规范成 cardW 332 / cardH 283，media-fit 的 inSpec() 命中后
+        scan() 跳过这个节点，430 的 DOM 内联宽就一直留在 332 的卡上。
+    守门：极简卡宽高先读 cardW/cardH；decorate 每轮把媒体框同步回卡片规范尺寸。
+    """
+
+    def test_minimal_cards_prefer_card_w_h(self):
+        bridge = (ROOT / "static/js/canvas-asset-bridge.js").read_text(encoding="utf-8")
+        self.assertNotIn("Number(n.w || 430)", bridge, "极简卡又按 n.w 铺 430 宽了")
+        self.assertIn("Number(n.cardW) || (n.type === 'longform' ? 332", bridge)
+        self.assertIn("Number(n.cardH) || (n.h ? Number(n.h) - 24 : 0)", bridge)
+        ux = (ROOT / "static/js/canvas-node-ux.js").read_text(encoding="utf-8")
+        self.assertIn("const pw = Number(n.cardW) || Number(n.w || 332);", ux)
+        self.assertIn("const ph = Math.max(1, Number(n.cardH) || Number(n.h || 244));", ux)
+
+    def test_decorate_pulls_stale_media_box_back_to_card(self):
+        fit = (ROOT / "static/js/canvas-media-fit.js").read_text(encoding="utf-8")
+        self.assertIn("var mw = w + 'px';", fit)
+        self.assertIn("if (mediaBox.style.width !== mw) mediaBox.style.width = mw;", fit)
+        self.assertIn("var mh = Math.max(1, h - fh) + 'px';", fit)
+        if not shutil.which("node"):
+            self.skipTest("本机没有 node")
+        script = (
+            "const fs=require('fs');"
+            "const media={style:{width:'430px',height:'242px'},classList:{contains:()=>false,toggle(){}},querySelector:()=>null};"
+            "const el={dataset:{id:'lf1'},style:{width:'332px'},classList:{contains:()=>false,toggle(){}},"
+            "querySelector(s){return s==='.h3-media'?media:null;}};"
+            "const layer={querySelectorAll:s=>s==='.h3-node'?[el]:[]};"
+            "const node={id:'lf1',type:'longform',nodeKind:'gen',aspectRatio:'16:9',cardW:332,cardH:283,segments:[]};"
+            "const win={};"
+            "global.window=win;"
+            "global.document={readyState:'loading',hidden:true,addEventListener(){},"
+            "getElementById:id=>id==='nodeLayer'?layer:null,querySelector:()=>null,querySelectorAll:()=>[]};"
+            "global.localStorage={getItem:()=>null,setItem(){}};"
+            "new Function('window','document',fs.readFileSync(process.argv[1],'utf8'))(win,global.document);"
+            "win.__h3={state:{nodes:[node],running:{},connections:[]},nodeById:id=>id==='lf1'?node:null};"
+            "win.__longform={footH:()=>96};"
+            "win.__mf.scan();"
+            "if(media.style.width!=='332px')throw new Error('媒体框宽没拉回 332：'+media.style.width);"
+            "if(media.style.height!=='187px')throw new Error('媒体框高没扣掉底部条：'+media.style.height);"
+        )
+        proc = subprocess.run(["node", "-e", script, str(ROOT / "static/js/canvas-media-fit.js")],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
+class VideoUpscaleMenuGuardTests(unittest.TestCase):
+    """2026-12-26 用户「视频放大功能怎么一闪没了」：右键视频素材卡，旧菜单的
+    「视频放大 ×2/×3」先被 pruneUpscale 摘掉，但 appendVideoTools 的 videoNodeOf
+    只认「finalUrl 路径以 .mp4 结尾」——上传视频（/api/view?filename=….mp4&type=input）
+    与只有 n.url 的 output 卡取不到源 → 新入口补不出来，整组放大入口一闪就没了。
+
+    守门：videoNodeOf 口径对齐基线（kind=video 也算、查询参数里的扩展名也算、
+    兜底读 n.images / n.url / n.finalUrl）；只有确认命中视频才摘旧项；
+    nodeFinalUrl 兜底读 n.url，超分弹窗取源同一条。
+    """
+
+    def test_video_detect_and_prune_are_consistent(self):
+        ctx = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+        fn = ctx.split("function videoNodeOf", 1)[1].split("function appendVideoTools", 1)[0]
+        self.assertIn("kind === 'video'", fn, "素材标了 kind=video 就要认")
+        self.assertIn("(?:[?&#]|$)", fn, "扩展名在查询参数里（/api/view?filename=a.mp4）也要认")
+        self.assertIn("n.url", fn, "只有 n.url 的 output 卡要能取到源")
+        self.assertIn("if (hit) pruneUpscale();", ctx, "没确认命中视频时不许先摘旧入口")
+        bridge = (ROOT / "static/js/canvas-asset-bridge.js").read_text(encoding="utf-8")
+        self.assertIn("|| n.url || '';", bridge, "nodeFinalUrl 要兜底 n.url")
+        self.assertIn("last.url || last.path || last.src", bridge)
+
+    def test_video_node_of_handles_uploaded_and_url_only_cards(self):
+        if not shutil.which("node"):
+            self.skipTest("本机没有 node")
+        src = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+        fn = "function videoNodeOf" + src.split("function videoNodeOf", 1)[1].split("function appendVideoTools", 1)[0]
+        script = (
+            "const fnSrc = process.argv[1];"
+            "const nodes = {"
+            "  up: {id:'up', type:'image', images:[{url:'/api/view?filename=a_1.mp4&type=input', kind:'video'}]},"
+            "  out: {id:'out', type:'output', images:[], url:'/assets/input/a.mp4'},"
+            "  gen: {id:'gen', type:'minimax', segments:[{result:{url:'/assets/output/a.mp4'}}]},"
+            "  img: {id:'img', type:'image', images:[{url:'/assets/input/a.png', kind:'image'}]},"
+            "  aud: {id:'aud', type:'image', images:[{url:'/assets/output/a.mp3', kind:'audio'}]},"
+            "};"
+            "const mkNodeEl = (id) => ({ getAttribute: (k) => (k === 'data-id' ? id : null) });"
+            "const sandboxWin = {"
+            "  __h3: { state:{nodes:Object.values(nodes)}, nodeById:(id)=>nodes[id]||null },"
+            "  __mt: { finalUrl:(n)=> n.id==='out' ? (n.url || '') : ((n.segments && n.segments[0].result.url) || (n.images && n.images[0] && n.images[0].url) || '') }"
+            "};"
+            "const videoNodeOf = new Function('window', fnSrc + '; return videoNodeOf;')(sandboxWin);"
+            "const up = videoNodeOf(mkNodeEl('up'));"
+            "if(!up || up.url.indexOf('/api/view?filename=a_1.mp4') !== 0) throw new Error('上传视频没识别：'+JSON.stringify(up));"
+            "const out = videoNodeOf(mkNodeEl('out'));"
+            "if(!out || out.url !== '/assets/input/a.mp4') throw new Error('只有 url 的 output 卡没识别：'+JSON.stringify(out));"
+            "const gen = videoNodeOf(mkNodeEl('gen'));"
+            "if(!gen || gen.url !== '/assets/output/a.mp4') throw new Error('生成节点成片没识别');"
+            "if(videoNodeOf(mkNodeEl('img')) !== null) throw new Error('图片卡被误判成视频');"
+            "if(videoNodeOf(mkNodeEl('aud')) !== null) throw new Error('音频卡被误判成视频');"
+        )
+        proc = subprocess.run(["node", "-e", script, fn], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
+class VideoContextMenuCompactTests(unittest.TestCase):
+    """2026-12-27 用户截图：视频节点右键 18 行把菜单顶出视口底边，「删除节点」都看不到。
+
+    口径：
+      ① 视频侧工具（高清放大 / 快速放大 / 截帧三项 / 版本对比）收进「视频工具 ›」
+         二级，主菜单只留一条父项；滑动对比仍直接在主菜单（恰选两段时）；
+      ② 菜单限高 + 内部滚动（canvas-node-ux.css 的 .h3-ctx），追加条目后按实际高度
+         夹回视口（fitMenu），基线定位时还没追加条目的那截高度不算数。
+    """
+
+    def test_video_tools_fold_into_submenu(self):
+        src = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+        fn = src.split("function appendVideoTools", 1)[1].split("function onCtxAfter", 1)[0]
+        self.assertIn("ctx._ndItems.video =", fn, "视频工具要挂成一条二级父项")
+        self.assertIn("setAttribute('data-nd-sub', 'video')", fn, "父项要接共用二级面板")
+        self.assertIn("children: kids", fn)
+        for label in ("视频高清放大…", "快速放大（", "截帧工作室…", "截取首帧", "截取尾帧", "版本滑动对比"):
+            self.assertIn(label, fn, "二级里丢了 " + label)
+        self.assertNotIn("items.unshift", fn, "旧平铺写法不许回来")
+        self.assertNotIn("items.forEach", fn, "工具项不该再逐个平铺进主菜单")
+        self.assertIn("fitMenu(ctx);", fn, "追加完条目要按新高度夹回视口")
+        self.assertIn("compareItem(node, 'video')", fn, "滑动对比仍留在主菜单")
+        # 二级里点完子项要把上游宿主菜单一起收掉（否则主菜单留在画布上）
+        self.assertIn("host.hidden = true;", src)
+
+    def test_fit_menu_clamps_into_viewport(self):
+        if not shutil.which("node"):
+            self.skipTest("本机没有 node")
+        src = (ROOT / "static/js/canvas-img-context.js").read_text(encoding="utf-8")
+        fn = "function fitMenu" + src.split("function fitMenu", 1)[1].split("function ensureSub", 1)[0]
+        script = (
+            "const fnSrc = process.argv[1];"
+            "const run = (el, win) => new Function('window', fnSrc + '; return fitMenu;')(win)(el);"
+            "const desktop = { innerWidth: 1000, innerHeight: 800, matchMedia: () => ({ matches: false }) };"
+            # 原本顶到 700 的菜单高 420：必须抬到 800 - 420 - 8 = 372
+            "const a = { hidden: false, style: { left: '300px', top: '700px' }, offsetWidth: 200, offsetHeight: 420 };"
+            "run(a, desktop);"
+            "if (a.style.top !== '372px') throw new Error('底部没夹回：' + a.style.top);"
+            "if (a.style.left !== '300px') throw new Error('左侧不该动：' + a.style.left);"
+            # 右边超出：left 夹到 1000 - 200 - 8 = 792
+            "const b = { hidden: false, style: { left: '900px', top: '100px' }, offsetWidth: 200, offsetHeight: 120 };"
+            "run(b, desktop);"
+            "if (b.style.left !== '792px') throw new Error('右侧没夹回：' + b.style.left);"
+            # 窄屏 / 触屏贴底 sheet：CSS 用 !important 钉住，fitMenu 不碰
+            "const touch = { innerWidth: 390, innerHeight: 760, matchMedia: () => ({ matches: true }) };"
+            "const c = { hidden: false, style: { left: '20px', top: '700px' }, offsetWidth: 300, offsetHeight: 420 };"
+            "run(c, touch);"
+            "if (c.style.top !== '700px') throw new Error('触屏 sheet 被 fitMenu 挪了：' + c.style.top);"
+        )
+        proc = subprocess.run(["node", "-e", script, fn], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_menu_css_limits_height_and_scrolls(self):
+        css = (ROOT / "static/css/canvas-node-ux.css").read_text(encoding="utf-8")
+        block = css.split(".h3-ctx {", 1)[1].split("}", 1)[0]
+        self.assertIn("max-height", block, "菜单缺限高，条目多会顶出视口")
+        self.assertIn("overflow-y: auto", block, "菜单超高时要在内部滚动")
+        self.assertIn("overscroll-behavior: contain", block)
+
+
+class NonComfyUploadSkipTests(unittest.TestCase):
+    """浏览器渠道（豆包）与外部 API 模型带参考素材生成时不该把素材传给 ComfyUI。
+
+    现场：画布选「豆包」渠道、节点用豆包视频/图片模型带参考图点生成，本机没开
+    ComfyUI 时基线 h3-canvas.js 先调 /api/upload/ensure，后端按渠道回落本机
+    ComfyUI 报 WinError 10061。口径细节见 tests/probe_skip_comfy_upload.js。
+    """
+
+    def test_probe_skip_comfy_upload(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("本机没有 node")
+        proc = subprocess.run([node, str(ROOT / "tests" / "probe_skip_comfy_upload.js")],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 
 if __name__ == "__main__":

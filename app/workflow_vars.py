@@ -250,9 +250,19 @@ def coerce(defn: dict, value: Any) -> Any:
     kind = str(defn.get("type") or "text")
     if kind in ("int", "number", "float"):
         try:
-            num: Any = int(round(float(value))) if kind == "int" else float(value)
+            if isinstance(value, bool):
+                raise ValueError("bool 不是数字")
+            num: Any = float(value)
         except (TypeError, ValueError):
             raise SpecError("bad_value", f"{defn.get('label')} 需要数字，收到 {value!r}")
+        if kind == "int":
+            # 5.9 静默取整成 6 会让用户以为参数生效了其实被改了：明确报错。
+            # 6.0 这种整数值浮点照常接受（JSON 里分不清 int/float）。
+            if not num.is_integer():
+                raise SpecError(
+                    "bad_value",
+                    f"{defn.get('label')} 需要整数，收到 {value!r}，请改成整数再提交")
+            num = int(num)
         lo, hi = defn.get("min"), defn.get("max")
         if lo is not None and num < lo:
             raise SpecError("out_of_range", f"{defn.get('label')} 不能小于 {lo}", value=num, min=lo)
@@ -298,16 +308,33 @@ def scale_value(scale: dict, value: Any) -> Any:
     if kind == "frames_17k5":
         fps = float(scale.get("fps") or 24)
         lo = int(scale.get("min_frames") or 73)
-        hi = int(scale.get("max_frames") or 345)
+        # 默认不设上限：用户时长无上限（longform 分段续接段长/总时长不限），
+        # 只有声明里显式给 max_frames 时才收口；15 秒×24fps 向上对齐
+        # 17k+5 网格正好 362 帧，H3 单模板 15 秒上限由提交同步校验拦截，
+        # 不在这里静默截断（旧上限 345 会把 15 秒裁成 14.38 秒）。
+        hi = int(scale["max_frames"]) if scale.get("max_frames") else None
         frames = max(lo, int(round(float(value) * fps)))
         frames += (5 - frames % 17) % 17
-        while frames > hi:
+        while hi is not None and frames > hi:
             frames -= 17
         return max(lo, frames)
     if kind == "seconds_to_frames":
         return max(1, int(round(float(value) * float(scale.get("fps") or 24))))
     if kind == "percent":
         return max(0.0, min(1.0, float(value) / 100.0))
+    if kind == "float":
+        # 数值枚举（倍数 "2"/"4"）落到 FLOAT 输入（如 ImageScaleBy.scale_by）：
+        # 节点校验只收数字，不转换就整条提交被 400 打回。
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            raise SpecError("bad_value", f"需要数字，收到 {value!r}")
+    if kind == "sr2_factor":
+        # 图像 SR2 新节点包的倍数枚举是 x1/x2/x4，对外仍用纯数字档
+        mapped = {"1": "x1", "2": "x2", "4": "x4"}.get(str(value))
+        if mapped is None:
+            raise SpecError("bad_value", f"放大倍数只能取 1/2/4，收到 {value!r}")
+        return mapped
     if kind in ("vsr_target", "vsr_scale"):
         # 视频超分的「放大倍数」一参双落点。两张表都必须与节点校验的枚举逐字一致，
         # 差一个字符就 bad_enum；查表 miss（比如对外层拦不住的 8 倍）要显式报错，

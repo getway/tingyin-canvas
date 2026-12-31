@@ -1,0 +1,330 @@
+{
+  "format": "storyboard-channel-plugin",
+  "version": 2,
+  "id": "official.vendor-siliconflow",
+  "appid": "official.vendor-siliconflow",
+  "name": "硅基流动 SiliconFlow",
+  "vendor": "official",
+  "description": "国内 OpenAI 兼容聚合：对话 + 生图一套 Key，模型名 owner/model 形。预置按公开契约，未用真实 Key 实测。",
+  "profile": "vendor",
+  "profile_version": 1,
+  "protocol": "rest",
+  "capabilities": [
+    "text",
+    "image"
+  ],
+  "entry": "ui/index.html",
+  "permissions": [
+    "config.read",
+    "gen.models.read"
+  ],
+  "registration": {
+    "key_env": ""
+  },
+  "paths": {
+    "data": "data",
+    "config": "user-config"
+  },
+  "settings": [
+    {
+      "key": "base",
+      "label": "接口地址",
+      "type": "url",
+      "required": true,
+      "default": "https://api.siliconflow.cn/v1",
+      "hint": "地址带 /v1（国内 cn / 国际 com 两站 Key 不互通）"
+    },
+    {
+      "key": "token_env",
+      "label": "Key 环境变量名",
+      "type": "text",
+      "hint": "只写变量名（如 SILICONFLOW_API_KEY），密钥值写在 .env；包内不含任何 Key"
+    },
+    {
+      "key": "timeout",
+      "label": "超时（秒）",
+      "type": "number",
+      "default": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "只读目录探测",
+      "protocol": "rest",
+      "endpoint": "/models"
+    }
+  ],
+  "defaults": {
+    "base": "https://api.siliconflow.cn/v1"
+  },
+  "inject": {
+    "models": false,
+    "workflows": false,
+    "group": "外部 API"
+  },
+  "vendor_preset": {
+    "id": "siliconflow",
+    "label": "硅基流动",
+    "abbr": "硅",
+    "tone": "info",
+    "desc": "国内聚合：开源对话模型 + FLUX/Kolors 生图，人民币计费。",
+    "policy_id": "openai-compatible",
+    "protocols": {
+      "text": "siliconflow-chat",
+      "image": "siliconflow-image"
+    },
+    "probe": {
+      "path": "/models"
+    },
+    "domains": [
+      "text",
+      "image"
+    ],
+    "auth": {
+      "mode": "header",
+      "header": "Authorization",
+      "prefix": "Bearer "
+    },
+    "console": "https://cloud.siliconflow.cn",
+    "signup": "https://cloud.siliconflow.cn",
+    "docs": "https://docs.siliconflow.cn",
+    "note": "国内站 api.siliconflow.cn 与国际站 api.siliconflow.com 的 Key 不互通，别串站。地址带 /v1，契约路径相对它拼。语音/TTS 是二进制返回端点，本包未声明音频契约。",
+    "sites": [
+      {
+        "id": "cn",
+        "label": "国内站",
+        "base": "https://api.siliconflow.cn/v1"
+      },
+      {
+        "id": "intl",
+        "label": "国际站",
+        "base": "https://api.siliconflow.com/v1"
+      }
+    ],
+    "models": [
+      {
+        "name": "Qwen/Qwen3-32B",
+        "label": "Qwen/Qwen3-32B",
+        "capability": "text",
+        "protocol": "siliconflow-chat"
+      },
+      {
+        "name": "deepseek-ai/DeepSeek-V3",
+        "label": "deepseek-ai/DeepSeek-V3",
+        "capability": "text",
+        "protocol": "siliconflow-chat"
+      },
+      {
+        "name": "black-forest-labs/FLUX.1-schnell",
+        "label": "black-forest-labs/FLUX.1-schnell",
+        "capability": "image",
+        "protocol": "siliconflow-image"
+      },
+      {
+        "name": "Kwai-Kolors/Kolors",
+        "label": "Kwai-Kolors/Kolors",
+        "capability": "image",
+        "protocol": "siliconflow-image"
+      }
+    ]
+  },
+  "contracts": {
+    "siliconflow-chat": {
+      "label": "硅基流动对话（OpenAI 兼容）",
+      "capability": "text",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/chat/completions",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model": "{{params.model}}",
+            "messages": "{{params.messages}}",
+            "stream": false
+          }
+        },
+        "response": {
+          "mode": "text",
+          "text": "choices[0].message.content",
+          "error": "error.message"
+        }
+      },
+      "params": {}
+    },
+    "siliconflow-image": {
+      "label": "硅基流动生图（同步返回）",
+      "capability": "image",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/images/generations",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model": "{{params.model}}",
+            "prompt": "{{prompt}}",
+            "size": "{{params.resolution}}",
+            "n": "{{params.count}}",
+            "response_format": "url"
+          }
+        },
+        "response": {
+          "mode": "sync",
+          "urls": "images[].url",
+          "error": "error.message"
+        }
+      },
+      "params": {
+        "resolution": {
+          "label": "画面尺寸",
+          "type": "select",
+          "default": "1024x1024",
+          "send": "pixels",
+          "options": [
+            {
+              "value": "1024x1024",
+              "label": "1024×1024 · 1:1",
+              "aspect_value": "1:1",
+              "tier": "1K"
+            },
+            {
+              "value": "1536x864",
+              "label": "1536×864 · 16:9",
+              "aspect_value": "16:9",
+              "tier": "1K"
+            },
+            {
+              "value": "864x1536",
+              "label": "864×1536 · 9:16",
+              "aspect_value": "9:16",
+              "tier": "1K"
+            },
+            {
+              "value": "2048x2048",
+              "label": "2048×2048 · 1:1",
+              "aspect_value": "1:1",
+              "tier": "2K"
+            }
+          ]
+        },
+        "count": {
+          "label": "出图张数",
+          "type": "int",
+          "default": 1,
+          "min": 1,
+          "max": 10
+        }
+      }
+    }
+  },
+  "models": [
+    {
+      "id": "siliconflow/qwen-qwen3-32b",
+      "label": "Qwen/Qwen3-32B",
+      "description": "通义千问 3 32B 对话",
+      "uses": [
+        "chat"
+      ],
+      "kinds": [
+        "text"
+      ],
+      "outputs": [
+        "text"
+      ],
+      "capabilities": {
+        "ops": [
+          "text.chat"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "siliconflow-chat",
+      "billing": "credits",
+      "vendor": "siliconflow",
+      "vendor_label": "硅基流动"
+    },
+    {
+      "id": "siliconflow/deepseek-ai-deepseek-v3",
+      "label": "deepseek-ai/DeepSeek-V3",
+      "description": "DeepSeek V3 对话",
+      "uses": [
+        "chat"
+      ],
+      "kinds": [
+        "text"
+      ],
+      "outputs": [
+        "text"
+      ],
+      "capabilities": {
+        "ops": [
+          "text.chat"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "siliconflow-chat",
+      "billing": "credits",
+      "vendor": "siliconflow",
+      "vendor_label": "硅基流动"
+    },
+    {
+      "id": "siliconflow/black-forest-labs-flux.1-schnell",
+      "label": "black-forest-labs/FLUX.1-schnell",
+      "description": "FLUX.1 schnell 快速生图",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "image"
+      ],
+      "outputs": [
+        "image"
+      ],
+      "capabilities": {
+        "ops": [
+          "image.t2i"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "siliconflow-image",
+      "billing": "credits",
+      "vendor": "siliconflow",
+      "vendor_label": "硅基流动"
+    },
+    {
+      "id": "siliconflow/kwai-kolors-kolors",
+      "label": "Kwai-Kolors/Kolors",
+      "description": "可图 Kolors 生图",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "image"
+      ],
+      "outputs": [
+        "image"
+      ],
+      "capabilities": {
+        "ops": [
+          "image.t2i"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "siliconflow-image",
+      "billing": "credits",
+      "vendor": "siliconflow",
+      "vendor_label": "硅基流动"
+    }
+  ],
+  "release_version": "0.3.0"
+}

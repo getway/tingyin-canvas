@@ -284,6 +284,10 @@
     if (typeof host.__weShowDone === 'function' &&
         doc.body.classList.contains('we-detail')) host.__weShowDone(out);
     emit(out);
+    /* UI2：导入后弹轻量确认卡（自动归类 / 展示名 / 一句话说明），可跳过 */
+    try {
+      if (window.TingyinUI2 && model.id) window.TingyinUI2.confirmImport({ id: model.id });
+    } catch (e) { /* 确认弹窗失败不影响导入完成卡 */ }
     /* 依赖清单：工作流导入后说清要哪些权重/节点、本机缺什么、放哪个目录。
        跨目录已有的服务端已标「别处已有」，不会让用户重复下载。 */
     if (out.dependencies && typeof host.__depsOpen === 'function') {

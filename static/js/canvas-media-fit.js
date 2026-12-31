@@ -102,7 +102,7 @@
   }
   var GAP = 28;        // 同列节点下推时保留的缝隙（与基线 tidyLayout 的 272-244 一致）
 
-  var posterRatio = new Map();    // poster url -> 比例（0 表示读不到，别重复请求）
+  var posterSize = new Map();     // poster url -> 封面像素（0 表示请求中或读不到）
   var watched = new WeakSet();    // 已挂过 load 监听的 img
   /* 起跑那一刻锁住的画幅：节点 id -> 比例。**只在这次生成期间有效**（不落盘、
      不进节点字段），出产物按产物像素、失败/取消就丢掉，回到卡片预览。 */
@@ -125,6 +125,16 @@
     var list = (state() && state().nodes) || [];
     for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
     return null;
+  }
+
+  /* 长视频卡自带的底部操作条高度（由 canvas-longform.js 声明，非长视频节点为 0）。
+     规范框只算媒体区，写到 cardH 时要加回这一份：否则每轮扫描都把长视频卡压回
+     187，媒体区只剩 cardH - 脚注 一条缝（2026-12-20 拖动节点时复现）。 */
+  function footH(n) {
+    try {
+      var lf = window.__longform;
+      return (lf && typeof lf.footH === 'function') ? (Number(lf.footH(n)) || 0) : 0;
+    } catch (e) { return 0; }
   }
 
   function saveSoon() {
@@ -174,9 +184,10 @@
     ratio: function (n) { return runRatio(n) || declaredRatio(n); }
   };
 
-  /* 已经等于规范值就不动它，省一次重排 */
+  /* 已经等于规范值就不动它，省一次重排（长视频卡：cardH = 媒体高 + 底部操作条高） */
   function inSpec(n, box) {
-    return (Number(n.cardW) || 0) === box.w && (Number(n.cardH) || 0) === box.h;
+    return (Number(n.cardW) || 0) === box.w &&
+      (Number(n.cardH) || 0) === box.h + footH(n);
   }
 
   /* 节点声明的画幅：**只在还没有产物时**用它（空占位卡要先摆出这一镜的形状）。
@@ -209,6 +220,86 @@
     return (a > 0 && b > 0) ? a / b : 0;
   }
 
+  /* 比例文本的常见档（角标只有几十像素宽，约分出来的长串「941:1672」读不了） */
+  // hardcode-ok: 画幅标签的常见档位表，不是模型/厂商清单。
+  var RATIO_LABELS = [
+    ['21:9', 21 / 9], ['16:9', 16 / 9], ['16:10', 16 / 10], ['3:2', 3 / 2],
+    ['4:3', 4 / 3], ['5:4', 5 / 4], ['1:1', 1], ['4:5', 4 / 5],
+    ['3:4', 3 / 4], ['2:3', 2 / 3], ['9:16', 9 / 16], ['9:21', 9 / 21]
+  ];
+
+  /* 宽高 → 角标比例文本：能约分的（720×1280 → 9:16）直接约；约出来数字太长
+     （941×1672）按对数容差 2% 吸附到常见档，吸附不上才保留约分结果。 */
+  function ratioLabel(w, h) {
+    w = Number(w); h = Number(h);
+    if (!(w > 0 && h > 0)) return '';
+    var a = w, b = h;
+    while (b) { var t = a % b; a = b; b = t; }
+    var sw = Math.round(w / a), sh = Math.round(h / a);
+    if (sw <= 32 && sh <= 32) return sw + ':' + sh;
+    var ar = w / h, best = '', gap = 1e9;
+    for (var i = 0; i < RATIO_LABELS.length; i++) {
+      var d = Math.abs(Math.log(ar / RATIO_LABELS[i][1]));
+      if (d < gap) { gap = d; best = RATIO_LABELS[i][0]; }
+    }
+    return (gap <= 0.02 && best) ? best : sw + ':' + sh;
+  }
+
+  /* 卡片「画幅」角标该写什么（视频卡用）。基线左上角是 aspectOf(n)：
+     seg.aspectRatio || n.aspectRatio || '16:9' —— 两处会偏：
+       · 声明式模型（豆包等）选的比例只写 customParams.aspect_ratio、不回写节点比例，
+         角标就停在画布上次的 16:9（真实产物 720×1280 竖版，2026-12-19 现场）；
+       · 放大 / 插帧这类派生视频节点没有比例字段，兜底成 16:9（真实 1440×2560）。
+     口径与比例框同一顺序：有产物像素按像素，没有才按声明（__cmm.size → decl →
+     customParams → seg → n）。只返回文本，不改数据。 */
+  function declaredLabel(n) {
+    var raw = '';
+    try {
+      var size = (window.__cmm && window.__cmm.size) ? window.__cmm.size(n) : null;
+      if (size && size.aspect) raw = String(size.aspect);
+    } catch (err) { /* 补丁层没装：按下面的旧口径走 */ }
+    if (!raw) {
+      try {
+        var d = (window.__cmm && window.__cmm.decl) ? window.__cmm.decl(n) : null;
+        if (d && d.ratio) raw = String(d.ratio);
+      } catch (err2) { }
+    }
+    if (!raw) raw = (n.customParams && n.customParams.aspect_ratio) || '';
+    if (!raw && n.segments && n.segments[0]) raw = n.segments[0].aspectRatio || '';
+    if (!raw) raw = n.aspectRatio || '';
+    var m = String(raw).split(/[\s(]/)[0].match(/^(\d+(?:\.\d+)?)\s*[:\/]\s*(\d+(?:\.\d+)?)$/);
+    return m ? (m[1] + ':' + m[2]) : '';
+  }
+
+  /* 基线 stampImageSizes 已按素材 URL 取过原始尺寸，复用右上角像素值。 */
+  function stampedPixels(mediaBox) {
+    var sz = mediaBox.querySelector('.h3-tag.tr[data-size]');
+    var mm = sz && String(sz.textContent || '').match(/(\d+)\s*[×xX]\s*(\d+)/);
+    return mm && +mm[1] && +mm[2] ? { w: +mm[1], h: +mm[2] } : null;
+  }
+
+  /* 视频卡左上角比例角标校正。只动「文本本身是比例」的卡：音频卡角标写「音频」，
+     图片卡没有左上角标，都不会命中。同值不写（decorate 每轮扫描，空写会引发重排）。 */
+  function syncRatioTag(n, mediaBox) {
+    var tag = mediaBox.querySelector('.h3-tag.tl');
+    if (!tag) return;
+    var cur = String(tag.textContent || '').trim();
+    if (!/^\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?$/.test(cur) && cur !== '自动' && cur !== '原图') return;
+    var want = '';
+    var vd = prodMedia(mediaBox, 'video');
+    if (vd && vd.videoWidth && vd.videoHeight) {
+      want = ratioLabel(vd.videoWidth, vd.videoHeight);
+    }
+    if (!want) {
+      /* 基线自己在右上角把真实像素填进 data-size（「720 × 1280」）：同一份像素的
+         比例，比声明值更可信（poster 未解码、video 还没读头时也能立刻对上） */
+      var pixels = stampedPixels(mediaBox);
+      if (pixels) want = ratioLabel(pixels.w, pixels.h);
+    }
+    if (!want) want = declaredLabel(n);
+    if (want && want !== cur) tag.textContent = want;
+  }
+
   /* 这一镜正在跑的时候，框锁在「这次提交的画幅」上，不跟卡片后续改动走。
      2026-12-12 用户：「出了产物或者点击了生成的生成过程，要按照实际的尺寸比例
      显示」—— 点完生成再改尺寸，结果还是按提交的那一份出来，框不能先变成另
@@ -231,9 +322,48 @@
     return runAspect[id];
   }
 
+  /* 卡片媒体框里真正属于「产物」的 img/video：生成占位层（.ui-gen-ph 的萌宠）、
+     预览层（.cgp-layer）、合成台串播层（.cc-preview）里也有 img/video，那是装饰
+     不是产物。拿它算比例会把正在跑的空卡按萌宠头像（方图）定成 332×332 ——
+     2026-12-28 用户「第一次点生成的时候不是比例的框」：16:9 视频一点生成，
+     卡框先变成正方形、产物回来再跳回 16:9。 */
+  var DECOR_SEL = '.ui-gen-ph,.cgp-layer,.cc-preview';
+  function prodMedia(box, sel) {
+    if (!box) return null;
+    var list = box.querySelectorAll ? box.querySelectorAll(sel) : null;
+    if (!list) {
+      var one = box.querySelector ? box.querySelector(sel) : null;
+      return (one && !(one.closest && one.closest(DECOR_SEL))) ? one : null;
+    }
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (!(el.closest && el.closest(DECOR_SEL))) return el;
+    }
+    return null;
+  }
+
+  /* 缩放只该换清晰度。缩略图短边取整后可能在相邻档间反复横跳，优先复用
+     基线已取的原始像素。投影到预览图后相差超过 1px 的旧角标或旋转尺寸不采信。 */
+  function previewRatio(media, n, w, h) {
+    var px = stampedPixels(media);
+    if (px && Math.abs(w * px.h - h * px.w) <= Math.max(px.w, px.h)) return px.w / px.h;
+    /* 原始尺寸尚未返回或不可用：短边误差足以跨档且已有框属于候选档时，
+       沿用该档。角标填入时已有的 DOM 观察器会重扫，不另发请求或持久化锁。 */
+    var oldH = Number(n.cardH) - footH(n);
+    if (n.cardW > 0 && oldH > 0 && w > 1 && h > 1) {
+      var lo = specBox(w >= h ? w / (h + 1) : (w - 1) / h);
+      var hi = specBox(w >= h ? w / (h - 1) : (w + 1) / h);
+      if (lo.id !== hi.id) {
+        var prior = specBox(n.cardW / oldH);
+        if (prior.ar && (prior.id === lo.id || prior.id === hi.id)) return prior.ar;
+      }
+    }
+    return w / h;
+  }
+
   function ratioOf(media, kind, n) {
-    var img = media.querySelector('img');
-    var vid = media.querySelector('video');
+    var img = prodMedia(media, 'img');
+    var vid = prodMedia(media, 'video');
 
     if (kind === 'image') {
       /* 有产物就**只**按产物像素：基线的空卡（`url` 为空）只渲染 `.h3-ph` 占位、
@@ -242,6 +372,10 @@
          2026-12-12 用户：「如果出了产物，务必按照产物实际尺寸。中途修改尺寸只要
          还没生成结果都不算数」。 */
       if (!img) return declaredRatio(n);
+      if (img.dataset && img.dataset.full && img.naturalWidth && img.naturalHeight &&
+          img.getAttribute('src') !== img.dataset.full) {
+        return previewRatio(media, n, img.naturalWidth, img.naturalHeight);
+      }
       if (img.naturalWidth && img.naturalHeight) return img.naturalWidth / img.naturalHeight;
       // loading="lazy"：还没解码的图等 load 事件再扫一次
       if (!watched.has(img)) { watched.add(img); img.addEventListener('load', kick); }
@@ -256,19 +390,18 @@
       // 卡片封面（preload="none" 时 video 本身不读 metadata，但 poster 首帧一定在）
       var poster = vid.getAttribute('poster') || '';
       if (poster) {
-        if (posterRatio.has(poster)) {
-          var hit = posterRatio.get(poster);
-          if (hit) return hit;
+        if (posterSize.has(poster)) {
+          var hit = posterSize.get(poster);
+          if (hit) return previewRatio(media, n, hit.w, hit.h);
         } else {
-          posterRatio.set(poster, 0);         // 占位，避免并发重复请求
+          posterSize.set(poster, 0);         // 占位，避免并发重复请求
           var probe = new Image();
           probe.onload = function () {
-            var r = probe.naturalWidth && probe.naturalHeight
-              ? probe.naturalWidth / probe.naturalHeight : 0;
-            posterRatio.set(poster, r);
-            if (r) kick();
+            if (!probe.naturalWidth || !probe.naturalHeight) return;
+            posterSize.set(poster, { w: probe.naturalWidth, h: probe.naturalHeight });
+            kick();
           };
-          probe.onerror = function () { posterRatio.set(poster, 0); };
+          probe.onerror = function () { posterSize.set(poster, 0); };
           probe.src = poster;
         }
       }
@@ -305,8 +438,19 @@
         continue;
       }
 
-      var isVideo = !!media.querySelector('video');
-      var hasMedia = isVideo || !!media.querySelector('img');
+      /* 纯文档型扩展节点（md.markdown，无 img/video 素材）：没有素材比例可吸附，
+         尺寸由节点自己决定（提示词/设定卡按内容定高、宽版可读），不许拉回 332×187。
+         只同步 fitW/fitH，不动 cardW/cardH。 */
+      if (el.classList.contains('h3-extnode') && !media.querySelector('img,video')) {
+        var ownW = Number(n.cardW), ownH = Number(n.cardH);
+        if (ownW > 0 && ownH > 0) {
+          if (n.fitW !== ownW || n.fitH !== ownH) { n.fitW = ownW; n.fitH = ownH; }
+          continue;
+        }
+      }
+
+      var isVideo = !!prodMedia(media, 'video');
+      var hasMedia = isVideo || !!prodMedia(media, 'img');
       var kind = isVideo ? 'video' : 'image';
       /* 有产物按产物像素；还没产物按「这次提交的画幅」（正在跑时锁住的），
          没在跑才按卡片声明的（空卡也要看得出这一镜是竖的）。
@@ -316,11 +460,13 @@
       /* 先落卡再跑的那种占位卡（node.pending，见 canvas-media-tools 的 derive/trackPending）：
          还没产物、也没声明比例，但框是提交那一刻按**本次输出尺寸**预摆的
          （蒙版工作室 / 扩图画板点生成就直接新扩节点并关窗）。这里必须认这份预摆，
-         否则竖图占位卡会瞬间塌成 332×187 的横框，产物回来再跳一次。 */
+         否则竖图占位卡会瞬间塌成 332×187 的横框，产物回来再跳一次。
+         长视频卡不认：它的 cardH 含底部操作条，被旧数据压扁后「保持现有框」会把
+         错误高度锁死（2026-12-20），一律按规范框重算。 */
       var keepOwnFrame = Number(n.cardW) > 0 && Number(n.cardH) > 0 &&
-        (hasMedia || !!n.pending);
+        (hasMedia || !!n.pending) && !footH(n);
       var box = (!ar && keepOwnFrame)
-        ? { w: Number(n.cardW), h: Number(n.cardH), id: 'pending', ar: 0 }
+        ? { w: Number(n.cardW), h: Math.max(1, Number(n.cardH) - footH(n)), id: 'pending', ar: 0 }
         : specBox(ar);
 
       if (inSpec(n, box)) { n.fitW = box.w; n.fitH = box.h; continue; }
@@ -371,8 +517,20 @@
          它本来就不打算加载，不算「等待中」。 */
       var mediaBox = el.querySelector('.h3-media');
       if (mediaBox) {
-        var im = mediaBox.querySelector('img');
-        var vd = mediaBox.querySelector('video');
+        /* DOM 媒体框同步回卡片规范尺寸：占位期极简卡（canvas-asset-bridge /
+           canvas-node-ux）按 n.w/n.h 铺过 430 宽的媒体框，而节点数据早已是
+           cardW 332 —— inSpec() 命中后 scan() 会跳过它，430 的框就永久盖在
+           332 的卡外面（2026-12-26「这个超出边界了」）。每轮 decorate 都拉回，
+           同值不写；长视频高扣掉底部条，与 --lf-mh 同值（那层 CSS 有 !important）。 */
+        var fh = footH(n);
+        var mw = w + 'px';
+        var mh = Math.max(1, h - fh) + 'px';
+        if (mediaBox.style.width !== mw) mediaBox.style.width = mw;
+        if (mediaBox.style.height !== mh) mediaBox.style.height = mh;
+        /* 左上角比例角标：与框同一口径（产物像素 → 声明），不再停在基线的 16:9 */
+        syncRatioTag(n, mediaBox);
+        var im = prodMedia(mediaBox, 'img');
+        var vd = prodMedia(mediaBox, 'video');
         var waiting = im ? !(im.complete && im.naturalWidth > 0)
                      : vd ? (vd.getAttribute('preload') !== 'none' && vd.readyState < 2) : false;
         if (mediaBox.classList.contains('h3-media-loading') !== waiting) {
@@ -429,10 +587,11 @@
     var items = collect();
     for (var i = 0; i < items.length; i++) {
       var n = items[i].n, box = items[i].box;
+      var fh = footH(n);
       n.cardW = box.w;
-      n.cardH = box.h;
+      n.cardH = box.h + fh;        /* 长视频卡：媒体高 + 底部操作条高（footH 其余节点为 0） */
       n.w = box.w;                 // 排版器与连线端点读的是整框（含标题栏，竖卡 38 / 横卡 24）
-      n.h = box.h + headOf(null, box.w, box.h);   /* 这里只写不读：量 DOM 会跟批量写样式互相触发重排 */
+      n.h = n.cardH + headOf(null, box.w, box.h);   /* 这里只写不读：量 DOM 会跟批量写样式互相触发重排 */
       n.fitW = box.w;
       n.fitH = box.h;
       delete n.fitForce;
@@ -441,12 +600,12 @@
       items[i].media.style.height = box.h + 'px';
     }
     decorate();
-    /* 叠片层的 top/height 是落位时量出来的旧数字，卡片缩/放后必须跟着改（否则
-       紧凑档里第二张图从卡片底下漏出来）。只改尺寸不重铺，签名不变也不受影响。 */
-    try { window.__nstack && window.__nstack.reflowAll && window.__nstack.reflowAll(); } catch (e) { }
-    /* 尺寸已符合规范时不用重排/重画/落盘，但 decorate / reflowAll 仍要跑：
-       DOM 每次 render 都是新的，叠片层的旧尺寸也不会因为「本次没改卡片」而自愈 */
+    /* 尺寸已符合规范时不用重排/重画/落盘，但 decorate 仍要跑：
+       DOM 每次 render 都是新的 */
     if (!items.length) return;
+    /* 长视频卡的媒体区高度读 --lf-mh（= cardH - 底部操作条高）：cardH 刚写回后
+       要让长视频层重算一次，否则卡片数据对了、画面还停在被压扁的旧媒体高 */
+    try { window.__longform && window.__longform.decorate && window.__longform.decorate(); } catch (e) { }
     settle();
     try { h3() && h3().renderWires && h3().renderWires(); } catch (e) { }
     saveSoon();
@@ -576,6 +735,9 @@
     scan: scan,
     box: specBox,                   // 排障 / 用例：素材比例 → 规范档位框
     spec: SPEC,                     // 尺寸规范表（唯一口径）
+    /* 角标比例文本的两个纯函数（排障 / 用例直接喂值；syncRatioTag 用同一份） */
+    ratioLabel: ratioLabel,
+    declaredLabel: declaredLabel,
     /* 卡片整框（宽 × 整框高）：排版模板 / 派生落位算行列只读这一份，别读 n.w/n.h */
     cardBox: cardBox,
     rescan: function () { scheduleScan(30); },

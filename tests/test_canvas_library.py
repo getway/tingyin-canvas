@@ -22,6 +22,7 @@ class CanvasLibraryTests(unittest.TestCase):
         cls.page = (ROOT / "static" / "canvas-list.html").read_text(encoding="utf-8")
         cls.js = (ROOT / "static" / "js" / "canvas-list.js").read_text(encoding="utf-8")
         cls.css = (ROOT / "static" / "css" / "canvas-list.css").read_text(encoding="utf-8")
+        cls.mobile = (ROOT / "static" / "css" / "mobile.css").read_text(encoding="utf-8")
 
     def test_library_toolbar_wired(self):
         for fid in ("libraryBar", "libTabs", "sortSelect", "libView"):
@@ -94,6 +95,25 @@ class CanvasLibraryTests(unittest.TestCase):
         # 旧侧栏项目树渲染已彻底移除
         self.assertNotIn("$('#projectList')", self.js)
         self.assertNotIn("data-project-rename=", self.js)
+
+    def test_card_action_bar_fits_narrow_card(self):
+        # 2026-12-26 用户截图：6 枚文字键操作条合计 286px，列宽最小 262px 的卡片放不下，
+        # 被 .card 的 overflow:hidden 从左缘裁掉「打开」；置顶态「取消置顶」更宽。
+        # 现行口径：桌面收成 6 枚定宽 28px 图标键（整条 196px），语义靠 title / aria-label，
+        # 文字还给移动端底栏；封面徽标在桌面挪到左下，与右上操作条、右下导出键互不遮挡。
+        self.assertIn(".card-actions .btn{width:28px;height:28px;padding:0;justify-content:center", self.css)
+        self.assertIn(".card-actions .act-t{display:none}", self.css)
+        self.assertIn(".card-actions .btn.on{color:#f4c96b}", self.css)
+        self.assertIn("@media (min-width:561px){\n  .cover-badge{top:auto;bottom:9px}", self.css)
+        self.assertIn(".grid.as-list .cover-badge{top:9px;bottom:auto}", self.css)
+        for icon in ("ICON_OPEN", "ICON_COVER", "ICON_MOVE", "ICON_PIN", "ICON_COPY", "ICON_DEL"):
+            self.assertIn("const %s = '<svg" % icon, self.js, "操作条缺图标 " + icon)
+        self.assertEqual(self.js.count('<span class="act-t">'), 6, "六枚图标键都要带文字兜底")
+        bar = self.js.split('<div class="card-actions">', 1)[1].split("</div>", 1)[0]
+        self.assertEqual(bar.count("aria-label="), 6, "六枚图标键都要有无障碍名")
+        # 移动端底栏恢复文字、收起图标，不能只剩六个无字图标
+        self.assertIn(".grid .card .card-actions .btn svg { display: none; }", self.mobile)
+        self.assertIn(".grid .card .card-actions .btn .act-t { display: inline; }", self.mobile)
 
 
 if __name__ == "__main__":

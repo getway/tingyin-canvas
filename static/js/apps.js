@@ -165,11 +165,22 @@
       '<path d="M2.3 6.3l2.3 2.3 5-5"/></svg></span>';
   }
 
+  function metaOf(id) {
+    try { return window.TingyinUI2 ? window.TingyinUI2.asset(id) : null; } catch (e) { return null; }
+  }
+
+  function openMetaEdit(id) {
+    if (!window.TingyinUI2) return;
+    window.TingyinUI2.openEdit({ id: id, onDone: function () { render(); } });
+  }
+
   function rowHtml(app) {
     var active = state.sel === app.id;
     var picked = !!state.picked[app.id];
     var v = vendorOf(app);
     var bill = billingOf(app);
+    var meta = metaOf(app.id);
+    var shown = (meta && meta.display_name) || app.label;
     var flags = '';
     /* 计费徽标排在状态徽标最前：右对齐成一列，扫列表时价格位置固定。
        放标题行里会因为名称长短不一而左右跳动，反而更难扫。 */
@@ -183,19 +194,33 @@
     if (app.promoted) flags += '<span class="ap-flag builtin">内置</span>';
     if (app.needs_config) flags += '<span class="ap-flag warn">需配置</span>';
     if (app.enabled === false) flags += '<span class="ap-flag off">停用</span>';
+    if (app.available === false) flags += '<span class="ap-flag off" title="' +
+      esc(app.unavailable_reason || '需自备模型映射') + '">需自备映射</span>';
     /* 副标题只留「厂商 · N 参数」：分类在组头上，计费在右侧徽标里。
        原来三件事挤成一句 10.5px 灰字（「5 参数 · 免费」），厂商根本不出现，
        用户只能靠猜——这是「标识太乱、认不出」的直接原因（2026-11-16）。 */
     var sub = '<span class="ap-vendor" data-v="' + esc(v.key) + '"><i aria-hidden="true"></i>' +
       esc(v.label) + '</span><span class="ap-dot-sep">·</span>' +
       (app.params_count || 0) + ' 参数';
+    /* UI2：任务模式标签 + 行内改名 / 改分类入口（元数据来自 /api/ui-meta/assets） */
+    if (meta && meta.mode_label) {
+      sub += '<span class="ap-row-meta"><span class="ap-row-mode' +
+        (meta.mode_manual ? ' manual' : '') + '" title="' +
+        esc(meta.mode_manual ? '手动锁定 · 自动识别：' + meta.auto_label
+          : '自动识别：' + (meta.mode_reason || '')) + '">' +
+        esc(meta.mode_label) + '</span>' +
+        '<button type="button" class="ap-row-edit" data-u2-edit="' + esc(app.id) +
+        '" title="改名 / 改分类">✎</button></span>';
+    }
+    var title = '<b' + (meta && meta.user_alias ? ' title="原名：' + esc(app.label) + '"' : '') +
+      '>' + esc(shown) + '</b>';
     return '<div role="option" tabindex="0" class="ap-row' + (active ? ' on' : '') +
       (picked ? ' picked' : '') + '" aria-selected="' + (active ? 'true' : 'false') +
       '" data-id="' + esc(app.id) + '">' +
       pickHtml(app) +
       '<span class="ap-row-thumb">' + thumbHtml(app) + '</span>' +
       '<span class="ap-row-main"><span class="ap-row-title">' + healthDotHtml(app) +
-      '<b>' + esc(app.label) + '</b>' +
+      title +
       '</span><span class="ap-row-sub">' + sub + '</span></span>' +
       '<span class="ap-row-flags">' + flags + '</span></div>';
   }
@@ -367,6 +392,8 @@
     if (app.is_default) badges += '<span class="ap-badge ap-default">当前默认</span>';
     if (app.needs_config) badges += '<span class="ap-badge off">需配置</span>';
     if (app.enabled === false) badges += '<span class="ap-badge off">已停用</span>';
+    if (app.available === false) badges += '<span class="ap-badge off" title="' +
+      esc(app.unavailable_reason || '需自备模型映射') + '">需自备映射</span>';
 
     var acts = [];
     if (lite) {
@@ -384,6 +411,12 @@
       acts.push('<button class="ap-btn ap-setdefault" data-act="default" data-id="' + esc(app.id) +
         '" title="新建画布节点时默认使用这个模型">设为默认</button>');
     }
+    if (!lite && state.ready) {
+      acts.push('<button class="ap-btn" data-act="canvas" data-id="' + esc(app.id) + '" title="' +
+        (app.on_canvas === false ? '当前不出现在画布的模型选择里；点一下放回画布' :
+          '当前出现在画布的模型选择里；点一下从画布撤下（应用库仍可用）') + '">' +
+        (app.on_canvas === false ? '上画布节点' : '不上画布节点') + '</button>');
+    }
     if (imported && !app.external && !app.owner_appid && state.ready) {
       acts.push(app.promoted
         ? '<button class="ap-btn" data-act="demote" data-id="' + esc(app.id) + '">取消内置</button>'
@@ -392,6 +425,10 @@
     }
     if (!lite && imported && !app.owner_appid) {
       acts.push('<button class="ap-btn" data-act="edit" data-id="' + esc(app.id) + '">编辑</button>');
+    }
+    if (window.TingyinUI2) {
+      acts.push('<button class="ap-btn" data-u2-edit="' + esc(app.id) +
+        '" title="设置展示名、一句话简介与任务模式；可一键恢复原名">改名 / 分类</button>');
     }
     /* 依赖：说清这台应用要哪些权重/节点、本机缺什么、该放哪个目录。
        只列出有本地工作流的（导入/打包类），外部 API 没有可扫描的依赖。 */
@@ -432,11 +469,16 @@
       return '<div><b>' + esc(pair[0]) + '</b><span>' + esc(pair[1]) + '</span></div>';
     }).join('');
 
+    var meta = metaOf(app.id);
+    var shownName = (meta && meta.display_name) || app.label;
     return '<article class="ap-card ap-detail-card" data-id="' + esc(app.id) + '">' +
       '<div class="ap-detail-top">' +
         '<div class="ap-card-cover ap-detail-cover">' + thumbHtml(app) + '</div>' +
         '<div class="ap-detail-head">' +
-          '<h2>' + esc(app.label) + '</h2>' +
+          '<h2' + (meta && meta.user_alias ? ' title="原名：' + esc(app.label) + '"' : '') +
+          '>' + esc(shownName) + '</h2>' +
+          (meta && meta.short_desc
+            ? '<p class="ap-detail-desc">' + esc(meta.short_desc) + '</p>' : '') +
           '<code class="ap-detail-id">' + esc(app.id) + '</code>' +
           '<p class="ap-detail-desc">' + esc(app.description ||
             '还没有说明。点「编辑」补一句它解决什么问题，检索时更容易找到。') + '</p>' +
@@ -676,6 +718,7 @@
     $('#edLabel').value = app.label || '';
     $('#edDesc').value = app.description || '';
     $('#edTags').value = (app.tags || []).join(', ');
+    $('#edCanvas').checked = app.on_canvas !== false;
     $('#edCover').value = app.cover || '';
     paintCoverPreview(app.cover);
     $('#editModal').hidden = false;
@@ -719,6 +762,7 @@
         tags: ($('#edTags').value || '').split(/[,，]/).map(function (t) {
           return t.trim();
         }).filter(Boolean),
+        on_canvas: !!$('#edCanvas').checked,
         cover: $('#edCover').value || ''
       });
       closeEdit();
@@ -822,6 +866,18 @@
       await reload();
       toast(out.note || '已设为默认：新建画布节点会自动使用它');
     } catch (e) { toast('设为默认失败：' + e.message, true); }
+  }
+
+  /* 「上画布节点」开关：任何应用都能一键切换（内置走覆盖层，导入改目录行，外部改接入登记）。
+     只关画布模型选择这一处；应用库列表与按 id 直接调用不受影响。 */
+  async function toggleCanvas(app) {
+    var next = app.on_canvas === false;
+    try {
+      await api('/api/gen/models/' + encodeURIComponent(app.id), 'PATCH', { on_canvas: next });
+      await reload();
+      toast(next ? '已允许在画布节点的模型选择里出现'
+        : '已从画布节点的模型选择里撤下（应用库仍可用）');
+    } catch (e) { toast('保存失败：' + e.message, true); }
   }
 
   async function setHidden(app, hidden) {
@@ -1327,9 +1383,13 @@
   async function reload() {
     try {
       // 统一管控口径：内置 / 云端 / 已接入 / 外部 API 全在应用库
+      var ui2Ready = window.TingyinUI2
+        ? window.TingyinUI2.load(false).catch(function () { return null; })
+        : Promise.resolve(null);
       var pair = await Promise.all([
         api('/api/apps?scope=all'),
-        api('/api/apps/health').catch(function () { return { items: {} }; })
+        api('/api/apps/health').catch(function () { return { items: {} }; }),
+        ui2Ready
       ]);
       state.data = pair[0];
       state.health = (pair[1] && pair[1].items) || {};
@@ -1398,6 +1458,13 @@
       }
       toast((out.replaced ? '已覆盖并导入「' : '已导入「') + (out.label || out.id) + '」' +
         ((out.notes || []).length ? '，参数按包里的配置还原' : ''));
+      /* UI2：导入后弹轻量确认卡，核对自动归类 / 展示名（可跳过，不挡后面的依赖提示） */
+      if (out.id && window.TingyinUI2) {
+        try {
+          window.TingyinUI2.refresh();
+          window.TingyinUI2.confirmImport({ id: out.id });
+        } catch (e) { /* 确认弹窗失败不影响导入结果 */ }
+      }
       /* 导入即检查依赖：后端随包返回清单，有内容就弹面板说清缺什么、放哪里。
          跨目录已有的已由服务端标成「别处已有」，不会让用户重复下载。 */
       if (out.dependencies && window.__depsOpen) {
@@ -1469,6 +1536,7 @@
       } else toast('体检组件没加载（刷新页面再试）', true);
     }
     else if (act === 'default') setDefault(app);
+    else if (act === 'canvas') toggleCanvas(app);
     else if (act === 'unhide') setHidden(app, false);
   }
 
@@ -1495,6 +1563,13 @@
         ev.preventDefault();
         ev.stopPropagation();
         togglePick(pick.dataset.pick, ev);
+        return;
+      }
+      var metaBtn = ev.target.closest('[data-u2-edit]');
+      if (metaBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openMetaEdit(metaBtn.getAttribute('data-u2-edit'));
         return;
       }
       var act = ev.target.closest('[data-act]');
@@ -1530,12 +1605,19 @@
     var detail = $('#appDetail');
     if (detail) {
       detail.addEventListener('click', function (ev) {
+        var metaBtn = ev.target.closest('[data-u2-edit]');
+        if (metaBtn) {
+          ev.preventDefault();
+          openMetaEdit(metaBtn.getAttribute('data-u2-edit'));
+          return;
+        }
         var act = ev.target.closest('[data-act]');
         if (!act) return;
         var target = findApp(act.dataset.id);
         if (target) runAction(act, target);
       });
     }
+    window.addEventListener('ui2:meta-changed', function () { render(); });
     $('#hiddenBlock').addEventListener('click', function (ev) {
       var all = ev.target.closest('[data-act="unhide-all"]');
       if (all) { ev.stopPropagation(); unhideAll(); return; }

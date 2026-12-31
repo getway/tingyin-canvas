@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 import uvicorn  # noqa: E402
 
-from app import config, instance_lock, net_config, procutil, sysenv  # noqa: E402
+from app import config, diag, ffmpeg_setup, instance_lock, net_config, procutil, sysenv  # noqa: E402
 from app.main import app  # noqa: E402
 
 
@@ -100,6 +100,15 @@ def describe_data_location() -> None:
 
 def main() -> None:
     sysenv.setup_console()
+    # ffmpeg/ffprobe 是媒体预览、合并成片、锚点接续的硬依赖：没装就后台自动装
+    # （落 <DATA_DIR>/tools/ffmpeg/bin，不阻塞服务启动；配置见 app/ffmpeg_setup.py）。
+    try:
+        _ff = ffmpeg_setup.ensure()
+        if _ff.get("installing"):
+            print("[ffmpeg] 未找到可用的 ffmpeg/ffprobe，已在后台自动安装（首次需下载几十 MB）……",
+                  flush=True)
+    except Exception as _exc:  # noqa: BLE001 - 自动安装异常不能拖住服务启动
+        diag.note("serve.ffmpeg_setup", _exc)
     state = procutil.loopback_state()
     if state != "ok":
         warn_loopback(state)
@@ -129,7 +138,10 @@ def main() -> None:
     print("  听音")
     print(f"  首页（画布管理）: http://{host}:{port}/")
     print(f"  分镜台:           http://{host}:{port}/h3/<canvasId>")
-    print("  生成链路:         不含（本版本只有画布与画布管理）")
+    print("  生成链路:         " + (
+        "已包含（本地 ComfyUI / 云端 GPU / 模型接入厂商）"
+        if config.GENERATION_ENABLED
+        else "已关闭（SIMPLE_GENERATION_ENABLED=0，只看画布）"))
     describe_data_location()
     if host not in config.LOOPBACK_HOSTS:
         print("  警告：HOST 不是回环地址，服务将暴露到网络。")

@@ -33,6 +33,7 @@
 
   // 工具能力分组：与后端 agent_store.TOOL_GROUPS 保持一致（read/write/delete）。
   var WRITE_TOOLS = {
+    'canvas.create': 1,
     'prompt.set': 1, 'prompt.append': 1, 'node.create': 1, 'node.move': 1,
     'node.rename': 1, 'node.connect': 1, 'node.focus': 1, 'node.generate': 1,
     'node.delete': 1, 'node.set_params': 1, 'node.copy': 1, 'node.generate_many': 1,
@@ -46,7 +47,7 @@
   // canvas.stats / node.list / node.get 是只读工具，不在 WRITE_TOOLS 里，
   // 但同样要在前端执行，否则助手读不到画布状态，从零编排的链路会断。
   var CANVAS_TOOLS = {
-    'canvas.stats': 1, 'node.list': 1, 'node.get': 1, 'asset.search': 1,
+    'canvas.stats': 1, 'canvas.create': 1, 'node.list': 1, 'node.get': 1, 'asset.search': 1,
     'prompt.set': 1, 'prompt.append': 1, 'sys.check': 1,
     'node.create': 1, 'node.move': 1, 'node.rename': 1, 'node.connect': 1,
     'node.focus': 1, 'node.generate': 1, 'node.delete': 1, 'node.set_params': 1,
@@ -64,7 +65,8 @@
   };
   var DELETE_TOOLS = { 'node.delete': 1 };
   var LABELS = {
-    'canvas.stats': '画布概况', 'node.list': '列节点', 'node.get': '看节点',
+    'canvas.stats': '画布概况', 'canvas.create': '新建画布',
+    'node.list': '列节点', 'node.get': '看节点',
     'asset.search': '搜素材', 'prompt.set': '改提示词', 'prompt.append': '追加提示词',
     'node.create': '建节点', 'node.move': '移动节点', 'node.rename': '改节点名',
     'node.connect': '连线', 'node.focus': '定位节点', 'node.generate': '生成',
@@ -74,19 +76,20 @@
     'media.op': '旋转翻转', 'media.crop': '裁剪', 'media.frame': '截帧',
     'media.interpolate': '插帧', 'media.upscale': '放大',
     'h3.lint': '提示稿机检',
+    'skill.files': '列技能包文件', 'skill.read': '读技能包原文',
     'pipeline.start': '开跑流水线',
     'pipeline.status': '查流水线进度',
     'pipeline.confirm': '确认这一步',
     'listening_status': '执行端体检', 'models_list': '列模型',
     'generation_submit': '提交生成', 'task_get': '查任务', 'task_list': '列任务',
-    'task_cancel': '取消任务',
+    'task_cancel': '取消任务', 'skill_search': '检索技能',
     'ui.ask': '确认'
   };
   // 服务端工具：后端已执行，前端只渲染，不重复跑。
   // sys.check 不在这里：它由前端直连 /api/agents/syscheck（见 sysCheck），
   // 列进来会让「执行端体检」这一步只声明不执行，整轮静默停住（2026-11-23 修）。
   var SERVER_TOOLS = { listening_status: 1, models_list: 1, generation_submit: 1,
-    task_get: 1, task_list: 1, task_cancel: 1 };
+    task_get: 1, task_list: 1, task_cancel: 1, skill_search: 1 };
   var quickPrompts = [
     // 流程入口：让用户不用背步骤名也能起跑。真正的步骤与引擎来自「设置 → AI 流程」，
     // 这里只负责把话头递过去，不写死任何步骤内容（写死了配置就白配了）。
@@ -101,7 +104,7 @@
     mode: 'request',            // request / automatic / full
     caps: { read: true, write: true, delete: false },
     open: false, busy: false, controller: null, hops: 0,
-    messages: [], pendingApproval: null, draft: '',
+    messages: [], pendingApproval: null, draft: '', turnModifyCount: 0,
     /* lastSend：出错卡片上「重试」要原样重发的那一条（文字 + 附件 + 引用）。
        只记用户真实发过的话，工具回喂（opts.results）不覆盖它。 */
     lastSend: null,
@@ -148,7 +151,7 @@
   function savePrefs() {
     try {
       localStorage.setItem(PREF_KEY, JSON.stringify({
-        mode: state.mode, caps: state.caps, model: state.model, rect: state.rect }));
+        mode: state.savedMode || state.mode, caps: state.caps, model: state.model, rect: state.rect }));
     }
     catch (e) { /* 隐私模式写不了 localStorage，忽略 */ }
   }
@@ -286,6 +289,7 @@
   }
   function buildContext() {
     var parts = ['当前页面：' + location.pathname];
+    if (window.__studioContext) parts.push(String(window.__studioContext));
     var cg = window.__cagent;
     if (cg && cg.canvasState) {
       try {
@@ -327,6 +331,52 @@
     return !!state.caps[groupOf(name)];
   }
 
+  /* 删除 / 大批量修改授权（2026-12-25 用户口径）：与画布助手同一口径——
+     权限模式（automatic/full）与能力勾选只决定「能不能做」，删除（任意数量）
+     和大批量修改（单步/单批/本轮累计影响 > 5 个已有节点）每次都要用户
+     当场授权，不给「本会话允许」。累计计数防拆批绕过。 */
+  var BULK_LIMIT = 5;
+  var MODIFY_TOOLS = {
+    'prompt.set': 1, 'prompt.append': 1, 'node.move': 1, 'node.rename': 1,
+    'node.connect': 1, 'node.set_params': 1, 'node.group': 1,
+    'node.generate': 1, 'node.generate_many': 1,
+    'media.op': 1, 'media.crop': 1, 'media.frame': 1,
+    'media.interpolate': 1, 'media.upscale': 1,
+    'pipeline.start': 1, 'pipeline.confirm': 1
+  };
+  function affectedCount(step) {
+    var args = (step && step.args) || {};
+    var keys = ['node_ids', 'ids', 'nodes', 'items', 'connections'];
+    for (var i = 0; i < keys.length; i++) {
+      if (Array.isArray(args[keys[i]]) && args[keys[i]].length) return args[keys[i]].length;
+    }
+    if (step.tool === 'flow.batch') {
+      return args.auto_run && Array.isArray(args.shots) ? args.shots.length : 0;
+    }
+    return (MODIFY_TOOLS[step.tool] || step.tool === 'node.delete') ? 1 : 0;
+  }
+  function isModifyStep(step) {
+    return !!MODIFY_TOOLS[step.tool]
+      || (step.tool === 'flow.batch' && !!(step.args && step.args.auto_run));
+  }
+  /* 一批待执行步骤的风险结论：null = 可直接跑；否则 {reason, batch, turn}，
+     整批挂起等授权（不先跑一半，免得后半步依赖前半步时顺序乱掉）。 */
+  function batchRisk(todo) {
+    var batch = 0, hasDelete = false;
+    todo.forEach(function (step) {
+      if ((step.tool === 'node.delete' || DELETE_TOOLS[step.tool]) && capAllowed(step.tool)) hasDelete = true;
+      if (isModifyStep(step)) batch += affectedCount(step);
+    });
+    var turn = (state.turnModifyCount || 0) + batch;
+    state.turnModifyCount = turn;
+    if (hasDelete) return { reason: '删除操作', batch: batch, turn: turn };
+    if (batch > BULK_LIMIT || turn > BULK_LIMIT) {
+      return { reason: '大批量修改（本批影响 ' + batch + ' 个节点、本轮累计 '
+        + turn + ' 个）', batch: batch, turn: turn };
+    }
+    return null;
+  }
+
   // ------------------------------ UI 构建 ------------------------------
   function injectCss() {
     if (document.querySelector('link[data-ga-css]')) return;
@@ -361,7 +411,7 @@
       + '<button class="ga-icon" type="button" data-ga="new" title="新会话">＋</button>'
       + '<button class="ga-icon" type="button" data-ga="close" title="收起">×</button></div>'
       + '<div class="ga-bar">'
-      + '<label>权限 <select id="gaMode" title="写操作如何确认">'
+      + '<label>权限 <select id="gaMode" title="写操作如何确认；删除和大批量修改始终当场授权">'
       + '<option value="request">请求批准</option>'
       + '<option value="automatic">自动审查</option>'
       + '<option value="full">完全访问</option></select></label>'
@@ -439,7 +489,7 @@
     el.capDelete.checked = state.caps.delete;
   }
 
-  function toggle(force) {
+  function toggle(force, ready) {
     var open = typeof force === 'boolean' ? force : !state.open;
     state.open = open;
     el.panel.hidden = !open;
@@ -452,10 +502,11 @@
       /* `/` 菜单要有候选才叫「能用」：打开面板就拉一次已装技能包，
          用户打字时不该再等一次往返。 */
       ensurePacks();
-      /* 每次打开都重读一次助手清单：用户可能刚在配置里建好，也可能在别的标签改过。
-         确认没有可用助手时自动弹出配置（同一页面只弹一次）。 */
+      /* 每次打开都重读一次助手清单并在面板内展示配置提示卡，不强行叠弹设置弹窗打断用户；
+         仅在用户点击「配置 AI 助手」或明确发消息却无可用助手时再打开设置。 */
+      if (ready) return;
       refreshAgentState().then(function (has) {
-        if (!has) { autoOpenSetup(); return; }
+        if (!has) return;
         /* 本机 CLI 这类进程型助手：首轮要等 9.8s，第二轮 1.4s（实测）。
            打开面板就把会话建好，用户真正开口时那 8 秒已经花在打字上了。 */
         prewarm();
@@ -1249,7 +1300,25 @@
   function approvalHtml(msg) {
     var ap = msg.approval;
     if (!ap || ap.decision) return '';
+    if (ap.local) {
+      /* 画布工具的本地授权卡：删除/大批量整批挂起，只给拒绝/允许一次，
+         没有「本会话允许」——授权只覆盖卡上这一批的范围。 */
+      var lines = (ap.steps || []).map(function (st) {
+        return '<li>' + esc(LABELS[st.tool] || st.tool)
+          + (st.brief ? '：' + esc(st.brief) : '') + '</li>';
+      }).join('');
+      return '<div class="ga-approval"><div class="ga-ap-title">需要你的授权</div>'
+        + '<div>助手想执行<b>' + esc(ap.reason || '高风险操作') + '</b>，共 '
+        + (ap.steps || []).length + ' 步：</div>'
+        + (lines ? '<ul class="ga-ap-list">' + lines + '</ul>' : '')
+        + '<div class="ga-ap-btns">'
+        + '<button class="ga-btn decline" data-ap="local-decline">拒绝</button>'
+        + '<button class="ga-btn" data-ap="local-accept">授权执行这一批</button>'
+        + '</div></div>';
+    }
     var label = LABELS[ap.tool] || ap.tool || '写操作';
+    /* 删除类服务端工具（取消任务等）不给本会话免确认，每次当场授权。 */
+    var noSession = ap.risk === 'delete' || ap.tool === 'task_cancel';
     return '<div class="ga-approval"><div class="ga-ap-title">需要你的批准</div>'
       + '<div>助手想执行 <b>' + esc(label) + '</b>：</div>'
       + (ap.args && Object.keys(ap.args).length
@@ -1257,7 +1326,8 @@
       + '<div class="ga-ap-btns">'
       + '<button class="ga-btn decline" data-ap="decline" data-id="' + esc(ap.requestId) + '">拒绝</button>'
       + '<button class="ga-btn" data-ap="accept" data-id="' + esc(ap.requestId) + '">允许一次</button>'
-      + '<button class="ga-btn session" data-ap="acceptForSession" data-id="' + esc(ap.requestId) + '">本会话允许</button>'
+      + (noSession ? '' : '<button class="ga-btn session" data-ap="acceptForSession" data-id="'
+        + esc(ap.requestId) + '">本会话允许</button>')
       + '</div></div>';
   }
   /* 用户消息里的 `@名字` 上色：让人一眼看出「这句里点了谁」，和上面的引用胶囊对上。
@@ -1303,6 +1373,7 @@
      不发明第二套回传协议：这就是一条普通的用户消息，模型读得懂，
      会话记录里也留得下「当初按什么规格生成的」。 */
   function submitAsk(mi) {
+    if (state.busy) return;
     var msg = state.messages[mi];
     if (!msg || !msg.ask || msg.ask.done) return;
     var picked = {};
@@ -1321,10 +1392,16 @@
       summary.push(got.join('、'));
     });
     if (lines.length === 1) { status('至少选一项再确认'); return; }
+    var text = lines.join('\n');
     msg.ask.done = true;
     msg.ask.picked = summary.join(' · ');
-    renderMessages();
-    send(lines.join('\n'));
+    /* 必须落成一条真实 user 消息进 state.messages 并落盘：以前只直接调 send(text)，
+       确认结果只活在那一轮请求里，下一轮工具回喂时 history 里根本没有「用户选了哪 9 项」，
+       助手只能靠猜。 */
+    state.messages.push({ role: 'user', text: text, attachments: [], refs: [],
+      steps: [], time: Date.now() });
+    renderMessages(); persistMessages();
+    send(text);
   }
 
   function msgHtml(m, mi) {
@@ -1343,7 +1420,7 @@
       }
       var rest = m.conclusion ? split.body : split.body;
       if (rest && rest.trim()) body += '<div class="ga-bubble">' + md(rest) + '</div>';
-      if (!m.text && !(m.steps || []).length && !m.err && !m.stopped) {
+      if (!m.text && !(m.steps || []).length && !m.err && !m.stopped && !m.ask) {
         body += '<div class="ga-bubble ga-thinking">正在处理<span class="ga-dots"><i></i><i></i><i></i></span></div>';
       }
       /* 出错单独成卡，不再拼进正文：拼进去会被 persistMessages 写回历史，
@@ -1737,12 +1814,72 @@
     }).join('');
     el.model.value = state.model || '';
   }
+  var HOME_HANDOFF_KEY = 'tingyin.homeHandoff.v1';
+  function consumeHomeHandoff() {
+    try {
+      var raw = sessionStorage.getItem(HOME_HANDOFF_KEY);
+      if (!raw) return;
+      var data = JSON.parse(raw);
+      if (!data || !data.prompt) { sessionStorage.removeItem(HOME_HANDOFF_KEY); return; }
+      var cid = currentCanvasId();
+      if (!cid || (data.canvasId && data.canvasId !== cid)) return;
+      if (data.ts && Date.now() - Number(data.ts) > 120000) {
+        sessionStorage.removeItem(HOME_HANDOFF_KEY);
+        return;
+      }
+      sessionStorage.removeItem(HOME_HANDOFF_KEY);
+      if (typeof data.requireConfirm === 'boolean') {
+        // 首页的授权只用于本页，窗口移动或尺寸变化也不能把临时权限写进全局设置。
+        state.savedMode = state.mode;
+        state.mode = data.requireConfirm ? 'request' : 'automatic';
+        syncPrefsUI();
+      }
+      var usable = !data.agentId || state.agents.some(function (a) {
+        return a.id === data.agentId && a.supported !== false;
+      });
+      if (data.agentId && usable) {
+        state.agentId = data.agentId;
+        state.model = data.model || '';
+        applyModels();
+        renderAgents();
+      }
+      if (!state.open) toggle(true, true);
+      state.attachments = Array.isArray(data.attachments) ? data.attachments.slice() : [];
+      state.refs = (Array.isArray(data.skills) ? data.skills : []).filter(function (s) {
+        return s && s.pack && s.path;
+      }).map(function (s) {
+        return { kind: 'skill', id: s.pack + '/' + s.path, pack: s.pack, path: s.path,
+          name: s.name || s.path, token: '/' + s.pack + '/' + (s.name || s.path) };
+      });
+      var draft = state.refs.map(function (r) { return r.token + '\n'; }).join('') + String(data.prompt);
+      el.text.value = draft;
+      renderRefs();
+      renderDraft();
+      if (!usable || !state.hasAgent || (data.model && state.model !== data.model)) {
+        status('原助手或模型已不可用，请重新选择后发送');
+        return;
+      }
+      var tries = 0;
+      var fire = function () {
+        if (!state.open || state.busy || el.text.value !== draft || currentCanvasId() !== cid ||
+            (data.agentId && data.agentId !== state.agentId) || (data.model || '') !== state.model) return;
+        var canvas = window.__h3 && window.__h3.state && window.__h3.state.canvas;
+        if (canvas && canvas.id === cid && window.__cagent && window.__cagent.runTool) {
+          submit();
+          return;
+        }
+        if (++tries >= 100) { status('画布尚未就绪，加载完成后请手动发送'); return; }
+        setTimeout(fire, 150);
+      };
+      fire();
+    } catch (e) { status('首页任务载入失败，请返回首页重新发起'); }
+  }
   function initSession() {
     return refreshAgentState()
-      .then(function (has) {
-        if (!has && state.open) autoOpenSetup();
+      .then(function () {
         return loadThreads(true);
       })
+      .then(function () { consumeHomeHandoff(); })
       .catch(function () { status('会话列表加载失败，仍可继续对话'); });
   }
   function loadThreads(loadCurrent) {
@@ -1766,8 +1903,8 @@
     /* 已经被旧版本写进 content 的轨迹块：读回来就摘掉，别让历史会话一直显示它。 */
     text = scrub(text);
     return { role: row.role, text: text, attachments: row.attachments || [],
-      conclusion: row.conclusion || '', steps: row.steps || [], time: row.time || 0,
-      refs: row.refs || [], thinking: String(row.thinking || '') };
+      conclusion: row.conclusion || '', steps: row.steps || [], ask: row.ask || null,
+      time: row.time || 0, refs: row.refs || [], thinking: String(row.thinking || '') };
   }
   function loadThread(tid) {
     if (!tid || !state.agentId) return Promise.resolve(null);
@@ -1794,6 +1931,21 @@
       renderThreads(); renderMessages(); status('已新建会话');
     }).catch(function () { status('新建会话失败'); });
   }
+  function serializeMessages() {
+    return state.messages.filter(function (m) {
+      return (m.role === 'user' || m.role === 'assistant') &&
+        ((m.text && m.text.trim()) || (m.attachments && m.attachments.length) || m.ask);
+    }).map(function (m) {
+      /* content 是回喂/落盘用的正文：**不带轨迹**（withTrace=false）。
+         轨迹只在发请求那一刻拼进 history，带进落盘就会显示在对话里。 */
+      return { role: m.role, text: m.text || '', content: historyText(m, false),
+        attachments: m.attachments || [], refs: m.refs || [], conclusion: m.conclusion || '',
+        /* thinking 单独存：回看用。回喂模型走 historyText(m)，那里只有正文，
+           推理过程不会跟着下一轮发出去。 */
+        thinking: m.thinking || '',
+        steps: (m.steps || []).slice(-20), ask: m.ask || null, time: m.time || 0 };
+    });
+  }
   function persistMessages() {
     /* 空 threadId 也要发：首次会话后端保存时会顺手建一条线程并把 id 交回来
        （见 save_messages / current_id）。以前这里直接 return，等于「第一次
@@ -1801,19 +1953,7 @@
     if (!state.agentId) return;
     clearTimeout(persistTimer);
     persistTimer = setTimeout(function () {
-      var rows = state.messages.filter(function (m) {
-        return (m.role === 'user' || m.role === 'assistant') &&
-          ((m.text && m.text.trim()) || (m.attachments && m.attachments.length) || m.ask);
-      }).map(function (m) {
-        /* content 是回喂/落盘用的正文：**不带轨迹**（withTrace=false）。
-           轨迹只在发请求那一刻拼进 history，带进落盘就会显示在对话里。 */
-        return { role: m.role, text: m.text || '', content: historyText(m, false),
-          attachments: m.attachments || [], refs: m.refs || [], conclusion: m.conclusion || '',
-          /* thinking 单独存：回看用。回喂模型走 historyText(m)，那里只有正文，
-             推理过程不会跟着下一轮发出去。 */
-          thinking: m.thinking || '',
-          steps: (m.steps || []).slice(-20), ask: m.ask || null, time: m.time || 0 };
-      });
+      var rows = serializeMessages();
       fetch(API + '/agents/session', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ canvas_id: state.scope, agent_id: state.agentId,
@@ -1827,6 +1967,40 @@
         renderThreads();
       }).catch(function () { /* 保存失败不打断对话 */ });
     }, 200);
+  }
+  /* 非画布页（如 /studio）新建画布后，把当前会话原样搬到新画布并带着交接指令跳过去，
+     切到 /h3/<id> 后分镜台挂好画布内核即自动续跑，不丢前文也不用手动点界面。 */
+  function handoffToCanvas(canvasId, title) {
+    var cid = String(canvasId || '').trim();
+    if (!cid) return;
+    var label = String(title || '画布').trim();
+    status('已建好画布「' + label + '」，正在进入分镜台继续…');
+    var rows = serializeMessages();
+    var jobs = [];
+    if (state.agentId) {
+      jobs.push(fetch(API + '/agents/bind', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ canvas_id: cid, agent_id: state.agentId })
+      }).catch(function () {}));
+      if (rows.length) {
+        jobs.push(fetch(API + '/agents/session', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ canvas_id: cid, agent_id: state.agentId,
+            thread_id: '', messages: rows })
+        }).catch(function () {}));
+      }
+    }
+    Promise.all(jobs).then(function () {
+      try {
+        sessionStorage.setItem(HOME_HANDOFF_KEY, JSON.stringify({
+          canvasId: cid, kind: 'agent',
+          prompt: '新画布「' + label + '」已建好并打开，请直接按刚才已确认的规格继续执行下一步。',
+          agentId: state.agentId || '', model: state.model || '',
+          ts: Date.now()
+        }));
+      } catch (e) { /* 隐私模式忽略 */ }
+      location.href = '/h3/' + encodeURIComponent(cid);
+    });
   }
   function doSearch(q) {
     state.search = q || '';
@@ -1899,6 +2073,72 @@
     });
   }
 
+  /* 技能包只读接口不碰画布：非画布页（如 /studio）在文本协议下也必须能直接读到原文。 */
+  function skillFiles(args) {
+    var pack = String((args && args.pack) || '').trim();
+    if (!pack) return Promise.resolve({ ok: false, summary: 'pack 必填（技能包 id）' });
+    return fetch(API + '/prompt-skills/packs/' + encodeURIComponent(pack) + '/files')
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) { return { r: r, d: d }; });
+      }).then(function (x) {
+        if (!x.r.ok) throw new Error((x.d && x.d.detail) || ('请求失败 ' + x.r.status));
+        var rows = (x.d && x.d.files) || [];
+        return { ok: true, summary: '共 ' + (x.d.total || rows.length) + ' 个文件',
+          data: { pack: pack, total: x.d.total || rows.length, files: rows.slice(0, 200) } };
+      }).catch(function (e) {
+        return { ok: false, summary: '列技能包文件失败：' + ((e && e.message) || e) };
+      });
+  }
+
+  function skillRead(args) {
+    var a = args || {};
+    var pack = String(a.pack || '').trim();
+    var path = String(a.path || '').trim();
+    if (!pack || !path) return Promise.resolve({ ok: false, summary: 'pack 与 path 必填' });
+    var body = { path: path };
+    if (a.cursor) body.cursor = String(a.cursor);
+    if (a.limit) body.limit = Number(a.limit);
+    return fetch(API + '/prompt-skills/packs/' + encodeURIComponent(pack) + '/read', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) { return { r: r, d: d }; });
+    }).then(function (x) {
+      if (!x.r.ok) throw new Error((x.d && x.d.detail) || ('请求失败 ' + x.r.status));
+      var d = x.d || {};
+      var text = String(d.content || '');
+      return { ok: true,
+        summary: (d.offset || 0) + '–' + ((d.offset || 0) + text.length) + ' / ' + (d.chars || 0) + ' 字'
+          + (d.complete ? '（已读完）' : '（还有后续页，带 next_cursor 接着读）'),
+        data: { pack: pack, path: d.path || path, content: text,
+          next_cursor: d.next_cursor || '', complete: !!d.complete } };
+    }).catch(function (e) {
+      return { ok: false, summary: '读技能包失败：' + ((e && e.message) || e) };
+    });
+  }
+
+  /* 新建画布不依赖当前页是否有画布：在 /studio 等非画布页创建后，
+     由 finish() 带着当前对话自动切进 /h3/<id> 继续建节点与生成。 */
+  function createCanvas(args) {
+    var a = args || {};
+    var title = String(a.title || a.name || '画布').trim() || '画布';
+    var body = { title: title, kind: 'h3' };
+    if (a.project) body.project = String(a.project);
+    return fetch(API + '/canvases', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) { return { r: r, d: d }; });
+    }).then(function (x) {
+      if (!x.r.ok) throw new Error((x.d && x.d.detail) || ('请求失败 ' + x.r.status));
+      var c = (x.d && x.d.canvas) || {};
+      if (!c.id) throw new Error('未能创建新画布');
+      var url = '/h3/' + encodeURIComponent(c.id);
+      return { ok: true, summary: '已新建画布「' + (c.title || title) + '」',
+        data: { canvas_id: c.id, title: c.title || title, url: url, handoff: !currentCanvasId() } };
+    }).catch(function (e) {
+      return { ok: false, summary: '新建画布失败：' + ((e && e.message) || e) };
+    });
+  }
+
   function execCanvasTool(name, args) {
     if (name === 'h3.lint') {
       if (!capAllowed(name)) return Promise.resolve({ ok: false, summary: '这类操作没在能力勾选里打开' });
@@ -1908,8 +2148,20 @@
       if (!capAllowed(name)) return Promise.resolve({ ok: false, summary: '这类操作没在能力勾选里打开' });
       return sysCheck(args);
     }
+    if (name === 'skill.files') {
+      if (!capAllowed(name)) return Promise.resolve({ ok: false, summary: '这类操作没在能力勾选里打开' });
+      return skillFiles(args);
+    }
+    if (name === 'skill.read') {
+      if (!capAllowed(name)) return Promise.resolve({ ok: false, summary: '这类操作没在能力勾选里打开' });
+      return skillRead(args);
+    }
+    if (name === 'canvas.create') {
+      if (!capAllowed(name)) return Promise.resolve({ ok: false, summary: '这类操作没在能力勾选里打开' });
+      return createCanvas(args);
+    }
     var cg = window.__cagent;
-    if (!cg || !cg.runTool) return Promise.resolve({ ok: false, summary: '当前页面没有画布，无法执行画布工具' });
+    if (!cg || !cg.runTool) return Promise.resolve({ ok: false, summary: '当前页面没有画布，无法执行画布工具（可先调用 canvas.create 新建并进入画布）' });
     if (!capAllowed(name)) return Promise.resolve({ ok: false, summary: '这类操作没在能力勾选里打开' });
     /* `runTool` 是 async：它里面 throw 会变成**被拒绝的 Promise**，外层 try/catch
        抓不到。以前只挂了 `.then`，于是一个「找不到节点」就能让整条工具链停在
@@ -1982,10 +2234,19 @@
     return '【这一轮你已经执行过的工具（结果仍在上下文里；同一个工具 + 同一个入参不要重读，' +
       '要读别的对象照常调用）】\n' + lines.join('\n');
   }
+  function askTraceText(m) {
+    if (!m || !m.ask) return '';
+    var title = String(m.ask.title || '确认卡').slice(0, 60);
+    if (m.ask.done) {
+      return '【已发出的确认卡】' + title + '（用户已确认：' + String(m.ask.picked || '').slice(0, 240) + '）';
+    }
+    return '【已发出的确认卡】' + title + '（等待用户确认，不要重复发同一张确认卡）';
+  }
   function historyText(m, withTrace) {
     var base = scrub(m.text);
     var blocks = [mentionSummary(m.refs), attachmentSummary(m.attachments),
-      withTrace === false ? '' : traceText(m)].filter(Boolean);
+      withTrace === false ? '' : traceText(m),
+      withTrace === false ? '' : askTraceText(m)].filter(Boolean);
     if (!blocks.length) return base;
     var tail = blocks.join('\n');
     return base ? base + '\n\n' + tail : tail;
@@ -2017,6 +2278,7 @@
          按钮看着像坏的（2026-12-12 现场：连点三次都没跑去生成）。 */
       state.hops = 0;
       state.batches = 0;
+      state.turnModifyCount = 0;
       state.lastAllFailed = false;
       state.lastSend = { text: text, attachments: (opts.attachments || []).slice(),
         refs: (opts.refs || []).slice() };
@@ -2034,7 +2296,9 @@
 
     var payload = {
       message: text, messages: history,
-      context: buildContext(), canvas_id: currentCanvasId(), agent_id: findAgent(),
+      // 补镜任务有自己的上下文选择，不能再自动附上项目标题、原文和完整规格锁。
+      context: String(text).startsWith('【补镜导演·独立任务】') ? '仅依据本次任务单补镜。' : buildContext(),
+      canvas_id: currentCanvasId(), agent_id: findAgent(),
       thread_id: state.threadId, conversation_id: state.threadId,
       model: state.model || '',
       permission: { mode: state.mode, capabilities: state.caps },
@@ -2075,7 +2339,18 @@
       var reader = resp.body.getReader(), decoder = new TextDecoder(), buf = '';
       function pump() {
         return reader.read().then(function (r) {
-          if (r.done) { finish(msg); return; }
+          if (r.done) {
+            /* 流干净地关了、但没收到 done 事件 = 中途断开（上游/代理掐流）。
+               半截正文不许当完整结论（2026-12-18 QA）：标截断 + 错误卡重试，
+               已收到的部分保留给用户看。用户自己点的停止走 stopped，不算截断。 */
+            if (!msg.done && !msg.err && !msg.stopped) {
+              msg.truncated = true;
+              msg.err = { kind: 'truncated', title: '回复中断了',
+                hint: '连接在回复完成前断开，上面是已收到的部分，可能不完整。点「重试」重新生成。',
+                acts: ['retry'], detail: '' };
+            }
+            finish(msg); return;
+          }
           buf += decoder.decode(r.value, { stream: true });
           var lines = buf.split('\n'); buf = lines.pop();
           lines.forEach(function (line) {
@@ -2124,7 +2399,7 @@
         groups: ev.groups || [], submit: ev.submit || '', done: false, picked: '' };
       status('等你确认…');
     } else if (t === 'approval_request') {
-      msg.approval = { requestId: ev.requestId, tool: ev.tool, args: ev.args, decision: '' };
+      msg.approval = { requestId: ev.requestId, tool: ev.tool, args: ev.args, risk: ev.risk || '', decision: '' };
       status('等待你的批准…');
     } else if (t === 'approval_resolved') {
       if (msg.approval && msg.approval.requestId === ev.requestId) msg.approval.decision = ev.decision;
@@ -2148,9 +2423,26 @@
     /* 用户已经点过停止：剩下的步骤一律不再执行。喊停之后还去改画布，
        是最不该有的「听话不及时」。 */
     if (msg.stopped) return;
+    /* 截断同理：声明了一半的步骤不执行（参数可能没吐完），落终态等重试。 */
+    if (msg.truncated) {
+      settleSteps(msg, '回复中断，未执行');
+      renderMessages(); persistMessages();
+      return;
+    }
     var todo = msg.steps.filter(function (s) {
       return s.status === 'declared' && s.tool && CANVAS_TOOLS[s.tool] && !SERVER_TOOLS[s.tool];
     });
+    /* 删除/大批量先授权：整批挂起出卡，用户点了才继续执行链。放在轮次
+       预算判断之前——授权与否不该被预算吞掉，拒绝也是一次明确结论。 */
+    if (todo.length && !msg.riskApproved) {
+      var risk = batchRisk(todo);
+      if (risk) {
+        msg.approval = { local: true, reason: risk.reason, steps: todo, decision: '' };
+        status('等待你的授权…');
+        renderMessages(); persistMessages();
+        return;
+      }
+    }
     /* 到顶先别停：还有步骤要跑、且上一批不是整批全失败，就自动再续一批。
        整批全失败说明它卡住了，再续只是把同一个错再犯一遍。 */
     var over = (state.hops || 0) >= MAX_ROUNDS;
@@ -2182,6 +2474,20 @@
       chain.then(function (results) {
         renderMessages(); persistMessages();
         state.lastAllFailed = !!results.length && results.every(function (r) { return !r.ok; });
+        /* 同轮带了未确认的确认卡：停在这里等用户点确认，绝不自动回喂续跑——
+           否则模型看不到自己的确认卡记录，会连续发出两张互相矛盾的确认卡。 */
+        if (msg.ask && !msg.ask.done) {
+          status('等你确认…');
+          return;
+        }
+        /* 非画布页刚建完画布：带着当前会话直接切进新画布续跑，别在旧页空转回喂。 */
+        var created = results.filter(function (r) {
+          return r && r.ok && r.data && r.data.handoff && r.data.canvas_id;
+        }).pop();
+        if (created) {
+          handoffToCanvas(created.data.canvas_id, created.data.title);
+          return;
+        }
         if (results.length) send('', { results: results });
       });
       return;   // 交给续跑链，别在下面再判一次「还有没有没执行的」
@@ -2295,6 +2601,30 @@
       var askBtn = e.target.closest && e.target.closest('[data-ask]');
       if (askBtn) { submitAsk(Number(askBtn.getAttribute('data-ask'))); return; }
       var ap = e.target.closest && e.target.closest('[data-ap]');
+      if (ap && (ap.getAttribute('data-ap') === 'local-accept'
+          || ap.getAttribute('data-ap') === 'local-decline')) {
+        var lmsg = state.messages[state.messages.length - 1];
+        if (lmsg && lmsg.approval && lmsg.approval.local && !lmsg.approval.decision) {
+          var accept = ap.getAttribute('data-ap') === 'local-accept';
+          lmsg.approval.decision = accept ? 'accept' : 'decline';
+          if (accept) {
+            lmsg.riskApproved = true;
+            renderMessages();
+            finish(lmsg);
+          } else {
+            var held = lmsg.approval.steps || [];
+            held.forEach(function (st) {
+              st.status = 'fail'; st.brief = '你拒绝了这次授权，未执行';
+            });
+            renderMessages(); persistMessages();
+            send('', { results: held.map(function (st) {
+              return { tool: st.tool, ok: false,
+                summary: '用户拒绝授权，未执行', data: null };
+            }) });
+          }
+        }
+        return;
+      }
       if (ap) {
         var id = ap.getAttribute('data-id'), d = ap.getAttribute('data-ap');
         decideApproval(id, d);
@@ -2431,12 +2761,12 @@
     });
     el.mode.addEventListener('change', function () {
       var next = el.mode.value;
-      if (next !== 'full') { state.mode = next; savePrefs(); return; }
+      if (next !== 'full') { state.savedMode = ''; state.mode = next; savePrefs(); return; }
       var msg = '完全访问将不再逐项确认写操作，确定开启吗？';
       /* 站内深色确认框；弹层没加载时回退原生 confirm（异步回来再落状态） */
       var apply = function (ok) {
         if (!ok) { el.mode.value = state.mode; return; }
-        state.mode = next; savePrefs();
+        state.savedMode = ''; state.mode = next; savePrefs();
       };
       if (window.siteConfirm) {
         window.siteConfirm({ title: '开启完全访问', message: msg, danger: true }).then(apply);
@@ -2469,6 +2799,39 @@
     send(text || '请处理这些附件。', { attachments: attached, refs: refs });
   }
 
+  var seenPipelineNotices = {};
+  function onPipelineUpdate(e) {
+    var d = e && e.detail;
+    if (!d || !d.runId || !d.status) return;
+    var curCid = currentCanvasId();
+    if (d.canvasId && curCid && d.canvasId !== curCid) return;
+    var key = String(d.key || (d.runId + '|' + d.status + '|' + d.done));
+    if (seenPipelineNotices[key]) return;
+    seenPipelineNotices[key] = 1;
+    var pname = d.pipelineName || '流水线';
+    var prog = (d.done || 0) + '/' + (d.total || 0);
+    var text = '';
+    if (d.status === 'awaiting') {
+      var w = d.waitingStep || {};
+      var wkind = w.waiting === 'params' ? '跑前参数确认' : '跑后产物验收';
+      text = '【流水线待确认】「' + pname + '」已停在「' + (w.name || w.id || '当前步')
+        + '」（' + wkind + '，进度 ' + prog + '）。请点击顶部执行条打开面板确认，或让我帮你继续。';
+    } else if (d.status === 'done') {
+      text = '【流水线已完成】「' + pname + '」全部 ' + prog
+        + ' 步已完成。点顶部执行条展开任意生成步，即可点击「整步批量落画布」并自动连线。';
+    } else if (d.status === 'failed') {
+      var f = d.failedStep || {};
+      text = '【流水线中断】「' + pname + '」在「' + (f.name || f.id || '步骤') + '」失败（进度 '
+        + prog + '）：' + (d.error || '请打开执行面板查看详情') + '。可在执行面板点「从断点重跑」。';
+    }
+    if (!text) return;
+    status(text.slice(0, 48));
+    if (state.busy) return;
+    state.messages.push({ role: 'assistant', text: text, steps: [], time: Date.now() });
+    renderMessages();
+    persistMessages();
+  }
+
   // ------------------------------ 启动 ------------------------------
   function mount() {
     if (document.getElementById('gaLaunch')) return;
@@ -2479,6 +2842,7 @@
     loadPrefs();
     buildDom();
     bind();
+    window.addEventListener('tingyin:pipeline-update', onPipelineUpdate);
     syncPrefsUI();
     var oldChip = document.getElementById('agentOpenBtn');
     if (oldChip) oldChip.style.display = 'none';
@@ -2491,7 +2855,24 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
   else mount();
 
+  /* 创作台等页面一键唤起助手并带入草稿/发送（与全局助手共用同一会话与工具通道） */
+  function openWithDraft(text, opts) {
+    opts = opts || {};
+    if (!state.open) toggle(true);
+    if (opts.agentId && typeof switchAgent === 'function') {
+      try {
+        if (state.agentId !== opts.agentId) switchAgent(opts.agentId);
+      } catch (e) { /* 忽略切换失败 */ }
+    }
+    if (el.text) {
+      if (typeof text === 'string' && text) el.text.value = text;
+      el.text.focus();
+    }
+    if (opts.autoSend && text && !state.busy) submit();
+  }
+
   window.__globalAgent = { state: state, mount: mount, toggle: toggle, send: send,
+    openWithDraft: openWithDraft,
     handleEvent: handleEvent, buildContext: buildContext, uploadFiles: uploadFiles,
     doSearch: doSearch, newThread: newThread, md: md, splitConclusion: splitConclusion,
     stopRun: stopRun, switchAgent: switchAgent, retryLast: retryLast,

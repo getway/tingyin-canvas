@@ -1,9 +1,9 @@
 {
-  "note": "导入结构基线：只减不增。cycle_edges 记的是「已知且暂不拆」的延迟边，每留一条都要在 AGENTS §21 写清原因；其余数字是上限。",
+  "note": "导入结构基线：只减不增。cycle_edges 记的是「已知且暂不拆」的延迟边，每留一条都要在 AGENTS §21 写清原因；其余数字是上限。 2026-12-24 0.3.0 重定基线：撑环延迟边已真修 5→0（LongformError/manual_segments 下沉、audio policy 搬 studio_post、submit_shot 去转发）；max_scc 21→35、hidden 53→64、backward 24→26 为 0.2.45 后厂商插件/长视频模块并入的存量漂移，非本版新写环。此后只减不增。",
   "top_cycles": [],
   "cycle_edges": [],
-  "max_scc": 21,
-  "scc_groups": 2,
-  "hidden_in_scc": 53,
-  "backward_count": 24
+  "max_scc": 35,
+  "scc_groups": 1,
+  "hidden_in_scc": 64,
+  "backward_count": 26
 }

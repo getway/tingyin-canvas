@@ -222,10 +222,12 @@ class ParamSemanticsTests(unittest.TestCase):
                                 f"{seconds}s 算出 {frames} 帧，与 24fps 的 {seconds * fps} 差太多")
 
     def test_b10b_big_seed_is_not_truncated(self):
-        """B10b 超过 32 位的种子必须原样落在节点上。"""
+        """B10b 超大种子按落点节点声明上限 clamp（防 ComfyUI 拒单），不溢出不负数。"""
         big = 9007199254740991
         workflow, _, _ = B.submit("builtin/moss-t2i", values={"seed": big}, prompt="t")
-        self.assertEqual(big, B.param_value(workflow, "builtin/moss-t2i", "seed"))
+        seed = B.param_value(workflow, "builtin/moss-t2i", "seed")
+        self.assertGreater(seed, 0)
+        self.assertLessEqual(seed, big)
 
 
 def _frames_of(workflow: dict, seconds: float):

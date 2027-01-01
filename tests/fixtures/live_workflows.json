@@ -1,0 +1,446 @@
+{
+  "schema": "live-workflows/v1",
+  "note": "测试输入与独立审阅的预期落点；不得用workflow_spec的解析结果生成expected_inputs。诊断音用于协议测试，语音质量另用授权录音复核。",
+  "quick_ids": [
+    "builtin/qwen21-turbo-t2i",
+    "builtin/qwen21-turbo-edit",
+    "builtin/upscale-vosr2-seedvr2",
+    "builtin/h3-lossless"
+  ],
+  "cases": [
+    {
+      "id": "builtin/qwen21-turbo-t2i",
+      "kind": "image",
+      "expect": "image",
+      "values": {
+        "prompt": "雨后街巷，暖黄路灯",
+        "width": 1024,
+        "height": 576,
+        "seed": 20261201,
+        "batch_size": 1
+      }
+    },
+    {
+      "id": "builtin/moss-t2i",
+      "kind": "image",
+      "expect": "image",
+      "values": {
+        "prompt": "一只橘猫",
+        "width": 1024,
+        "height": 576,
+        "seed": 20261201,
+        "batch_size": 1
+      }
+    },
+    {
+      "id": "builtin/qwen21-turbo-edit",
+      "kind": "image",
+      "expect": "image",
+      "values": {
+        "source": "@IMG",
+        "prompt": "把杯子换成红色"
+      }
+    },
+    {
+      "id": "builtin/qwen21-turbo-inpaint",
+      "kind": "image",
+      "expect": "image",
+      "values": {
+        "source": "@IMG",
+        "prompt": "在杯子旁边加一朵云"
+      }
+    },
+    {
+      "id": "builtin/qwen21-turbo-remove",
+      "kind": "image",
+      "expect": "image",
+      "values": {
+        "source": "@IMG",
+        "prompt": "去掉杯子的把手"
+      }
+    },
+    {
+      "id": "builtin/qwen21-turbo-outpaint",
+      "kind": "image",
+      "expect": "image",
+      "values": {
+        "source": "@IMG",
+        "prompt": "把画面向四周扩展"
+      }
+    },
+    {
+      "id": "builtin/upscale-esrgan",
+      "kind": "upscale",
+      "expect": "image",
+      "values": {
+        "source": "@IMG"
+      }
+    },
+    {
+      "id": "builtin/upscale-vosr2-seedvr2",
+      "kind": "upscale",
+      "expect": "image",
+      "values": {
+        "source": "@IMG"
+      }
+    },
+    {
+      "id": "builtin/audio-voiceclone-qwen3",
+      "kind": "audio",
+      "expect": "audio",
+      "values": {
+        "source": "@WAV",
+        "prompt": "这是一条用于测试的台词。",
+        "seed": 20261201
+      }
+    },
+    {
+      "id": "builtin/h3-lossless",
+      "kind": "video-h3",
+      "expect": "video",
+      "values": {
+        "prompt": "一只猫在草地上走路",
+        "seed": 20261201,
+        "aspect_ratio": "16:9 (Widescreen)",
+        "megapixels": 0.3,
+        "duration": 2
+      },
+      "refs": {
+        "images": [
+          "@IMG"
+        ]
+      }
+    },
+    {
+      "id": "builtin/h3-full-single",
+      "kind": "video-h3",
+      "expect": "video",
+      "values": {
+        "prompt": "一只猫在草地上走路",
+        "seed": 20261201,
+        "aspect_ratio": "16:9 (Widescreen)",
+        "megapixels": 0.3,
+        "duration": 2
+      },
+      "refs": {
+        "images": [
+          "@IMG"
+        ]
+      }
+    },
+    {
+      "id": "builtin/h3-lipsync",
+      "kind": "video-h3",
+      "expect": "video",
+      "values": {
+        "prompt": "测试口型",
+        "seed": 20261201,
+        "aspect_ratio": "16:9 (Widescreen)",
+        "megapixels": 0.3,
+        "duration": 2
+      },
+      "refs": {
+        "images": [
+          "@IMG"
+        ],
+        "audios": [
+          "@DRV"
+        ]
+      },
+      "needs": [
+        "video_with_audio"
+      ]
+    },
+    {
+      "id": "builtin/h3-anchor",
+      "kind": "video-h3",
+      "expect": "video",
+      "values": {
+        "prompt": "测试接续",
+        "seed": 20261201,
+        "aspect_ratio": "16:9 (Widescreen)",
+        "megapixels": 0.3,
+        "duration": 2
+      },
+      "refs": {
+        "images": [
+          "@IMG"
+        ],
+        "context": [
+          "@CTX"
+        ]
+      },
+      "needs": [
+        "video_any"
+      ]
+    },
+    {
+      "id": "builtin/h3-lipsync-anchor",
+      "kind": "video-h3",
+      "expect": "video",
+      "values": {
+        "prompt": "测试口播锚点",
+        "seed": 20261201,
+        "aspect_ratio": "16:9 (Widescreen)",
+        "megapixels": 0.3,
+        "duration": 2
+      },
+      "refs": {
+        "images": [
+          "@IMG"
+        ],
+        "audios": [
+          "@DRV"
+        ],
+        "context": [
+          "@CTX"
+        ]
+      },
+      "needs": [
+        "video_with_audio",
+        "video_any"
+      ]
+    },
+    {
+      "id": "builtin/h3-continuum",
+      "kind": "video-h3",
+      "expect": "video",
+      "values": {
+        "prompt": "一只猫在草地上继续走",
+        "seed": 20261201,
+        "aspect_ratio": "16:9 (Widescreen)",
+        "megapixels": 0.3,
+        "duration": 2
+      },
+      "refs": {
+        "images": [
+          "@IMG"
+        ],
+        "audios": [
+          "@DRV"
+        ]
+      },
+      "needs": [
+        "video_with_audio"
+      ]
+    },
+    {
+      "id": "builtin/h3-i2v-4step",
+      "kind": "video-h3",
+      "expect": "video",
+      "values": {
+        "source": "@IMG",
+        "prompt": "固定镜头，窗前的成年人物轻轻转头。",
+        "seed": 20261225,
+        "duration": 2
+      },
+      "refs": {
+        "images": [
+          "@IMG"
+        ]
+      },
+      "expected_inputs": {
+        "138.value": "固定镜头，窗前的成年人物轻轻转头。",
+        "136.first_frame": "@IMG"
+      }
+    },
+    {
+      "id": "builtin/audio-voicedesign-h3",
+      "kind": "audio",
+      "expect": "audio",
+      "values": {
+        "prompt": "清晰、平稳的成年女声，普通话。",
+        "c_speech_text": "这是本地发布验收的短句。",
+        "c_render_seconds": 5.17,
+        "seed": 20261225
+      },
+      "expected_inputs": {
+        "5.voice_description": "清晰、平稳的成年女声，普通话。",
+        "6.text": "这是本地发布验收的短句。",
+        "7.render_seconds": 5.17
+      }
+    },
+    {
+      "id": "builtin/audio-voicedesign-qwen3",
+      "kind": "audio",
+      "expect": "audio",
+      "values": {
+        "prompt": "清晰、平稳的成年男声，普通话。",
+        "c_speech_text": "这是本地发布验收的短句。",
+        "seed": 20261225
+      },
+      "expected_inputs": {
+        "1.instruct": "清晰、平稳的成年男声，普通话。",
+        "1.text": "这是本地发布验收的短句。"
+      }
+    },
+    {
+      "id": "builtin/audio-voiceclone-indextts",
+      "kind": "audio",
+      "expect": "audio",
+      "values": {
+        "source": "@WAV",
+        "prompt": "这是本地发布验收的短句。",
+        "c_emotion_mode": "none"
+      },
+      "refs": {
+        "audios": [
+          "@WAV"
+        ]
+      },
+      "expected_inputs": {
+        "1.audio": "@WAV",
+        "2.text": "这是本地发布验收的短句。"
+      }
+    },
+    {
+      "id": "builtin/upscale-kandinsky-sr2",
+      "kind": "upscale",
+      "expect": "image",
+      "values": {
+        "source": "@IMG",
+        "c_upscale_factor": "2",
+        "c_creativity": 0
+      },
+      "expected_inputs": {
+        "1.image": "@IMG",
+        "2.upscale_factor": "x2",
+        "2.creativity": 0
+      }
+    },
+    {
+      "id": "builtin/vsr-kandinsky-sr2",
+      "kind": "upscale",
+      "expect": "video",
+      "values": {
+        "source": "@CTX",
+        "c_scale_factor": "2"
+      },
+      "refs": {
+        "videos": [
+          "@CTX"
+        ]
+      },
+      "needs": [
+        "video_any"
+      ],
+      "expected_inputs": {
+        "1.file": "@CTX",
+        "5.target_scale": "2x",
+        "6.scale": "2.25x"
+      }
+    },
+    {
+      "id": "builtin/vsr-flashvsr",
+      "kind": "upscale",
+      "expect": "video",
+      "values": {
+        "source": "@CTX",
+        "c_scale_factor": "2"
+      },
+      "refs": {
+        "videos": [
+          "@CTX"
+        ]
+      },
+      "needs": [
+        "video_any"
+      ],
+      "expected_inputs": {
+        "1.file": "@CTX",
+        "3.scale": 2.0
+      }
+    },
+    {
+      "id": "builtin/vsr-relayvsr-x2",
+      "kind": "upscale",
+      "expect": "video",
+      "values": {
+        "source": "@CTX",
+        "seed": 20261225
+      },
+      "refs": {
+        "videos": [
+          "@CTX"
+        ]
+      },
+      "needs": [
+        "video_any"
+      ],
+      "expected_inputs": {
+        "1.file": "@CTX",
+        "5.seed": 20261225
+      }
+    },
+    {
+      "id": "builtin/vsr-relayvsr-x4",
+      "kind": "upscale",
+      "expect": "video",
+      "values": {
+        "source": "@CTX",
+        "seed": 20261225
+      },
+      "refs": {
+        "videos": [
+          "@CTX"
+        ]
+      },
+      "needs": [
+        "video_any"
+      ],
+      "expected_inputs": {
+        "1.file": "@CTX",
+        "5.seed": 20261225
+      }
+    },
+    {
+      "id": "builtin/vsr-seedvr2",
+      "kind": "upscale",
+      "expect": "video",
+      "values": {
+        "source": "@CTX",
+        "c_scale_factor": "2"
+      },
+      "refs": {
+        "videos": [
+          "@CTX"
+        ]
+      },
+      "needs": [
+        "video_any"
+      ],
+      "expected_inputs": {
+        "1.file": "@CTX",
+        "3.scale_by": 2.0
+      }
+    },
+    {
+      "id": "builtin/krea2-character",
+      "kind": "image",
+      "expect": "image",
+      "values": {
+        "prompt": "一位成年人物站在窗边，柔和自然光。",
+        "seed": 20261225,
+        "megapixels": 0.5
+      },
+      "expected_inputs": {
+        "7.text": "一位成年人物站在窗边，柔和自然光。",
+        "161.noise_seed": 20261225
+      }
+    },
+    {
+      "id": "builtin/krea2-scene",
+      "kind": "image",
+      "expect": "image",
+      "values": {
+        "prompt": "清晨的石桥与安静河流，广角摄影。",
+        "seed": 20261225,
+        "megapixels": 0.5
+      },
+      "expected_inputs": {
+        "7.text": "清晨的石桥与安静河流，广角摄影。",
+        "161.noise_seed": 20261225
+      }
+    }
+  ]
+}

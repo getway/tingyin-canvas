@@ -70,6 +70,17 @@ def run_install() -> int:
     code = subprocess.call([str(python), "-m", "pip", "install", "-r",
                             str(ROOT / "requirements.txt")])
     if code == 0:
+        # 安装依赖时顺手把 ffmpeg/ffprobe 也装好（合并成片 / 媒体预览 / 锚点接续需要）
+        print("[听音] 检查 ffmpeg（媒体预览 / 合并成片）")
+        try:
+            from app import ffmpeg_setup
+            st = ffmpeg_setup.ensure_wait(timeout=300)
+            if st.get("ready"):
+                print(f"[听音] ffmpeg 就绪：{st.get('ffmpeg')}")
+            else:
+                print(f"[听音] ffmpeg 暂未就绪：{st.get('error') or st.get('phase')}（服务启动后会继续自动安装）")
+        except Exception as exc:  # noqa: BLE001 - ffmpeg 安装失败不影响 Python 依赖装好
+            print(f"[听音] ffmpeg 自动安装跳过：{exc}")
         print(f"[听音] 完成。用 {python} run.py 启动。")
     return code
 
@@ -115,6 +126,8 @@ def main() -> int:
                         help=f"只覆盖本次启动的端口（不改设置里保存的值；默认取设置或 {DEFAULT_PORT}）")
     parser.add_argument("--kill", action="store_true", help="启动前结束占用端口的旧实例")
     parser.add_argument("--install", action="store_true", help="创建 .venv 并安装依赖")
+    parser.add_argument("--install-ffmpeg", action="store_true",
+                        help="只安装/检查 ffmpeg 与 ffprobe（下载静态构建到数据目录）")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     parser.add_argument("--check", action="store_true", help="只体检不启动（--json 输出机器可读）")
     parser.add_argument("--json", action="store_true", help="配 --check 用：输出 JSON")
@@ -135,6 +148,17 @@ def main() -> int:
 
     if args.install:
         return run_install()
+
+    if args.install_ffmpeg:
+        from app import ffmpeg_setup
+        st = ffmpeg_setup.ensure_wait(timeout=600)
+        if st.get("ready"):
+            print(f"[听音] ffmpeg 就绪：{st.get('ffmpeg')}"
+                  + (f"（{st.get('ffprobe')}）" if st.get("complete") else "（缺 ffprobe）"))
+            return 0
+        print(f"[听音] ffmpeg 未就绪：{st.get('error') or st.get('phase')}")
+        print(f"        可设置 SIMPLE_FFMPEG_URL 指定下载源，或手动把 ffmpeg/ffprobe 放进 {st.get('bin_dir')}")
+        return 1
 
     missing = missing_modules()
     if missing:

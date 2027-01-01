@@ -4,7 +4,9 @@
  "workflow": "canvas/WF-13-h3-lossless-canvas.json",
  "profile": "libtv",
  "custom_quota": 2,
- "expose_extra": [],
+ "expose_extra": [
+  "upscale_enabled"
+ ],
  "outputs": {
   "primary": {
    "node": "148",
@@ -227,6 +229,66 @@
    "input": "selection.tau",
    "value": 1.3,
    "reason": "custom_params.json 无对应预设（或超出配额 2），保持模板原值"
+  },
+  {
+   "node": "9002",
+   "input": "step",
+   "value": 6,
+   "reason": "二采链路实现细节，调整会破坏升格基线"
+  },
+  {
+   "node": "9004",
+   "input": "model_name",
+   "value": "model-weights-8.safetensors",
+   "reason": "二采 latent 放大权重，改动即换放大器模型"
+  },
+  {
+   "node": "9004",
+   "input": "mode",
+   "value": "scale by multiplier",
+   "reason": "二采链路实现细节，调整会破坏升格基线"
+  },
+  {
+   "node": "9004",
+   "input": "mode.scale",
+   "value": 1.5,
+   "reason": "二采链路实现细节，调整会破坏升格基线"
+  },
+  {
+   "node": "9004",
+   "input": "align",
+   "value": 32,
+   "reason": "二采链路实现细节，调整会破坏升格基线"
+  },
+  {
+   "node": "9004",
+   "input": "enable_temporal_chunking",
+   "value": true,
+   "reason": "二采链路实现细节，调整会破坏升格基线"
+  },
+  {
+   "node": "9004",
+   "input": "force_unload",
+   "value": true,
+   "reason": "推理后立即卸载放大器到 CPU，为二采高分辨率采样释放显存"
+  },
+  {
+   "node": "9004",
+   "input": "device",
+   "value": "cuda",
+   "reason": "二采链路实现细节，调整会破坏升格基线"
+  },
+  {
+   "node": "9004",
+   "input": "precision",
+   "value": "fp16",
+   "reason": "二采链路实现细节，调整会破坏升格基线"
+  },
+  {
+   "node": "9010",
+   "input": "sigmas",
+   "value": "0.8500, 0.6316, 0.3158, 0.0000",
+   "reason": "官方二采 3 步重绘曲线，保证放大后边缘平滑且结构稳定"
   }
  ],
  "standard": [
@@ -416,6 +478,15 @@
    "var": "seed",
    "node": "129",
    "input": "noise_seed",
+   "scale": {
+    "kind": "identity"
+   }
+  },
+  {
+   "var": "upscale_enabled",
+   "node": "990",
+   "input": "value",
+   "default": false,
    "scale": {
     "kind": "identity"
    }
@@ -732,7 +803,6 @@
    "type": "float",
    "default": null,
    "min": 1,
-   "max": 15,
    "step": 0.5,
    "options": [],
    "random_enabled": null,
@@ -762,6 +832,20 @@
    "min": 0.0,
    "max": 1.5,
    "step": 0.05,
+   "options": [],
+   "random_enabled": null,
+   "bind_prompt": null
+  },
+  {
+   "id": "f_upscale_enabled",
+   "node": "990",
+   "input": "value",
+   "name": "二采升格",
+   "type": "bool",
+   "default": false,
+   "min": null,
+   "max": null,
+   "step": null,
    "options": [],
    "random_enabled": null,
    "bind_prompt": null

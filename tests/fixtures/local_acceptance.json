@@ -1,0 +1,4681 @@
+{
+  "schema": "local-acceptance/v1",
+  "version": "0.3.0",
+  "note": "100个基线验收场景；每组列出的变体逐项复核后才能PASS。自动支持测试不会代填手工结果。按版本新增独立执行实例，不覆盖旧结果。",
+  "environments": {
+    "LOCAL-A": {
+      "description": "隔离数据根、已安装依赖、假执行器/离线浏览器；不得继承用户配置",
+      "probe": "本地服务首页可达，测试数据根与用户目录不同"
+    },
+    "LOCAL-B": {
+      "description": "专用测试数据根、本机ComfyUI与权重、ffmpeg；占GPU",
+      "probe": "object_info具备模板所需节点和权重；生成守卫开启"
+    },
+    "LOCAL-C": {
+      "description": "干净Windows用户或虚拟机，候选安装包；没有开发机Python依赖",
+      "probe": "包SHA-256与本轮候选清单一致"
+    },
+    "LOCAL-E": {
+      "description": "专用测试API/CLI/MCP账号与本地扩展；缺条件记BLOCKED",
+      "probe": "已声明能力存在，专用测试连接成功"
+    }
+  },
+  "fixtures": {
+    "F-IMAGE": {
+      "create": "生成512x320合成测试图，左红右蓝，四角标1/2/3/4；另备竖图320x512",
+      "assert": "可解码；记录实际宽高和SHA-256"
+    },
+    "F-AUDIO": {
+      "create": "本人授权录制约10秒普通话：这是听音画布本地发布测试。请逐字清楚朗读这段话。",
+      "assert": "无背景音乐；记录时长和SHA-256；诊断音只用于协议测试"
+    },
+    "F-VIDEO": {
+      "create": "从本轮真实视频任务获得2秒以上片段；记录任务ID；禁止选用户历史最新视频",
+      "assert": "ffprobe可读，记录帧数、帧率、宽高、音轨"
+    },
+    "F-PACK": {
+      "create": "在隔离HOME内建画布，放入F-IMAGE/F-AUDIO/F-VIDEO，建立3条依赖后导出含素材ZIP",
+      "assert": "生成文件清单及SHA-256；回导到第二个全新HOME"
+    }
+  },
+  "cases": [
+    {
+      "id": "LOCAL-BOOT-01",
+      "area": "BOOT",
+      "title": "全新数据根首次启动；无账号、无 ComfyUI、无 API Key",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "data_root": "新建系统临时目录，包含中文和空格的副本另测",
+        "comfy": "未配置；真实执行另用LOCAL-B"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "全新数据根首次启动；无账号、无 ComfyUI、无 API Key。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "默认回环、鉴权关闭",
+        "能进首页和画布",
+        "不强制远程向导"
+      ],
+      "supporting_jobs": [
+        "test_setup_gate",
+        "test_dotenv_precedence",
+        "test_ffmpeg_setup",
+        "test_edition"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-BOOT-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-BOOT-02",
+      "area": "BOOT",
+      "title": "空格/中文数据根；环境变量与两份 `.env` 冲突",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "data_root": "新建系统临时目录，包含中文和空格的副本另测",
+        "comfy": "未配置；真实执行另用LOCAL-B"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "空格/中文数据根；环境变量与两份 `.env` 冲突。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "真实环境变量优先，其次数据根配置",
+        "界面显示生效目录",
+        "不写回安装目录"
+      ],
+      "supporting_jobs": [
+        "test_setup_gate",
+        "test_dotenv_precedence",
+        "test_ffmpeg_setup",
+        "test_edition"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-BOOT-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-BOOT-03",
+      "area": "BOOT",
+      "title": "已占用默认端口；同一程序再次启动",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "data_root": "新建系统临时目录，包含中文和空格的副本另测",
+        "comfy": "未配置；真实执行另用LOCAL-B"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "已占用默认端口；同一程序再次启动。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "桌面按契约顺延/复用并聚焦",
+        "不会两进程共写同一数据根"
+      ],
+      "supporting_jobs": [
+        "test_setup_gate",
+        "test_dotenv_precedence",
+        "test_ffmpeg_setup",
+        "test_edition"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-BOOT-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-BOOT-04",
+      "area": "BOOT",
+      "title": "ffmpeg 存在/缺失/安装失败/手动重试",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "data_root": "新建系统临时目录，包含中文和空格的副本另测",
+        "comfy": "未配置；真实执行另用LOCAL-B"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "ffmpeg 存在/缺失/安装失败/手动重试。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "状态可读、错误可行动",
+        "后台安装不阻塞画布",
+        "成功后媒体工具恢复"
+      ],
+      "supporting_jobs": [
+        "test_setup_gate",
+        "test_dotenv_precedence",
+        "test_ffmpeg_setup",
+        "test_edition"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-BOOT-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-BOOT-05",
+      "area": "BOOT",
+      "title": "正常退出/测试进程中断/重启",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "data_root": "新建系统临时目录，包含中文和空格的副本另测",
+        "comfy": "未配置；真实执行另用LOCAL-B"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "正常退出/测试进程中断/重启。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "无损坏 JSON",
+        "旧任务按真实状态恢复或明确中断",
+        "不遗留本程序拉起的常驻进程"
+      ],
+      "supporting_jobs": [
+        "test_setup_gate",
+        "test_dotenv_precedence",
+        "test_ffmpeg_setup",
+        "test_edition"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-BOOT-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LIST-01",
+      "area": "LIST",
+      "title": "新建、同名新建、改名、复制",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "title": "验收画布",
+        "copies": 2,
+        "damaged_data": "只在测试副本中截断一个画布JSON"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "新建、同名新建、改名、复制。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "默认名为「画布」",
+        "身份唯一",
+        "副本与原件独立"
+      ],
+      "supporting_jobs": [
+        "test_core",
+        "test_canvas_index",
+        "test_canvas_library"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LIST-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LIST-02",
+      "area": "LIST",
+      "title": "搜索/排序/分页/空列表/快速换词",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "title": "验收画布",
+        "copies": 2,
+        "damaged_data": "只在测试副本中截断一个画布JSON"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "搜索/排序/分页/空列表/快速换词。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "命中准确，页数/总数一致，旧请求不覆盖新结果"
+      ],
+      "supporting_jobs": [
+        "test_core",
+        "test_canvas_index",
+        "test_canvas_library"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LIST-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LIST-03",
+      "area": "LIST",
+      "title": "保存后刷新列表和缩略图",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "title": "验收画布",
+        "copies": 2,
+        "damaged_data": "只在测试副本中截断一个画布JSON"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "保存后刷新列表和缩略图。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "对应正确画布",
+        "无旧缓存假象",
+        "点击进入同一个 ID"
+      ],
+      "supporting_jobs": [
+        "test_core",
+        "test_canvas_index",
+        "test_canvas_library"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LIST-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LIST-04",
+      "area": "LIST",
+      "title": "软删、回收站、恢复；显式清理测试副本",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "title": "验收画布",
+        "copies": 2,
+        "damaged_data": "只在测试副本中截断一个画布JSON"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "软删、回收站、恢复；显式清理测试副本。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "可恢复",
+        "显式清理仅影响所选测试数据",
+        "被引用素材按契约保护"
+      ],
+      "supporting_jobs": [
+        "test_core",
+        "test_canvas_index",
+        "test_canvas_library"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LIST-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LIST-05",
+      "area": "LIST",
+      "title": "在副本中制造坏 JSON/索引缺项",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "title": "验收画布",
+        "copies": 2,
+        "damaged_data": "只在测试副本中截断一个画布JSON"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "在副本中制造坏 JSON/索引缺项。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "明确报告损坏对象",
+        "其他画布能打开",
+        "修复不覆盖未损坏文件"
+      ],
+      "supporting_jobs": [
+        "test_core",
+        "test_canvas_index",
+        "test_canvas_library"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LIST-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-EDIT-01",
+      "area": "EDIT",
+      "title": "双击/菜单/拖放/复制粘贴创建各可见节点类型",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "nodes": 10,
+        "media": "F-IMAGE/F-AUDIO/F-VIDEO",
+        "links": "从参考节点指向生成节点，按1/2/3编号"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "双击/菜单/拖放/复制粘贴创建各可见节点类型。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "节点类型、尺寸、默认能力来自声明",
+        "无写死退役模型"
+      ],
+      "supporting_jobs": [
+        "test_ux_canvas_core",
+        "test_ux_keys_nav",
+        "test_ux_multi_select",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-EDIT-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-EDIT-02",
+      "area": "EDIT",
+      "title": "缩放/平移/框选/拖拽；鼠标移出窗口后松开",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "nodes": 10,
+        "media": "F-IMAGE/F-AUDIO/F-VIDEO",
+        "links": "从参考节点指向生成节点，按1/2/3编号"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "缩放/平移/框选/拖拽；鼠标移出窗口后松开。",
+        "使用 3706×3214 及其竖向版本的图片，在远景、近景和悬停原图间往返，随后切换为 16:9 素材。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "坐标正确",
+        "无粘住拖拽",
+        "同一图片切换清晰度时，节点逻辑宽高和相邻节点位置保持不变。换成新素材后按新画幅适配。",
+        "无误触生成/删除"
+      ],
+      "supporting_jobs": [
+        "test_canvas_clip_deps",
+        "test_ux_canvas_core",
+        "test_ux_keys_nav",
+        "test_ux_multi_select",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-EDIT-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-EDIT-03",
+      "area": "EDIT",
+      "title": "连线增删/多素材排序/非法连接",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "nodes": 10,
+        "media": "F-IMAGE/F-AUDIO/F-VIDEO",
+        "links": "从参考节点指向生成节点，按1/2/3编号"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "连线增删/多素材排序/非法连接。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "依赖方向和顺序保留",
+        "不串槽",
+        "不支持连接明确拒绝"
+      ],
+      "supporting_jobs": [
+        "test_ux_canvas_core",
+        "test_ux_keys_nav",
+        "test_ux_multi_select",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-EDIT-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-EDIT-04",
+      "area": "EDIT",
+      "title": "单选/多选/分组/排版/撤销重做",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "nodes": 10,
+        "media": "F-IMAGE/F-AUDIO/F-VIDEO",
+        "links": "从参考节点指向生成节点，按1/2/3编号"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "单选/多选/分组/排版/撤销重做。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "保留手动锁定、组关系与素材",
+        "排版满足左右依赖",
+        "撤销恢复原值"
+      ],
+      "supporting_jobs": [
+        "test_ux_canvas_core",
+        "test_ux_keys_nav",
+        "test_ux_multi_select",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-EDIT-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-EDIT-05",
+      "area": "EDIT",
+      "title": "未保存切页/快捷键/连续保存/两窗口旧版本保存",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "nodes": 10,
+        "media": "F-IMAGE/F-AUDIO/F-VIDEO",
+        "links": "从参考节点指向生成节点，按1/2/3编号"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "未保存切页/快捷键/连续保存/两窗口旧版本保存。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "未保存有保护",
+        "冲突明确报出而不静默覆盖",
+        "刷新后结构一致"
+      ],
+      "supporting_jobs": [
+        "test_ux_canvas_core",
+        "test_ux_keys_nav",
+        "test_ux_multi_select",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-EDIT-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-MODEL-01",
+      "area": "MODEL",
+      "title": "添加/编辑/停用/删除本地执行端与渠道",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "catalog": "当前随包清单",
+        "missing_id": "builtin/not-installed",
+        "fake_responses": [
+          200,
+          401,
+          500,
+          "timeout",
+          "invalid-json"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "添加/编辑/停用/删除本地执行端与渠道。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "探测结果与端点对应",
+        "删除后引用清理/回落",
+        "至少保留契约要求的端点"
+      ],
+      "supporting_jobs": [
+        "test_model_picker_tasks",
+        "test_model_p0p1_20261223",
+        "test_provider_platform",
+        "test_capability"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-MODEL-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-MODEL-02",
+      "area": "MODEL",
+      "title": "下拉搜索/星标/用途分组/切换模型",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "catalog": "当前随包清单",
+        "missing_id": "builtin/not-installed",
+        "fake_responses": [
+          200,
+          401,
+          500,
+          "timeout",
+          "invalid-json"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "下拉搜索/星标/用途分组/切换模型。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "搜索和展开不误选",
+        "图/视频/音频能力匹配",
+        "焦点不丢"
+      ],
+      "supporting_jobs": [
+        "test_model_picker_tasks",
+        "test_model_p0p1_20261223",
+        "test_provider_platform",
+        "test_capability"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-MODEL-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-MODEL-03",
+      "area": "MODEL",
+      "title": "设置默认 → 新建节点；默认不存在/停用/目录空",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "catalog": "当前随包清单",
+        "missing_id": "builtin/not-installed",
+        "fake_responses": [
+          200,
+          401,
+          500,
+          "timeout",
+          "invalid-json"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "设置默认 → 新建节点；默认不存在/停用/目录空。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "默认来自目录",
+        "不存在如实报错，不静默换别的模型"
+      ],
+      "supporting_jobs": [
+        "test_model_picker_tasks",
+        "test_model_p0p1_20261223",
+        "test_provider_platform",
+        "test_capability"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-MODEL-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-MODEL-04",
+      "area": "MODEL",
+      "title": "换模型，带旧尺寸/时长/素材/LoRA",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "catalog": "当前随包清单",
+        "missing_id": "builtin/not-installed",
+        "fake_responses": [
+          200,
+          401,
+          500,
+          "timeout",
+          "invalid-json"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "换模型，带旧尺寸/时长/素材/LoRA。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "兼容参数保留",
+        "不兼容参数按声明处理并反馈",
+        "无假旋钮"
+      ],
+      "supporting_jobs": [
+        "test_model_picker_tasks",
+        "test_model_p0p1_20261223",
+        "test_provider_platform",
+        "test_capability"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-MODEL-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-MODEL-05",
+      "area": "MODEL",
+      "title": "API 渠道用假服务测成功/401/超时/坏响应；本地配置真接口另测",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "catalog": "当前随包清单",
+        "missing_id": "builtin/not-installed",
+        "fake_responses": [
+          200,
+          401,
+          500,
+          "timeout",
+          "invalid-json"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "API 渠道用假服务测成功/401/超时/坏响应；本地配置真接口另测。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "协议和模型名正确",
+        "Key只写不读",
+        "报错含阶段、无凭据",
+        "接口失败不污染其他渠道"
+      ],
+      "supporting_jobs": [
+        "test_model_picker_tasks",
+        "test_model_p0p1_20261223",
+        "test_provider_platform",
+        "test_capability"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-MODEL-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-WORK-01",
+      "area": "WORK",
+      "title": "导入有效工作流、坏 JSON、不支持节点、重复文件",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "source": "随包模板的副本与最小合法导入工作流",
+        "invalid": "一个截断JSON文件",
+        "locked": "逐个锁定参数尝试写入不同值"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "导入有效工作流、坏 JSON、不支持节点、重复文件。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "按真实 Form/JSON 签名提交",
+        "识别类型与参数",
+        "错误可定位",
+        "不覆盖原件"
+      ],
+      "supporting_jobs": [
+        "test_builtin_contracts",
+        "test_workflow_bindings",
+        "test_builtin_examples",
+        "test_model_map_coverage"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-WORK-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-WORK-02",
+      "area": "WORK",
+      "title": "必填/枚举/最小最大/locked/占位符无映射",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "source": "随包模板的副本与最小合法导入工作流",
+        "invalid": "一个截断JSON文件",
+        "locked": "逐个锁定参数尝试写入不同值"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "必填/枚举/最小最大/locked/占位符无映射。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "边界严格校验",
+        "locked 不被载荷覆盖",
+        "未映射在提交前给中文原因"
+      ],
+      "supporting_jobs": [
+        "test_builtin_contracts",
+        "test_workflow_bindings",
+        "test_builtin_examples",
+        "test_model_map_coverage"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-WORK-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-WORK-03",
+      "area": "WORK",
+      "title": "应用库分类/搜索/默认/封面/示例一键填入",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "source": "随包模板的副本与最小合法导入工作流",
+        "invalid": "一个截断JSON文件",
+        "locked": "逐个锁定参数尝试写入不同值"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "应用库分类/搜索/默认/封面/示例一键填入。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "27 套目录/模板/配置/示例一致",
+        "示例值合法",
+        "无本机私有路径依赖"
+      ],
+      "supporting_jobs": [
+        "test_builtin_contracts",
+        "test_workflow_bindings",
+        "test_builtin_examples",
+        "test_model_map_coverage"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-WORK-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-WORK-04",
+      "area": "WORK",
+      "title": "应用导出/回导；AI 应用工厂预览/发布到本地",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "source": "随包模板的副本与最小合法导入工作流",
+        "invalid": "一个截断JSON文件",
+        "locked": "逐个锁定参数尝试写入不同值"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "应用导出/回导；AI 应用工厂预览/发布到本地。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "元数据和声明保留",
+        "只改变目标应用",
+        "与已下线创作台无混淆"
+      ],
+      "supporting_jobs": [
+        "test_builtin_contracts",
+        "test_workflow_bindings",
+        "test_builtin_examples",
+        "test_model_map_coverage"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-WORK-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-WORK-05",
+      "area": "WORK",
+      "title": "工作流体检、参数面板、可达的深链入口",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "source": "随包模板的副本与最小合法导入工作流",
+        "invalid": "一个截断JSON文件",
+        "locked": "逐个锁定参数尝试写入不同值"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "工作流体检、参数面板、可达的深链入口。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "已承诺能力可用",
+        "明确不支持的返回契约错误/空列表",
+        "不出现内部 500"
+      ],
+      "supporting_jobs": [
+        "test_builtin_contracts",
+        "test_workflow_bindings",
+        "test_builtin_examples",
+        "test_model_map_coverage"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-WORK-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-GEN-01",
+      "area": "GEN",
+      "title": "每个随包模板合法最小输入，分别从应用页和适用画布入口提交",
+      "setup": "LOCAL-B",
+      "priority": "P1",
+      "input": {
+        "cases": "tests/fixtures/live_workflows.json",
+        "limits": "每模板最小/最大/越界1；0/1/槽位上限/超限1张素材",
+        "seed": 20261225
+      },
+      "steps": [
+        "按环境LOCAL-B准备隔离实例和本组输入，记录候选版本及数据根。",
+        "每个随包模板合法最小输入，分别从应用页和适用画布入口提交。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "独立真值核对素材槽、参数和输出类型",
+        "两条入口语义相同"
+      ],
+      "supporting_jobs": [
+        "test_release_workflows",
+        "test_builtin_slots",
+        "test_builtin_scenes",
+        "test_regression_conditions",
+        "test_gen_upload_target",
+        "test_lora"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-GEN-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-GEN-02",
+      "area": "GEN",
+      "title": "零素材/1素材/上限/超限/清空旧素材；图音视频混合引用",
+      "setup": "LOCAL-B",
+      "priority": "P1",
+      "input": {
+        "cases": "tests/fixtures/live_workflows.json",
+        "limits": "每模板最小/最大/越界1；0/1/槽位上限/超限1张素材",
+        "seed": 20261225
+      },
+      "steps": [
+        "按环境LOCAL-B准备隔离实例和本组输入，记录候选版本及数据根。",
+        "零素材/1素材/上限/超限/清空旧素材；图音视频混合引用。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "必填在提交前拦",
+        "第 i 个落第 i 槽",
+        "不残留模板样图、不静默错位"
+      ],
+      "supporting_jobs": [
+        "test_release_workflows",
+        "test_builtin_slots",
+        "test_builtin_scenes",
+        "test_regression_conditions",
+        "test_gen_upload_target",
+        "test_lora"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-GEN-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-GEN-03",
+      "area": "GEN",
+      "title": "改比例/分辨率/时长/数量/seed/静音或音频模式",
+      "setup": "LOCAL-B",
+      "priority": "P1",
+      "input": {
+        "cases": "tests/fixtures/live_workflows.json",
+        "limits": "每模板最小/最大/越界1；0/1/槽位上限/超限1张素材",
+        "seed": 20261225
+      },
+      "steps": [
+        "按环境LOCAL-B准备隔离实例和本组输入，记录候选版本及数据根。",
+        "改比例/分辨率/时长/数量/seed/静音或音频模式。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "UI→载荷→最终工作流→产物逐层核验",
+        "固定/虚拟尺寸遵循声明"
+      ],
+      "supporting_jobs": [
+        "test_release_workflows",
+        "test_builtin_slots",
+        "test_builtin_scenes",
+        "test_regression_conditions",
+        "test_gen_upload_target",
+        "test_lora"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-GEN-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-GEN-04",
+      "area": "GEN",
+      "title": "额外 LoRA 无/合法/超量/无效/无模型链；切模板",
+      "setup": "LOCAL-B",
+      "priority": "P1",
+      "input": {
+        "cases": "tests/fixtures/live_workflows.json",
+        "limits": "每模板最小/最大/越界1；0/1/槽位上限/超限1张素材",
+        "seed": 20261225
+      },
+      "steps": [
+        "按环境LOCAL-B准备隔离实例和本组输入，记录候选版本及数据根。",
+        "额外 LoRA 无/合法/超量/无效/无模型链；切模板。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "合法时落正确位置",
+        "非法提前拦",
+        "不支持时明确 skipped",
+        "无效果不能假报生效"
+      ],
+      "supporting_jobs": [
+        "test_release_workflows",
+        "test_builtin_slots",
+        "test_builtin_scenes",
+        "test_regression_conditions",
+        "test_gen_upload_target",
+        "test_lora"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-GEN-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-GEN-05",
+      "area": "GEN",
+      "title": "连点生成/批量多节点/失败后重试/切画布等待",
+      "setup": "LOCAL-B",
+      "priority": "P1",
+      "input": {
+        "cases": "tests/fixtures/live_workflows.json",
+        "limits": "每模板最小/最大/越界1；0/1/槽位上限/超限1张素材",
+        "seed": 20261225
+      },
+      "steps": [
+        "按环境LOCAL-B准备隔离实例和本组输入，记录候选版本及数据根。",
+        "连点生成/批量多节点/失败后重试/切画布等待。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "一次操作的任务数符合意图",
+        "结果回对应节点",
+        "旧版本保留",
+        "不自动入资产库"
+      ],
+      "supporting_jobs": [
+        "test_release_workflows",
+        "test_builtin_slots",
+        "test_builtin_scenes",
+        "test_regression_conditions",
+        "test_gen_upload_target",
+        "test_lora"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-GEN-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-TASK-01",
+      "area": "TASK",
+      "title": "提交多条，观察画布/任务中心/执行端队列",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "fake_jobs": 20,
+        "cancel_stages": [
+          "queued",
+          "running",
+          "success",
+          "failed"
+        ],
+        "faults": [
+          "timeout",
+          "offline",
+          "empty-history"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "提交多条，观察画布/任务中心/执行端队列。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "实际已提交",
+        "位置与进度一致",
+        "不另建隐藏客户端排队"
+      ],
+      "supporting_jobs": [
+        "test_job_store",
+        "test_comfy_result",
+        "test_core",
+        "test_qa_backend"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-TASK-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-TASK-02",
+      "area": "TASK",
+      "title": "分别取消排队中、执行中、已终态任务",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "fake_jobs": 20,
+        "cancel_stages": [
+          "queued",
+          "running",
+          "success",
+          "failed"
+        ],
+        "faults": [
+          "timeout",
+          "offline",
+          "empty-history"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "分别取消排队中、执行中、已终态任务。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "取消只影响对应 prompt",
+        "终态操作可重复且不复活",
+        "无他人任务误取消"
+      ],
+      "supporting_jobs": [
+        "test_job_store",
+        "test_comfy_result",
+        "test_core",
+        "test_qa_backend"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-TASK-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-TASK-03",
+      "area": "TASK",
+      "title": "执行失败、历史缺失、超时、执行端离线",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "fake_jobs": 20,
+        "cancel_stages": [
+          "queued",
+          "running",
+          "success",
+          "failed"
+        ],
+        "faults": [
+          "timeout",
+          "offline",
+          "empty-history"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "执行失败、历史缺失、超时、执行端离线。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "最终收敛成功/失败/取消",
+        "有可读原因与恢复入口",
+        "不无限 loading"
+      ],
+      "supporting_jobs": [
+        "test_job_store",
+        "test_comfy_result",
+        "test_core",
+        "test_qa_backend"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-TASK-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-TASK-04",
+      "area": "TASK",
+      "title": "浏览器刷新/关页/服务重启后查看历史和产物",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "fake_jobs": 20,
+        "cancel_stages": [
+          "queued",
+          "running",
+          "success",
+          "failed"
+        ],
+        "faults": [
+          "timeout",
+          "offline",
+          "empty-history"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "浏览器刷新/关页/服务重启后查看历史和产物。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "已完成不重复生成",
+        "在途按契约对账",
+        "任务 ID 与节点关系保留"
+      ],
+      "supporting_jobs": [
+        "test_job_store",
+        "test_comfy_result",
+        "test_core",
+        "test_qa_backend"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-TASK-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-TASK-05",
+      "area": "TASK",
+      "title": "活跃任务上限、重试、系统通知与活动记录",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "fake_jobs": 20,
+        "cancel_stages": [
+          "queued",
+          "running",
+          "success",
+          "failed"
+        ],
+        "faults": [
+          "timeout",
+          "offline",
+          "empty-history"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "活跃任务上限、重试、系统通知与活动记录。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "超限 429 且不偷提交",
+        "重试新任务可追溯",
+        "公告/任务结果归属正确"
+      ],
+      "supporting_jobs": [
+        "test_job_store",
+        "test_comfy_result",
+        "test_core",
+        "test_qa_backend"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-TASK-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-MEDIA-01",
+      "area": "MEDIA",
+      "title": "图片旋转/翻转/裁剪/对比预览",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "image": "F-IMAGE",
+        "audio": "F-AUDIO",
+        "video": "F-VIDEO",
+        "source_guard": "操作前记录源文件SHA-256"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "图片旋转/翻转/裁剪/对比预览。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "派生新节点和连线",
+        "像素方向/范围正确",
+        "原图哈希不变"
+      ],
+      "supporting_jobs": [
+        "test_ffmpeg_setup",
+        "test_media_preview_cross_device",
+        "test_canvas_tool_flags"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-MEDIA-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-MEDIA-02",
+      "area": "MEDIA",
+      "title": "局部重绘/移除/扩图：空蒙版、边界蒙版、透明区",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "image": "F-IMAGE",
+        "audio": "F-AUDIO",
+        "video": "F-VIDEO",
+        "source_guard": "操作前记录源文件SHA-256"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "局部重绘/移除/扩图：空蒙版、边界蒙版、透明区。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "蒙版坐标与尺寸正确",
+        "改动区域符合意图",
+        "原素材不变"
+      ],
+      "supporting_jobs": [
+        "test_ffmpeg_setup",
+        "test_media_preview_cross_device",
+        "test_canvas_tool_flags"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-MEDIA-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-MEDIA-03",
+      "area": "MEDIA",
+      "title": "视频首尾帧/指定时刻截图/预览/播放跳转",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "image": "F-IMAGE",
+        "audio": "F-AUDIO",
+        "video": "F-VIDEO",
+        "source_guard": "操作前记录源文件SHA-256"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "视频首尾帧/指定时刻截图/预览/播放跳转。",
+        "悬停预览后切换声音，再暂停、续播、拖进度和放大查看。检查另一张卡片及紧凑竖卡，移出视口再返回。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "截帧时刻按帧误差",
+        "新节点可用",
+        "Range请求能拖动",
+        "开关声音不重播、不打开参数框，图标提示跟随静音状态。手动静音在续播、视口恢复和放大时保留，其他卡片、生成设置及原文件不变",
+        "末帧不越界"
+      ],
+      "supporting_jobs": [
+        "test_ffmpeg_setup",
+        "test_media_preview_cross_device",
+        "test_canvas_tool_flags"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-MEDIA-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-MEDIA-04",
+      "area": "MEDIA",
+      "title": "音频分段/驱动音频/参考音色/字幕或后期工具",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "image": "F-IMAGE",
+        "audio": "F-AUDIO",
+        "video": "F-VIDEO",
+        "source_guard": "操作前记录源文件SHA-256"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "音频分段/驱动音频/参考音色/字幕或后期工具。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "分段边界正确",
+        "drive 与 condition 不混",
+        "现有入口的声明与结果一致"
+      ],
+      "supporting_jobs": [
+        "test_ffmpeg_setup",
+        "test_media_preview_cross_device",
+        "test_canvas_tool_flags"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-MEDIA-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-MEDIA-05",
+      "area": "MEDIA",
+      "title": "图/视频超分换工具；缺 ffmpeg/缺权重/工具关闭",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "image": "F-IMAGE",
+        "audio": "F-AUDIO",
+        "video": "F-VIDEO",
+        "source_guard": "操作前记录源文件SHA-256"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "图/视频超分换工具；缺 ffmpeg/缺权重/工具关闭。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "倍数与音轨符合声明",
+        "错误给修复路径",
+        "关闭时无失效入口可点"
+      ],
+      "supporting_jobs": [
+        "test_ffmpeg_setup",
+        "test_media_preview_cross_device",
+        "test_canvas_tool_flags"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-MEDIA-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-IO-01",
+      "area": "IO",
+      "title": "单画布 JSON/ZIP、全画布 ZIP，含/不含素材",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "package": "F-PACK",
+        "large_bytes": [
+          104857600,
+          1073741824
+        ],
+        "malicious_entries": [
+          "../outside.txt",
+          "/absolute.txt"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "单画布 JSON/ZIP、全画布 ZIP，含/不含素材。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "格式正确",
+        "含素材包在全新数据根独立可读",
+        "不含素材包明确说明边界"
+      ],
+      "supporting_jobs": [
+        "test_export_jobs",
+        "test_upload_stream",
+        "test_transfer_resilience",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-IO-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-IO-02",
+      "area": "IO",
+      "title": "同包导入两次、旧版包、中文/空格名、混合来源",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "package": "F-PACK",
+        "large_bytes": [
+          104857600,
+          1073741824
+        ],
+        "malicious_entries": [
+          "../outside.txt",
+          "/absolute.txt"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "同包导入两次、旧版包、中文/空格名、混合来源。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "新 ID 独立",
+        "节点结构/协议/URL按契约保留",
+        "不迁改原件"
+      ],
+      "supporting_jobs": [
+        "test_export_jobs",
+        "test_upload_stream",
+        "test_transfer_resilience",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-IO-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-IO-03",
+      "area": "IO",
+      "title": "大包上传/打包进度、取消、失败重试",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "package": "F-PACK",
+        "large_bytes": [
+          104857600,
+          1073741824
+        ],
+        "malicious_entries": [
+          "../outside.txt",
+          "/absolute.txt"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "大包上传/打包进度、取消、失败重试。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "字节进度可信",
+        "完包才下载",
+        "取消不产生半份正式结果或覆盖已有数据"
+      ],
+      "supporting_jobs": [
+        "test_export_jobs",
+        "test_upload_stream",
+        "test_transfer_resilience",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-IO-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-IO-04",
+      "area": "IO",
+      "title": "ZIP 路径越界、绝对路径、坏包、超限/压缩炸弹夹具",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "package": "F-PACK",
+        "large_bytes": [
+          104857600,
+          1073741824
+        ],
+        "malicious_entries": [
+          "../outside.txt",
+          "/absolute.txt"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "ZIP 路径越界、绝对路径、坏包、超限/压缩炸弹夹具。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "拦截在目标根外写入前",
+        "错误可读",
+        "既有数据哈希不变"
+      ],
+      "supporting_jobs": [
+        "test_export_jobs",
+        "test_upload_stream",
+        "test_transfer_resilience",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-IO-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-IO-05",
+      "area": "IO",
+      "title": "导出后校验文件清单与哈希，再导入副本比较",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "package": "F-PACK",
+        "large_bytes": [
+          104857600,
+          1073741824
+        ],
+        "malicious_entries": [
+          "../outside.txt",
+          "/absolute.txt"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "导出后校验文件清单与哈希，再导入副本比较。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "除许可变化的 ID/创建时间外语义一致",
+        "资产字节一致",
+        "外部引用缺失明确报告"
+      ],
+      "supporting_jobs": [
+        "test_export_jobs",
+        "test_upload_stream",
+        "test_transfer_resilience",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-IO-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LIB-01",
+      "area": "LIB",
+      "title": "手动入库、同素材再入、改分类/备注/提示词",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "asset": "F-IMAGE",
+        "category": "验收分类",
+        "note": "本地验收备注",
+        "queries": [
+          "验收",
+          "不存在的条目"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "手动入库、同素材再入、改分类/备注/提示词。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "去重符合契约",
+        "信息持久化",
+        "不扫描目录、不后台自动入库"
+      ],
+      "supporting_jobs": [
+        "test_asset_canvas",
+        "test_home_search",
+        "test_home_banner",
+        "test_inspiration"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LIB-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LIB-02",
+      "area": "LIB",
+      "title": "查询/分类/分页/批量选择/回收站/恢复",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "asset": "F-IMAGE",
+        "category": "验收分类",
+        "note": "本地验收备注",
+        "queries": [
+          "验收",
+          "不存在的条目"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "查询/分类/分页/批量选择/回收站/恢复。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "数量一致",
+        "操作仅作用选中项",
+        "引用保护不误删"
+      ],
+      "supporting_jobs": [
+        "test_asset_canvas",
+        "test_home_search",
+        "test_home_banner",
+        "test_inspiration"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LIB-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LIB-03",
+      "area": "LIB",
+      "title": "资产发往画布、拖入不同节点、跨画布再用",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "asset": "F-IMAGE",
+        "category": "验收分类",
+        "note": "本地验收备注",
+        "queries": [
+          "验收",
+          "不存在的条目"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "资产发往画布、拖入不同节点、跨画布再用。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "新节点资源正确",
+        "不修改源资产",
+        "刷新后引用仍有效"
+      ],
+      "supporting_jobs": [
+        "test_asset_canvas",
+        "test_home_search",
+        "test_home_banner",
+        "test_inspiration"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LIB-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LIB-04",
+      "area": "LIB",
+      "title": "首页最近画布/搜索/任务预填/横幅与引导",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "asset": "F-IMAGE",
+        "category": "验收分类",
+        "note": "本地验收备注",
+        "queries": [
+          "验收",
+          "不存在的条目"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "首页最近画布/搜索/任务预填/横幅与引导。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "搜索结果和跳转准确",
+        "输入法/快速换词无旧响应覆盖",
+        "横幅取消不保存"
+      ],
+      "supporting_jobs": [
+        "test_asset_canvas",
+        "test_home_search",
+        "test_home_banner",
+        "test_inspiration"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LIB-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LIB-05",
+      "area": "LIB",
+      "title": "内置灵感/示例离线查看；在线来源失败、收藏与送画布",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "asset": "F-IMAGE",
+        "category": "验收分类",
+        "note": "本地验收备注",
+        "queries": [
+          "验收",
+          "不存在的条目"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "内置灵感/示例离线查看；在线来源失败、收藏与送画布。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "内置本地资源不缺",
+        "外部不可达有降级",
+        "提示词与参考图对应，不构造虚假成功"
+      ],
+      "supporting_jobs": [
+        "test_asset_canvas",
+        "test_home_search",
+        "test_home_banner",
+        "test_inspiration"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LIB-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LONG-01",
+      "area": "LONG",
+      "title": "多参/数字人两类新节点；时间码/条目/手动切点/无法解析剧本",
+      "setup": "LOCAL-B",
+      "priority": "P1",
+      "input": {
+        "recipe_modes": [
+          "drive",
+          "condition"
+        ],
+        "script": "镜头1：窗前人物读书。镜头2：人物抬头看向窗外。",
+        "total_seconds": 20,
+        "segment_seconds": 10
+      },
+      "steps": [
+        "按环境LOCAL-B准备隔离实例和本组输入，记录候选版本及数据根。",
+        "多参/数字人两类新节点；时间码/条目/手动切点/无法解析剧本。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "分段总长闭合、段长合法",
+        "参考槽正确",
+        "AI不可用有明确回退",
+        "不丢手改词"
+      ],
+      "supporting_jobs": [
+        "test_longform_director_gates",
+        "test_longform_script",
+        "test_longform_preflight",
+        "test_longform_restory",
+        "test_longform_shared_media",
+        "test_longform_post",
+        "test_longform_optimize",
+        "test_longform_continuity",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LONG-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LONG-02",
+      "area": "LONG",
+      "title": "生成前清单：必填缺失、超时长、对白过长、超素材",
+      "setup": "LOCAL-B",
+      "priority": "P1",
+      "input": {
+        "recipe_modes": [
+          "drive",
+          "condition"
+        ],
+        "script": "镜头1：窗前人物读书。镜头2：人物抬头看向窗外。",
+        "total_seconds": 20,
+        "segment_seconds": 10
+      },
+      "steps": [
+        "按环境LOCAL-B准备隔离实例和本组输入，记录候选版本及数据根。",
+        "生成前清单：必填缺失、超时长、对白过长、超素材。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "blocker 真拦提交",
+        "warning可理解",
+        "预计成本/耗时标估算",
+        "未过清单不偷偷跑"
+      ],
+      "supporting_jobs": [
+        "test_longform_director_gates",
+        "test_longform_script",
+        "test_longform_preflight",
+        "test_longform_restory",
+        "test_longform_shared_media",
+        "test_longform_post",
+        "test_longform_optimize",
+        "test_longform_continuity",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LONG-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LONG-03",
+      "area": "LONG",
+      "title": "两段以上运行、暂停/恢复、取消、重启、只重跑一段",
+      "setup": "LOCAL-B",
+      "priority": "P1",
+      "input": {
+        "recipe_modes": [
+          "drive",
+          "condition"
+        ],
+        "script": "镜头1：窗前人物读书。镜头2：人物抬头看向窗外。",
+        "total_seconds": 20,
+        "segment_seconds": 10
+      },
+      "steps": [
+        "按环境LOCAL-B准备隔离实例和本组输入，记录候选版本及数据根。",
+        "两段以上运行、暂停/恢复、取消、重启、只重跑一段。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "已完成段不自动重烧",
+        "stale/版本可见",
+        "运行中改稿有保护",
+        "后端状态与前端一致"
+      ],
+      "supporting_jobs": [
+        "test_longform_director_gates",
+        "test_longform_script",
+        "test_longform_preflight",
+        "test_longform_restory",
+        "test_longform_shared_media",
+        "test_longform_post",
+        "test_longform_optimize",
+        "test_longform_continuity",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LONG-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LONG-04",
+      "area": "LONG",
+      "title": "改段/参考图/共享视频音频/LoRA；AI重新分镜预览/应用/回滚",
+      "setup": "LOCAL-B",
+      "priority": "P1",
+      "input": {
+        "recipe_modes": [
+          "drive",
+          "condition"
+        ],
+        "script": "镜头1：窗前人物读书。镜头2：人物抬头看向窗外。",
+        "total_seconds": 20,
+        "segment_seconds": 10
+      },
+      "steps": [
+        "按环境LOCAL-B准备隔离实例和本组输入，记录候选版本及数据根。",
+        "改段/参考图/共享视频音频/LoRA；AI重新分镜预览/应用/回滚。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "对白与动作按保真校验",
+        "拒绝时原稿不变",
+        "草稿随保存/撤销/复制/回导保留"
+      ],
+      "supporting_jobs": [
+        "test_longform_director_gates",
+        "test_longform_script",
+        "test_longform_preflight",
+        "test_longform_restory",
+        "test_longform_shared_media",
+        "test_longform_post",
+        "test_longform_optimize",
+        "test_longform_continuity",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LONG-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-LONG-05",
+      "area": "LONG",
+      "title": "合并、后期、分段导出、旧 job 重新绑定节点、AI质检",
+      "setup": "LOCAL-B",
+      "priority": "P1",
+      "input": {
+        "recipe_modes": [
+          "drive",
+          "condition"
+        ],
+        "script": "镜头1：窗前人物读书。镜头2：人物抬头看向窗外。",
+        "total_seconds": 20,
+        "segment_seconds": 10
+      },
+      "steps": [
+        "按环境LOCAL-B准备隔离实例和本组输入，记录候选版本及数据根。",
+        "合并、后期、分段导出、旧 job 重新绑定节点、AI质检。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "顺序/时长/音轨正确",
+        "drive铺原音、condition按声明拼音轨",
+        "失败可重试",
+        "质检与人工观察分别记录"
+      ],
+      "supporting_jobs": [
+        "test_longform_director_gates",
+        "test_longform_script",
+        "test_longform_preflight",
+        "test_longform_restory",
+        "test_longform_shared_media",
+        "test_longform_post",
+        "test_longform_optimize",
+        "test_longform_continuity",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-LONG-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SNAP-01",
+      "area": "SNAP",
+      "title": "正常提交后查看快照、最终工作流、素材映射",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "seed": 20261225,
+        "prompt": "雨后石桥，固定镜头。",
+        "mutation": "只修改快照素材副本的一个字节"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "正常提交后查看快照、最终工作流、素材映射。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "本次提示词/参数/seed/模型/槽位顺序/工作流及素材指纹完整且一致"
+      ],
+      "supporting_jobs": [
+        "test_snapshot_audit",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SNAP-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SNAP-02",
+      "area": "SNAP",
+      "title": "按快照重跑；期间修改模板和默认配置",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "seed": 20261225,
+        "prompt": "雨后石桥，固定镜头。",
+        "mutation": "只修改快照素材副本的一个字节"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "按快照重跑；期间修改模板和默认配置。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "用原最终工作流和锁定种子，不悄悄套新模板",
+        "前后差异可核验"
+      ],
+      "supporting_jobs": [
+        "test_snapshot_audit",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SNAP-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SNAP-03",
+      "area": "SNAP",
+      "title": "替换测试素材/工作流字节，再做指纹核验",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "seed": 20261225,
+        "prompt": "雨后石桥，固定镜头。",
+        "mutation": "只修改快照素材副本的一个字节"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "替换测试素材/工作流字节，再做指纹核验。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "检测到具体差异",
+        "不假报一致",
+        "不修改原快照"
+      ],
+      "supporting_jobs": [
+        "test_snapshot_audit",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SNAP-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SNAP-04",
+      "area": "SNAP",
+      "title": "节点生成多版、切版、清单导出",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "seed": 20261225,
+        "prompt": "雨后石桥，固定镜头。",
+        "mutation": "只修改快照素材副本的一个字节"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "节点生成多版、切版、清单导出。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "每版任务号/快照号/产物对应",
+        "导出清单可追溯，无凭据"
+      ],
+      "supporting_jobs": [
+        "test_snapshot_audit",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SNAP-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SNAP-05",
+      "area": "SNAP",
+      "title": "画布备份轮转、旧版本恢复、快照保留",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "seed": 20261225,
+        "prompt": "雨后石桥，固定镜头。",
+        "mutation": "只修改快照素材副本的一个字节"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "画布备份轮转、旧版本恢复、快照保留。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "轮转按契约",
+        "快照不随画布备份被误清",
+        "恢复在副本中可用"
+      ],
+      "supporting_jobs": [
+        "test_snapshot_audit",
+        "test_core"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SNAP-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-AGENT-01",
+      "area": "AGENT",
+      "title": "配置/测试连接/真实短对话/流式中断/超时",
+      "setup": "LOCAL-E",
+      "priority": "P1",
+      "input": {
+        "conversation": "用一句话描述附件内容。",
+        "tool_instruction": "在这张验收画布新建两个提示词节点并连线。",
+        "authentication": "使用专门测试账号；不写凭据进清单"
+      },
+      "steps": [
+        "按环境LOCAL-E准备隔离实例和本组输入，记录候选版本及数据根。",
+        "配置/测试连接/真实短对话/流式中断/超时。",
+        "从首页确认一张图片、一段视频，再选技能和可用 MCP 服务发起分镜编排。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "测试真发最小对话",
+        "咨询和取消不建画布，确认后只提交一次，重开画布可看图和播放视频。技能、素材和指定服务跟随当前助手进入画布。",
+        "模型名/延迟可信",
+        "取消能收尾",
+        "不回显Key"
+      ],
+      "supporting_jobs": [
+        "test_home_agent",
+        "test_agent_protocol",
+        "test_agent_mentions",
+        "test_agent_risk_gate",
+        "test_agent_gen_chain_fix",
+        "test_live_bridge",
+        "test_cli_agent",
+        "test_native_engine"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-AGENT-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-AGENT-02",
+      "area": "AGENT",
+      "title": "带图/素材引用/@提及/Markdown/多窗口会话",
+      "setup": "LOCAL-E",
+      "priority": "P1",
+      "input": {
+        "conversation": "用一句话描述附件内容。",
+        "tool_instruction": "在这张验收画布新建两个提示词节点并连线。",
+        "authentication": "使用专门测试账号；不写凭据进清单"
+      },
+      "steps": [
+        "按环境LOCAL-E准备隔离实例和本组输入，记录候选版本及数据根。",
+        "带图/素材引用/@提及/Markdown/多窗口会话。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "视觉能力匹配",
+        "附件发对",
+        "历史不串会话",
+        "失败不丢用户输入"
+      ],
+      "supporting_jobs": [
+        "test_agent_protocol",
+        "test_agent_mentions",
+        "test_agent_risk_gate",
+        "test_agent_gen_chain_fix",
+        "test_live_bridge",
+        "test_cli_agent",
+        "test_native_engine"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-AGENT-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-AGENT-03",
+      "area": "AGENT",
+      "title": "助手建节点/连线/调用媒体工具/提交生成",
+      "setup": "LOCAL-E",
+      "priority": "P1",
+      "input": {
+        "conversation": "用一句话描述附件内容。",
+        "tool_instruction": "在这张验收画布新建两个提示词节点并连线。",
+        "authentication": "使用专门测试账号；不写凭据进清单"
+      },
+      "steps": [
+        "按环境LOCAL-E准备隔离实例和本组输入，记录候选版本及数据根。",
+        "助手建节点/连线/调用媒体工具/提交生成。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "调实际工具且结果可见可保存",
+        "高风险操作沿现有确认机制",
+        "无权限不执行"
+      ],
+      "supporting_jobs": [
+        "test_agent_protocol",
+        "test_agent_mentions",
+        "test_agent_risk_gate",
+        "test_agent_gen_chain_fix",
+        "test_live_bridge",
+        "test_cli_agent",
+        "test_native_engine"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-AGENT-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-AGENT-04",
+      "area": "AGENT",
+      "title": "MCP关闭/开启、合法/失效令牌、磁盘工具与实况桥",
+      "setup": "LOCAL-E",
+      "priority": "P1",
+      "input": {
+        "conversation": "用一句话描述附件内容。",
+        "tool_instruction": "在这张验收画布新建两个提示词节点并连线。",
+        "authentication": "使用专门测试账号；不写凭据进清单"
+      },
+      "steps": [
+        "按环境LOCAL-E准备隔离实例和本组输入，记录候选版本及数据根。",
+        "MCP关闭/开启、合法/失效令牌、磁盘工具与实况桥。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "开关生效",
+        "工具表与声明一致",
+        "实况目标正确",
+        "错误令牌无写入副作用"
+      ],
+      "supporting_jobs": [
+        "test_agent_protocol",
+        "test_agent_mentions",
+        "test_agent_risk_gate",
+        "test_agent_gen_chain_fix",
+        "test_live_bridge",
+        "test_cli_agent",
+        "test_native_engine"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-AGENT-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-AGENT-05",
+      "area": "AGENT",
+      "title": "已声明的本地CLI/ACP provider；缺可执行文件/未登录/协议坏响应",
+      "setup": "LOCAL-E",
+      "priority": "P1",
+      "input": {
+        "conversation": "用一句话描述附件内容。",
+        "tool_instruction": "在这张验收画布新建两个提示词节点并连线。",
+        "authentication": "使用专门测试账号；不写凭据进清单"
+      },
+      "steps": [
+        "按环境LOCAL-E准备隔离实例和本组输入，记录候选版本及数据根。",
+        "已声明的本地CLI/ACP provider；缺可执行文件/未登录/协议坏响应。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "有能力才执行",
+        "缺条件给可行动说明",
+        "子进程退出可回收",
+        "无该能力按形态记录"
+      ],
+      "supporting_jobs": [
+        "test_agent_protocol",
+        "test_agent_mentions",
+        "test_agent_risk_gate",
+        "test_agent_gen_chain_fix",
+        "test_live_bridge",
+        "test_cli_agent",
+        "test_native_engine"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-AGENT-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-PIPE-01",
+      "area": "PIPE",
+      "title": "技能包安装、列表、分页读原文、更新、回收站",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "pipeline_steps": 3,
+        "rerun_step": 1,
+        "confirm": [
+          "before",
+          "after"
+        ],
+        "skill": "examples/skill-packs/minimal"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "技能包安装、列表、分页读原文、更新、回收站。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "只接受允许文本",
+        "游标失效正确",
+        "目录越界/可执行载荷被拒"
+      ],
+      "supporting_jobs": [
+        "test_skill_packs",
+        "test_pipeline_runs",
+        "test_pipeline_trace",
+        "test_pipeline_runners"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-PIPE-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-PIPE-02",
+      "area": "PIPE",
+      "title": "流水线整跑/单步/区间运行",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "pipeline_steps": 3,
+        "rerun_step": 1,
+        "confirm": [
+          "before",
+          "after"
+        ],
+        "skill": "examples/skill-packs/minimal"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "流水线整跑/单步/区间运行。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "使用同一状态逻辑",
+        "起止范围准确",
+        "结果可落节点并持久化"
+      ],
+      "supporting_jobs": [
+        "test_skill_packs",
+        "test_pipeline_runs",
+        "test_pipeline_trace",
+        "test_pipeline_runners"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-PIPE-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-PIPE-03",
+      "area": "PIPE",
+      "title": "before/after 确认、拒绝、参数等待、恢复",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "pipeline_steps": 3,
+        "rerun_step": 1,
+        "confirm": [
+          "before",
+          "after"
+        ],
+        "skill": "examples/skill-packs/minimal"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "before/after 确认、拒绝、参数等待、恢复。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "未确认不提前花钱",
+        "等待理由准确",
+        "resume清掉旧停止边界"
+      ],
+      "supporting_jobs": [
+        "test_skill_packs",
+        "test_pipeline_runs",
+        "test_pipeline_trace",
+        "test_pipeline_runners"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-PIPE-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-PIPE-04",
+      "area": "PIPE",
+      "title": "重跑中间步骤、下游 stale、keep/rerun",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "pipeline_steps": 3,
+        "rerun_step": 1,
+        "confirm": [
+          "before",
+          "after"
+        ],
+        "skill": "examples/skill-packs/minimal"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "重跑中间步骤、下游 stale、keep/rerun。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "已完成下游仅标 stale，未经选择不自动重跑",
+        "依赖追踪正确"
+      ],
+      "supporting_jobs": [
+        "test_skill_packs",
+        "test_pipeline_runs",
+        "test_pipeline_trace",
+        "test_pipeline_runners"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-PIPE-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-PIPE-05",
+      "area": "PIPE",
+      "title": "切页/断连/后端重启/线程异常",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "pipeline_steps": 3,
+        "rerun_step": 1,
+        "confirm": [
+          "before",
+          "after"
+        ],
+        "skill": "examples/skill-packs/minimal"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "切页/断连/后端重启/线程异常。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "后台按契约执行或明确中断",
+        "不能界面显示running而后端已死亡"
+      ],
+      "supporting_jobs": [
+        "test_skill_packs",
+        "test_pipeline_runs",
+        "test_pipeline_trace",
+        "test_pipeline_runners"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-PIPE-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-PLUG-01",
+      "area": "PLUG",
+      "title": "插件v2安装/配置路径/升级/卸载/重复安装",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "source": "最小本地测试插件/扩展",
+        "invalid": [
+          "错误appid",
+          "错误密钥",
+          "未授权权限",
+          "../越界路径"
+        ],
+        "forbidden": "Web上传后端可执行代码"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "插件v2安装/配置路径/升级/卸载/重复安装。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "身份权限校验、数据路径越界拦截",
+        "卸载按契约保留用户数据"
+      ],
+      "supporting_jobs": [
+        "test_ext_host",
+        "test_plugin_v2_binding",
+        "test_node_kit",
+        "test_vendor_plugin_integration"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-PLUG-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-PLUG-02",
+      "area": "PLUG",
+      "title": "iframe消息、错误appid/密钥/权限、CDN和后端文件载荷",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "source": "最小本地测试插件/扩展",
+        "invalid": [
+          "错误appid",
+          "错误密钥",
+          "未授权权限",
+          "../越界路径"
+        ],
+        "forbidden": "Web上传后端可执行代码"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "iframe消息、错误appid/密钥/权限、CDN和后端文件载荷。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "无allow-same-origin",
+        "越权拒绝",
+        "注册密钥不回显、不入日志/导出"
+      ],
+      "supporting_jobs": [
+        "test_ext_host",
+        "test_plugin_v2_binding",
+        "test_node_kit",
+        "test_vendor_plugin_integration"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-PLUG-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-PLUG-03",
+      "area": "PLUG",
+      "title": "本地扩展正常/缺依赖/register异常/禁用/退出",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "source": "最小本地测试插件/扩展",
+        "invalid": [
+          "错误appid",
+          "错误密钥",
+          "未授权权限",
+          "../越界路径"
+        ],
+        "forbidden": "Web上传后端可执行代码"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "本地扩展正常/缺依赖/register异常/禁用/退出。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "原子加载、故障隔离、进程回收",
+        "不提供Web上传/远程拉包入口"
+      ],
+      "supporting_jobs": [
+        "test_ext_host",
+        "test_plugin_v2_binding",
+        "test_node_kit",
+        "test_vendor_plugin_integration"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-PLUG-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-PLUG-04",
+      "area": "PLUG",
+      "title": "自定义节点包/工具绑定/资源声明/类型导入导出",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "source": "最小本地测试插件/扩展",
+        "invalid": [
+          "错误appid",
+          "错误密钥",
+          "未授权权限",
+          "../越界路径"
+        ],
+        "forbidden": "Web上传后端可执行代码"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "自定义节点包/工具绑定/资源声明/类型导入导出。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "声明与运行一致",
+        "能力门控有效",
+        "旧画布可读",
+        "无未声明的顶栏注入"
+      ],
+      "supporting_jobs": [
+        "test_ext_host",
+        "test_plugin_v2_binding",
+        "test_node_kit",
+        "test_vendor_plugin_integration"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-PLUG-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-PLUG-05",
+      "area": "PLUG",
+      "title": "无私有扩展的主干；装扩展的条件形态；UI主题内置扩展",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "source": "最小本地测试插件/扩展",
+        "invalid": [
+          "错误appid",
+          "错误密钥",
+          "未授权权限",
+          "../越界路径"
+        ],
+        "forbidden": "Web上传后端可执行代码"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "无私有扩展的主干；装扩展的条件形态；UI主题内置扩展。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "能力可用性与加载状态一致",
+        "缺失有说明、主服务可用",
+        "主题扩展不改变业务数据"
+      ],
+      "supporting_jobs": [
+        "test_ext_host",
+        "test_plugin_v2_binding",
+        "test_node_kit",
+        "test_vendor_plugin_integration"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-PLUG-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SET-01",
+      "area": "SET",
+      "title": "各页打开设置、深链刷新、iframe接入分类",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "themes": "当前主题注册表全部条目",
+        "actions": [
+          "保存",
+          "取消",
+          "刷新",
+          "重启"
+        ],
+        "missing_background": "nonexistent-background.png"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "各页打开设置、深链刷新、iframe接入分类。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "仅一份设置实现",
+        "无第二套表单",
+        "可关闭返回原页"
+      ],
+      "supporting_jobs": [
+        "test_ui_theme_bundled",
+        "test_ui_meta",
+        "test_update_channel",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SET-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SET-02",
+      "area": "SET",
+      "title": "常规/执行端/模型/助手/MCP/工具设置保存与取消",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "themes": "当前主题注册表全部条目",
+        "actions": [
+          "保存",
+          "取消",
+          "刷新",
+          "重启"
+        ],
+        "missing_background": "nonexistent-background.png"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "常规/执行端/模型/助手/MCP/工具设置保存与取消。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "取消无落盘",
+        "保存重启后生效",
+        "显示值与实际配置一致"
+      ],
+      "supporting_jobs": [
+        "test_ui_theme_bundled",
+        "test_ui_meta",
+        "test_update_channel",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SET-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SET-03",
+      "area": "SET",
+      "title": "出厂主题、各主题、自定义背景、UI扩展开关",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "themes": "当前主题注册表全部条目",
+        "actions": [
+          "保存",
+          "取消",
+          "刷新",
+          "重启"
+        ],
+        "missing_background": "nonexistent-background.png"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "出厂主题、各主题、自定义背景、UI扩展开关。",
+        "逐一切换九款毛绒萌宠，移动鼠标、单击、双击、长按睡眠与唤醒，观察工作、安慰和说话状态。切换画布远景、低性能模式和系统减少动态效果，再恢复。",
+        "在右键菜单和外观设置分别切换软绒玩偶、3D 潮玩与二次元系列，查看 56、96、180 像素效果，跨页并刷新，然后选回原有形象。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "主题列表同源",
+        "文本可读",
+        "空背景/大图失败可回退",
+        "眼神先于头部跟随，闭眼和转头时五官无重影，标点处收口。单击打开助手，双击庆祝，睡眠不被任务打断。远景、低性能和减少动态效果下保留静态表情，退出后仅恢复一条动画循环",
+        "新系列各有至少六个独立形象，缩略图与所选宠物匹配，两个入口同步，跨页和刷新保留选择。旧形象可正常切回，1280×720 下分组和名称完整可见",
+        "无业务行为变化"
+      ],
+      "supporting_jobs": [
+        "cdp_full_flow",
+        "test_ui_theme_bundled",
+        "test_ui_meta",
+        "test_update_channel",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SET-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SET-04",
+      "area": "SET",
+      "title": "密度档、画布显示选项、桌面窗口比例/尺寸",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "themes": "当前主题注册表全部条目",
+        "actions": [
+          "保存",
+          "取消",
+          "刷新",
+          "重启"
+        ],
+        "missing_background": "nonexistent-background.png"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "密度档、画布显示选项、桌面窗口比例/尺寸。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "不挪节点坐标",
+        "档位重启保留",
+        "浏览器不显示不可用桌面控件"
+      ],
+      "supporting_jobs": [
+        "test_ui_theme_bundled",
+        "test_ui_meta",
+        "test_update_channel",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SET-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SET-05",
+      "area": "SET",
+      "title": "关于/版本/依赖状态/下载与更新入口",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "themes": "当前主题注册表全部条目",
+        "actions": [
+          "保存",
+          "取消",
+          "刷新",
+          "重启"
+        ],
+        "missing_background": "nonexistent-background.png"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "关于/版本/依赖状态/下载与更新入口。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "0.3.0一致",
+        "当前安装形态走正确流程",
+        "断网有反馈",
+        "更新校验坏包拒绝替换"
+      ],
+      "supporting_jobs": [
+        "test_ui_theme_bundled",
+        "test_ui_meta",
+        "test_update_channel",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SET-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-UI-01",
+      "area": "UI",
+      "title": "遍历实际导航、所有设置分类、书签深链",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "viewport": [
+          [
+            1280,
+            720
+          ],
+          [
+            1920,
+            1080
+          ]
+        ],
+        "display_scale": [
+          100,
+          125,
+          150
+        ],
+        "input": [
+          "中文输入法",
+          "Esc",
+          "Enter",
+          "Ctrl+S",
+          "Ctrl+Z"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "遍历实际导航、所有设置分类、书签深链。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "可用页可达",
+        "标题/品牌符合契约",
+        "已下线页按预期410/404",
+        "无控制台异常"
+      ],
+      "supporting_jobs": [
+        "test_ux_global_ui",
+        "test_mobile_global",
+        "test_mobile_touch",
+        "test_topbar_hub",
+        "cdp_full_flow",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-UI-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-UI-02",
+      "area": "UI",
+      "title": "1280×720、1920×1080、系统125%/150%缩放",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "viewport": [
+          [
+            1280,
+            720
+          ],
+          [
+            1920,
+            1080
+          ]
+        ],
+        "display_scale": [
+          100,
+          125,
+          150
+        ],
+        "input": [
+          "中文输入法",
+          "Esc",
+          "Enter",
+          "Ctrl+S",
+          "Ctrl+Z"
+        ],
+        "contrast_min": 4.5
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "1280×720、1920×1080、系统125%/150%缩放。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "主要按钮/弹层可见可操作",
+        "无遮挡裁字/越界",
+        "滚动区可用",
+        "九套主题的次级文字、选中文字与主按钮文字对比度均不低于4.5:1；隐藏节点尺寸误差不大于2px"
+      ],
+      "supporting_jobs": [
+        "test_ux_global_ui",
+        "test_mobile_global",
+        "test_mobile_touch",
+        "test_topbar_hub",
+        "cdp_full_flow",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-UI-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-UI-03",
+      "area": "UI",
+      "title": "Esc/Enter/Ctrl+S/撤销/复制粘贴/输入法/焦点切换",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "viewport": [
+          [
+            1280,
+            720
+          ],
+          [
+            1920,
+            1080
+          ]
+        ],
+        "display_scale": [
+          100,
+          125,
+          150
+        ],
+        "input": [
+          "中文输入法",
+          "Esc",
+          "Enter",
+          "Ctrl+S",
+          "Ctrl+Z"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "Esc/Enter/Ctrl+S/撤销/复制粘贴/输入法/焦点切换。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "只作用正确层",
+        "输入文字时不误触快捷键",
+        "Esc按层关闭"
+      ],
+      "supporting_jobs": [
+        "test_ux_global_ui",
+        "test_mobile_global",
+        "test_mobile_touch",
+        "test_topbar_hub",
+        "cdp_full_flow",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-UI-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-UI-04",
+      "area": "UI",
+      "title": "模型pill/参数卡/菜单/预览反复开关，搜索快速输入",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "viewport": [
+          [
+            1280,
+            720
+          ],
+          [
+            1920,
+            1080
+          ]
+        ],
+        "display_scale": [
+          100,
+          125,
+          150
+        ],
+        "input": [
+          "中文输入法",
+          "Esc",
+          "Enter",
+          "Ctrl+S",
+          "Ctrl+Z"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "模型pill/参数卡/菜单/预览反复开关，搜索快速输入。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "toggle状态正确",
+        "无重复弹层/焦点丢失",
+        "合并参数卡覆盖各节点分支"
+      ],
+      "supporting_jobs": [
+        "test_ux_global_ui",
+        "test_mobile_global",
+        "test_mobile_touch",
+        "test_topbar_hub",
+        "cdp_full_flow",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-UI-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-UI-05",
+      "area": "UI",
+      "title": "浏览器/WebView2；声明支持时加触摸设备",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "viewport": [
+          [
+            1280,
+            720
+          ],
+          [
+            1920,
+            1080
+          ]
+        ],
+        "display_scale": [
+          100,
+          125,
+          150
+        ],
+        "input": [
+          "中文输入法",
+          "Esc",
+          "Enter",
+          "Ctrl+S",
+          "Ctrl+Z"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "浏览器/WebView2；声明支持时加触摸设备。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "拖放、剪贴板、预览、播放、下载分别实操",
+        "触摸不误拖/误删",
+        "静态CSS测试不能代替"
+      ],
+      "supporting_jobs": [
+        "test_ux_global_ui",
+        "test_mobile_global",
+        "test_mobile_touch",
+        "test_topbar_hub",
+        "cdp_full_flow",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-UI-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SEC-01",
+      "area": "SEC",
+      "title": "默认启动；未开鉴权试改非回环监听",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "unauthorized": "错误账号/已吊销测试Key",
+        "origin": "https://cross-site.example",
+        "host": "untrusted.example",
+        "path": "../outside.txt"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "默认启动；未开鉴权试改非回环监听。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "默认127.0.0.1且鉴权关",
+        "危险监听变更被硬拦",
+        "不为测试放宽"
+      ],
+      "supporting_jobs": [
+        "test_auth_cache",
+        "test_allow_origin",
+        "test_core",
+        "test_setup_gate"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SEC-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SEC-02",
+      "area": "SEC",
+      "title": "开鉴权后Basic/API Key；错误、吊销、节流后正确凭据",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "unauthorized": "错误账号/已吊销测试Key",
+        "origin": "https://cross-site.example",
+        "host": "untrusted.example",
+        "path": "../outside.txt"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "开鉴权后Basic/API Key；错误、吊销、节流后正确凭据。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "未授权不可读写受保护数据",
+        "节流按契约",
+        "正确凭据始终放行",
+        "密码与Key不存明文"
+      ],
+      "supporting_jobs": [
+        "test_auth_cache",
+        "test_allow_origin",
+        "test_core",
+        "test_setup_gate"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SEC-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SEC-03",
+      "area": "SEC",
+      "title": "不同Origin/Referer、错误Host、预检请求",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "unauthorized": "错误账号/已吊销测试Key",
+        "origin": "https://cross-site.example",
+        "host": "untrusted.example",
+        "path": "../outside.txt"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "不同Origin/Referer、错误Host、预检请求。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "跨站写/Host保护有效",
+        "CORS无通配放宽",
+        "MCP按专属契约验证"
+      ],
+      "supporting_jobs": [
+        "test_auth_cache",
+        "test_allow_origin",
+        "test_core",
+        "test_setup_gate"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SEC-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SEC-04",
+      "area": "SEC",
+      "title": "文件读写/缩略图/上传/导入中的路径越界与恶意文件名",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "unauthorized": "错误账号/已吊销测试Key",
+        "origin": "https://cross-site.example",
+        "host": "untrusted.example",
+        "path": "../outside.txt"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "文件读写/缩略图/上传/导入中的路径越界与恶意文件名。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "无目标根外读写",
+        "错误响应不泄露个人路径、堆栈或凭据"
+      ],
+      "supporting_jobs": [
+        "test_auth_cache",
+        "test_allow_origin",
+        "test_core",
+        "test_setup_gate"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SEC-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-SEC-05",
+      "area": "SEC",
+      "title": "无效ID、坏JSON、字段错型、边界数字、XSS文本",
+      "setup": "LOCAL-A",
+      "priority": "P0",
+      "input": {
+        "unauthorized": "错误账号/已吊销测试Key",
+        "origin": "https://cross-site.example",
+        "host": "untrusted.example",
+        "path": "../outside.txt"
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "无效ID、坏JSON、字段错型、边界数字、XSS文本。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "预期4xx与可行动说明",
+        "页面文本安全显示",
+        "不吞成500",
+        "原数据不变"
+      ],
+      "supporting_jobs": [
+        "test_auth_cache",
+        "test_allow_origin",
+        "test_core",
+        "test_setup_gate"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-SEC-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-RES-01",
+      "area": "RES",
+      "title": "假服务注入断连/超时/坏JSON/空history/提交响应丢失",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "duration_minutes": 120,
+        "save_rounds": 30,
+        "preview_rounds": 100,
+        "large_canvas": {
+          "nodes": 300,
+          "links": 450
+        },
+        "faults": [
+          "disk-full-mock",
+          "read-only-copy",
+          "connection-lost"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "假服务注入断连/超时/坏JSON/空history/提交响应丢失。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "阶段错误可识别",
+        "无盲目重复计费提交",
+        "对账与重试有证据"
+      ],
+      "supporting_jobs": [
+        "test_transfer_resilience",
+        "test_qa_backend",
+        "test_data_isolation",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-RES-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-RES-02",
+      "area": "RES",
+      "title": "只读目录/磁盘满/写文件时中断，使用可丢弃副本或mock",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "duration_minutes": 120,
+        "save_rounds": 30,
+        "preview_rounds": 100,
+        "large_canvas": {
+          "nodes": 300,
+          "links": 450
+        },
+        "faults": [
+          "disk-full-mock",
+          "read-only-copy",
+          "connection-lost"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "只读目录/磁盘满/写文件时中断，使用可丢弃副本或mock。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "tmp+replace保护旧文件",
+        "不报假保存成功",
+        "恢复条件后可继续"
+      ],
+      "supporting_jobs": [
+        "test_transfer_resilience",
+        "test_qa_backend",
+        "test_data_isolation",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-RES-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-RES-03",
+      "area": "RES",
+      "title": "§2.3大画布/大文件/性能采样",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "duration_minutes": 120,
+        "save_rounds": 30,
+        "preview_rounds": 100,
+        "large_canvas": {
+          "nodes": 300,
+          "links": 450
+        },
+        "faults": [
+          "disk-full-mock",
+          "read-only-copy",
+          "connection-lost"
+        ],
+        "profile": {
+          "viewport": [
+            1920,
+            1080
+          ],
+          "zoom_frames": 30,
+          "focus_pan_frames": 30,
+          "focus_wheel_frames": 30,
+          "focus_detail_frames_each_way": 15,
+          "readonly": true
+        }
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "§2.3大画布/大文件/性能采样。",
+        "在有视频和连线的大画布分别聚焦中部视频、密集区视频，平移往返、交替滚轮缩放、连续放大到 200% 以上再缩回。退回全景后重复定位。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "保存、读写、内存和布局满足目标",
+        "记录原始采样及硬件",
+        "同档平移缩放不触发整图媒体扫描，近景卡片无空白、视频封面可解码且不自动播放，停下后可点选穿过视口的连线",
+        "保存同机同视口的帧时和CPU样式开销；无头浏览器帧率不等同GPU浏览器帧率，资源加载错误单独记录"
+      ],
+      "supporting_jobs": [
+        "test_transfer_resilience",
+        "test_qa_backend",
+        "test_data_isolation",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-RES-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-RES-04",
+      "area": "RES",
+      "title": "§2.2两小时稳定性；快速切页、开关预览、任务失败重试",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "duration_minutes": 120,
+        "save_rounds": 30,
+        "preview_rounds": 100,
+        "large_canvas": {
+          "nodes": 300,
+          "links": 450
+        },
+        "faults": [
+          "disk-full-mock",
+          "read-only-copy",
+          "connection-lost"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "§2.2两小时稳定性；快速切页、开关预览、任务失败重试。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "无未处理异常、句柄/进程泄漏、持续内存增长",
+        "数据可回读"
+      ],
+      "supporting_jobs": [
+        "test_transfer_resilience",
+        "test_qa_backend",
+        "test_data_isolation",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-RES-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-RES-05",
+      "area": "RES",
+      "title": "旧版JSON/ZIP、平台路径分隔、Linux/macOS基础冒烟",
+      "setup": "LOCAL-A",
+      "priority": "P1",
+      "input": {
+        "duration_minutes": 120,
+        "save_rounds": 30,
+        "preview_rounds": 100,
+        "large_canvas": {
+          "nodes": 300,
+          "links": 450
+        },
+        "faults": [
+          "disk-full-mock",
+          "read-only-copy",
+          "connection-lost"
+        ]
+      },
+      "steps": [
+        "按环境LOCAL-A准备隔离实例和本组输入，记录候选版本及数据根。",
+        "旧版JSON/ZIP、平台路径分隔、Linux/macOS基础冒烟。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "format/sourceType兼容",
+        "路径无平台写死",
+        "不支持平台如实SKIP"
+      ],
+      "supporting_jobs": [
+        "test_transfer_resilience",
+        "test_qa_backend",
+        "test_data_isolation",
+        "test_theme_performance"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-RES-05/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-DIST-01",
+      "area": "DIST",
+      "title": "干净机器安装启动；无Python；缺WebView2",
+      "setup": "LOCAL-C",
+      "priority": "P1",
+      "input": {
+        "candidate": "0.3.0 RC候选安装包",
+        "old_version": "上一个公开版本安装包",
+        "data": "先造测试数据再复制，禁止真实用户目录"
+      },
+      "steps": [
+        "按环境LOCAL-C准备隔离实例和本组输入，记录候选版本及数据根。",
+        "干净机器安装启动；无Python；缺WebView2。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "正常开画布或明确安装依赖",
+        "无开发机路径/数据依赖",
+        "版本一致"
+      ],
+      "supporting_jobs": [
+        "test_edition",
+        "test_ui_theme_bundled",
+        "test_update_channel"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-DIST-01/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-DIST-02",
+      "area": "DIST",
+      "title": "解包盘点前端/工作流/配置/内置扩展/工具/法律文件",
+      "setup": "LOCAL-C",
+      "priority": "P1",
+      "input": {
+        "candidate": "0.3.0 RC候选安装包",
+        "old_version": "上一个公开版本安装包",
+        "data": "先造测试数据再复制，禁止真实用户目录"
+      },
+      "steps": [
+        "按环境LOCAL-C准备隔离实例和本组输入，记录候选版本及数据根。",
+        "解包盘点前端/工作流/配置/内置扩展/工具/法律文件。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "与ship和构建输入双向核对",
+        "无秘密、私有模型、用户数据",
+        "后端确为新构建"
+      ],
+      "supporting_jobs": [
+        "test_edition",
+        "test_ui_theme_bundled",
+        "test_update_channel"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-DIST-02/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-DIST-03",
+      "area": "DIST",
+      "title": "上版覆盖安装；自定义数据根/中文路径/旧窗口偏好",
+      "setup": "LOCAL-C",
+      "priority": "P1",
+      "input": {
+        "candidate": "0.3.0 RC候选安装包",
+        "old_version": "上一个公开版本安装包",
+        "data": "先造测试数据再复制，禁止真实用户目录"
+      },
+      "steps": [
+        "按环境LOCAL-C准备隔离实例和本组输入，记录候选版本及数据根。",
+        "上版覆盖安装；自定义数据根/中文路径/旧窗口偏好。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "数据根身份不变",
+        "旧画布/工作流可读",
+        "不另装一份造成假丢数据"
+      ],
+      "supporting_jobs": [
+        "test_edition",
+        "test_ui_theme_bundled",
+        "test_update_channel"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-DIST-03/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-DIST-04",
+      "area": "DIST",
+      "title": "窗口尺寸/单实例/外链/拖放/剪贴板/退出再开",
+      "setup": "LOCAL-C",
+      "priority": "P1",
+      "input": {
+        "candidate": "0.3.0 RC候选安装包",
+        "old_version": "上一个公开版本安装包",
+        "data": "先造测试数据再复制，禁止真实用户目录"
+      },
+      "steps": [
+        "按环境LOCAL-C准备隔离实例和本组输入，记录候选版本及数据根。",
+        "窗口尺寸/单实例/外链/拖放/剪贴板/退出再开。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "与桌面契约一致",
+        "外链交系统浏览器",
+        "退出不杀其他用户进程"
+      ],
+      "supporting_jobs": [
+        "test_edition",
+        "test_ui_theme_bundled",
+        "test_update_channel"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-DIST-04/",
+      "result": null
+    },
+    {
+      "id": "LOCAL-DIST-05",
+      "area": "DIST",
+      "title": "备份恢复/卸载重装；下载包哈希/更新坏包/版本回退",
+      "setup": "LOCAL-C",
+      "priority": "P1",
+      "input": {
+        "candidate": "0.3.0 RC候选安装包",
+        "old_version": "上一个公开版本安装包",
+        "data": "先造测试数据再复制，禁止真实用户目录"
+      },
+      "steps": [
+        "按环境LOCAL-C准备隔离实例和本组输入，记录候选版本及数据根。",
+        "备份恢复/卸载重装；下载包哈希/更新坏包/版本回退。",
+        "记录请求/任务/文件与界面实际值，逐条核对expect；副本中执行负向操作后再核对原数据哈希。"
+      ],
+      "expect": [
+        "用户数据保留",
+        "恢复副本可用",
+        "哈希不符不安装",
+        "回退仅用兼容副本演练，不覆盖真实数据"
+      ],
+      "supporting_jobs": [
+        "test_edition",
+        "test_ui_theme_bundled",
+        "test_update_channel"
+      ],
+      "execution": "manual-required",
+      "evidence": "cases/LOCAL-DIST-05/",
+      "result": null
+    }
+  ],
+  "jobs": [
+    {
+      "id": "test_agent_gen_chain_fix",
+      "path": "tests/test_agent_gen_chain_fix.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_agent_mcp_skills",
+      "path": "tests/test_agent_mcp_skills.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_agent_mentions",
+      "path": "tests/test_agent_mentions.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_agent_pipelines",
+      "path": "tests/test_agent_pipelines.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_agent_protocol",
+      "path": "tests/test_agent_protocol.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_agent_provider_link",
+      "path": "tests/test_agent_provider_link.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_agent_risk_gate",
+      "path": "tests/test_agent_risk_gate.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_agent_submit_timeout",
+      "path": "tests/test_agent_submit_timeout.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_agent_vision",
+      "path": "tests/test_agent_vision.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_agent_windows",
+      "path": "tests/test_agent_windows.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_allow_origin",
+      "path": "tests/test_allow_origin.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_app_nav_current",
+      "path": "tests/test_app_nav_current.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_asset_canvas",
+      "path": "tests/test_asset_canvas.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_auth_cache",
+      "path": "tests/test_auth_cache.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_builtin_contracts",
+      "path": "tests/test_builtin_contracts.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_builtin_examples",
+      "path": "tests/test_builtin_examples.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_builtin_scenes",
+      "path": "tests/test_builtin_scenes.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_builtin_slots",
+      "path": "tests/test_builtin_slots.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_canvas_activity",
+      "path": "tests/test_canvas_activity.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_canvas_index",
+      "path": "tests/test_canvas_index.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_canvas_library",
+      "path": "tests/test_canvas_library.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_canvas_tool_flags",
+      "path": "tests/test_canvas_tool_flags.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_canvas_zoom",
+      "path": "tests/test_canvas_zoom.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_capability",
+      "path": "tests/test_capability.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_capability_profile",
+      "path": "tests/test_capability_profile.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_catalog_rank",
+      "path": "tests/test_catalog_rank.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_cli_agent",
+      "path": "tests/test_cli_agent.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_cli_agent_proc",
+      "path": "tests/test_cli_agent_proc.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_cli_auth",
+      "path": "tests/test_cli_auth.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_cli_models",
+      "path": "tests/test_cli_models.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_cli_session",
+      "path": "tests/test_cli_session.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_cli_universal",
+      "path": "tests/test_cli_universal.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_code_health",
+      "path": "tests/test_code_health.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_comfy_basic_auth",
+      "path": "tests/test_comfy_basic_auth.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_comfy_cloud_merge",
+      "path": "tests/test_comfy_cloud_merge.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_comfy_embed_endpoints",
+      "path": "tests/test_comfy_embed_endpoints.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_comfy_result",
+      "path": "tests/test_comfy_result.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_comfy_workflow_d",
+      "path": "tests/test_comfy_workflow_d.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_core",
+      "path": "tests/test_core.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 900
+    },
+    {
+      "id": "test_data_isolation",
+      "path": "tests/test_data_isolation.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_dotenv_precedence",
+      "path": "tests/test_dotenv_precedence.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_e2e",
+      "path": "tests/test_e2e.py",
+      "kind": "command",
+      "batch": "offline",
+      "timeout": 900
+    },
+    {
+      "id": "test_edition",
+      "path": "tests/test_edition.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_export_jobs",
+      "path": "tests/test_export_jobs.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_ext_host",
+      "path": "tests/test_ext_host.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_ffmpeg_setup",
+      "path": "tests/test_ffmpeg_setup.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_film_lab",
+      "path": "tests/test_film_lab.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_fulltest_20261222",
+      "path": "tests/test_fulltest_20261222.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_gen_upload_target",
+      "path": "tests/test_gen_upload_target.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_h3_lint",
+      "path": "tests/test_h3_lint.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_h3_setup",
+      "path": "tests/test_h3_setup.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_home_agent",
+      "path": "tests/test_home_agent.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 180
+    },
+    {
+      "id": "test_home_banner",
+      "path": "tests/test_home_banner.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_home_hub",
+      "path": "tests/test_home_hub.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_home_params",
+      "path": "tests/test_home_params.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_home_search",
+      "path": "tests/test_home_search.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_home_task_prefill",
+      "path": "tests/test_home_task_prefill.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_import_hooks",
+      "path": "tests/test_import_hooks.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_import_lint",
+      "path": "tests/test_import_lint.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_inspiration",
+      "path": "tests/test_inspiration.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_job_store",
+      "path": "tests/test_job_store.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_journey_backend_20261222",
+      "path": "tests/test_journey_backend_20261222.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_lightcc_core",
+      "path": "tests/test_lightcc_core.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_lightcc_manager",
+      "path": "tests/test_lightcc_manager.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_live_bridge",
+      "path": "tests/test_live_bridge.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_live_comfy",
+      "path": "tests/test_live_comfy.py",
+      "kind": "unittest",
+      "batch": "gpu",
+      "timeout": 240
+    },
+    {
+      "id": "test_local_acceptance",
+      "path": "tests/test_local_acceptance.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_longform_ai_qc",
+      "path": "tests/test_longform_ai_qc.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_longform_director_gates",
+      "path": "tests/test_longform_director_gates.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_longform_optimize",
+      "path": "tests/test_longform_optimize.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_longform_post",
+      "path": "tests/test_longform_post.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_longform_preflight",
+      "path": "tests/test_longform_preflight.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_longform_restory",
+      "path": "tests/test_longform_restory.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_longform_script",
+      "path": "tests/test_longform_script.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_longform_shared_media",
+      "path": "tests/test_longform_shared_media.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_longform_workbench",
+      "path": "tests/test_longform_workbench.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_lora",
+      "path": "tests/test_lora.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_media_preview_cross_device",
+      "path": "tests/test_media_preview_cross_device.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_messages",
+      "path": "tests/test_messages.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_mobile_global",
+      "path": "tests/test_mobile_global.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_mobile_touch",
+      "path": "tests/test_mobile_touch.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_model_map_coverage",
+      "path": "tests/test_model_map_coverage.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_model_p0p1_20261223",
+      "path": "tests/test_model_p0p1_20261223.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_model_picker_tasks",
+      "path": "tests/test_model_picker_tasks.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_native_engine",
+      "path": "tests/test_native_engine.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_node_kit",
+      "path": "tests/test_node_kit.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_p0_agent_backend",
+      "path": "tests/test_p0_agent_backend.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_p0_agent_frontend",
+      "path": "tests/test_p0_agent_frontend.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_p0_canvas_frontend",
+      "path": "tests/test_p0_canvas_frontend.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_p0_provider_probe",
+      "path": "tests/test_p0_provider_probe.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_pipeline_gen",
+      "path": "tests/test_pipeline_gen.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_pipeline_runners",
+      "path": "tests/test_pipeline_runners.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_pipeline_runs",
+      "path": "tests/test_pipeline_runs.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_pipeline_trace",
+      "path": "tests/test_pipeline_trace.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_plugin_v2_binding",
+      "path": "tests/test_plugin_v2_binding.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_provider_platform",
+      "path": "tests/test_provider_platform.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_qa_backend",
+      "path": "tests/test_qa_backend.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_qa_front_20261218",
+      "path": "tests/test_qa_front_20261218.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_regression_conditions",
+      "path": "tests/test_regression_conditions.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_release_workflows",
+      "path": "tests/test_release_workflows.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_setup_gate",
+      "path": "tests/test_setup_gate.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_skill_packs",
+      "path": "tests/test_skill_packs.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_snapshot_audit",
+      "path": "tests/test_snapshot_audit.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio",
+      "path": "tests/test_studio.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_canvas_target",
+      "path": "tests/test_studio_canvas_target.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_dialect",
+      "path": "tests/test_studio_dialect.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_episodes",
+      "path": "tests/test_studio_episodes.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_gates",
+      "path": "tests/test_studio_gates.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_longvideo_grouping",
+      "path": "tests/test_studio_longvideo_grouping.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_phase2",
+      "path": "tests/test_studio_phase2.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_post",
+      "path": "tests/test_studio_post.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_qa20261222",
+      "path": "tests/test_studio_qa20261222.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_queue_claim",
+      "path": "tests/test_studio_queue_claim.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_retired",
+      "path": "tests/test_studio_retired.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_tailframe",
+      "path": "tests/test_studio_tailframe.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_voice",
+      "path": "tests/test_studio_voice.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_studio_workbench",
+      "path": "tests/test_studio_workbench.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_tela_studio",
+      "path": "tests/test_tela_studio.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_tingyin_director",
+      "path": "tests/test_tingyin_director.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_topbar_hub",
+      "path": "tests/test_topbar_hub.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_transfer_resilience",
+      "path": "tests/test_transfer_resilience.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_ui_meta",
+      "path": "tests/test_ui_meta.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_ui_theme_bundled",
+      "path": "tests/test_ui_theme_bundled.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_update_channel",
+      "path": "tests/test_update_channel.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_upload_stream",
+      "path": "tests/test_upload_stream.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_ux_canvas_core",
+      "path": "tests/test_ux_canvas_core.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_ux_global_ui",
+      "path": "tests/test_ux_global_ui.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_ux_keys_nav",
+      "path": "tests/test_ux_keys_nav.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_ux_multi_select",
+      "path": "tests/test_ux_multi_select.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_vendor_kling",
+      "path": "tests/test_vendor_kling.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_vendor_minimax",
+      "path": "tests/test_vendor_minimax.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_vendor_plugin_integration",
+      "path": "tests/test_vendor_plugin_integration.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_vendor_plugins_e",
+      "path": "tests/test_vendor_plugins_e.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_vendor_vidu",
+      "path": "tests/test_vendor_vidu.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_voice_skill",
+      "path": "tests/test_voice_skill.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_workflow_bindings",
+      "path": "tests/test_workflow_bindings.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_xiangongyun_core",
+      "path": "tests/test_xiangongyun_core.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_xiangongyun_manager",
+      "path": "tests/test_xiangongyun_manager.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "baseline_split",
+      "path": "scripts/baseline_split.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [
+        "--check"
+      ],
+      "timeout": 180
+    },
+    {
+      "id": "cache_bust_check",
+      "path": "scripts/cache_bust_check.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [],
+      "timeout": 180
+    },
+    {
+      "id": "open_source_check",
+      "path": "scripts/open_source_check.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [],
+      "timeout": 180
+    },
+    {
+      "id": "hardcode_audit",
+      "path": "scripts/hardcode_audit.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [
+        "--check"
+      ],
+      "timeout": 180
+    },
+    {
+      "id": "import_lint",
+      "path": "scripts/import_lint.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [
+        "--check"
+      ],
+      "timeout": 180
+    },
+    {
+      "id": "frontend_audit",
+      "path": "scripts/frontend_audit.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [
+        "--check"
+      ],
+      "timeout": 180
+    },
+    {
+      "id": "size_audit",
+      "path": "scripts/size_audit.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [
+        "--check"
+      ],
+      "timeout": 180
+    },
+    {
+      "id": "guide_check",
+      "path": "scripts/guide_check.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [],
+      "timeout": 180
+    },
+    {
+      "id": "live_comfy_check",
+      "path": "scripts/live_comfy_check.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [
+        "--matrix"
+      ],
+      "timeout": 180
+    },
+    {
+      "id": "brand_icon_sync",
+      "path": "scripts/brand_icon_sync.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [
+        "--check"
+      ],
+      "timeout": 180
+    },
+    {
+      "id": "open_source_release",
+      "path": "scripts/open_source_check.py",
+      "kind": "command",
+      "batch": "static",
+      "args": [
+        "--tier",
+        "release"
+      ],
+      "timeout": 180
+    },
+    {
+      "id": "cdp_full_flow",
+      "path": "scripts/cdp_full_flow.py",
+      "kind": "command",
+      "batch": "browser",
+      "args": [
+        "--out",
+        "{evidence}/browser"
+      ],
+      "timeout": 300
+    },
+    {
+      "id": "test_longform_continuity",
+      "path": "tests/test_longform_continuity.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 240
+    },
+    {
+      "id": "test_canvas_clip_deps",
+      "path": "tests/test_canvas_clip_deps.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 60
+    },
+    {
+      "id": "test_param_card_modes",
+      "path": "tests/test_param_card_modes.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 60
+    },
+    {
+      "id": "test_theme_performance",
+      "path": "tests/test_theme_performance.py",
+      "kind": "unittest",
+      "batch": "offline",
+      "timeout": 60
+    }
+  ]
+}

@@ -33,7 +33,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Body, File, HTTPException, UploadFile
 
-from . import config, diag, import_guard, media, media_tools, node_spec
+from . import config, diag, import_guard, media, media_tools, node_spec, procutil
 
 router = APIRouter()
 
@@ -65,7 +65,7 @@ def _safe_id(raw: Any) -> str:
 
 def _run(cmd: list[str], timeout: float = 300.0, cwd: Optional[str] = None):
     try:
-        return subprocess.run(cmd, capture_output=True, timeout=timeout, cwd=cwd)
+        return procutil.run_hidden(cmd, timeout=timeout, cwd=cwd)
     except (OSError, subprocess.SubprocessError) as exc:
         diag.note("canvas_tools.run", exc, cmd[0] if cmd else "")
         return None
@@ -819,6 +819,7 @@ def _compose_by_steps(paths: list[Path], body: dict, steps: list[dict], style: s
         name = f"compose_{int(time.time())}_{uuid.uuid4().hex[:6]}.mp4"
         target = media.media_path_for_save(name, "output")
         shutil.copy2(final, target)
+        media.schedule_warm_video(target)
         items = [{"kind": "video", "url": media.output_url(name, "output"), "name": name}]
         for idx, frame in enumerate(state.get("covers") or []):
             cname = f"{Path(name).stem}_cover{idx if idx else ''}.png"
@@ -838,7 +839,7 @@ def _compose(paths: list[Path], subtitle: str, transition: str, resolution: str,
     """兼容旧调用方：用默认 step 序列跑解释器。"""
     body = {"subtitle": subtitle, "transition": transition,
             "resolution": resolution, "fps": fps}
-    steps = list(DEFAULT_STEPS)
+    steps = [_parse_step(s) for s in DEFAULT_STEPS]
     if not cover:
         steps = [s for s in steps if (s if isinstance(s, str) else s.get("op")) != "cover"]
     return _compose_by_steps(paths, body, steps, style)

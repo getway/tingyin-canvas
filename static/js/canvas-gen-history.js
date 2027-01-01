@@ -51,11 +51,17 @@
     if (typeof it === 'string') return it;
     return it.url || it.path || it.src || '';
   }
-  /* 版本池条目按 URL 认类型（素材节点往 images 池里装的可能是 mp4 / mp3） */
+  /* 版本池条目按 URL 认类型（素材节点往 images 池里装的可能是 mp4 / mp3）。
+     查询串一把梭要认：上传素材卡是 /api/view?filename=xx.mp4&type=input，扩展名在参数里。 */
   function kindByUrl(u) {
-    u = String(u || '').split('?')[0].toLowerCase();
-    if (/\.(mp4|webm|mov|m4v)$/.test(u)) return 'video';
-    if (/\.(mp3|wav|m4a|aac|ogg|flac)$/.test(u)) return 'audio';
+    var raw = String(u || '');
+    var path = raw.split('#')[0].split('?')[0].toLowerCase();
+    var name = path;
+    var m = /[?&](?:filename|file|name|path)=([^&#]*)/i.exec(raw);
+    if (m && m[1]) { try { name = decodeURIComponent(m[1]).toLowerCase(); } catch (e) { name = m[1].toLowerCase(); } }
+    var vid = /\.(mp4|webm|mov|m4v)$/, aud = /\.(mp3|wav|m4a|aac|ogg|flac)$/;
+    if (vid.test(path) || vid.test(name)) return 'video';
+    if (aud.test(path) || aud.test(name)) return 'audio';
     return 'image';
   }
   function thumb(url, w) {
@@ -319,6 +325,72 @@
     return want.length;
   }
 
+  /* ------------------- 固定种子：复用某一版的种子再生成 ------------------- */
+  /* 与基线 11-gen.js 的 fixedSeedOf / pickSeed 同一口径：>0 固定、0/空随机。
+     落点：视频写当前段 seg.seed（没建段时写 n.seed），图片 / 语音写 n.seed。
+     为什么不在采纳时自动固定：采纳只是「显示这一版」，用户未必想让下次也跑同一颗；
+     这里给两个显式动作 ——「固定此种子」（只设种子，接着自己改画质再生成）与
+     「用此种子重跑」（设种子 + 立刻按当前参数跑，先改好清晰度再点就提高画质）。 */
+  function seedTargetOf(n) {
+    if (!n) return null;
+    if (n.type === 'minimax') {
+      var list = Array.isArray(n.segments) ? n.segments.filter(function (x) { return x && typeof x === 'object'; }) : [];
+      if (!list.length) return null;
+      return list.find(function (s) { return s.id === n.selectedSegmentId; }) || list[0];
+    }
+    if (n.type === 'voice' || n.type === 'image' || n.type === 'output') return n;
+    return null;
+  }
+
+  function fixedSeedOfNode(n) {
+    var t = seedTargetOf(n);
+    var raw = t && t.seed != null && t.seed !== '' ? t.seed
+      : (n && n.seed != null && n.seed !== '' ? n.seed : 0);
+    var v = Number(raw);
+    return isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  }
+
+  function setFixedSeedOfNode(n, seed) {
+    var v = Math.floor(Number(seed) || 0);
+    if (!(v > 0)) return 0;
+    var t = seedTargetOf(n);
+    if (t) t.seed = v;
+    else if (n) n.seed = v;
+    return v;
+  }
+
+  function afterSeedChange(n) {
+    var h = h3api();
+    if (h && h.scheduleSave) h.scheduleSave();
+    try {
+      if (window.__nd && window.__nd.paintParams && window.__nd.host && window.__nd.host() === n.id) {
+        window.__nd.paintParams(n);
+      }
+    } catch (e) { }
+  }
+
+  function fixSeedFor(n, seed, rerun) {
+    if (!n) return;
+    var v = setFixedSeedOfNode(n, seed);
+    if (!v) { toast('种子无效', true); return; }
+    afterSeedChange(n);
+    if (cur.node === n) { cur.items = entriesOf(n); paint(); }
+    if (!rerun) {
+      toast('已固定种子 ' + v + '：改完清晰度 / 画质再点生成，画面更接近这一版');
+      return;
+    }
+    toast('已固定种子 ' + v + '，按当前参数重新生成');
+    close();
+    var h = h3api();
+    if (h && typeof h.runCurrent === 'function' && h.state) {
+      h.state.panelId = n.id;
+      Promise.resolve().then(function () { h.runCurrent(); });
+      return;
+    }
+    var btn = document.querySelector('.nd-dock [data-nd="run"]') || document.getElementById('runBtn');
+    if (btn) btn.click();
+  }
+
   /* 把一版的提示词/参数/素材写回节点，返回还原了什么，供 toast 说清楚 */
   function restoreFor(n, it) {
     var kind = kindOf(n);
@@ -527,6 +599,7 @@
       + '</div><div class="vh-right"><div class="vh-right-title">参数详情</div>'
       + '<div class="vh-scroll"></div></div></div>'
       + '<div class="vh-foot"><span class="vh-foot-note"></span>'
+      + '<button class="vh-del-btn" data-vh-del-cur hidden>删除此版</button>'
       + '<button class="vh-primary" data-vh-adopt></button></div>'
       + '<div class="vh-resize" data-vh-resize title="拖动调整窗口大小" aria-hidden="true"></div>'
       + '</div>';
@@ -655,15 +728,24 @@
   function stripHtml() {
     var doneCount = cur.items.filter(function (x) { return !x.runtime; }).length;
     var runCount = cur.items.filter(function (x) { return x.runtime === 'running'; }).length;
+    var canSlide = canSlideCompare(cur.node);
     var head = '<b>版本</b><em style="font-style:normal">共 ' + doneCount + ' 版'
       + (runCount ? ' · ' + runCount + ' 个在跑' : '') + '</em>';
     /* 只有 1 版就没什么可对比的，不给假按钮 */
+    if (canSlide) {
+      head += '<button data-vh-slide title="两版叠层拖动分割线对比（图片 / 视频同步）">滑动对比</button>';
+    }
     if (doneCount > 1 || cur.cmp) {
       head += '<button data-vh-cmp class="' + (cur.cmp ? 'on' : '') + '">'
         + (cur.cmp ? '退出对比' : '对比') + '</button>';
     }
     if (cur.cmp && cur.items.length > 1) {
+      var pickCount = pickedItems().length;
       head += '<button data-vh-all>全选</button><button data-vh-none>清空</button>';
+      if (pickCount > 0) {
+        head += '<button class="danger" data-vh-del-picked title="从当前节点移除勾选的历史版本（至少保留 1 版，不删磁盘原文件）">'
+          + '删除所选 (' + pickCount + ')</button>';
+      }
       var hasVideo = cur.items.some(function (x) { return x.kind === 'video'; });
       if (hasVideo) {
         head += '<button data-vh-sync title="所有视频从头同时播放，比运镜/节奏">同步播放</button>'
@@ -693,7 +775,10 @@
       var check = cur.cmp
         ? '<input class="vh-check" type="checkbox" data-vh-pick="' + esc(it.url) + '"'
         + (cur.picks[it.url] ? ' checked' : '') + '>'
-        : '';
+        : (doneCount > 1
+          ? '<button class="vh-del-x" type="button" data-vh-del="' + esc(it.url) + '"'
+            + ' title="从当前节点移除 v' + it.ver + '（不删磁盘原文件）" aria-label="删除 v' + it.ver + '">✕</button>'
+          : '');
       /* 对比模式下不挂「最终」角标：那格已经在格子脚上写了，挤在 74px 里只会折行 */
       var when = shortTime(it.ts);
       var badge = it.final && !cur.cmp ? '<span class="vh-thumb-final">最终</span>' : '';
@@ -772,6 +857,18 @@
     rows += row('方式', esc(modeOf(n, kind)));
     rows += row('比例', '<em data-vh-ar>' + esc(aspOf(n) || '—') + '</em>');
     rows += row('分辨率', '<em data-vh-px>' + esc(dimsFromName(it.name)) + '</em>');
+    if (it.seed !== '' && it.seed != null) {
+      var seedNum = Number(it.seed);
+      var fixedNow = seedNum > 0 && fixedSeedOfNode(n) === Math.floor(seedNum);
+      rows += row('种子', '<em>' + esc(it.seed) + '</em>'
+        + '<button class="vh-mini" data-vh-copy-seed="' + esc(it.seed) + '" style="margin-left:6px">复制</button>'
+        + (fixedNow
+          ? '<em class="vh-seed-on" style="margin-left:6px;font-style:normal" title="当前节点已固定为这颗种子">已固定</em>'
+          : '<button class="vh-mini" data-vh-fix-seed="' + esc(it.seed) + '" style="margin-left:6px"'
+            + ' title="把当前节点设为固定种子（不立即生成），改完画质再点生成">固定此种子</button>')
+        + '<button class="vh-mini" data-vh-rerun-seed="' + esc(it.seed) + '" style="margin-left:6px"'
+        + ' title="固定为这颗种子并立刻按当前参数重新生成：先调高清晰度 / 画质，画面更接近这一版">用此种子重跑</button>');
+    }
     if (kind === 'video' || kind === 'audio') {
       rows += row('时长', it.dur ? it.dur.toFixed(1) + ' 秒' : '—');
     }
@@ -1024,7 +1121,18 @@
 
   function paintFoot(it) {
     var btn = mask.querySelector('[data-vh-adopt]');
+    var delBtn = mask.querySelector('[data-vh-del-cur]');
     var note = mask.querySelector('.vh-foot-note');
+    var doneCount = countOf('done');
+    if (delBtn) {
+      var canDel = !it.runtime && !!it.url && doneCount > 1;
+      delBtn.hidden = !!it.runtime || !it.url;
+      delBtn.disabled = !canDel;
+      delBtn.textContent = it.ver ? ('删除 v' + it.ver) : '删除此版';
+      delBtn.title = canDel
+        ? '从当前节点历史移除这一版（不删磁盘原文件）'
+        : '至少保留 1 个版本；如需清空请直接删除节点';
+    }
     btn.classList.toggle('danger', it.runtime === 'running');
     if (it.runtime === 'running') {
       btn.disabled = false;
@@ -1227,6 +1335,173 @@
     applySound();   // 播起来之后浏览器可能重置 muted，重新贴一遍音量态
   }
 
+  /* ---------------------------- 滑动对比 & 版本删除 ---------------------------- */
+  function canSlideCompare(n) {
+    if (!n || !window.__cmp2 || typeof window.__cmp2.versionsOf !== 'function') return false;
+    try {
+      return (window.__cmp2.versionsOf(n.id) || []).length >= 2;
+    } catch (e) { return false; }
+  }
+
+  /* 打开擦除式滑动对比（复用 canvas-img-compare.js 的同一套舞台与视频同步时钟）。
+     对比模式下已勾选 >=2 版时直接比所选前两版；普通浏览时比「当前查看版 vs 最终版
+     （若当前即最终版则 vs 相邻次新版）」。弹窗顶栏仍可随时切换任意两版。 */
+  function openSlideCompare() {
+    var n = cur.node;
+    var cmp = window.__cmp2;
+    if (!n || !cmp || typeof cmp.compareVersions !== 'function' || typeof cmp.versionsOf !== 'function') {
+      toast('滑动对比组件还没加载，刷新后再试', true);
+      return false;
+    }
+    var list = cmp.versionsOf(n.id) || [];
+    if (list.length < 2) {
+      toast('至少需要 2 个同类图片/视频版本才能滑动对比', true);
+      return false;
+    }
+    var findIdx = function (url) {
+      for (var i = 0; i < list.length; i += 1) if (list[i].url === url) return i;
+      return -1;
+    };
+    var idxA = -1, idxB = -1;
+    if (cur.cmp) {
+      var picks = pickedItems();
+      for (var p = 0; p < picks.length; p += 1) {
+        var pi = findIdx(picks[p].url);
+        if (pi < 0) continue;
+        if (idxA < 0) idxA = pi;
+        else if (idxB < 0 && pi !== idxA) { idxB = pi; break; }
+      }
+    }
+    if (idxA < 0) {
+      var curIt = cur.items[cur.sel];
+      if (curIt && !curIt.runtime) idxA = findIdx(curIt.url);
+    }
+    if (idxA < 0) idxA = 0;
+    if (idxB < 0) {
+      var finIt = cur.items.filter(function (x) { return !x.runtime && x.final; })[0];
+      var fi = finIt ? findIdx(finIt.url) : -1;
+      if (fi >= 0 && fi !== idxA) idxB = fi;
+      else idxB = idxA === 0 ? 1 : 0;
+    }
+    if (mask) {
+      mask.querySelectorAll('video, audio').forEach(function (v) { try { v.pause(); } catch (e) { } });
+    }
+    return cmp.compareVersions(n.id, idxA, idxB);
+  }
+
+  function confirmDialog(title, message, note) {
+    if (window.siteConfirm) {
+      return window.siteConfirm({ title: title, message: message, note: note || '', danger: true });
+    }
+    return Promise.resolve(window.confirm(message + (note ? '\n\n' + note : '')));
+  }
+
+  /* 从节点版本池移除一个或多个历史版本：只改节点历史列表，不删磁盘上的原文件（R2）。
+     至少保留 1 个完成版本；若移除的包含「最终版」，自动切到剩余最新一版并刷新画布。 */
+  function removeFromNode(n, urls) {
+    var drop = {};
+    urls.forEach(function (u) { if (u) drop[u] = 1; });
+    var h = h3api(), s = st(), kind = kindOf(n);
+    if (kind === 'image') {
+      n.images = (Array.isArray(n.images) ? n.images : []).filter(function (m) {
+        return !drop[mediaUrl(m)];
+      });
+      if (Array.isArray(n.history)) {
+        n.history = n.history.filter(function (m) { return !drop[mediaUrl(m)]; });
+      }
+      if (Array.isArray(n.genHistory)) {
+        n.genHistory = n.genHistory.filter(function (m) { return !drop[mediaUrl(m)]; });
+      }
+      n.versionsMigrated = true;
+      var rem = h && h.imageVersions ? (h.imageVersions(n) || []) : [];
+      if (drop[n.finalUrl] || !rem.some(function (v) { return v.url === n.finalUrl; })) {
+        n.finalUrl = rem.length ? rem[rem.length - 1].url : '';
+      }
+    } else if (kind === 'video') {
+      var seg = segOf(n);
+      if (!seg) return false;
+      var raw = Array.isArray(seg.results) ? seg.results : [];
+      seg.results = raw.filter(function (r) { return r && !drop[mediaUrl(r)]; });
+      var curFin = mediaUrl(seg.result);
+      if (!curFin || drop[curFin]) {
+        var nextRes = seg.results[0] || null;
+        seg.result = nextRes ? Object.assign({}, nextRes) : null;
+        var out = s && (s.nodes || []).find(function (x) {
+          return x.type === 'output' && (s.connections || []).some(function (c) {
+            return c.from === n.id && c.to === x.id;
+          });
+        });
+        if (out && nextRes) {
+          out.images = [{ url: mediaUrl(nextRes), kind: 'video',
+            name: n.id + ' · ' + (nextRes.duration || n.duration || '') + 's' }];
+        }
+      }
+    } else if (kind === 'audio') {
+      n.history = (Array.isArray(n.history) ? n.history : []).filter(function (x) {
+        return x && !drop[mediaUrl(x)];
+      });
+      var curv = mediaUrl((Array.isArray(n.images) ? n.images : [])[0] || '');
+      if (!curv || drop[curv]) {
+        var last = n.history[n.history.length - 1];
+        n.images = last ? [{ url: mediaUrl(last), kind: 'audio', name: last.name || '语音' }] : [];
+      }
+    } else {
+      return false;
+    }
+    if (h && h.render) h.render();
+    if (s && s.panelId === n.id && h && h.renderPanel) h.renderPanel();
+    if (h && h.renderWires) { try { h.renderWires(); } catch (e) { } }
+    if (h && h.scheduleSave) h.scheduleSave();
+    return true;
+  }
+
+  function deleteVersions(urls, skipConfirm) {
+    var n = cur.node;
+    if (!n || !Array.isArray(urls) || !urls.length) return Promise.resolve(false);
+    var done = cur.items.filter(function (x) { return !x.runtime && x.url; });
+    var targetItems = done.filter(function (x) { return urls.indexOf(x.url) >= 0; });
+    if (!targetItems.length) return Promise.resolve(false);
+    if (done.length - targetItems.length < 1) {
+      toast('至少保留 1 个版本；如需移除请直接删除该节点', true);
+      return Promise.resolve(false);
+    }
+    var hitFinal = targetItems.some(function (x) { return x.final; });
+    var labels = targetItems.map(function (x) { return 'v' + x.ver; }).join('、');
+    var msg = targetItems.length === 1
+      ? ('从当前节点历史移除 ' + labels + '？')
+      : ('从当前节点历史移除已选的 ' + targetItems.length + ' 个版本（' + labels + '）？');
+    var note = '仅从该节点历史列表移除，不会删除磁盘原文件（已存资产库或被其它节点引用的不受影响）。'
+      + (hitFinal ? ' 其中包含当前「最终版」，移除后会自动切换到剩余最新一版。' : '');
+    var go = skipConfirm ? Promise.resolve(true) : confirmDialog('删除历史版本', msg, note);
+    return go.then(function (ok) {
+      if (!ok || cur.node !== n) return false;
+      var dropUrls = targetItems.map(function (x) { return x.url; });
+      if (!removeFromNode(n, dropUrls)) return false;
+      dropUrls.forEach(function (u) { delete cur.picks[u]; });
+      var prevKey = keyOf(cur.items[cur.sel] || {});
+      cur.items = entriesOf(n);
+      var remainDone = countOf('done');
+      if (remainDone < 2) {
+        cur.cmp = false;
+        cur.picks = {};
+        cur.diff = false;
+        cur.board = false;
+      }
+      var kept = cur.items.findIndex(function (x) { return keyOf(x) === prevKey; });
+      if (kept >= 0) cur.sel = kept;
+      else cur.sel = Math.max(0, Math.min(cur.sel, cur.items.length - 1));
+      paint();
+      toast(targetItems.length === 1
+        ? ('已移除 ' + labels + (hitFinal ? '，最终版已切到剩余最新版' : ''))
+        : ('已移除 ' + targetItems.length + ' 个历史版本'));
+      return true;
+    });
+  }
+
+  function deleteVersion(url, skipConfirm) {
+    return deleteVersions(url ? [url] : [], skipConfirm);
+  }
+
   function onCardClick(e) {
     var t = e.target;
     if (!t || !t.closest) return;
@@ -1234,6 +1509,18 @@
     if (t.closest('[data-vh-pick]')) return;
     if (t.closest('[data-vh-resize]')) return;
     if (t.closest('[data-vh-close]')) { close(); return; }
+    var delThumb = t.closest('[data-vh-del]');
+    if (delThumb) { e.stopPropagation(); deleteVersion(delThumb.dataset.vhDel); return; }
+    if (t.closest('[data-vh-del-cur]')) {
+      var curIt = cur.items[cur.sel];
+      if (curIt && !curIt.runtime && curIt.url) deleteVersion(curIt.url);
+      return;
+    }
+    if (t.closest('[data-vh-del-picked]')) {
+      deleteVersions(pickedItems().map(function (x) { return x.url; }));
+      return;
+    }
+    if (t.closest('[data-vh-slide]')) { openSlideCompare(); return; }
     var thumbBtn = t.closest('[data-vh-thumb]');
     if (thumbBtn) { setSel(thumbBtn.dataset.vhThumb); return; }
     var cell = t.closest('[data-vh-pick-cell]');
@@ -1272,6 +1559,12 @@
     }
     var cp = t.closest('[data-vh-copy]');
     if (cp) { copyText(cp.dataset.vhCopy, '已复制工作编号'); return; }
+    var cpSeed = t.closest('[data-vh-copy-seed]');
+    if (cpSeed) { copyText(cpSeed.dataset.vhCopySeed, '已复制种子'); return; }
+    var fixSeed = t.closest('[data-vh-fix-seed]');
+    if (fixSeed) { fixSeedFor(cur.node, fixSeed.dataset.vhFixSeed, false); return; }
+    var rerunSeed = t.closest('[data-vh-rerun-seed]');
+    if (rerunSeed) { fixSeedFor(cur.node, rerunSeed.dataset.vhRerunSeed, true); return; }
     if (t.closest('[data-vh-copy-prompt]')) {
       copyText((cur.items[cur.sel] || {}).prompt || '', '已复制这一版的提示词');
       return;
@@ -1295,6 +1588,8 @@
 
   function onKey(e) {
     if (!mask || mask.hidden) return;
+    if (window.__cmp2 && window.__cmp2.isOpen && window.__cmp2.isOpen()) return;
+    if (document.querySelector('.cdlg-mask:not([hidden])')) return;
     if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
     if (cur.cmp) return;
     if (e.key === 'ArrowLeft' && cur.sel > 0) { e.stopPropagation(); cur.sel -= 1; paint(); }
@@ -1462,6 +1757,9 @@
                  cmp: cur.cmp, picks: pickedItems().length, board: cur.board, size: cur.size };
       },
       adopt: adopt,
+      deleteVersion: deleteVersion,
+      deleteVersions: deleteVersions,
+      slideCompare: openSlideCompare,
       itemsOf: itemsOf,
       toggleCompare: toggleCmp,
       picks: function () { return pickedItems().map(function (x) { return x.url; }); },

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Vidu 生视频插件</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <h1>Vidu 生视频插件</h1>
+      <p class="sub">生数科技 Vidu：文生/图生/首尾帧/参考生视频，异步任务提交+轮询。未用真实 Key 实测。</p>
+    </div>
+    <span class="pill" id="state">等待主程序握手…</span>
+  </header>
+  <section class="card">
+    <h2>这个包装了什么</h2>
+    <table class="tbl"><tbody>
+      <tr><th>厂商</th><td>Vidu（<code>vidu</code>）</td></tr>
+      <tr><th>站点</th><td><code>https://api.vidu.com</code></td></tr>
+      <tr><th>鉴权</th><td><code>Authorization: Token &lt;api_key&gt;</code>（不是 Bearer）</td></tr>
+      <tr><th>型号</th><td><code>viduq3-pro</code> · <code>viduq3-turbo</code> · <code>viduq2</code> · <code>viduq1</code> · <code>vidu2.0</code>，每型号按模式拆 4 条</td></tr>
+      <tr><th>文生视频</th><td><code>POST /ent/v2/text2video</code> · vidu-text2video</td></tr>
+      <tr><th>图生视频</th><td><code>POST /ent/v2/img2video</code> · vidu-img2video · 参考图 base64 内联</td></tr>
+      <tr><th>首尾帧视频</th><td><code>POST /ent/v2/start-end2video</code> · vidu-start-end2video · 参考图 base64 内联</td></tr>
+      <tr><th>参考生视频</th><td><code>POST /ent/v2/reference2video</code> · vidu-reference2video · 参考图 base64 内联</td></tr>
+      <tr><th>轮询</th><td><code>GET /ent/v2/tasks/{task_id}/creations</code>，成片在 <code>creations[].url</code></td></tr>
+    </tbody></table>
+    <p class="hint">鉴权头是 Authorization: Token <api_key>，不是 Bearer。Vidu 无统一 /models 目录：预设型号直接勾选。同一上游型号按模式拆成条目（无后缀=文生、-i2v=图生、-flf2v=首尾帧、-r2v=参考生），发给上游的 model 名在参数「上游型号」里已带对默认值。图生/首尾帧/参考生的 images 收 base64 data URI 或公网 URL，本地参考图会自动内联。未用真实 Key 实测。</p>
+  </section>
+  <section class="card">
+    <h2>出厂配置（包内只读）</h2>
+    <p class="hint">这里显示 <code>config/defaults.json</code> 的内容。它不含任何 Key。</p>
+    <pre id="factory">读取中…</pre>
+    <div class="row"><button type="button" id="btnRefresh">重新读取</button>
+    <span class="src" id="factorySrc"></span></div>
+  </section>
+  <section class="card">
+    <h2>怎么用起来</h2>
+    <ol class="steps">
+      <li>到「模型接入 → 新建连接」，厂商选 <strong>Vidu</strong>。</li>
+      <li>接口地址已预填；只填你自己的 Key（或填 Key 的环境变量名）。</li>
+      <li>勾选要用的型号条目：无后缀=文生、<code>-i2v</code>=图生、<code>-flf2v</code>=首尾帧、<code>-r2v</code>=参考生。</li>
+      <li>先小额试生成一条；参数与官方最新文档不一致时改 manifest 的 contracts 即可。</li>
+    </ol>
+  </section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

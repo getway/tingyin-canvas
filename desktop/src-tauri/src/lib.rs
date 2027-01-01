@@ -20,6 +20,8 @@ mod window_state;
 
 use std::path::PathBuf;
 use tauri::plugin::Builder as PluginBuilder;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use url::Url;
 
@@ -28,7 +30,51 @@ use path_policy::PathPolicy;
 /// 注入到每个页面的桥接层（浏览器里自动退化为空操作）。
 const BRIDGE_JS: &str = include_str!("../../bridge/desktop-bridge.js");
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(mobile)]
+    run_mobile();
+    #[cfg(not(mobile))]
+    run_desktop();
+}
+
+/// 安卓壳：客户端形态，不拉起本机后端（Python/ComfyUI 不在手机上跑）。
+/// 首屏是打包进 App 的连接页（desktop/connect，tauri.android.conf.json 把
+/// frontendDist 指过去）：用户填自有服务器地址（仙宫云/局域网/域名），
+/// 健康检查通过后 WebView 直接导航到该服务器的画布。离线/连不上时停在
+/// 连接页给明确错误，不白屏。契约见 AGENTS §20.6、docs/ANDROID.md。
+#[cfg(mobile)]
+fn run_mobile() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            PluginBuilder::<tauri::Wry>::new("desktop")
+                .invoke_handler(tauri::generate_handler![
+                    commands::desktop_info,
+                    commands::desktop_ping,
+                    commands::open_external,
+                ])
+                .build(),
+        )
+        .manage(commands::Shell::default())
+        .setup(|app| {
+            let new_window_app = app.handle().clone();
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("听音 · 画布")
+                .initialization_script(BRIDGE_JS)
+                .on_new_window(move |url, _features| {
+                    route_new_window(&new_window_app, url);
+                    tauri::webview::NewWindowResponse::Deny
+                })
+                .build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("安卓壳启动失败");
+}
+
+#[cfg(not(mobile))]
+fn run_desktop() {
     tauri::Builder::default()
         // 单实例插件必须最先注册：第二次启动只聚焦已有窗口，不会拉起第二套后端。
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -129,11 +175,52 @@ pub fn run() {
             let sc = app.handle().clone();
             std::thread::spawn(move || shortcut::ensure_once(&sc));
 
+            // 系统托盘：长任务生成时关窗不杀后端，收进托盘继续跑；
+            // 托盘菜单可重新打开或彻底退出。双击图标恢复窗口。
+            {
+                let show = MenuItem::with_id(app, "show", "打开听音画布", true, None::<&str>)?;
+                let quit = MenuItem::with_id(app, "quit", "退出（停止本机服务）", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show, &quit])?;
+                let tray_win = win.clone();
+                TrayIconBuilder::with_id("main-tray")
+                    .icon(app.default_window_icon().cloned().expect("缺少应用图标"))
+                    .tooltip("听音 · 画布")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(move |app, event| match event.id.as_ref() {
+                        "show" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        "quit" => app.exit(0),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(move |_tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let _ = tray_win.show();
+                            let _ = tray_win.unminimize();
+                            let _ = tray_win.set_focus();
+                        }
+                    })
+                    .build(app)?;
+            }
+
             // 关窗前落盘，比监听 Destroyed 可靠（Destroyed 时已取不到窗口几何）。
             let closing = win.clone();
             win.on_window_event(move |event| {
-                if let WindowEvent::CloseRequested { .. } = event {
+                if let WindowEvent::CloseRequested { api, .. } = event {
                     window_state::save(&closing);
+                    // 关窗收进托盘：后端与生成任务继续，托盘菜单「退出」才真停。
+                    api.prevent_close();
+                    let _ = closing.hide();
                 }
             });
 
@@ -270,6 +357,7 @@ fn fit_to_monitor(win: &tauri::WebviewWindow) {
         eprintln!("[desktop] 窗口尺寸收敛失败: {err}");
         return;
     }
+    #[cfg(desktop)]
     let _ = win.center();
     eprintln!(
         "[desktop] 窗口 {cur_w}×{cur_h} 超出屏幕，收缩到 {:.0}×{:.0}",

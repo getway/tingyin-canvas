@@ -52,6 +52,10 @@ PLANS: dict[str, dict] = {}
 STATES: dict[str, dict] = {}
 # 已经起了读线程的 base -> True；线程是 daemon，进程退出即收。
 _READERS: dict[str, bool] = {}
+# base -> 让读线程断开重连的信号：ComfyUI 每个 clientId 只保留最后一条 socket
+# （同一个 clientId 别的连接会把我们挤掉；旧连接收尾时也可能 pop 掉新登记的），
+# 每次提交新任务让读线程重新连一次，把「libtvs」这个位置重新占回来。
+_KICK: dict[str, threading.Event] = {}
 # base -> 这条连接上最近在跑的 prompt_id。二进制预览帧不带 prompt_id，
 # 只能按「谁在跑」认领；一条读线程对应一台执行端，所以键用 base 而不是全局单值。
 _LIVE: dict[str, str] = {}
@@ -202,6 +206,7 @@ def bind_plan(prompt_id: str, workflow: dict) -> None:
             base, headers = str(resolved["base"]), dict(resolved.get("headers") or {})
         except Exception:  # noqa: BLE001 - 拿不到地址就不建线程，进度退化为「无」
             return
+    base = base.rstrip("/")
     sig = gen_profiles.signature(workflow, plan.get("total") or 0)
     # 经验值在提交时取一次：同一条任务期间它不会变，别每步读盘
     profile = gen_profiles.profile(sig)
@@ -214,6 +219,7 @@ def bind_plan(prompt_id: str, workflow: dict) -> None:
                             "sig": sig, "profile": profile, "classes": classes}
         STATES.setdefault(prompt_id, _new_state())
     _ensure_reader(base, headers)
+    _kick_reader(base)
 
 
 def has_plan(prompt_id: str) -> bool:
@@ -562,40 +568,30 @@ def _note_stage(base: str, prompt_id: str, node_id: str) -> None:
 
 
 def _dispatch(message: dict, base: str = "", headers: Optional[dict] = None) -> None:
-    """处理一条 ComfyUI WS 广播。只认几类事件，其余（status / 资产索引等）忽略。"""
+    """处理一条 ComfyUI WS 广播。"""
     if not isinstance(message, dict):
         return
     kind = str(message.get("type") or "")
     data = message.get("data") if isinstance(message.get("data"), dict) else {}
     prompt_id = str(data.get("prompt_id") or "")
-    if kind == "progress_state":
-        if prompt_id:
-            _claim(base, prompt_id)
-            nodes_data = data.get("nodes") or {}
-            with _LOCK:
-                state = STATES.setdefault(prompt_id, _new_state())
-                # 计时起点：execution_start 丢了（重连/换连接）也要有个基准
-                if not state.get("t0"):
-                    state["t0"] = time.time()
-                # 这一步是不是采样器在报——判据是步骤计划里有这个节点号，不猜名字。
-                # 与「报不报百分比」分开：一步采样不报百分比，但阶段仍是「采样中」。
-                planned = (PLANS.get(prompt_id) or {}).get("nodes") or {}
-                if any(str(nid) in planned for nid in nodes_data):
-                    _advance_stage(state, "sampling")
-            _merge_ratios(state, nodes_data)
-            _recompute(prompt_id)
+    if kind == "progress_state" and prompt_id:
+        _claim(base, prompt_id)
+        nodes_data = data.get("nodes") or {}
+        with _LOCK:
+            state = STATES.setdefault(prompt_id, _new_state())
+            state["t0"] = state.get("t0") or time.time()
+            planned = (PLANS.get(prompt_id) or {}).get("nodes") or {}
+            if any(str(nid) in planned for nid in nodes_data):
+                _advance_stage(state, "sampling")
+        _merge_ratios(state, nodes_data)
+        _recompute(prompt_id)
     elif kind == "executed" and prompt_id:
         _on_executed(base, headers or {}, prompt_id, data)
     elif kind == "kj_preview_override":
-        # 定向事件，载荷里没有 prompt_id：认领不到（没任务在跑 / client_id 被别的
-        # 客户端抢走）就只当没见过，绝不贴到别人的任务上。
         _on_preview_override(base, data)
-    elif kind == "execution_success" and prompt_id:
-        _finish(prompt_id, "done")
-    elif kind == "execution_error" and prompt_id:
-        _finish(prompt_id, "error")
-    elif kind == "execution_interrupted" and prompt_id:
-        _finish(prompt_id, "cancelled")
+    elif kind in ("execution_success", "execution_error", "execution_interrupted") and prompt_id:
+        _finish(prompt_id, {"execution_success": "done", "execution_error": "error",
+                            "execution_interrupted": "cancelled"}[kind])
     elif kind == "execution_start" and prompt_id:
         _claim(base, prompt_id)
         with _LOCK:
@@ -603,7 +599,6 @@ def _dispatch(message: dict, base: str = "", headers: Optional[dict] = None) -> 
             state["t0"] = time.time()
             _advance_stage(state, "preparing")
     elif kind == "executing":
-        # node 为 None 是「这台机器跑空了」的收尾信号；有节点就说明谁在跑
         node_id = data.get("node")
         _claim(base, prompt_id if node_id is not None else "")
         if node_id is not None:
@@ -611,92 +606,91 @@ def _dispatch(message: dict, base: str = "", headers: Optional[dict] = None) -> 
 
 
 def _on_binary(base: str, payload: bytes) -> None:
-    """二进制帧：采样预览图。认领不到 prompt_id 就丢——宁可少一帧，不贴错人。"""
-    with _LOCK:
-        prompt_id = _LIVE.get(base, "")
-    if not prompt_id:
-        return
+    """二进制帧：采样预览图，认领不到 prompt_id 就丢弃。"""
     hit = preview_frames.strip_header(payload)
     if not hit:
-        return          # UNENCODED_PREVIEW_IMAGE（原始张量）之类，不是图片，跳过
-    if preview_frames.save(prompt_id, *hit, source="binary"):
+        return
+    meta_pid = str(preview_frames.meta_of(payload).get("prompt_id") or "")
+    with _LOCK:
+        prompt_id = meta_pid or _LIVE.get(base, "")
+    if prompt_id and preview_frames.save(prompt_id, *hit, source="binary"):
         _bump(prompt_id, hit[1])
 
 
-# ---------------------------------------------------------------- 读线程
-
 def _ws_url(base: str) -> str:
     url = str(base or "").rstrip("/")
-    if url.startswith("https://"):
-        return "wss://" + url[len("https://"):] + "/ws?clientId=libtvs"
-    if url.startswith("http://"):
-        return "ws://" + url[len("http://"):] + "/ws?clientId=libtvs"
+    if url.startswith("https://"): return "wss://" + url[8:] + "/ws?clientId=libtvs"
+    if url.startswith("http://"): return "ws://" + url[7:] + "/ws?clientId=libtvs"
     return url + "/ws?clientId=libtvs"
+
+def _kick_reader(base: str) -> None:
+    ev = _KICK.get(str(base or "").rstrip("/"))
+    if ev is not None: ev.set()
+
+_CLIENT_FLAGS = {"type": "feature_flags", "data": {"supports_preview_metadata": True}}
+
+def _handle_ws_frame(base: str, headers: dict, opcode: int, payload: bytes) -> None:
+    if opcode == 2:
+        try: _on_binary(base, payload)
+        except Exception: pass  # noqa: BLE001
+        return
+    if opcode == 1:
+        try: _dispatch(json.loads(payload.decode("utf-8")), base, headers)
+        except Exception: pass  # noqa: BLE001
 
 
 def _reader_loop(base: str, headers: dict) -> None:
     backoff = 1.0
+    kick = _KICK.setdefault(base, threading.Event())
     while not _STOP.is_set():
+        kick.clear()
         try:
             ws = ws_client.WebSocket(_ws_url(base), timeout=READ_IDLE * 5, headers=headers)
-        except Exception:  # noqa: BLE001 - 连不上是常态（ComfyUI 没起 / 云端换了地址）
+        except Exception:  # noqa: BLE001
             if _STOP.wait(backoff):
                 return
             backoff = min(backoff * 2, 30.0)
             continue
         backoff = 1.0
         try:
-            while not _STOP.is_set():
+            try:
+                ws.send_text(json.dumps(_CLIENT_FLAGS))
+                ws.sock.settimeout(READ_IDLE)
+            except Exception:  # noqa: BLE001
+                pass
+            while not _STOP.is_set() and not kick.is_set():
                 try:
                     message = ws.read()
                 except ws_client.WebSocketTimeout:
-                    continue      # 这几秒没有事件，连接是活的
+                    continue
                 if message is None:
-                    break         # 对端优雅关闭
-                opcode, payload = message
-                if opcode == 2:
-                    # 二进制帧 = 采样预览图。解析失败/写盘失败都不许影响读线程，
-                    # 否则一次脏帧就能把整条进度连接带走。
-                    try:
-                        _on_binary(base, payload)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    continue
-                if opcode != 1:
-                    continue
-                try:
-                    data = json.loads(payload.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    continue
-                try:
-                    _dispatch(data, base, headers)
-                except Exception:  # noqa: BLE001 - 单条事件出错只丢这一条
-                    pass
+                    break
+                _handle_ws_frame(base, headers, *message)
         except (ws_client.WebSocketError, OSError):
-            pass                    # 断线：走下面的重连
+            pass
         finally:
             try:
                 ws.close()
             except Exception:  # noqa: BLE001
                 pass
-        if _STOP.wait(READ_IDLE):
+        if not kick.is_set() and _STOP.wait(READ_IDLE):
             return
 
 
 def _ensure_reader(base: str, headers: dict) -> None:
+    base = str(base or "").rstrip("/")
     with _LOCK:
+        _KICK.setdefault(base, threading.Event())
         if _READERS.get(base):
             return
         _READERS[base] = True
     try:
         threading.Thread(target=_reader_loop, args=(base, headers),
                          name=f"comfy-progress-{base}", daemon=True).start()
-    except Exception:  # noqa: BLE001 - 线程起不来就放弃进度，别影响提交
+    except Exception:  # noqa: BLE001
         with _LOCK:
             _READERS.pop(base, None)
 
-
 def stats() -> dict:
-    """给体检/测试看一眼：几张计划、几条状态、几个读线程在跑。"""
     with _LOCK:
         return {"plans": len(PLANS), "states": len(STATES), "readers": sorted(_READERS)}

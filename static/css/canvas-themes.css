@@ -102,6 +102,25 @@ html[data-h3-theme="amber"]{
   --tone-warn:#f5c97b;
   --tone-danger:#ffb3b3;
   --tone-violet:#dcc9ff;
+  /* 品牌芯片色（老主题 + 原始主题模式共用）：强调色渐变底，自建页 .brand-logo 与
+     画布页 .h3-logo 同一条规则取值；新 UI 主题由 ui-modern.css 的 .ui-logo-host !important 接管 */
+  --ct-logo-a:#5b8cff;
+  --ct-logo-b:#8b5bff;
+  --ct-logo-glow:rgba(91,140,255,.55);
+}
+html[data-h3-theme="paper"]{--ct-logo-a:#3b6dff;--ct-logo-b:#7c5cff;--ct-logo-glow:rgba(59,109,255,.5)}
+html[data-h3-theme="starmap"]{--ct-logo-a:#2a6cff;--ct-logo-b:#4fd6ff;--ct-logo-glow:rgba(79,214,255,.45)}
+html[data-h3-theme="neon"]{--ct-logo-a:#c15bff;--ct-logo-b:#ff3ca8;--ct-logo-glow:rgba(255,60,168,.5)}
+html[data-h3-theme="blueprint"]{--ct-logo-a:#2a7cc0;--ct-logo-b:#7fc4ff;--ct-logo-glow:rgba(127,196,255,.45)}
+html[data-h3-theme="amber"]{--ct-logo-a:#e5b96a;--ct-logo-b:#c9762f;--ct-logo-glow:rgba(229,185,106,.45)}
+html[data-h3-theme="aurora"]{--ct-logo-a:#2ee6c4;--ct-logo-b:#8b7bff;--ct-logo-glow:rgba(46,230,196,.42)}
+/* 老主题下品牌芯片跟着换色：#h3app 前缀压过 canvas-node-ux.css 写死的深色底
+   （新 UI 主题自带 .ui-logo-host !important，不受这条影响）。 */
+html[data-h3-theme] .brand-logo,
+html[data-h3-theme] #h3app .h3-logo{
+  background:linear-gradient(150deg,var(--ct-logo-a),var(--ct-logo-b));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 0 0 1px rgba(255,255,255,.12),
+    0 8px 18px -9px var(--ct-logo-glow);
 }
 
 /* ============================ 主题 1 · 原味 ============================ */
@@ -381,11 +400,6 @@ html[data-h3-theme="starmap"] .h3-wire-dot{
   stroke:rgba(90,196,255,.4);
   stroke-width:1.4;
 }
-html[data-h3-theme="starmap"] .h3-logo{
-  background:linear-gradient(150deg,#2a6cff,#4fd6ff);
-  box-shadow:0 4px 18px rgba(79,214,255,.4);
-}
-
 /* ============================ 主题 4 · 霓虹（炫酷） ============================ */
 html[data-h3-theme="neon"]{
   --h3-bg:#07030f;
@@ -439,10 +453,6 @@ html[data-h3-theme="neon"] .h3-fab-btn{
   background:rgba(50,18,80,.9);border-color:rgba(255,90,210,.4);
   box-shadow:0 0 20px -4px rgba(193,91,255,.6);
 }
-html[data-h3-theme="neon"] .h3-logo{
-  background:linear-gradient(150deg,#ff3ca8,#7b5bff);
-  box-shadow:0 4px 20px rgba(255,60,168,.5);
-}
 html[data-h3-theme="neon"] .h3-wire-dot{fill:#0a0414;stroke:var(--h3w-dot-stroke,#ff5bd0)}
 
 /* ============================ 主题 5 · 蓝图 ============================ */
@@ -485,7 +495,6 @@ html[data-h3-theme="blueprint"] .h3-node.sel .h3-card{
   box-shadow:0 0 0 1px rgba(127,196,255,.4),0 18px 44px -18px rgba(0,60,120,.85);
 }
 html[data-h3-theme="blueprint"] .h3-media{background:#05121f}
-html[data-h3-theme="blueprint"] .h3-logo{background:linear-gradient(150deg,#2a7cc0,#7fc4ff)}
 html[data-h3-theme="blueprint"] .h3-wire-dot{fill:#07182b;stroke:var(--h3w-dot-stroke,#7fc4ff)}
 
 /* ============================ 主题 6 · 暖金 ============================ */
@@ -530,7 +539,6 @@ html[data-h3-theme="amber"] .h3-node.sel .h3-card{
   box-shadow:0 0 0 1px rgba(229,185,106,.4),0 18px 44px -18px rgba(180,110,30,.7);
 }
 html[data-h3-theme="amber"] .h3-media{background:#100c08}
-html[data-h3-theme="amber"] .h3-logo{background:linear-gradient(150deg,#e5b96a,#c9762f)}
 html[data-h3-theme="amber"] .h3-wire-dot{fill:#120e09;stroke:var(--h3w-dot-stroke,#e5b96a)}
 
 /* ============================ 主题 7 · 极光（玻璃天幕） ============================ */
@@ -680,10 +688,6 @@ html[data-h3-theme="aurora"] .h3-fab-btn{
   border-color:rgba(120,235,215,.32);
   backdrop-filter:blur(14px);
   box-shadow:0 0 20px -6px rgba(94,234,212,.5);
-}
-html[data-h3-theme="aurora"] .h3-logo{
-  background:linear-gradient(150deg,#2ee6c4,#5b8cff 58%,#a05bff);
-  box-shadow:0 4px 20px rgba(94,234,212,.42);
 }
 /* 端口是线上最亮的点：深底 + 青绿描边，缩略视图里也能读出从哪连到哪 */
 html[data-h3-theme="aurora"] .h3-wire-dot{

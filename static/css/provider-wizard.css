@@ -23,6 +23,11 @@
   backdrop-filter: blur(2px);
 }
 .pw-modal[hidden] { display: none !important; }
+/* 弹窗挂在 window.top.document 上：从分镜台（h3.html）打开设置时，顶层页面没有
+   shell.css 的全局 [hidden] 规则，.pw-field / .pw-links / .pw-verify 自己的
+   display:flex|grid 会把 hidden 属性盖掉（API 站点空下拉框、整块空链接条全冒出来，
+   把型号列表挤到折叠线以下，看着像「没有型号 / 加不了 Key」）。显隐收在本文件里。 */
+.pw-modal [hidden] { display: none !important; }
 body.pw-locked { overflow: hidden; }
 
 .pw-card {
@@ -262,3 +267,26 @@ body.pw-locked { overflow: hidden; }
   .pw-row .pw-mlabel { grid-column: 2 / -1; }
   .pw-msrc { display: none; }
 }
+
+/* ---- 任务F：批量勾选 / 价格上下文 / 截断提示 / 分段测试 ---- */
+.pw-batch { display:flex; flex-wrap:wrap; gap:7px; align-items:center; margin:8px 0; }
+.pw-batch .pw-btn.on { border-color:var(--pwc-accent); color:var(--pwc-accent); }
+.pw-batch span { font-size:11px; color:var(--pwc-text3); }
+.pw-trunc { margin:0 0 8px; padding:8px 10px; border:1px solid var(--pwc-danger);
+  border-radius:8px; font-size:11.5px; color:var(--pwc-danger); }
+.pw-mmeta { font-size:10.5px; color:var(--pwc-text3); white-space:nowrap;
+  padding:1px 6px; border:1px solid var(--pwc-line2); border-radius:999px; }
+.pw-stages { display:grid; gap:5px; margin:8px 0 0; padding:10px 12px;
+  border:1px solid var(--pwc-line2); border-radius:10px; font-size:11.5px; }
+.pw-stages[hidden] { display:none !important; }
+.pw-stage { display:flex; gap:8px; align-items:baseline; color:var(--pwc-text2); }
+.pw-stage i { font-style:normal; width:14px; text-align:center; }
+.pw-stage.is-ok i { color:var(--pwc-ok, #2e9e5b); }
+.pw-stage.is-bad i { color:var(--pwc-danger); }
+.pw-stage.is-wait i { color:var(--pwc-text3); }
+.pw-row { display:flex; flex-wrap:wrap; }
+.pw-row .pw-mid { flex:1 1 160px; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.pw-row .pw-mlabel { flex:0 1 148px; }
+.pw-row.is-has .pw-mhas { margin-left:auto; }
+.pw-row select.pw-mcap { flex:0 0 78px; width:78px; }
+.pw-row input.pw-mlabel { width:148px; }

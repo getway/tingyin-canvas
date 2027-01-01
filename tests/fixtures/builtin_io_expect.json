@@ -223,6 +223,13 @@
      "layer": "standard",
      "type": "int"
     },
+    "upscale_enabled": {
+     "node": "990",
+     "input": "value",
+     "required": false,
+     "layer": "standard",
+     "type": "bool"
+    },
     "c_lora_strength": {
      "node": "145",
      "input": "strength_model",
@@ -916,6 +923,76 @@
    },
    "dedicated": []
   },
+  "builtin/h3-i2v-4step": {
+   "workflow": "canvas/H3-04_首帧图生视频_4步.json",
+   "kind": "video-h3",
+   "primary": {
+    "node": "150",
+    "kind": "video"
+   },
+   "slots": {
+    "first_frame": {
+     "node": "136",
+     "input": "first_frame",
+     "required": true,
+     "layer": "standard",
+     "kind": "image",
+     "kinds": [
+      "video"
+     ],
+     "default": "example_first_frame.png"
+    },
+    "last_frame": {
+     "node": "136",
+     "input": "last_frame",
+     "required": false,
+     "layer": "standard",
+     "kind": "image",
+     "kinds": [
+      "video"
+     ],
+     "default": "example_last_frame.png"
+    }
+   },
+   "params": {
+    "prompt": {
+     "node": "138",
+     "input": "value",
+     "required": false,
+     "layer": "standard",
+     "type": "text"
+    },
+    "aspect_ratio": {
+     "node": "115",
+     "input": "aspect_ratio",
+     "required": false,
+     "layer": "standard",
+     "type": "enum"
+    },
+    "megapixels": {
+     "node": "115",
+     "input": "megapixels",
+     "required": false,
+     "layer": "standard",
+     "type": "float"
+    },
+    "duration_seconds": {
+     "node": "132",
+     "input": "value",
+     "required": false,
+     "layer": "standard",
+     "type": "float"
+    },
+    "seed": {
+     "node": "129",
+     "input": "noise_seed",
+     "required": false,
+     "layer": "standard",
+     "type": "int"
+    }
+   },
+   "dedicated": []
+  },
   "builtin/qwen21-turbo-t2i": {
    "workflow": "canvas/IMG-Qwen21Turbo-t2i.json",
    "kind": "image",
@@ -1454,6 +1531,406 @@
      "required": false,
      "layer": "custom",
      "type": "text"
+    }
+   },
+   "dedicated": []
+  },
+  "builtin/audio-voicedesign-h3": {
+   "workflow": "canvas/AUDIO-VoiceDesign-H3.json",
+   "kind": "audio",
+   "primary": {
+    "node": "9",
+    "kind": "audio"
+   },
+   "slots": {},
+   "params": {
+    "prompt": {
+     "node": "5",
+     "input": "voice_description",
+     "required": false,
+     "layer": "standard",
+     "type": "text"
+    },
+    "seed": {
+     "node": "7",
+     "input": "seed",
+     "required": false,
+     "layer": "standard",
+     "type": "int"
+    },
+    "c_speech_text": {
+     "node": "6",
+     "input": "text",
+     "required": false,
+     "layer": "custom",
+     "type": "text"
+    },
+    "c_emotion": {
+     "node": "6",
+     "input": "emotion",
+     "required": false,
+     "layer": "custom",
+     "type": "text"
+    },
+    "c_emotion_intensity": {
+     "node": "6",
+     "input": "emotion_intensity",
+     "required": false,
+     "layer": "custom",
+     "type": "float"
+    },
+    "c_space": {
+     "node": "6",
+     "input": "space",
+     "required": false,
+     "layer": "custom",
+     "type": "enum"
+    },
+    "c_render_seconds": {
+     "node": "7",
+     "input": "render_seconds",
+     "required": false,
+     "layer": "custom",
+     "type": "float"
+    }
+   },
+   "dedicated": []
+  },
+  "builtin/audio-voicedesign-qwen3": {
+   "workflow": "canvas/AUDIO-VoiceDesign-Qwen3.json",
+   "kind": "audio",
+   "primary": {
+    "node": "2",
+    "kind": "audio"
+   },
+   "slots": {},
+   "params": {
+    "prompt": {
+     "node": "1",
+     "input": "instruct",
+     "required": false,
+     "layer": "standard",
+     "type": "text"
+    },
+    "seed": {
+     "node": "1",
+     "input": "seed",
+     "required": false,
+     "layer": "standard",
+     "type": "int"
+    },
+    "c_speech_text": {
+     "node": "1",
+     "input": "text",
+     "required": false,
+     "layer": "custom",
+     "type": "text"
+    },
+    "c_temperature": {
+     "node": "1",
+     "input": "temperature",
+     "required": false,
+     "layer": "custom",
+     "type": "float"
+    }
+   },
+   "dedicated": []
+  },
+  "builtin/audio-voiceclone-indextts": {
+   "workflow": "canvas/AUDIO-VoiceClone-IndexTTS.json",
+   "kind": "audio",
+   "primary": {
+    "node": "3",
+    "kind": "audio"
+   },
+   "slots": {
+    "source_audio": {
+     "node": "1",
+     "input": "audio",
+     "required": true,
+     "layer": "standard",
+     "kind": "audio",
+     "kinds": [
+      "audio",
+      "video"
+     ],
+     "default": null
+    }
+   },
+   "params": {
+    "prompt": {
+     "node": "2",
+     "input": "text",
+     "required": false,
+     "layer": "standard",
+     "type": "text"
+    },
+    "c_emotion_mode": {
+     "node": "2",
+     "input": "emotion_mode",
+     "required": false,
+     "layer": "custom",
+     "type": "enum"
+    },
+    "c_emo_text": {
+     "node": "2",
+     "input": "emo_text",
+     "required": false,
+     "layer": "custom",
+     "type": "text"
+    },
+    "c_duration_factor": {
+     "node": "2",
+     "input": "duration_factor",
+     "required": false,
+     "layer": "custom",
+     "type": "float"
+    }
+   },
+   "dedicated": []
+  },
+  "builtin/vsr-flashvsr": {
+   "workflow": "canvas/VID-Upscale-FlashVSR.json",
+   "kind": "upscale",
+   "primary": {
+    "node": "5",
+    "kind": "video"
+   },
+   "slots": {
+    "source_video": {
+     "node": "1",
+     "input": "file",
+     "required": true,
+     "layer": "standard",
+     "kind": "video",
+     "kinds": [
+      "video"
+     ],
+     "default": null
+    }
+   },
+   "params": {
+    "seed": {
+     "node": "3",
+     "input": "seed",
+     "required": false,
+     "layer": "standard",
+     "type": "int"
+    },
+    "c_scale_factor": {
+     "node": "3",
+     "input": "scale",
+     "required": false,
+     "layer": "custom",
+     "type": "enum"
+    }
+   },
+   "dedicated": []
+  },
+  "builtin/vsr-relayvsr-x2": {
+   "workflow": "canvas/VID-Upscale-RelayVSR-X2.json",
+   "kind": "upscale",
+   "primary": {
+    "node": "9",
+    "kind": "video"
+   },
+   "slots": {
+    "source_video": {
+     "node": "1",
+     "input": "file",
+     "required": true,
+     "layer": "standard",
+     "kind": "video",
+     "kinds": [
+      "video"
+     ],
+     "default": null
+    }
+   },
+   "params": {
+    "seed": {
+     "node": "5",
+     "input": "seed",
+     "required": false,
+     "layer": "standard",
+     "type": "int"
+    }
+   },
+   "dedicated": []
+  },
+  "builtin/vsr-relayvsr-x4": {
+   "workflow": "canvas/VID-Upscale-RelayVSR-X4.json",
+   "kind": "upscale",
+   "primary": {
+    "node": "9",
+    "kind": "video"
+   },
+   "slots": {
+    "source_video": {
+     "node": "1",
+     "input": "file",
+     "required": true,
+     "layer": "standard",
+     "kind": "video",
+     "kinds": [
+      "video"
+     ],
+     "default": null
+    }
+   },
+   "params": {
+    "seed": {
+     "node": "5",
+     "input": "seed",
+     "required": false,
+     "layer": "standard",
+     "type": "int"
+    }
+   },
+   "dedicated": []
+  },
+  "builtin/vsr-seedvr2": {
+   "workflow": "canvas/VID-Upscale-SeedVR2.json",
+   "kind": "upscale",
+   "primary": {
+    "node": "15",
+    "kind": "video"
+   },
+   "slots": {
+    "source_video": {
+     "node": "1",
+     "input": "file",
+     "required": true,
+     "layer": "standard",
+     "kind": "video",
+     "kinds": [
+      "video"
+     ],
+     "default": null
+    }
+   },
+   "params": {
+    "seed": {
+     "node": "10",
+     "input": "seed",
+     "required": false,
+     "layer": "standard",
+     "type": "int"
+    },
+    "c_scale_factor": {
+     "node": "3",
+     "input": "scale_by",
+     "required": false,
+     "layer": "custom",
+     "type": "enum"
+    }
+   },
+   "dedicated": []
+  },
+  "builtin/krea2-character": {
+   "workflow": "canvas/IMG-Krea2-character.json",
+   "kind": "image",
+   "primary": {
+    "node": "237",
+    "kind": "image"
+   },
+   "slots": {},
+   "params": {
+    "prompt": {
+     "node": "7",
+     "input": "text",
+     "required": false,
+     "layer": "standard",
+     "type": "text"
+    },
+    "seed": {
+     "node": "161",
+     "input": "noise_seed",
+     "required": false,
+     "layer": "standard",
+     "type": "int"
+    },
+    "aspect_ratio": {
+     "node": "23",
+     "input": "aspect_ratio",
+     "required": false,
+     "layer": "standard",
+     "type": "enum"
+    },
+    "megapixels": {
+     "node": "23",
+     "input": "megapixels",
+     "required": false,
+     "layer": "standard",
+     "type": "float"
+    },
+    "c_lora_strength": {
+     "node": "182",
+     "input": "strength_model",
+     "required": false,
+     "layer": "custom",
+     "type": "float"
+    },
+    "c_lora_strength_219": {
+     "node": "219",
+     "input": "strength_model",
+     "required": false,
+     "layer": "custom",
+     "type": "float"
+    }
+   },
+   "dedicated": []
+  },
+  "builtin/krea2-scene": {
+   "workflow": "canvas/IMG-Krea2-scene.json",
+   "kind": "image",
+   "primary": {
+    "node": "237",
+    "kind": "image"
+   },
+   "slots": {},
+   "params": {
+    "prompt": {
+     "node": "7",
+     "input": "text",
+     "required": false,
+     "layer": "standard",
+     "type": "text"
+    },
+    "seed": {
+     "node": "161",
+     "input": "noise_seed",
+     "required": false,
+     "layer": "standard",
+     "type": "int"
+    },
+    "aspect_ratio": {
+     "node": "23",
+     "input": "aspect_ratio",
+     "required": false,
+     "layer": "standard",
+     "type": "enum"
+    },
+    "megapixels": {
+     "node": "23",
+     "input": "megapixels",
+     "required": false,
+     "layer": "standard",
+     "type": "float"
+    },
+    "c_lora_strength": {
+     "node": "182",
+     "input": "strength_model",
+     "required": false,
+     "layer": "custom",
+     "type": "float"
+    },
+    "c_lora_strength_83": {
+     "node": "83",
+     "input": "strength_model",
+     "required": false,
+     "layer": "custom",
+     "type": "float"
     }
    },
    "dedicated": []

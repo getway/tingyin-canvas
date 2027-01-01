@@ -94,27 +94,58 @@
     var done = resolver;
     resolver = null;
     mask.hidden = true;
-    if (previousFocus && previousFocus.focus) {
-      try { previousFocus.focus(); } catch (e) { }
+    /* 焦点回位：回到打开弹窗前那个元素（还在文档里才回，已被重绘摘掉
+       就不硬塞，免得焦点落到已脱离文档的节点上等于丢失） */
+    var back = previousFocus;
+    previousFocus = null;
+    if (back && back.focus && document.contains(back)) {
+      try { back.focus(); } catch (e) { }
     }
     done(value);
   }
 
+  /* 焦点陷阱：弹窗开着时 Tab 只在卡片内循环。aria-modal 只是宣告，
+     不拦 Tab 的话键盘焦点会走到遮罩后面的页面控件上，操作的是
+     看不见的东西。列表项/按钮/输入框都算，hidden 的不算。 */
+  function trapTab(e) {
+    var items = Array.prototype.filter.call(
+      mask.querySelectorAll('button, input, [href], [tabindex]:not([tabindex="-1"])'),
+      function (el) { return !el.disabled && el.offsetParent !== null; });
+    if (!items.length) { e.preventDefault(); return; }
+    var first = items[0];
+    var last = items[items.length - 1];
+    var active = document.activeElement;
+    if (e.shiftKey && (active === first || !mask.contains(active))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (active === last || !mask.contains(active))) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
   function onKey(e) {
     if (!mask || mask.hidden) return;
+    if (e.key === 'Tab') { trapTab(e); return; }
     // 输入框里按 Esc 不该顺手关掉确认框；但输入模式里 Esc 就是「取消」
     var tag = (e.target && e.target.tagName || '').toLowerCase();
     if (e.key === 'Escape') {
+      /* Esc 一律取消本弹窗（含输入模式）；stopPropagation 防止底下
+         的设置弹窗也收到同一次 Esc 跟着关掉——一层一层退。 */
       e.preventDefault();
-      if (tag === 'input' || tag === 'textarea') {
-        if (mode === 'prompt') finish(null);
-        return;
-      }
+      e.stopPropagation();
       finish(null);
       return;
     }
     if (e.key === 'Enter' && (mode === 'confirm' || mode === 'prompt')) {
       if (tag === 'textarea') return;
+      /* 焦点在按钮上时 Enter 归按钮原生激活（焦点在「取消」就必须取消）：
+         全局 capture 一律 finish(true) 会把用户 Shift+Tab 到取消后的回车
+         变成确认，删除类确认等于没有取消键（P0-2，2026-12-18 实测）。 */
+      var btn = e.target && e.target.closest
+        ? e.target.closest('[data-cdlg-act],[data-cdlg-i]') : null;
+      if (btn) return;
+      /* 焦点不在按钮（输入框 / 卡片本体）：回车等同确定，与原生 prompt 一致 */
       e.preventDefault();
       finish(true);
     }
@@ -155,8 +186,11 @@
     }
     footEl.innerHTML = buttons(opts);
     mask.hidden = false;
+    /* danger 默认聚焦「取消」：误删的代价远大于多按一次 Tab（P0-2）。
+       非 danger 仍聚焦确定，普通确认回车即过。 */
     var first = mode === 'prompt' ? inputEl
-      : (listEl.querySelector('button') || footEl.querySelector('[data-cdlg-act="ok"]')
+      : (listEl.querySelector('button')
+        || footEl.querySelector(opts.danger ? '[data-cdlg-act="cancel"]' : '[data-cdlg-act="ok"]')
         || footEl.querySelector('button'));
     if (first) {
       try {
@@ -195,6 +229,20 @@
      画布页没有 #toast 容器时它会自己挂角标，样式见 canvas-dialog.css（同一个出口注入）。 */
   function toast(msg, bad) { return window.TingyinDOM.toast(msg, bad); }
 
+  /* 2026-12-26：画布页 #toast 原先挂在 <main class="h3-board"> 里，被 #h3app(position:fixed)
+     的层叠上下文关住，基线 z-index:100 又低于导演台 #lfdDirector(500)。实测导演台开着时
+     报错条整条压在面板下面看不到，平时又贴在画布最底边（远景缩放下根本注意不到）。
+     基线 h3-canvas.js / h3-canvas.css 不改（R3）：这里把同一个 .h3-toast 节点挪到 body
+     直接挂载（toast() 每次按 #toast 现查，不受影响），样式口径见 ux-global.css §17：
+     报错态置顶居中、层级压过所有浮层。 */
+  function liftH3Toast() {
+    var t = document.getElementById('toast');
+    if (t && t.classList && t.classList.contains('h3-toast') && t.parentNode !== document.body) {
+      document.body.appendChild(t);
+    }
+  }
+  liftH3Toast();
+
   window.__dlg = {
     version: VERSION,
     confirm: confirm,
@@ -206,7 +254,24 @@
   };
   /* 全站别名：非画布页面（应用库 / 画布列表 / 素材库）不用知道 __dlg 的来历。
      siteToast 不在这里挂 —— 它随实现一起在 lib/dom.js 里（见上面 toast 的注释）。 */
-  window.siteConfirm = confirm;
-  window.siteChoose = choose;
-  window.sitePrompt = ask;
+  /* 2026-12-24：被「按内容撑高」的 iframe 包着时（设置弹窗 → 简洁页 → 云端 GPU 页），
+     本页视口高度 = 整页文档高度，position:fixed 的确认框会落在内容正中间而不是用户眼前
+     （实测 2778px 高的内层 iframe：点关机后确认框出现在中段，滚过去时远端 GPU 卡片已出视野）。
+     同源顶层窗口有同一套实现就直接委托过去，按真实视口居中。 */
+  function hostApi(name) {
+    try {
+      if (window.top && window.top !== window && window.top.location
+          && window.top.location.origin === window.location.origin) {
+        var fn = window.top[name];
+        if (typeof fn === 'function') return fn;
+      }
+    } catch (e) { /* 跨域 / 沙箱：退回本页实现 */ }
+    return null;
+  }
+  var hostConfirm = hostApi('siteConfirm');
+  var hostChoose = hostApi('siteChoose');
+  var hostPrompt = hostApi('sitePrompt');
+  window.siteConfirm = hostConfirm ? function (o) { return hostConfirm(o); } : confirm;
+  window.siteChoose = hostChoose ? function (o) { return hostChoose(o); } : choose;
+  window.sitePrompt = hostPrompt ? function (o) { return hostPrompt(o); } : ask;
 })();

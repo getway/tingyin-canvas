@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MiniMax 海螺视频插件</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <h1>MiniMax 海螺视频插件</h1>
+      <p class="sub">海螺 Hailuo / MiniMax H3 生视频，国内站与全球站双站，Key 不互通。</p>
+    </div>
+    <span class="pill" id="state">等待主程序握手…</span>
+  </header>
+  <section class="card">
+    <h2>这个包装了什么</h2>
+    <table class="tbl"><tbody>
+      <tr><th>厂商</th><td>MiniMax 海螺（视频）（<code>hailuo</code>）</td></tr>
+      <tr><th>站点</th><td>国内站 <code>https://api.minimaxi.com</code> · 全球站 <code>https://api.minimax.io</code>（双站 Key 不互通，选站要与 Key 同站）</td></tr>
+      <tr><th>只读探测</th><td><code>GET /v1/models</code>（只验 Key 与站点，不是视频型号表）</td></tr>
+      <tr><th>video</th><td><code>MiniMax-Hailuo-2.3</code> · minimax-hailuo-v1</td></tr>
+      <tr><th>video</th><td><code>MiniMax-Hailuo-02</code> · minimax-hailuo-v1</td></tr>
+      <tr><th>video</th><td><code>MiniMax-H3</code> · minimax-h3-v2</td></tr>
+    </tbody></table>
+    <p class="hint">地址只填域名根、不要加 /v1。这条是视频专用连接，与内置 MiniMax 对话连接分开建、互不覆盖。预置按公开契约编写，未用真实 Key 实测；首次使用先测连接，再小额试生成一条。</p>
+  </section>
+  <section class="card">
+    <h2>出厂配置（包内只读）</h2>
+    <p class="hint">这里显示 <code>config/defaults.json</code> 的内容。它不含任何 Key。</p>
+    <pre id="factory">读取中…</pre>
+    <div class="row"><button type="button" id="btnRefresh">重新读取</button>
+    <span class="src" id="factorySrc"></span></div>
+  </section>
+  <section class="card">
+    <h2>怎么用起来</h2>
+    <ol class="steps">
+      <li>到「模型接入 → 新建连接」，厂商选 <strong>MiniMax 海螺（视频）</strong>。</li>
+      <li>先选与 Key 同站的站点（国内 / 全球），再填你自己的 Key（或填 Key 的环境变量名）。</li>
+      <li>测连接只打只读端点，不生成、不扣费。</li>
+      <li>勾选预设型号保存后，画布与 AI 应用库就会出现。</li>
+    </ol>
+  </section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

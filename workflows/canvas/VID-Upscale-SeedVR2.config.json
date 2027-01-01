@@ -1,0 +1,202 @@
+{
+  "spec_version": 2,
+  "title": "视频超分 · SeedVR2",
+  "workflow": "canvas/VID-Upscale-SeedVR2.json",
+  "profile": "full",
+  "custom_quota": 2,
+  "expose_extra": [],
+  "outputs": {
+    "primary": {
+      "node": "15",
+      "kind": "video"
+    },
+    "all": [
+      {
+        "node": "15",
+        "kind": "video"
+      }
+    ],
+    "routes": [
+      {
+        "node": "15",
+        "kind": "video",
+        "role": "primary",
+        "label": "视频超分结果",
+        "stage": 1,
+        "depth": 1,
+        "only": 1
+      }
+    ]
+  },
+  "locked": [
+    {
+      "node": "5",
+      "input": "vae_name",
+      "value": "model-vae-6.safetensors",
+      "reason": "SeedVR2 VAE 与底模配套，走占位符映射（换模型改 SIMPLE_MODEL_MAP）"
+    },
+    {
+      "node": "7",
+      "input": "unet_name",
+      "value": "model-unet-7.safetensors",
+      "reason": "3B int8 权重走占位符映射；16GB 显存档也能整段跑完，换 7B 改映射会明显变慢"
+    },
+    {
+      "node": "3",
+      "input": "upscale_method",
+      "value": "lanczos",
+      "reason": "预放大只负责把帧顶到目标尺寸，细节由 SeedVR2 一步重建；换插值不改善结果"
+    },
+    {
+      "node": "6",
+      "input": "tile_size",
+      "value": 512,
+      "reason": "VAE 编解码分块上限：整帧编码是长视频显存爆炸的头号来源，固定小块"
+    },
+    {
+      "node": "6",
+      "input": "overlap",
+      "value": 128,
+      "reason": "VAE 分块重叠，接缝与显存的折中基线"
+    },
+    {
+      "node": "6",
+      "input": "temporal_size",
+      "value": 64,
+      "reason": "VAE 时间分块帧数，与官方视频模板同值；调大更容易溢出"
+    },
+    {
+      "node": "6",
+      "input": "temporal_overlap",
+      "value": 8,
+      "reason": "VAE 时间分块重叠，减少时间接缝"
+    },
+    {
+      "node": "8",
+      "input": "temporal_overlap",
+      "value": 3,
+      "reason": "相邻时间块重叠的 latent 帧数（合并时 Hann 交叉淡化）；auto 档会按空闲显存自动收口"
+    },
+    {
+      "node": "8",
+      "input": "chunking_mode",
+      "value": "auto",
+      "reason": "按当前空闲显存预测每块帧数（实测 16GB 卡 2 倍 1280p 时每块 5 帧），整段一次进采样必爆显存"
+    },
+    {
+      "node": "10",
+      "input": "steps",
+      "value": 1,
+      "reason": "SeedVR2 是单步蒸馏模型，步数按发布设定走，多给不会更清晰"
+    },
+    {
+      "node": "10",
+      "input": "cfg",
+      "value": 1.0,
+      "reason": "单步修复不吃 CFG，调高只会翻倍耗时"
+    },
+    {
+      "node": "10",
+      "input": "sampler_name",
+      "value": "euler",
+      "reason": "官方视频模板的采样器/调度器组合，换别的等于改训练时调度"
+    },
+    {
+      "node": "10",
+      "input": "scheduler",
+      "value": "simple",
+      "reason": "与官方视频模板一致"
+    },
+    {
+      "node": "10",
+      "input": "denoise",
+      "value": 1.0,
+      "reason": "完整修复；调低等于保留 Lanczos 软化"
+    },
+    {
+      "node": "12",
+      "input": "tile_size",
+      "value": 512,
+      "reason": "解码分块与编码对称，避免整段结果一次性进显存"
+    },
+    {
+      "node": "12",
+      "input": "overlap",
+      "value": 128,
+      "reason": "解码分块重叠，与编码同值"
+    },
+    {
+      "node": "12",
+      "input": "temporal_size",
+      "value": 64,
+      "reason": "解码时间分块帧数，与编码同值"
+    },
+    {
+      "node": "12",
+      "input": "temporal_overlap",
+      "value": 8,
+      "reason": "解码时间分块重叠"
+    },
+    {
+      "node": "13",
+      "input": "color_correction_method",
+      "value": "lab",
+      "reason": "LAB 空间把生成结果的颜色贴回原帧，放大后不偏色（节点默认最忠实的档）"
+    },
+    {
+      "node": "15",
+      "input": "filename_prefix",
+      "value": "upscale/seedvr2",
+      "reason": "产物目录固定，输出解析依赖它；倍数不进目录名，两档共用一条链"
+    }
+  ],
+  "standard": [
+    {
+      "var": "source_video",
+      "node": "1",
+      "input": "file",
+      "scale": {
+        "kind": "identity"
+      },
+      "kind": "slot",
+      "required": true
+    },
+    {
+      "var": "seed",
+      "node": "10",
+      "input": "seed",
+      "scale": {
+        "kind": "identity"
+      }
+    }
+  ],
+  "custom": [
+    {
+      "id": "c_scale_factor",
+      "label": "放大倍数",
+      "type": "enum",
+      "default": "2",
+      "options": [
+        "2",
+        "4"
+      ],
+      "option_labels": {
+        "2": "2 倍",
+        "4": "4 倍"
+      },
+      "targets": [
+        {
+          "node": "3",
+          "input": "scale_by",
+          "scale": {
+            "kind": "float"
+          }
+        }
+      ],
+      "group": "size",
+      "reason": "放大倍数是相对原视频的倍数，只落预放大节点的 scale_by（字符串枚举转数字）；目标尺寸由 SeedVR2 的预处理/后处理负责对齐与裁回",
+      "source": "user"
+    }
+  ],
+  "fields": []
+}

@@ -24,6 +24,7 @@ from __future__ import annotations
 import math
 from typing import Any, Iterable
 
+from . import capability as capability_mod
 from . import ops as ops_def
 
 # 动作 → 人话。词表本身来自 `ops.OPS`（协议常量），不是某一家的型号名。
@@ -111,11 +112,14 @@ def family_of(name: str, declared: dict | None = None) -> str:
     return own or str(name or "").strip().lower()
 
 
-def kind_of(declared: dict | None = None) -> str:
-    """产物类型：声明动作 > 声明产物 > 上游硬端点 > 空（不猜）。
+def kind_of(declared: dict | None = None, name: str = "") -> str:
+    """产物类型：声明动作 > 声明产物 > 上游硬端点 > 上游模态 > 型号名启发。
 
     上游的 `openai` 只能说明走通用协议，不能说明产物是什么——拿它当分类依据
-    会把视频型号归成文本模型；宁可空着显示「未声明」，也不给一个错答案。
+    会把视频型号归成文本模型。2026-12-23 修订：以前认不出就空着，前端
+    `capability || 'image'` 把未知型号一律显示成图片；现在模态声明与强语义
+    型号名也参与（与 capability.guess_capability 同一口径），entries 能力
+    不再为空。真认不出仍返回空，由 entries 用连接领域/分组兜底。
     """
     declared = declared or {}
     for item in ops_of(declared):
@@ -126,7 +130,17 @@ def kind_of(declared: dict | None = None) -> str:
         head = str(item).split(".", 1)[0]
         if head in KIND_TEXT:
             return head
-    return ops_def.endpoint_kind(declared.get("endpoints"))
+    cap = str(declared.get("capability") or "").strip().lower()
+    if cap in KIND_TEXT:
+        return cap
+    kind = ops_def.endpoint_kind(declared.get("endpoints"))
+    if kind:
+        return kind
+    kind = capability_mod.modality_kind(
+        declared.get("output_modalities") or declared.get("modality") or ())
+    if kind:
+        return kind
+    return capability_mod.name_capability_hint(name)
 
 
 def action_text(declared: dict | None = None) -> str:
@@ -260,7 +274,8 @@ def order_key(row: dict) -> tuple:
 
 
 def entries(names: Iterable[str], declared: dict[str, dict] | None = None,
-            imported: Iterable[str] = (), metas: dict[str, dict] | None = None) -> list[dict]:
+            imported: Iterable[str] = (), metas: dict[str, dict] | None = None,
+            group: str = "", domains: Iterable[str] = ()) -> list[dict]:
     """目录型号 → 排好序的展示项。
 
     `declared` 是厂商插件声明（按裸名小写索引），`metas` 是拉目录时存下的上游
@@ -277,26 +292,39 @@ def entries(names: Iterable[str], declared: dict[str, dict] | None = None,
     rows: list[dict] = []
     seen: set[str] = set()
     for raw in names:
-        bare = str(raw or "").strip().split("/")[-1]
-        if not bare or bare.lower() in seen:
+        full = str(raw or "").strip()
+        bare = full.split("/")[-1]
+        # 大小写敏感的厂商里 CaseModel / casemodel 是两个型号，按小写去重
+        # 会静默丢一个（2026-12-23 P2-3）；只按完整写法去重。
+        # 带斜杠的真实名（vendor/model-8B、vendor/model/dev）声明按全名索引，
+        # 命中时展示名保留全名，否则采纳时对不上目录原名。
+        if not bare:
             continue
-        seen.add(bare.lower())
-        own = declared.get(bare.lower()) or {}
+        own = declared.get(full.lower()) or declared.get(bare.lower()) or {}
+        shown = full if full.lower() in declared else bare
+        # 展示名相同即同一型号的两种写法（zzai/x 与 x）只留一条；
+        # 展示名大小写不同仍是两个型号，不按小写去重。
+        if shown in seen:
+            continue
+        seen.add(shown)
         # 上游元数据只补声明里没有的键（端点类型 / 归属），声明永远优先。
-        meta = {**(metas.get(bare.lower()) or {}), **own}
+        meta = {**(metas.get(full.lower()) or metas.get(bare.lower()) or {}), **own}
         estimate = _estimate(meta)
         rows.append({
-            "name": bare,
-            "label": str(meta.get("label") or bare),
-            "description": brief(bare, meta),
-            "capability": kind_of(meta),
+            "name": shown,
+            "label": str(meta.get("label") or shown),
+            "description": brief(shown, meta),
+            # 能力不许为空：声明/端点/模态/名字都认不出时按连接领域/分组兜底，
+            # 与 adopt 落盘口径一致，前端不用再 `|| 'image'` 猜。
+            "capability": kind_of(meta, shown) or capability_mod.guess_capability(
+                group=group, domains=domains, name=shown),
             "ops": ops_of(meta),
             "tier": tier_of(meta),
-            "family": family_of(bare, meta),
+            "family": family_of(shown, meta),
             "price": price_text(estimate),
             "unit_price": unit_price(estimate),
             "declared": bool(own),
-            "imported": bare.lower() in done,
+            "imported": shown.lower() in done or bare.lower() in done,
             "recommended": False,
             "suggested": False,
         })
@@ -363,6 +391,9 @@ def entries_for(provider_id: str) -> list[dict]:
         declared = vendor_catalog.declared_models(provider_id)
     except Exception:  # noqa: BLE001 - 插件层坏了不该让导入面板打不开
         declared = {}
-    imported = [str(m.get("name") or m.get("id") or "").split("/")[-1]
+    imported = [str(m.get("name") or m.get("id") or "")
                 for m in provider_store.models(provider_id)]
-    return entries(names, declared, imported, catalog.get("meta") or {})
+    provider = provider_store.provider_of(provider_id) or {}
+    return entries(names, declared, imported, catalog.get("meta") or {},
+                   group=vendor_catalog.group_of(str(provider.get("policy_id") or "")),
+                   domains=provider.get("domains") or [])

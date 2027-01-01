@@ -30,6 +30,16 @@ from fastapi import APIRouter, HTTPException
 
 from . import config
 
+
+def _catalog():
+    """统一生成目录（延迟导入：`gen_catalog.default_model` 会反向调本模块）。
+
+    只留这一处延迟边：每个函数各写一遍 `from . import gen_catalog` 会在逻辑环里多出
+    三条隐藏依赖（import_lint 的 hidden/backward 都按调用点计数）。
+    """
+    from . import gen_catalog
+    return gen_catalog
+
 REGISTRY_VERSION = 1
 FEATURE = "workflow-registry"
 FILE_NAME = "workflow_registry.json"
@@ -213,10 +223,9 @@ def builtin_items(state: dict | None = None) -> list[dict]:
     这样「恢复出厂」只摘 Pin、不删用户文件；升级只补新增项、不覆盖。
     `params` 是该模型自己开放的契约参数名列表，画布提示词面板按它动态渲染表单。
     """
-    from . import gen_catalog  # 延迟导入：gen_catalog.default_model 会反向调本模块
     promoted = set((state or _read())["promoted"])
     out: list[dict] = []
-    for row in gen_catalog.models():
+    for row in _catalog().models():
         slot = _slot_of(row)
         if not slot:
             continue
@@ -396,8 +405,8 @@ def default_for_kind(kind: str) -> str:
     判据是「这个 id 是否真的在生成目录里」：导入模型的 id 恰好以 `custom/` 开头，
     旧实现一律把它过滤掉，会导致用户在设置页把导入模型设为默认后绑定失效。
     """
-    from . import gen_catalog
-    spec = next((item for item in SLOTS if item.get("kind") == kind), None)
+    spec = (next((item for item in SLOTS if item.get("kind") == kind), None)
+            or next((item for item in SLOTS if item["id"] == kind), None))
     if not spec:
         return ""
     state = _read()
@@ -405,7 +414,8 @@ def default_for_kind(kind: str) -> str:
     chosen = resolved["default_id"]
     if not chosen:
         return ""
-    valid = {str(row.get("id") or "") for row in gen_catalog.models()}
+    # 只在上画布的条目里认默认：应用关掉「上画布节点」后不该再被当画布默认
+    valid = {str(row.get("id") or "") for row in _catalog().models(on_canvas=True)}
     return chosen if chosen in valid else ""
 
 
@@ -466,12 +476,11 @@ async def remove_item(payload: dict):
     item_id = str(payload.get("item_id") or "").strip()
     if not item_id:
         raise HTTPException(status_code=400, detail="需要 item_id")
-    from . import gen_catalog
     state = _read()
     custom_ids = {str(item.get("id") or "") for item in state["custom"]}
     # 目录里的模型（含已隐藏的）都能认：内置应用也要允许从应用库移除
     catalog_ids = {str(row.get("id") or "")
-                   for row in gen_catalog.models(include_hidden=True)}
+                   for row in _catalog().models(include_hidden=True)}
     known_ids = {item["id"] for item in builtin_items(state)} | custom_ids | catalog_ids
     if item_id not in known_ids:
         raise HTTPException(status_code=404, detail="模型目录里没有这个 id")
@@ -602,8 +611,7 @@ async def hide_item(payload: dict):
     hidden = bool(payload.get("hidden", True))
     if not item_id:
         raise HTTPException(status_code=400, detail="需要 item_id")
-    from . import gen_catalog
-    known = {str(row.get("id") or "") for row in gen_catalog.models(include_hidden=True)}
+    known = {str(row.get("id") or "") for row in _catalog().models(include_hidden=True)}
     if item_id not in known:
         raise HTTPException(status_code=404, detail="模型目录里没有这个 id")
     state = _read()

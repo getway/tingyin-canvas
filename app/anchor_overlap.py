@@ -38,7 +38,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from . import config, diag, media, media_tools, node_meta, workflow_probe
+from . import config, diag, media, media_tools, node_meta, procutil, workflow_probe
 
 
 class AnchorError(Exception):
@@ -312,7 +312,8 @@ def _overlap_audio(request: dict, workflow: str, seconds: float,
     """把接续源尾音拼到驱动音前，返回执行端文件名；拼不出来返回空串。"""
     context = _context_name(request, workflow)
     variables = request.get("vars")
-    if isinstance(variables, dict):
+    # 空 vars={} 不是 vars 形态：resource_spec 组装体两层都带，值其实在 params 里。
+    if isinstance(variables, dict) and "drive_audio" in variables:
         drive = str(variables.get("drive_audio") or "").strip()
         if not (drive and context):
             return ""
@@ -323,19 +324,24 @@ def _overlap_audio(request: dict, workflow: str, seconds: float,
     if not slot or not context:
         return ""
     merged = _merge(context, slot["name"], seconds, total)
-    slot["node"].setdefault("inputs", {})["audio"] = merged
+    # 写回跟着节点自己的形态走：完整节点写 inputs.audio；补丁节点
+    # `{"9060": {"audio": ...}}` 本来就平层，写 inputs.audio 会落空。
+    node = slot["node"]
+    if isinstance(node.get("inputs"), dict) and ("audio" in node["inputs"] or node.get("class_type")):
+        node["inputs"]["audio"] = merged
+    else:
+        node["audio"] = merged
     return merged
 
 
 def _add_window(request: dict, workflow: str, seconds: float) -> None:
     """把锚点窗加进请求时长（vars 与 params 两条落点都认）。"""
     variables = request.get("vars")
-    if isinstance(variables, dict):
-        if "duration_seconds" in variables:
-            try:
-                variables["duration_seconds"] = round(float(variables["duration_seconds"]) + seconds, 4)
-            except (TypeError, ValueError):
-                pass
+    if isinstance(variables, dict) and "duration_seconds" in variables:
+        try:
+            variables["duration_seconds"] = round(float(variables["duration_seconds"]) + seconds, 4)
+        except (TypeError, ValueError):
+            pass
         return
     params = request.get("params")
     if not isinstance(params, dict):
@@ -353,16 +359,28 @@ def _add_window(request: dict, workflow: str, seconds: float) -> None:
 def _drive_slot(request: dict, workflow: str) -> Optional[dict]:
     """画布通道：按契约找到装驱动音的那台 LoadAudio，返回节点与当前文件名。
 
-    `136.drive_audio` 的值是 `["9110", 0]`（引用），要再走一层到 9110 的
-    `inputs.audio` 才是真正的文件名。契约里没有 drive_audio（WF-15 这种不吃
-    驱动音的）时返回 None，调用方据此只做时长补偿。
+    契约落点的值有两种形态：
+      * 引用式 `["9110", 0]`：再走一层到 9110 节点的 `inputs.audio` 才是文件名；
+      * 补丁式（resource_spec 组装的提交体）：`9060.audio` 直接就是文件名，节点
+        对象可能只有 `{"audio": "x.wav"}` 这一层键，没有 `class_type` / `inputs`。
+    早先只认引用式，补丁式读不到驱动音 → 整段锚点补偿（重叠音频 + 时长对齐）
+    被静默跳过，续段出片比驱动音短 6–17 帧（25s 整曲少 0.8s，口型整体晚 0.92s）。
+    契约里没有 drive_audio（WF-15 这种不吃驱动音的）时返回 None，调用方据此
+    只做时长补偿。
     """
     params = request.get("params")
     if not isinstance(params, dict):
         return None
     node_id, input_path = _standard(workflow, "drive_audio")
     if node_id:
-        target = _ref_node(_slot_value(params, node_id, input_path))
+        value = _slot_value(params, node_id, input_path)
+        if isinstance(value, str) and value.strip() and not value.strip().isdigit():
+            node = params.get(node_id)
+            if not isinstance(node, dict):
+                node = {}
+                params[node_id] = node
+            return {"node": node, "name": value.strip()}
+        target = _ref_node(value)
         node = params.get(target) if target else None
         if isinstance(node, dict):
             name = _audio_name(node)
@@ -583,7 +601,7 @@ def _probe_audio(path: Path) -> tuple[int, int]:
                "-show_entries", "stream=sample_rate,channels",
                "-of", "default=nw=1", str(path)]
         try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=20)
+            proc = procutil.run_hidden(cmd, timeout=20)
         except (OSError, subprocess.SubprocessError):
             proc = None
         if proc is not None and proc.returncode == 0:
@@ -676,9 +694,26 @@ def _merge(context: str, drive: str, seconds: float,
     name = _merged_name(ctx_path, drive_path, seconds, total)
     target = media.media_path_for_save(name, "input")
     if not (target.is_file() and _size_ok(target)):
+        if not media_tools.ffmpeg_exe():
+            # 请求线程里不阻塞等下载：踢一次后台自动安装，把进度/失败原因带回提示
+            installing = False
+            detail = ""
+            try:
+                from . import ffmpeg_setup
+                st = ffmpeg_setup.ensure()
+                installing = bool(st.get("installing"))
+                detail = str(st.get("error") or "")
+            except Exception:  # noqa: BLE001 - 状态查询失败不影响主提示
+                pass
+            if installing:
+                raise AnchorError("锚点接续需要 ffmpeg 拼接重叠音频；程序正在后台自动安装 ffmpeg，"
+                                  "装好后重新提交即可（无需手动安装）")
+            suffix = f"自动安装失败：{detail}" if detail else "自动安装未启动（SIMPLE_FFMPEG_AUTOINSTALL=0 或当前平台无默认源）"
+            raise AnchorError("锚点接续需要 ffmpeg 拼接重叠音频；" + suffix +
+                              "；可设置 SIMPLE_FFMPEG_URL 指定下载源，或把 ffmpeg/ffprobe 放进 tools/ffmpeg/bin")
         tail = _tail_audio(ctx_path, seconds, rate, channels)
         if not tail:
-            raise AnchorError("锚点接续需要 ffmpeg 拼接重叠音频；先装 ffmpeg（或让它进 PATH）再重试")
+            raise AnchorError("重叠音频拼接失败：ffmpeg 取不到接续源的尾音（检查执行端/本机临时目录）")
         try:
             joined = _concat(tail, drive_path, rate, channels, seconds, total)
             if not joined:
@@ -721,7 +756,7 @@ def _merged_name(context: Path, drive: Path, seconds: float,
 
 def _run_ok(cmd: list[str], timeout: float = 180.0) -> bool:
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        proc = procutil.run_hidden(cmd, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         diag.note("anchor_overlap.run", exc, " ".join(cmd[:3]))
         return False

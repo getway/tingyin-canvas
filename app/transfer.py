@@ -42,7 +42,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from fastapi import HTTPException
 
-from . import canvas_store, config, media, node_spec, transfer_libtv
+from . import canvas_graph, canvas_store, config, media, node_spec, transfer_libtv
 
 MANIFEST_NAME = "manifest.json"
 PACKAGE_FORMAT = "storyboard-package"
@@ -170,7 +170,8 @@ def _export_files(canvases: list[dict]) -> tuple[dict[str, Path], list[str]]:
             if not rel or rel in files:
                 continue
             if not source or not source.is_file():
-                missing.append(url)
+                if url not in missing:
+                    missing.append(url)
                 continue
             files[rel] = source
     return files, missing
@@ -190,7 +191,9 @@ def _write_asset(archive: zipfile.ZipFile, rel: str, source: Path,
 
 
 def _export_manifest(kind: str, scope: str, wanted_project: str, canvases: list[dict],
-                     copied: dict[str, int], missing: list[str]) -> dict:
+                     copied: dict[str, int], missing: list[str],
+                     failed: list[dict] | None = None,
+                     skipped_canvases: list[str] | None = None) -> dict:
     manifest = {
         "format": PACKAGE_FORMAT,
         "version": PACKAGE_VERSION,
@@ -205,6 +208,9 @@ def _export_manifest(kind: str, scope: str, wanted_project: str, canvases: list[
         "canvases": [{"id": item["id"], "title": item.get("title") or ""} for item in canvases],
         "assets": [{"path": rel, "size": size} for rel, size in sorted(copied.items())],
         "missing": missing,
+        "failed_assets": failed or [],
+        "skipped_canvases": skipped_canvases or [],
+        "partial": bool(missing or failed or skipped_canvases),
     }
     if scope == "canvas":
         manifest["canvas"] = {
@@ -265,34 +271,56 @@ def build_export_zip(kind: str = "h3", project: str | None = None,
     target = Path(temp_name)
 
     copied: dict[str, int] = {}
+    failed_assets: list[dict] = []
+    skipped_canvases: list[str] = []
+    written_canvases: list[dict] = []
     try:
         with zipfile.ZipFile(target, "w", allowZip64=True) as archive:
             report(0, "写入画布")
             for canvas in canvases:
-                # 与单画布导出用同一份 v2 信封：包里也带 nodeTypes，别处才认得出扩展类型
-                archive.writestr(f"canvases/{canvas['id']}.json",
-                                 json.dumps(canvas_store.export_document(canvas),
-                                            ensure_ascii=False, indent=2))
+                try:
+                    archive.writestr(f"canvases/{canvas['id']}.json",
+                                     json.dumps(canvas_store.export_document(canvas),
+                                                ensure_ascii=False, indent=2))
+                    written_canvases.append(canvas)
+                except Exception as exc:  # noqa: BLE001 单台画布坏不拖垮整包
+                    skipped_canvases.append(f"{canvas.get('title') or canvas.get('id')}：{exc}"[:200])
+            if not written_canvases:
+                raise HTTPException(status_code=500, detail="全部画布都无法序列化，导出中止")
             done = 0
             for rel, source in files.items():
                 if should_stop and should_stop():
                     raise ExportCancelled("导出已取消")
-                done = _write_asset(archive, rel, source, report, done)
-                copied[rel] = source.stat().st_size
+                try:
+                    # 先试开：权限/已删除在开 zip 条目之前拦下，条目不留半截
+                    with open(source, "rb") as probe:
+                        probe.read(1)
+                    done = _write_asset(archive, rel, source, report, done)
+                    copied[rel] = source.stat().st_size
+                except ExportCancelled:
+                    raise
+                except Exception as exc:  # noqa: BLE001 单素材读失败跳过并记清单
+                    failed_assets.append({"path": rel, "error": str(exc)[:200]})
                 state["assets"] = len(copied)
             report(total_bytes, "写入清单")
             archive.writestr(MANIFEST_NAME, json.dumps(
-                _export_manifest(kind, scope, wanted_project, canvases, copied, missing),
+                _export_manifest(kind, scope, wanted_project, written_canvases,
+                                 copied, missing, failed_assets, skipped_canvases),
                 ensure_ascii=False, indent=2))
     except Exception:
         target.unlink(missing_ok=True)
         raise
+    canvases = written_canvases
 
     stats = {
         "canvases": len(canvases),
         "assets": len(copied),
         "bytes": sum(copied.values()),
         "missing": len(missing),
+        "missing_urls": missing[:50],
+        "failed_assets": failed_assets[:50],
+        "skipped_canvases": skipped_canvases[:50],
+        "partial": bool(missing or failed_assets or skipped_canvases),
         "size": target.stat().st_size,
         "project": wanted_project,
         "scope": scope,
@@ -343,20 +371,29 @@ def project_for_canvas(canvas: dict, *, mode: str = "keep", project: str = "",
     return (own or str(manifest_project or "").strip())[:80]
 
 
-def _read_manifest(archive: zipfile.ZipFile) -> dict:
-    """manifest 是可选的历史元数据：坏掉、缺失或来自完整版都不该阻断导入。"""
+def _read_manifest(archive: zipfile.ZipFile) -> tuple[dict, list[str]]:
+    """manifest 是可选元数据：坏/缺/未知格式/高版本都不阻断导入，只进警告清单。"""
+    warnings: list[str] = []
     try:
         if MANIFEST_NAME not in archive.namelist():
-            return {}
+            return {}, ["包内没有 manifest.json，按目录结构兼容导入"]
         loaded = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
         if not isinstance(loaded, dict):
-            return {}
+            return {}, ["manifest.json 不是对象，已忽略并按目录结构导入"]
         fmt = str(loaded.get("format") or "")
         if fmt and fmt not in ACCEPTED_FORMATS:
-            return {}
-        return loaded
+            warnings.append(f"未知包格式「{fmt[:40]}」，已按画布包结构兼容导入")
+            return {}, warnings
+        try:
+            version = int(loaded.get("version") or PACKAGE_VERSION)
+        except (TypeError, ValueError):
+            version = PACKAGE_VERSION
+            warnings.append("manifest 版本号无法识别，已按 v1 兼容导入")
+        if version > PACKAGE_VERSION:
+            warnings.append(f"包版本 v{version} 高于当前 v{PACKAGE_VERSION}，已兼容导入可识别内容，新字段可能被忽略")
+        return loaded, warnings
     except Exception:  # noqa: BLE001 - 包内 manifest 不属于可信输入
-        return {}
+        return {}, ["manifest.json 损坏，已忽略并按目录结构导入"]
 
 
 def import_package(path: Path, overwrite: bool = False, on_progress=None,
@@ -375,6 +412,11 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
         raise HTTPException(status_code=400, detail="不是有效的 zip 包")
     config.ensure_dirs()
     skipped_canvases: list[str] = []
+    failed_assets: list[dict] = []
+    conflicts: list[dict] = []
+    skipped_entries: list[str] = []
+    warnings: list[str] = []
+    imported_payloads: list[dict] = []
     # 包内画布自带的扩展类型定义：登记汇总，导入报告里如实告诉用户
     node_types: dict[str, list] = {"accepted": [], "rejected": [], "external": []}
     total_uncompressed = 0
@@ -409,6 +451,11 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
             skipped_canvases.append(label)
             return
         canvas = dict(canvas)
+        try:
+            canvas_graph.validate(canvas.get("nodes"), canvas.get("connections"))
+        except canvas_graph.GraphError as exc:
+            skipped_canvases.append(f"{label}（图结构非法：{exc}）")
+            return
         canvas["id"] = uuid.uuid4().hex
         canvas["created_at"] = canvas_store.now_ms()
         canvas.pop("deleted_at", None)
@@ -421,7 +468,12 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
             canvas["project"] = final_project
         else:
             canvas.pop("project", None)
-        canvas_store.save_canvas(canvas)
+        try:
+            canvas_store.save_canvas(canvas)
+        except Exception as exc:  # noqa: BLE001 单台落盘失败不拖垮整包
+            skipped_canvases.append(f"{label}（落盘失败：{exc}）"[:200])
+            return
+        imported_payloads.append(canvas)
         state["canvases"].append({
             "id": canvas["id"],
             "title": canvas.get("title") or "",
@@ -441,7 +493,8 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
             state["total_bytes"] = total_uncompressed
             report(total_entries, "开始解包")
 
-            manifest = _read_manifest(archive)
+            manifest, manifest_warnings = _read_manifest(archive)
+            warnings.extend(manifest_warnings)
             manifest_project = str(manifest.get("project") or "").strip()[:80]
 
             if transfer_libtv.looks_like([info.filename for info in infos]):
@@ -452,41 +505,78 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
                     raise ImportCancelled("导入已取消")
                 state["processed"] = total_entries
             else:
+                seen_assets: set[str] = set()
                 for info in infos:
                     if should_stop and should_stop():
                         raise ImportCancelled("导入已取消")
                     state["processed"] += 1
                     name = _safe_member(info.filename)
-                    if name:
-                        if name.startswith("assets/"):
+                    try:
+                        if not name:
+                            if not info.filename.endswith("/"):
+                                skipped_entries.append(info.filename[:160])
+                        elif name.startswith("assets/"):
                             rel = name[len("assets/"):]
                             kind = rel.split("/", 1)[0] if rel else ""
-                            if os.path.splitext(rel)[1] and kind in {"input", "output"}:
+                            if not (os.path.splitext(rel)[1] and kind in {"input", "output"}):
+                                skipped_entries.append(name)
+                            elif rel in seen_assets:
+                                conflicts.append({"path": rel, "action": "包内重复条目，已保留先到的一份"})
+                                state["assets_skipped"] += 1
+                            else:
+                                seen_assets.add(rel)
                                 target = config.ASSET_DIR / rel
                                 if (target.exists()
                                         and target.stat().st_size == int(info.file_size or 0)):
                                     state["assets_skipped"] += 1
                                 else:
+                                    if target.exists():
+                                        conflicts.append({"path": rel, "action": "本地已有同路径不同大小，已用包内版本覆盖"})
                                     target.parent.mkdir(parents=True, exist_ok=True)
-                                    with archive.open(info, "r") as source, open(target, "wb") as handle:
-                                        shutil.copyfileobj(source, handle)
+                                    # 先落临时文件再原子替换：CRC 坏/中途失败不留半截文件，
+                                    # 也不毁掉本地原有同名素材（损坏隔离）
+                                    tmp = target.with_name(target.name + f".part-{uuid.uuid4().hex[:8]}")
+                                    try:
+                                        with archive.open(info, "r") as source, open(tmp, "wb") as handle:
+                                            shutil.copyfileobj(source, handle)
+                                        os.replace(tmp, target)
+                                    except Exception:
+                                        tmp.unlink(missing_ok=True)
+                                        raise
                                     state["assets"] += 1
                         elif name.startswith("canvases/") and name.endswith(".json"):
-                            # 包内画布可能是 v2 信封（带 nodeTypes），也可能是裸画布/
-                            # 画布页的 infinite-canvas 文档 —— 三种都走同一个归一化，
-                            # 只有信封里的类型定义要在归一化前先登记（归一化会把它剥掉）。
                             try:
                                 payload = json.loads(archive.read(info).decode("utf-8"))
-                            except (UnicodeDecodeError, json.JSONDecodeError):
+                            except Exception:  # noqa: BLE001 坏 JSON/CRC 只跳过这一台
                                 skipped_canvases.append(name)
                             else:
                                 absorb(payload, name)
+                        elif name != MANIFEST_NAME:
+                            skipped_entries.append(name)
+                    except ImportCancelled:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 单条目损坏隔离，其余继续
+                        if name and name.startswith("assets/"):
+                            failed_assets.append({"path": name[len("assets/"):],
+                                                  "error": str(exc)[:200]})
+                        else:
+                            skipped_entries.append(f"{name or info.filename}：{exc}"[:200])
                     state["done_bytes"] += int(info.file_size or 0)
                     report(total_entries, os.path.basename(name or info.filename))
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=400, detail=f"zip 解析失败：{exc}") from exc
 
     imported_canvases = state["canvases"]
+    # 对账：导入画布引用的素材在包里/盘上都没有 → 缺失清单（不影响画布本身导入）
+    missing_refs: list[str] = []
+    for canvas in imported_payloads:
+        for url in asset_urls(canvas):
+            source, rel = _source_for_url(url)
+            if rel and (not source or not source.is_file()) and url not in missing_refs:
+                missing_refs.append(url)
+    for url in (manifest.get("missing") or []):
+        if isinstance(url, str) and url not in missing_refs:
+            missing_refs.append(url)
     report(total_entries, "收尾")
     mode = normalize_project_mode(project_mode)
     return {
@@ -495,6 +585,13 @@ def import_package(path: Path, overwrite: bool = False, on_progress=None,
         "assets": state["assets"],
         "assets_skipped": state["assets_skipped"],
         "skipped_canvases": skipped_canvases,
+        "failed_assets": failed_assets[:50],
+        "conflicts": conflicts[:50],
+        "missing_refs": missing_refs[:50],
+        "missing": len(missing_refs),
+        "warnings": warnings[:20],
+        "skipped_entries": skipped_entries[:50],
+        "partial": bool(skipped_canvases or failed_assets or missing_refs or warnings),
         # 包里自带的扩展类型定义：只在当前进程登记（不落盘），重启即忘 —— 想长期用
         # 得把类型装到 data/canvas-node-types/（画布「上传节点类型…」）
         "node_types": node_types,

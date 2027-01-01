@@ -44,10 +44,28 @@ let MP_OPTIONS = [];           // [{ v: 0.7, t: '640P', d: true }]
 let MP_DEFAULT = 0.7;
 let IMG_OPTIONS = [];          // [{ v: '1024', t: '1K' }]
 let IMG_COUNTS = [1, 2, 4];
-/* 时长口径：标准档 5 / 10 / 15 秒，滑块与数字框覆盖 1–30s 的自定义值。
+/* 时长口径：标准档 5 / 10 / 15 秒，滑块与数字框覆盖 1 秒以上的自定义值。
    canvas_ui.json 的 video.duration 会整份覆盖这里（applyUiSpec），这份只是
-   接口没回来时的兜底，两处口径必须一致。 */
-let DURATION_UI = { min: 1, max: 30, step: 1, default: 5, options: [5, 10, 15], clamp: [1, 30] };
+   接口没回来时的兜底，两处口径必须一致。`max` 只是滑轨默认刻度（不是提交上限），
+   `clamp` 第二项为 null = 不设上限（2026-12-12 用户：「取消时长上限设置，有的
+   需要大于15s」）。 */
+let DURATION_UI = { min: 1, max: 30, step: 1, default: 5, options: [5, 10, 15], clamp: [1, null] };
+/* 记住上一次选的时长：新建视频节点 / 新段直接沿用它，不用每次重填
+   （2026-12-12 用户：「设置了一次以后还要再设置」）。补丁层（dock / 模型菜单）
+   用 window.__h3.lastDuration / rememberDuration 读写同一份。 */
+const LAST_DURATION_KEY = 'h3.lastDuration';
+function rememberedDuration() {
+  try {
+    const v = Number(localStorage.getItem(LAST_DURATION_KEY));
+    if (isFinite(v) && v > 0) return v;
+  } catch (e) { /* 隐私模式：落回默认 */ }
+  return Number(DURATION_UI.default) || 5;
+}
+function rememberDuration(v) {
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) return;
+  try { localStorage.setItem(LAST_DURATION_KEY, String(n)); } catch (e) { /* 同上 */ }
+}
 
 /* 默认工具（视频模板 / 音色模板 / 图片工具）也由接口给：这三处以前各有一份
  * 工作流文件名的副本，换默认模板要改好几个文件。 */
@@ -102,7 +120,8 @@ function needsSourceOf(m) {
   return m.needsSource === undefined ? isEditModel(m) : !!m.needsSource;
 }
 function defaultImageModel() {
-  return IMAGE_MODELS.find(m => m.default)
+  return IMAGE_MODELS.find(m => m.default && !needsSourceOf(m))
+    || IMAGE_MODELS.find(m => m.default)
     || IMAGE_MODELS.find(m => !needsSourceOf(m))
     || IMAGE_MODELS[0] || {};   // hardcode-ok: 清单没声明默认时才取首项，这里不存在「指定了 id 却查不到」
 }
@@ -111,7 +130,23 @@ function defaultImageModel() {
    以前这里写死 'krea2-edit'，Krea2 内置模板退役后新节点一建出来就绑着下架 id。 */
 function defaultEditImageModel() {
   const needs = IMAGE_MODELS.filter(m => m && needsSourceOf(m));
-  return needs.find(m => m.default) || needs[0] || {};
+  return needs.find(m => m.defaultEdit) || needs.find(m => m.default) || needs[0] || {};
+}
+/* 换过一次模型就把该类型（t2i / i2i / 视频 / 音频）的默认跟着改掉：后端已经把槽位默认
+   落进注册表，这里只同步手里的清单标记，下一个新建节点立刻用新默认，不用等刷新画布。 */
+function noteDefault(slot, catalogId, workflow) {
+  const id = String(catalogId || '');
+  if (!id && !workflow) return;
+  if (slot === 't2i' || slot === 'i2i') {
+    IMAGE_MODELS.forEach(m => {
+      const hit = !!id && String(m.catalogId || '') === id;
+      if (slot === 't2i') m.default = hit;
+      else m.defaultEdit = hit;
+    });
+    return;
+  }
+  if (slot === 'omniVideo' && workflow) VIDEO_TPL = String(workflow);
+  if (slot === 'audio' && workflow) VOICE_TPL = String(workflow);
 }
 /* 节点此刻的资源状态（模式 / 工具 / 冲突）由服务端算一份：/api/canvas/resources/resolve，
  * 补丁层 canvas-node-standard.js 把它存在 __nodeStd 里。卡片上的字必须跟着它说 ——
@@ -157,7 +192,7 @@ function applyImageTools(rows) {
       modes, needsSource: !!r.needs_source,
       // 契约声明了 batch_size → 张数一次进工作流；没声明 → 仍按老口径循环出图
       batchSupported: !!r.batch_supported,
-      catalogId: r.id, default: !!r.default, fromCatalog: true,
+      catalogId: r.id, default: !!r.default, defaultEdit: !!r.edit_default, fromCatalog: true,
       // 4K 等档位是否超出模型声明能力（WxH → over_cap）：与应用页同一份数据层口径
       sizeOverCap: r.size_over_cap || {},
       // 能不能挂基座 / LoRA 由目录的 request.base_lora 决定，前端不再按短名分支

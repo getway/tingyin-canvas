@@ -21,7 +21,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import config, mcp_server
+from . import config, mcp_client, mcp_server
 
 router = APIRouter()
 
@@ -124,13 +124,15 @@ def _payload(request: Request) -> dict:
     data = mcp_server.view()
     base = f"http://127.0.0.1:{request.url.port or 80}"
     token = mcp_server.token_plain()
-    # token 字段永远遮蔽（截图、日志、别人凑过来看屏幕都不该泄露）；
-    # 明文只出现在「本机请求拿到的片段」里——那段是要粘到客户端去的，遮蔽了就没用。
-    data["token"] = mcp_server.mask_token(token)
-    shown = token if _loopback(request) else mcp_server.mask_token(token)
+    # 一律遮蔽，包括配置片段与带令牌 URL：设置页一打开明文就常驻屏幕，
+    # 截图/录屏/别人凑过来看都会泄露（与仓库其他密钥 write-only 口径一致）。
+    # 完整配置只在用户显式点「复制/显示」时经 POST /api/mcp/reveal 一次性
+    # 取（回环 + 全站鉴权 + 跨站写防护都过），不常驻、不进常规响应。
+    masked = mcp_server.mask_token(token)
+    data["token"] = masked
     data["url"] = base + "/api/mcp"
-    data["url_with_token"] = f"{base}/api/mcp?token={shown}"
-    data["snippet"] = _snippet(base + "/api/mcp", shown)
+    data["url_with_token"] = f"{base}/api/mcp?token={masked}"
+    data["snippet"] = _snippet(base + "/api/mcp", masked)
     data["stdio_command"] = _stdio_command()
     return data
 
@@ -151,16 +153,47 @@ def set_config(request: Request, payload: dict = Body(default={})):
 
 @router.get("/api/mcp/token")
 def get_token(request: Request):
-    """真令牌只在回环请求上回明文：设置页要「复制」；别的地方只看遮蔽值。"""
+    """兼容旧调用：真令牌只在回环请求上回明文。新界面走 POST /reveal。"""
     if not _loopback(request):
         raise HTTPException(status_code=403,
                             detail="令牌只能在本机显示。远端连接请在服务端设置页复制。")
     return {"token": mcp_server.token_plain()}
 
 
+@router.post("/api/mcp/reveal")
+def reveal(request: Request):
+    """显式一次性取完整配置（令牌 + 片段 + 带令牌 URL）。
+
+    只在用户点「复制/显示」时调：回环来源才给明文；全站鉴权开启时还要
+    过鉴权中间件（本路径不在免鉴权名单），跨站写防护同样生效——别的
+    网页没法替用户把这一下点掉。响应不缓存。
+    """
+    if not _loopback(request):
+        raise HTTPException(status_code=403,
+                            detail="完整配置只能在本机复制。远端连接请在服务端设置页复制。")
+    token = mcp_server.token_plain()
+    base = f"http://127.0.0.1:{request.url.port or 80}"
+    return JSONResponse(
+        {"token": token,
+         "url_with_token": f"{base}/api/mcp?token={token}",
+         "snippet": _snippet(base + "/api/mcp", token)},
+        headers={"Cache-Control": "no-store"})
+
+
 @router.post("/api/mcp/rotate")
 def rotate_token():
     return {"token": mcp_server.rotate()}
+
+
+@router.get("/api/mcp/clients")
+def clients_status():
+    """外部 MCP 登记表状态（助手当客户端连出去的那一半）。
+
+    只回 id/url/连通/工具数，令牌只走环境变量、永不回显。登记方式见
+    docs/AGENT-MCP-SKILLS.md（数据目录 mcp_clients.json）。
+    """
+    return {"servers": mcp_client.status(),
+            "config": str(mcp_client.config_path())}
 
 
 @router.post("/api/mcp/selfcheck")

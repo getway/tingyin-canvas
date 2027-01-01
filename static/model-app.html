@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
 <title>模型应用</title>
 <link rel="stylesheet" href="/static/css/shell.css">
@@ -65,6 +65,8 @@
       <div class="app-layout">
         <!-- 左：表单 -->
         <section class="app-form">
+          <!-- 从首页任务 / 任务抽屉跳过来：明确告诉用户已带上提示词与参数，不用重填 -->
+          <div class="prefill-note" id="prefillNote" hidden></div>
           <!-- Qwen2.1 Turbo 九步：同一条工作流的五种玩法，切模式不丢页面入口 -->
           <div class="qwen-modes" id="qwenModes" hidden></div>
           <!-- 调试运行的执行渠道只作用于本次提交，不写应用配置；
@@ -86,6 +88,7 @@
               </button>
             </div>
             <textarea id="promptInput" rows="4" placeholder="比如：时尚杂志海报，冷色调，专业布光"></textarea>
+            <div class="prompt-examples" id="promptExamples" hidden></div>
             <div id="promptLibPanel" class="prompt-lib" hidden>
               <div class="plib-head"><span id="plibTitle">灵感市集</span>
                 <button type="button" class="btn ghost" id="plibClose">收起</button></div>
@@ -93,6 +96,21 @@
             </div>
           </div>
           <div class="form-block" id="paramBlocks"></div>
+          <div class="form-block" id="presetBlock" hidden>
+            <div class="fb-head"><strong>参数预设</strong>
+              <small>保存当前提示词与标量参数（不含素材槽），下次一键套用</small></div>
+            <div class="preset-row">
+              <select id="presetSelect" aria-label="选择参数预设">
+                <option value="">选择预设…</option>
+              </select>
+              <button type="button" class="btn ghost" id="presetApply">套用</button>
+              <button type="button" class="btn ghost danger" id="presetDelete">删除</button>
+            </div>
+            <div class="preset-row">
+              <input id="presetName" type="text" placeholder="预设名，如：竖屏高清" maxlength="40">
+              <button type="button" class="btn ghost" id="presetSave">保存当前参数</button>
+            </div>
+          </div>
           <div class="run-bar">
             <span class="run-hint" id="runHint">填好左边，点「立即运行」</span>
             <span class="run-estimate" id="runEstimate" title="厂商报价（免费问价接口）或离线规则试算；不建任务、不扣费" hidden></span>
@@ -139,6 +157,7 @@
               <b>还没有效果示例</b>
               <small>去「模型接入」页的编辑里传一张，或直接跑一次</small>
             </div>
+            <div class="show-examples" id="showExamples" hidden></div>
           </div>
           <!-- 原始提示词：跑完一次（或点历史任务回放）就固定成快照贴在这里，
                左边表单随后怎么改都不影响这张卡——用户要对的是「这张图是用哪段话出的」，

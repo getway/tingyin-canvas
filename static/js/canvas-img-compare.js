@@ -10,22 +10,16 @@
  *   每帧校准（漂移 > 0.12s 才 seek，否则每次都 seek 会卡）。两路都 loop，短的
  *   那路按自己的时长取模对齐，时长不一致也不会各播各的。
  *
- * 入口（2026-11-22 定稿，用户：「对比是选中了两个节点或素材才出现，然后自动生成，
- *   视频还可以同步播放」）：
- *   ① 选中恰好 2 个「带最终媒体」的同类节点 → **直接生成对比**（msel:change 里自动
- *      open，不用再点一次）。画布上左边那个当主时钟，视频两路同步开播；
- *   ② 关掉之后，选中框下方留一个「滑动对比」胶囊，点它叫回来；右键这两个节点之一
- *      也有一条同样的入口。**只选一个不出现** —— 对比的前提就是「有两个东西可比」。
- *      菜单侧在 canvas-img-context.js，实现仍在这一份（对外 compare/pairOf/mediaOf）。
- *
- * 自动弹的三条刹车（不然会显得关不掉）：
- *   · 用户按 Esc 关掉的那一对，只要还选着就不再自动弹（dismissedKey）；
- *   · 选中集换了（哪怕又换回同一对）才重新允许；
- *   · #panel（全屏预览）开着时不抢屏。
- * 2026-11-24 追加第四条：Ctrl/⌘ 多选手势（msel:change 的 detail.multi）延迟 900ms 再弹，
- * 且任一 mousedown / 选中集再变就撤销。否则 Ctrl+点第二张图立刻被全屏浮层盖住，
- * 第三张点不到——用户看到的就是「Ctrl 多选没了」。停手看两图时仍会自动弹，
- * 保留 11-22 定的「选中两个同类就生成对比」。
+ * 入口（2026-12-18 改，UX 1：多选两图约 900ms 自动弹浮层挡操作，撤掉自动弹）：
+ *   ① 选中恰好 2 个「带最终媒体」的同类节点时，多选浮条（canvas-groups.js）
+ *      出现显式「对比」（滑动叠层擦除）与「同框对比」（左右并排、同屏同步播放）
+ *      两个按钮，点了才 open；多选右键菜单里也各有一条。浮层顶栏可在 滑动 / 同框
+ *      之间随时切换，不重载媒体、不打断同步播放。画布上左边那个当主时钟，视频两路同步开播；
+ *   ② 右键这两个节点之一也有一条同样的入口（canvas-img-context.js）。
+ *      **只选一个不出现** —— 对比的前提就是「有两个东西可比」。
+ *      实现仍在这一份（对外 open / openSide / compare / pairOf / mediaOf，浮条只调）。
+ *   选中集变化只做一件事：浮层开着但已经不是选中的那一对时收掉，
+ *   绝不因为选中就自己弹出来。
  *
  * 与基线 / 其它补丁的分工（关键）：
  *   · 媒体口径走 __ab.nodeFinalUrl（素材池最新一版 / 生成节点的成片），素材卡与
@@ -35,7 +29,7 @@
  *   · 选中集只读 window.__msel.selection()（msel:change 触发刷新），基线单选字段不碰；
  *   · 浮层自建 .cmp-mask 挂 body —— 不借上游 #lightbox（一开 dock 就被 hostOf 藏掉，
  *     见 canvas-node-dock.js 的自建预览先例）；
- *   · 按钮属性一律 data-c：分组浮条 onClick 在捕获阶段拦 [data-a]，同名会被它吃掉；
+ *   · 浮层按钮属性一律 data-c；浮条「对比」按钮在 canvas-groups.js 用 data-a；
  *   · 分割线拖动走 Pointer Events，监听挂在 document 上（不 setPointerCapture 到
  *     document：currentTarget 会变成 document、拿不到元素；直接全局 move/up 就够），
  *     不与画布拖拽 / 框选争事件（msel / groups 的 document 捕获 onDown 对 board
@@ -50,20 +44,23 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026.12.09.1';
+  var VERSION = '2027.01.01.1';
 
-  var bar = null;            /* 入口胶囊（选中框下方） */
   var mask = null;           /* 对比浮层（全屏） */
   var els = null;            /* 浮层内部引用 */
   var cur = null;            /* 当前对比对 [{id,url,name,kind,w,h}]，按画布 x 从左到右 */
+  var versionPool = null;    /* 同节点多版本对比时的候选列表 [{id,url,name,kind}]，null 表示跨节点模式 */
+  var versionNodeId = '';    /* 同节点多版本对比对应的节点 id */
+  var versionIdx = [0, 1];   /* 当前选中的 [左版索引, 右版索引]（对应 cur[0], cur[1]） */
+  var audioSrc = 'left';     /* 视频音轨：'left' | 'right' | 'mute' */
+  var seeking = false;       /* 正在拖动进度条，避免 timeupdate 回弹 */
   var swapped = false;       /* true = B 在左、A 在右 */
+  var mode = 'wipe';         /* 'wipe' = 滑动叠层擦除（默认）| 'side' = 同框左右并排同步播放 */
+  var SIDE_GAP = 14;         /* 同框对比两栏之间的缝隙（px） */
   var pct = 50;              /* 分割线位置 1-99（左边露 A 的比例） */
   var dragging = false;
   var clock = 0;             /* 视频同步用的 rAF 句柄 */
   var pendingPlay = false;   /* 打开时就要求同步播放，等两路视频都拿到元数据再起播 */
-  var selKey = '';           /* 上一次见到的选中集（两个 id 拼串），用来识别「换了一对」 */
-  var dismissedKey = '';     /* 用户 Esc 关掉的那一对：还选着它就不再自动弹 */
-  var autoTimer = 0;         /* 多选手势的延迟自动开：后续点选/拖拽会撤销它 */
   var ctrlHeld = false;      /* Ctrl/⌘ 还按着：浮层点穿，别吞掉后续多选点击 */
 
   /* ------------------------------- 基础工具 ------------------------------- */
@@ -78,17 +75,28 @@
     for (var i = 0; i < list.length; i += 1) if (list[i] && list[i].id === id) return list[i];
     return null;
   }
-  function nodeEl(id) { return document.getElementById('n_' + id); }
   function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
   function esc(s) { return window.TingyinDOM.escNoQuote(s); }
   function toast(msg, isErr) {
     var h = window.__h3;
     if (h && typeof h.toast === 'function') h.toast(msg, !!isErr);
   }
+  /* 媒体类型按 URL 判：路径扩展名与查询串里的文件名都认。
+     2027-01-01 修：上传素材卡的地址是 `/api/view?filename=xxx.mp4&type=input`，扩展名
+     在查询参数里；旧实现先 `split('?')` 再测路径后缀，整类被当成图片 → 素材视频卡 +
+     视频生成节点配不成「同类媒体对」，多选浮条的「对比」按钮和右键菜单全不出现。 */
   function kindByUrl(u) {
-    u = String(u || '').split('?')[0].toLowerCase();
-    if (/\.(mp4|webm|mov|m4v)$/.test(u)) return 'video';
-    if (/\.(mp3|wav|m4a|aac|ogg|flac)$/.test(u)) return 'audio';
+    var raw = String(u || '');
+    var path = raw.split('#')[0].split('?')[0].toLowerCase();
+    var name = path;
+    var m = /[?&](?:filename|file|name|path)=([^&#]*)/i.exec(raw);
+    if (m && m[1]) {
+      try { name = decodeURIComponent(m[1]).toLowerCase(); } catch (e) { name = m[1].toLowerCase(); }
+    }
+    var ext = /\.(mp4|webm|mov|m4v)$/;
+    var aext = /\.(mp3|wav|m4a|aac|ogg|flac)$/;
+    if (ext.test(path) || ext.test(name)) return 'video';
+    if (aext.test(path) || aext.test(name)) return 'audio';
     return 'image';
   }
 
@@ -153,6 +161,63 @@
     return nameOf(n);
   }
 
+  /* 提取单个节点全部可滑动对比的同类版本列表（新的在前：vN → v1）。
+     视频节点取当前段 results（兼容只有 result 的旧数据）；图片节点取 images 版本池。 */
+  function versionsOf(n) {
+    if (!n) return [];
+    var out = [], seen = {};
+    var push = function (url, label, kind) {
+      url = String(url || '').trim();
+      if (!url || seen[url]) return;
+      var k = kind || kindByUrl(url);
+      if (k !== 'video' && k !== 'image') return;
+      seen[url] = 1;
+      out.push({ id: n.id + '#' + out.length, url: url, name: label, kind: k, x: out.length });
+    };
+    if (n.type === 'minimax') {
+      var segs = Array.isArray(n.segments) ? n.segments : [];
+      var seg = segs.filter(function (s) { return s && s.id === n.selectedSegmentId; })[0] || segs[0];
+      var list = seg && Array.isArray(seg.results) ? seg.results.filter(function (r) { return r && (r.url || r.path || r.src); }) : [];
+      if (!list.length && seg && seg.result && (seg.result.url || seg.result.path || seg.result.src)) list = [seg.result];
+      var total = list.length;
+      for (var i = 0; i < total; i += 1) {
+        var r = list[i];
+        var ru = String(r.url || r.path || r.src || '');
+        var tag = 'v' + (total - i);
+        var extra = r.label ? String(r.label) : (r.seed !== undefined && r.seed !== '' ? ('seed ' + String(r.seed).slice(-6)) : '');
+        push(ru, extra ? (tag + ' · ' + extra) : tag, 'video');
+      }
+      return out;
+    }
+    var pool = [];
+    try {
+      var h = window.__h3;
+      if (h && typeof h.imageVersions === 'function') pool = h.imageVersions(n) || [];
+    } catch (e) { pool = []; }
+    if (pool.length) {
+      for (var j = pool.length - 1; j >= 0; j -= 1) {
+        var iv = pool[j];
+        var iu = String((iv && iv.url) || '');
+        if (!iu) continue;
+        var itag = 'v' + (j + 1);
+        var imeta = iv.model ? String(iv.model) : '';
+        push(iu, imeta ? (itag + ' · ' + imeta) : itag, kindByUrl(iu));
+      }
+    } else if (Array.isArray(n.images)) {
+      for (var k2 = n.images.length - 1; k2 >= 0; k2 -= 1) {
+        var row = n.images[k2];
+        var u2 = String((row && (row.url || row.path)) || (typeof row === 'string' ? row : ''));
+        if (!u2) continue;
+        var ktag = 'v' + (k2 + 1);
+        var kname = row && (row.name || row.model) ? String(row.name || row.model) : '';
+        push(u2, kname ? (ktag + ' · ' + kname) : ktag, kindByUrl(u2));
+      }
+    }
+    if (!out.length) return [];
+    var primary = out[0].kind;
+    return out.filter(function (x) { return x.kind === primary; });
+  }
+
   /* 两个指定 id → [{id,url,name,x,kind}]（左=A 右=B）。
      要求两个都有媒体、且**同类**：图片比图片、视频比视频。混比回 null。
      右键菜单的「滑动对比」走这里：它不要求这两个节点在选中集里。 */
@@ -184,88 +249,11 @@
     return [String(pairs[0].id), String(pairs[1].id)].sort().join('|');
   }
 
-  function cancelAuto() {
-    if (!autoTimer) return;
-    clearTimeout(autoTimer);
-    autoTimer = 0;
-  }
-
   /* Ctrl/⌘ 没松手时浮层只做背景：用户还在 Ctrl+点选 / 框选，
      点击必须穿过遮罩落到画布节点上（否则第 3 次点选就没了）。 */
   function setPassthrough(on) {
     if (!mask || !mask.classList) return;
     mask.classList.toggle('cmp-passthrough', !!on);
-  }
-
-  /* 选中两个同类媒体就直接生成对比，不用再点一次胶囊。
-     用户按 Esc 关掉后，只要还选着这一对就不再自动弹（否则每动一下画布
-     又被弹回来，等于关不掉）；换过一对（选中集变了）才重新允许。 */
-  function autoOpen(pair, key) {
-    if (!pair || !key || key === dismissedKey) return;
-    if (isOpen()) return;
-    var panel = document.getElementById('panel');
-    if (panel && !panel.hidden) return;      /* 全屏预览开着时不抢屏 */
-    open(pair);
-  }
-
-  /* 两个选中节点的屏幕包围盒（与 canvas-groups.js selRect 同款） */
-  function selRect() {
-    if (!window.__msel || typeof window.__msel.selection !== 'function') return null;
-    var left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, any = false;
-    window.__msel.selection().forEach(function (id) {
-      var el = nodeEl(id);
-      if (!el) return;
-      var r = el.getBoundingClientRect();
-      if (!r.width || !r.height) return;
-      any = true;
-      left = Math.min(left, r.left); top = Math.min(top, r.top);
-      right = Math.max(right, r.right); bottom = Math.max(bottom, r.bottom);
-    });
-    return any ? { left: left, top: top, right: right, bottom: bottom } : null;
-  }
-
-  /* ------------------------------- 入口胶囊 ------------------------------- */
-  function ensureBar() {
-    if (bar && bar.isConnected) return bar;
-    bar = document.createElement('div');
-    bar.className = 'cmp-bar';
-    bar.hidden = true;
-    bar.innerHTML = '<button type="button" data-c="compare" title="滑动对比：两层媒体叠放，拖分割线擦除查看">'
-      + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">'
-      + '<rect x="3" y="4.5" width="18" height="15" rx="2.4"/>'
-      + '<path d="M12 4.5v15"/><path d="M8.6 10.4 6.4 12l2.2 1.6"/><path d="M15.4 10.4 17.6 12l-2.2 1.6"/>'
-      + '</svg><b>滑动对比</b></button>';
-    document.body.appendChild(bar);
-    return bar;
-  }
-
-  function paintBar() {
-    var b = ensureBar();
-    var pair = mediaPair();
-    var panel = document.getElementById('panel');
-    var busyOverlay = !!(panel && !panel.hidden);
-    if (!pair || busyOverlay || isOpen()) {
-      if (!b.hidden) b.hidden = true;
-      return;
-    }
-    var btn = b.querySelector('[data-c="compare"]');
-    if (btn) {
-      btn.title = pair[0].kind === 'video'
-        ? '滑动对比：两段视频叠放同步播放，拖分割线擦除查看差异'
-        : '滑动对比：两张图叠放，拖分割线擦除查看';
-    }
-    var r = selRect();
-    if (!r) {
-      if (!b.hidden) b.hidden = true;
-      return;
-    }
-    b.hidden = false;
-    var bw = b.offsetWidth || 120;
-    var left = clamp(r.left + (r.right - r.left) / 2 - bw / 2, 8, Math.max(8, innerWidth - bw - 8));
-    var top = r.bottom + 10;
-    if (top + 44 > innerHeight - 8) top = Math.max(64, r.top - 46);
-    if (bar.style.left !== left + 'px') bar.style.left = left + 'px';
-    if (bar.style.top !== top + 'px') bar.style.top = top + 'px';
   }
 
   /* ------------------------------- 对比浮层 ------------------------------- */
@@ -280,8 +268,15 @@
     mask.innerHTML = ''
       + '<div class="cmp-topbar">'
       + '<span class="cmp-title"></span>'
-      + '<button type="button" class="cmp-play" data-c="play" title="播放 / 暂停（空格）">▶ 播放</button>'
-      + '<span class="cmp-time"></span>'
+      + '<div class="cmp-ver-pick" hidden>'
+      + '<select class="cmp-sel cmp-sel-a" data-c="sela" title="选择左侧对比版本"></select>'
+      + '<em class="cmp-vs">⇄</em>'
+      + '<select class="cmp-sel cmp-sel-b" data-c="selb" title="选择右侧对比版本"></select>'
+      + '</div>'
+      + '<div class="cmp-modes">'
+      + '<button type="button" class="cmp-mode" data-c="mode-wipe" title="滑动对比：两层叠放，拖中间分割线擦除对比">滑动</button>'
+      + '<button type="button" class="cmp-mode" data-c="mode-side" title="同框对比：左右并排，同屏同步播放">同框</button>'
+      + '</div>'
       + '<span class="cmp-flex"></span>'
       + '<button type="button" class="cmp-swap" data-c="swap" title="交换左右（A ⇄ B）">交换左右</button>'
       + '<button type="button" class="cmp-close" data-c="close" title="关闭（Esc）">✕</button>'
@@ -295,6 +290,14 @@
       + '<span class="cmp-tag cmp-taga"></span>'
       + '<span class="cmp-tag cmp-tagb"></span>'
       + '</div>'
+      + '<div class="cmp-vbar" hidden>'
+      + '<button type="button" class="cmp-play" data-c="play" title="播放 / 暂停（空格）">▶ 播放</button>'
+      + '<button type="button" class="cmp-step" data-c="prev" title="上一帧（,）">⟨ 帧</button>'
+      + '<button type="button" class="cmp-step" data-c="next" title="下一帧（.）">帧 ⟩</button>'
+      + '<input type="range" class="cmp-seek" min="0" max="1000" step="1" value="0" title="拖动同步进度条">'
+      + '<span class="cmp-time"></span>'
+      + '<button type="button" class="cmp-audio" data-c="audio" title="切换播放哪一侧的声音 / 静音">🔊 左声</button>'
+      + '</div>'
       + '<div class="cmp-hint"></div>';
     document.body.appendChild(mask);
     els = {
@@ -307,7 +310,15 @@
       tagA: mask.querySelector('.cmp-taga'),
       tagB: mask.querySelector('.cmp-tagb'),
       title: mask.querySelector('.cmp-title'),
+      modeWipe: mask.querySelector('.cmp-mode[data-c="mode-wipe"]'),
+      modeSide: mask.querySelector('.cmp-mode[data-c="mode-side"]'),
+      verPick: mask.querySelector('.cmp-ver-pick'),
+      selA: mask.querySelector('.cmp-sel-a'),
+      selB: mask.querySelector('.cmp-sel-b'),
+      vbar: mask.querySelector('.cmp-vbar'),
       play: mask.querySelector('.cmp-play'),
+      seek: mask.querySelector('.cmp-seek'),
+      audio: mask.querySelector('.cmp-audio'),
       time: mask.querySelector('.cmp-time'),
       hint: mask.querySelector('.cmp-hint')
     };
@@ -319,22 +330,67 @@
       v.addEventListener('play', paintPlayBtn);
       v.addEventListener('pause', paintPlayBtn);
     });
+    /* 进度条拖动：两路视频实时同步跳转 */
+    if (els.seek) {
+      els.seek.addEventListener('pointerdown', function () { seeking = true; });
+      els.seek.addEventListener('pointerup', function () { seeking = false; });
+      els.seek.addEventListener('change', function () { seeking = false; seekByRatio(Number(els.seek.value) / 1000); });
+      els.seek.addEventListener('input', function () { seekByRatio(Number(els.seek.value) / 1000); });
+    }
+    /* 同节点版本下拉切换：随时换左/右对比哪一版 */
+    if (els.selA) els.selA.addEventListener('change', function () { pickVersion(0, Number(els.selA.value)); });
+    if (els.selB) els.selB.addEventListener('change', function () { pickVersion(1, Number(els.selB.value)); });
     return mask;
   }
 
   function isOpen() { return !!(mask && !mask.hidden); }
   function isVideo() { return !!(cur && cur[0] && cur[0].kind === 'video'); }
 
-  /* 舞台尺寸：以 A 的自然比例铺满视口的 86%×74%（允许放大，看位移更清楚） */
+  /* 同框对比：左右并排、同屏同步播放。两栏按同一个缩放系数摆，尺寸不同也能直接比
+     大小；舞台宽 = 左宽 + 缝 + 右宽，高取较高那栏。 */
+  function sideBoxes() {
+    var a = cur[swapped ? 1 : 0];
+    var b = cur[swapped ? 0 : 1];
+    var dim = function (x) {
+      var w = (x.w && x.h) ? x.w : (x.natW || 1024);
+      var h = (x.w && x.h) ? x.h : (x.natH || 1024);
+      return { w: w || 1024, h: h || 1024 };
+    };
+    var da = dim(a), db = dim(b);
+    var maxH = Math.max(160, (isVideo() ? 0.66 : 0.72) * innerHeight);
+    var maxW = Math.max(120, (innerWidth * 0.92 - SIDE_GAP) / 2);
+    var k = Math.min(maxW / da.w, maxH / da.h, maxW / db.w, maxH / db.h);
+    if (!isFinite(k) || k <= 0) k = 1;
+    var wa = Math.round(da.w * k), ha = Math.round(da.h * k);
+    var wb = Math.round(db.w * k), hb = Math.round(db.h * k);
+    return { wa: wa, ha: ha, wb: wb, hb: hb, W: wa + SIDE_GAP + wb, H: Math.max(ha, hb) };
+  }
+
+  /* 舞台尺寸：滑动模式以 A 的自然比例铺满视口的 86%×74%（允许放大，看位移更清楚）； */
   function fitStage() {
     if (!cur || !els) return;
+    if (mode === 'side') {
+      var sb = sideBoxes();
+      els.stage.style.width = sb.W + 'px';
+      els.stage.style.height = sb.H + 'px';
+      return;
+    }
     var a = cur[swapped ? 1 : 0];
     var w = (a.w && a.h) ? a.w : (a.natW || 1024);
     var h = (a.w && a.h) ? a.h : (a.natH || 1024);
     if (!w || !h) return;
-    var k = Math.min((innerWidth * 0.86) / w, (innerHeight * 0.72) / h);
+    var maxH = isVideo() ? 0.66 : 0.72;
+    var k = Math.min((innerWidth * 0.86) / w, (innerHeight * maxH) / h);
     els.stage.style.width = Math.round(w * k) + 'px';
     els.stage.style.height = Math.round(h * k) + 'px';
+  }
+
+  /* 切换 滑动 / 同框：只换舞台摆法，不重载媒体（正在播的两路不会回 0） */
+  function setMode(m) {
+    mode = (m === 'side') ? 'side' : 'wipe';
+    if (!isOpen()) return;
+    fitStage();
+    paintLayer();
   }
 
   /* ---------------------------- 视频：主时钟 / 同步 ----------------------------
@@ -413,7 +469,84 @@
     if (!els || !isVideo()) return;
     var m = masterVid();
     if (!m) return;
-    els.time.textContent = fmtTime(m.currentTime) + ' / ' + fmtTime(m.duration || 0);
+    var d = m.duration || 0;
+    els.time.textContent = fmtTime(m.currentTime) + ' / ' + fmtTime(d);
+    if (els.seek && !seeking && d > 0 && isFinite(d)) {
+      els.seek.value = String(Math.round(clamp(m.currentTime / d, 0, 1) * 1000));
+    }
+  }
+
+  function seekByRatio(ratio) {
+    if (!isVideo() || !els) return;
+    var m = masterVid();
+    if (!m) return;
+    var d = m.duration || 0;
+    if (!isFinite(d) || d <= 0) return;
+    var t = clamp(ratio, 0, 1) * Math.max(0, d - 0.001);
+    try { m.currentTime = t; } catch (e) { }
+    alignSlave(true);
+    paintTime();
+  }
+
+  function applyAudio() {
+    if (!els || !isVideo()) return;
+    els.vidA.muted = (audioSrc !== 'left');
+    els.vidB.muted = (audioSrc !== 'right');
+    if (els.audio) {
+      els.audio.textContent = audioSrc === 'left' ? '🔊 左声'
+        : (audioSrc === 'right' ? '🔊 右声' : '🔇 静音');
+    }
+  }
+
+  function cycleAudio() {
+    audioSrc = audioSrc === 'left' ? 'right' : (audioSrc === 'right' ? 'mute' : 'left');
+    applyAudio();
+  }
+
+  function paintVersionPickers() {
+    if (!els || !els.verPick) return;
+    var on = !!(versionPool && versionPool.length >= 2);
+    els.verPick.hidden = !on;
+    if (!on) return;
+    var opts = versionPool.map(function (v, i) {
+      return '<option value="' + i + '">' + esc(v.name) + '</option>';
+    }).join('');
+    if (els.selA.dataset.sig !== opts) {
+      els.selA.innerHTML = opts;
+      els.selB.innerHTML = opts;
+      els.selA.dataset.sig = opts;
+    }
+    var leftIdx = swapped ? versionIdx[1] : versionIdx[0];
+    var rightIdx = swapped ? versionIdx[0] : versionIdx[1];
+    els.selA.value = String(leftIdx);
+    els.selB.value = String(rightIdx);
+  }
+
+  function pickVersion(side, idx) {
+    if (!versionPool || idx < 0 || idx >= versionPool.length) return;
+    var slot = (side === 0) ? (swapped ? 1 : 0) : (swapped ? 0 : 1);
+    versionIdx[slot] = idx;
+    var wasPlaying = playing();
+    var keepT = (isVideo() && els && masterVid()) ? (masterVid().currentTime || 0) : 0;
+    cur = [
+      Object.assign({}, versionPool[versionIdx[0]]),
+      Object.assign({}, versionPool[versionIdx[1]])
+    ];
+    pendingPlay = isVideo() && wasPlaying;
+    paintLayer();
+    probeSize(cur[0], function () {
+      probeSize(cur[1], function () {
+        if (!cur) return;
+        fitStage();
+        paintLayer();
+        if (isVideo() && keepT > 0) {
+          try { masterVid().currentTime = keepT; } catch (e) { }
+          alignSlave(true);
+        }
+        paintTime();
+        maybeAutoPlay();
+      });
+    });
   }
 
   /* 逐帧退进（, / .）：同帧比对用。步长按 24fps 取（H3 出片是 24fps；
@@ -476,30 +609,61 @@
     var a = cur[swapped ? 1 : 0];
     var b = cur[swapped ? 0 : 1];
     var vid = a.kind === 'video';
-    if (mask) mask.classList.toggle('is-video', vid);
+    var side = mode === 'side';
+    if (mask) {
+      mask.classList.toggle('is-video', vid);
+      mask.classList.toggle('cmp-side', side);
+    }
     els.imgA.style.display = vid ? 'none' : '';
     els.imgB.style.display = vid ? 'none' : '';
     els.vidA.style.display = vid ? '' : 'none';
     els.vidB.style.display = vid ? '' : 'none';
     if (vid) {
-      /* 音频：两路同时出声只会互相盖住，右路静音（左路是主时钟，声音跟着它走） */
-      els.vidB.muted = true;
-      els.vidA.muted = false;
+      applyAudio();
       setSrc(els.vidA, a.url, 'video');
       setSrc(els.vidB, b.url, 'video');
     } else {
       setSrc(els.imgA, a.url, 'image');
       setSrc(els.imgB, b.url, 'image');
     }
+    /* 同框模式：左栏 = A、右栏 = B，两栏按同一缩放系数并排摆；滑动模式清掉内联
+       盒位，交回 CSS 的 inset:0 铺满同一舞台。 */
+    var actA = vid ? els.vidA : els.imgA;
+    var actB = vid ? els.vidB : els.imgB;
+    var setBox = function (el, x, w, h) {
+      if (!el || !el.style) return;
+      el.style.left = x + 'px';
+      el.style.top = '0px';
+      el.style.right = 'auto';
+      el.style.bottom = 'auto';
+      el.style.width = w + 'px';
+      el.style.height = h + 'px';
+    };
+    var clearBox = function (el) {
+      if (!el || !el.style) return;
+      el.style.left = el.style.top = el.style.right = el.style.bottom = '';
+      el.style.width = el.style.height = '';
+    };
+    if (side) {
+      var sb = sideBoxes();
+      [els.imgA, els.imgB, els.vidA, els.vidB].forEach(clearBox);
+      setBox(actA, 0, sb.wa, sb.ha);
+      setBox(actB, sb.wa + SIDE_GAP, sb.wb, sb.hb);
+    } else {
+      [els.imgA, els.imgB, els.vidA, els.vidB].forEach(clearBox);
+    }
     /* 分割线在 pct%：线左边露 A、线右边露 B。B 是叠在上面的那层，
        所以只保留它的右半段（inset 的第四个值 = 从左边裁掉多少）。
        2026-12-09 修：原先写成 `inset(0 (100-pct)% 0 0)`（保留 B 的左半段），
-       结果线左边露的是 B、右边露的是 A —— 和左右两个标签正好反了。 */
-    var clip = 'inset(0 0 0 ' + pct + '%)';
-    /* clip 加在「上层那层」上：图片对比加给 imgB，视频对比加给 vidB */
+       结果线左边露的是 B、右边露的是 A —— 和左右两个标签正好反了。
+       同框模式两栏分开摆，不做裁切。 */
+    var clip = side ? '' : ('inset(0 0 0 ' + pct + '%)');
+    /* clip 加在「上层那层」上：图片对比加给 imgB，视频对比加给 vidB；同框模式下 clip 为空串 */
     els.imgB.style.clipPath = vid ? '' : clip;
     els.vidB.style.clipPath = vid ? clip : '';
     els.line.style.left = pct + '%';
+    if (els.modeWipe) els.modeWipe.classList.toggle('on', !side);
+    if (els.modeSide) els.modeSide.classList.toggle('on', side);
     /* 标签带分辨率和时长：超分前后（1024×1824 vs 4168×7424）这类对比，光看画面
        看不出倍数；视频再补时长，两段不一样长时一眼知道差在哪。 */
     var size = function (x) {
@@ -511,12 +675,18 @@
     els.tagB.textContent = b.name + (size(b) ? ' · ' + size(b) : '');
     els.title.innerHTML = esc(a.name) + (size(a) ? ' <i>' + size(a) + '</i>' : '')
       + ' <em>⇄</em> ' + esc(b.name) + (size(b) ? ' <i>' + size(b) + '</i>' : '');
+    if (els.vbar) els.vbar.hidden = !vid;
     if (els.play) els.play.hidden = !vid;
     if (els.time) els.time.hidden = !vid;
+    paintVersionPickers();
     if (els.hint) {
-      els.hint.textContent = vid
-        ? '空格 播放/暂停 · 拖动分割线滑动对比 · ←/→ 微调 · , / . 逐帧退进 · A / B 整幅对照 · Esc 关闭'
-        : '拖动分割线滑动对比 · ←/→ 微调（Shift 大步）· A / B 整幅对照 · Esc 关闭';
+      els.hint.textContent = side
+        ? (vid
+          ? '同框对比：左右并排同步播放 · 空格 播放/暂停 · 进度条同步跳转 · , / . 逐帧退进 · S 交换左右 · Esc 关闭'
+          : '同框对比：左右并排同屏查看 · S 交换左右 · Esc 关闭')
+        : (vid
+          ? '空格 播放/暂停 · 拖动分割线滑动对比 · 进度条同步跳转 · ←/→ 微调 · , / . 逐帧退进 · A / B 整幅对照 · Esc 关闭'
+          : '拖动分割线滑动对比 · ←/→ 微调（Shift 大步）· A / B 整幅对照 · Esc 关闭');
     }
     paintPlayBtn();
   }
@@ -550,11 +720,16 @@
     im.src = item.url;
   }
 
-  function open(pairs) {
+  function open(pairs, opts) {
     if (!pairs || pairs.length !== 2) return;
     pauseBoth();                      /* 上一对如果还在播，先停掉 */
     cur = pairs;
+    versionPool = (opts && Array.isArray(opts.versions) && opts.versions.length >= 2) ? opts.versions : null;
+    versionNodeId = (opts && opts.nodeId) ? String(opts.nodeId) : '';
+    versionIdx = (opts && Array.isArray(opts.indices)) ? opts.indices.slice(0, 2) : [0, 1];
+    audioSrc = 'left';
     swapped = false;
+    mode = (opts && opts.mode === 'side') ? 'side' : 'wipe';
     pct = 50;
     /* 视频对比一打开就同步播放（用户：「视频还可以同步播放」）。两路元数据
        都回来才起播 —— 先播的那一路会自己往前跑，另一路后到就错位了。 */
@@ -574,21 +749,36 @@
     fitStage();                       /* 尺寸没回来前先按兜底比例摆好，不闪跳 */
     paintTime();
     maybeAutoPlay();                  /* 两路已经缓存过（同一对再打开）时元数据不会重发 */
-    paintBar();
+  }
+
+  /* 单节点多版本滑动对比：默认比最新版（vN）vs 次新版（vN-1），弹窗顶栏可切换任意两版 */
+  function compareVersions(nodeId, idxA, idxB) {
+    var n = nodeById(nodeId);
+    var list = versionsOf(n);
+    if (list.length < 2) {
+      toast('至少需要 2 个同类版本才能滑动对比', true);
+      return false;
+    }
+    var ia = (typeof idxA === 'number' && idxA >= 0 && idxA < list.length) ? idxA : 0;
+    var ib = (typeof idxB === 'number' && idxB >= 0 && idxB < list.length && idxB !== ia)
+      ? idxB : (ia === 0 ? 1 : 0);
+    open([Object.assign({}, list[ia]), Object.assign({}, list[ib])],
+         { versions: list, nodeId: nodeId, indices: [ia, ib] });
+    return true;
   }
 
   function close() {
-    cancelAuto();                 /* 关掉时把还没弹的自动对比一并撤掉 */
     if (!mask) return;
-    /* 记下这一对：还选着它就别再自动弹（用户是主动关掉的） */
-    dismissedKey = keyOf(cur);
     pendingPlay = false;
     pauseBoth();
     mask.hidden = true;
     cur = null;
+    versionPool = null;
+    versionNodeId = '';
     swapped = false;
+    mode = 'wipe';
     dragging = false;
-    paintBar();
+    seeking = false;
   }
 
   function setPct(clientX) {
@@ -607,6 +797,7 @@
     if (isOpen() && (t === mask || t.closest('.cmp-mask'))) {
       var act = t.closest('[data-c]');
       if (act) {
+        if (act.tagName === 'SELECT') return;
         e.preventDefault();
         e.stopPropagation();
         var what = act.dataset.c;
@@ -617,21 +808,17 @@
           paintLayer();
           alignSlave(true);
         }
+        else if (what === 'mode-wipe') { if (mode !== 'wipe') setMode('wipe'); }
+        else if (what === 'mode-side') { if (mode !== 'side') setMode('side'); }
         else if (what === 'play') togglePlay();
-        /* handle 的 pointerdown 才启动拖动，click 不另作处理 */
+        else if (what === 'prev') { pauseBoth(); nudge(-FRAME_STEP); }
+        else if (what === 'next') { pauseBoth(); nudge(FRAME_STEP); }
+        else if (what === 'audio') cycleAudio();
+        /* handle / select 各自有专属事件，click 不拦截 */
         return;
       }
       if (t === mask) { close(); }       /* 只有点到遮罩空白才关，点舞台不关 */
       return;
-    }
-    /* 入口胶囊 */
-    var btn = t.closest('.cmp-bar [data-c="compare"]');
-    if (btn) {
-      e.preventDefault();
-      e.stopPropagation();
-      var pair = mediaPair();
-      if (!pair) { toast('选中里没有两张同类的媒体（都是图 / 都是视频）', true); return; }
-      open(pair);
     }
   }
 
@@ -656,11 +843,9 @@
     var k = e.key;
     if (k === 'Control' || k === 'Meta') {
       ctrlHeld = true;
-      cancelAuto();               /* 又开始多选手势：还没弹的对比撤销 */
       setPassthrough(true);
       return;
     }
-    if ((k === 'Escape' || k === 'Esc') && autoTimer) cancelAuto();
     if (!isOpen()) return;
     if (k === 'Escape' || k === 'Esc') {
       /* 只关浮层，不让 msel 的 Esc 顺手把选中集清空 —— 关掉还能再点开看，
@@ -687,7 +872,7 @@
         return;
       }
     }
-    if (k === 'ArrowLeft' || k === 'ArrowRight') {
+    if (mode === 'wipe' && (k === 'ArrowLeft' || k === 'ArrowRight')) {
       e.preventDefault();
       e.stopPropagation();
       var step = e.shiftKey ? 10 : 1;
@@ -696,8 +881,9 @@
       return;
     }
     /* A / B：整幅看 A 或 B（反复按 A、B 就是原图对照，位移最容易被眼睛抓住）。
-       pct 是「线左边露 A 的比例」：全看 A = 线推到最右（100），全看 B = 推到最左（0）。 */
-    if (k === 'a' || k === 'A' || k === 'b' || k === 'B') {
+       pct 是「线左边露 A 的比例」：全看 A = 线推到最右（100），全看 B = 推到最左（0）。
+       同框模式两栏并排摆，不做整幅切换。 */
+    if (mode === 'wipe' && (k === 'a' || k === 'A' || k === 'b' || k === 'B')) {
       e.preventDefault();
       e.stopPropagation();
       pct = (k === 'a' || k === 'A') ? 100 : 0;
@@ -713,31 +899,13 @@
     }
   }
 
-  /* 选中集变化：两个同类就自动开对比；换了一对才允许再自动开。
-     Ctrl/⌘ 多选手势延后一点：让用户来得及点第三张 / 起手拖批量，
-     期间任何 mousedown 或新的选中集变化都撤销，避免浮层抢走画布。
-     paintBar 顺带把胶囊的显隐与位置跟上（撤销后还可手动点它对比）。 */
-  function onSelChange(e) {
+  /* 选中集变化（UX 1）：**不自动弹**——对比只由多选浮条「对比」按钮 /
+     右键菜单显式打开。这里只收尾：浮层开着但选中已经不是那一对时关掉，
+     否则屏幕上留着一对「已经没选中」的图。 */
+  function onSelChange() {
+    if (!isOpen() || versionPool) return;
     var pair = mediaPair();
-    var key = keyOf(pair);
-    if (key !== selKey) {          /* 选中集真的变了（不是 autoOpen 自己引起的刷新） */
-      selKey = key;
-      dismissedKey = '';
-    }
-    /* 选中集换了、已经不是浮层里那一对：收掉，否则屏幕上留着一对「已经没选中」的图 */
-    if (isOpen() && (!pair || keyOf(cur) !== key)) close();
-    paintBar();
-    cancelAuto();
-    if (!pair || !key || key === dismissedKey || isOpen()) return;
-    var panel = document.getElementById('panel');
-    if (panel && !panel.hidden) return;
-    var multi = !!(e && e.detail && e.detail.multi);
-    if (!multi) { autoOpen(pair, key); return; }
-    autoTimer = setTimeout(function () {
-      autoTimer = 0;
-      var now = mediaPair();
-      autoOpen(now, keyOf(now));
-    }, 900);
+    if (!pair || keyOf(cur) !== keyOf(pair)) close();
   }
 
   function onKeyUp(e) {
@@ -746,10 +914,8 @@
     setPassthrough(false);        /* 松手才恢复实体浮层，这时多选已经结束 */
   }
 
-  function onWinMove() { if (!isOpen()) paintBar(); }
   function onResize() {
     if (isOpen()) { fitStage(); paintLayer(); }
-    else paintBar();
   }
 
   /* ------------------------------- 启动 ------------------------------- */
@@ -766,16 +932,10 @@
     if (window.__cmp2) return;
     injectCss();
     document.addEventListener('click', onClick, true);
-    /* 延迟期间又有鼠标动作 = 用户还在多选/拖拽，撤销自动对比，别抢画布 */
-    document.addEventListener('mousedown', function (e) {
-      if (e.button === 0) cancelAuto();
-    }, true);
     /* Esc / 方向键挂在 window 捕获阶段：msel 的 Esc（清空选中）挂在 document 捕获，
        同元素同阶段按注册顺序，这里必须抢在它前面，否则关浮层会顺手清掉选中集。 */
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
-    window.addEventListener('mousemove', onWinMove, true);
-    window.addEventListener('wheel', onWinMove, { capture: true, passive: true });
     window.addEventListener('resize', onResize);
     window.addEventListener('msel:change', onSelChange);
     /* line 的事件绑在浮层容器上（委托）：ensureMask 重建也不丢 */
@@ -784,8 +944,6 @@
     document.addEventListener('pointerup', onLineUp, true);
     document.addEventListener('pointercancel', onLineUp, true);
 
-    paintBar();
-
     window.__cmp2 = {
       version: VERSION,
       open: function () {
@@ -793,14 +951,25 @@
         if (p) open(p);
         else toast('选中里没有两张同类的媒体（都是图 / 都是视频）', true);
       },
+      /* 同框对比：左右并排、同屏同步播放（浮层右上角也能在 滑动 / 同框 间切换） */
+      openSide: function () {
+        var p = mediaPair();
+        if (p) open(p, { mode: 'side' });
+        else toast('选中里没有两张同类的媒体（都是图 / 都是视频）', true);
+      },
       /* 右键菜单入口：按两个 id 直接比，不要求它们在选中集里。
-         任一没媒体、或两者不同类，就回 false，由调用方决定提示什么。 */
-      compare: function (ida, idb) {
+         opts.mode 可传 'side' 开同框；任一没媒体、或两者不同类，就回 false，
+         由调用方决定提示什么。 */
+      compare: function (ida, idb, opts) {
         var p = pairOf(ida, idb);
         if (!p) return false;
-        open(p);
+        open(p, opts);
         return true;
       },
+      compareVersions: compareVersions,
+      modeOf: function () { return mode; },
+      setMode: setMode,
+      versionsOf: function (id) { return versionsOf(nodeById(id)); },
       pairOf: pairOf,
       mediaOf: mediaOf,
       imageUrlOf: imageUrlOf,

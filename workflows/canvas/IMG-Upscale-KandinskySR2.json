@@ -1,71 +1,40 @@
 {
   "1": {
+    "_meta": {
+      "title": "输入图片"
+    },
     "class_type": "LoadImage",
     "inputs": {
       "image": "example_input_image.png"
-    },
-    "_meta": {
-      "title": "输入图片"
-    }
-  },
-  "10": {
-    "class_type": "KandinskyImageSR2Loader",
-    "inputs": {
-      "model_name": "model-kandinsky-sr2-1.safetensors",
-      "compute_dtype": "auto",
-      "fast_gelu_fusion": false,
-      "exact_mode": false
-    },
-    "_meta": {
-      "title": "加载超分模型"
-    }
-  },
-  "11": {
-    "class_type": "VAELoader",
-    "inputs": {
-      "vae_name": "model-kandinsky-sr2-vae.safetensors"
-    },
-    "_meta": {
-      "title": "FLUX.1 VAE"
     }
   },
   "2": {
+    "_meta": {
+      "title": "图像超分"
+    },
     "class_type": "KandinskyImageSR2Upscale",
     "inputs": {
+      "creativity": 4,
       "image": [
         "1",
         0
       ],
-      "model": [
-        "10",
-        0
-      ],
-      "vae": [
-        "11",
-        0
-      ],
-      "upscale_factor": "4",
-      "creativity": 4,
-      "overlap": 0.25,
-      "tile_batch_size": 1,
-      "one_step_t_override": "auto",
-      "vae_decode_mode": "fast_pixel_blend"
-    },
-    "_meta": {
-      "title": "图像超分"
+      "memory_mode": "low_vram",
+      "model": "model-kandinsky-sr2-1.safetensors",
+      "upscale_factor": "x4"
     }
   },
   "3": {
+    "_meta": {
+      "title": "保存超分结果"
+    },
     "class_type": "SaveImage",
     "inputs": {
+      "filename_prefix": "upscale/kandinsky-sr2-%year%%month%%day%-%hour%%minute%%second%",
       "images": [
         "2",
         0
-      ],
-      "filename_prefix": "upscale/kandinsky-sr2-%year%%month%%day%-%hour%%minute%%second%"
-    },
-    "_meta": {
-      "title": "保存超分结果"
+      ]
     }
   }
 }

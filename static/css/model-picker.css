@@ -49,6 +49,38 @@
   color: inherit; font: inherit; font-size: 13px;
 }
 
+.mp-taskwrap { display: flex; flex-direction: column; gap: 5px; flex: none; }
+.mp-taskwrap[hidden] { display: none; }
+.mp-taskrow { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.mp-tchip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 11px; border-radius: 999px; cursor: pointer; font-size: 12px;
+  border: 1px solid var(--line2, var(--h3-line-2, rgba(255, 255, 255, .13)));
+  background: var(--card2, var(--h3-card-2, #101013));
+  color: var(--text2, var(--h3-text-2, #a7a7b0)); white-space: nowrap;
+}
+.mp-tchip em {
+  font-style: normal; font-size: 10.5px; opacity: .65;
+  font-variant-numeric: tabular-nums;
+}
+.mp-tchip:hover { color: var(--text, var(--h3-text, #ececef)); }
+.mp-tchip.on {
+  color: var(--tone-accent, var(--accent, var(--h3-accent, #8fb6ff)));
+  border-color: var(--tone-accent, var(--accent, var(--h3-accent, #8fb6ff)));
+  background: var(--accent-soft, var(--h3-accent-soft, rgba(91, 140, 255, .16)));
+}
+.mp-taskhint {
+  font-size: 11px; line-height: 1.4;
+  color: var(--text3, var(--h3-text-3, #6f6f7a));
+}
+.mp-mtags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 1px; }
+.mp-mtags i {
+  font-style: normal; font-size: 10px; line-height: 1.5; padding: 0 6px;
+  border-radius: 999px; white-space: nowrap;
+  border: 1px solid var(--line2, var(--h3-line-2, rgba(255, 255, 255, .13)));
+  color: var(--text2, var(--h3-text-2, #a7a7b0));
+}
+
 .mp-tabs { display: flex; gap: 6px; flex-wrap: wrap; flex: none; }
 .mp-tab {
   padding: 5px 12px; border: 1px solid transparent; border-radius: 999px;
@@ -123,6 +155,10 @@
   overflow: hidden;
 }
 .mp-note { font-size: 10.5px; color: var(--text3, var(--h3-text-3, #6f6f7a)); }
+
+/* 「自动（推荐）」卡：区分度靠图标，不另起一套配色（复用 mp-card 的 on 态） */
+.mp-card-auto { grid-column: 1 / -1; }
+.mp-ico-auto { background: var(--accent-soft, var(--h3-accent-soft, rgba(91, 140, 255, .16))); color: var(--tone-accent, var(--accent, var(--h3-accent, #8fb6ff))); }
 
 .mp-empty, .mp-loading {
   grid-column: 1 / -1; padding: 40px 10px; text-align: center;

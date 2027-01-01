@@ -2,14 +2,20 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="theme-color" content="#0f6e56">
 <title>总览</title>
 <link rel="stylesheet" href="/static/css/shell.css">
 <link rel="stylesheet" href="/static/css/canvas-dialog.css">
 <link rel="stylesheet" href="/static/css/app-nav.css">
 <link rel="stylesheet" href="/static/css/home.css">
+<link rel="stylesheet" href="/static/css/home-hub.css">
+<link rel="stylesheet" href="/static/css/model-picker.css">
 <link rel="stylesheet" href="/static/css/home-banner.css">
+<link rel="stylesheet" href="/static/css/ux-global.css">
+<link rel="stylesheet" href="/static/css/mobile.css">
 <script src="/static/js/theme-registry.js"></script>
 <script src="/static/js/site-theme.js"></script>
 </head>
@@ -33,7 +39,7 @@
 
     <div class="side-foot">
       <div class="side-meta" title="版本由服务端 /api/edition 提供">
-        <span id="appVersion">v0.2.0</span>
+        <span id="appVersion">v—</span>
       </div>
     </div>
   </aside>
@@ -46,16 +52,22 @@
       <span class="home-crumb">总览</span>
       <span class="count" id="crumbCount">正在读取…</span>
       <div class="spacer"></div>
-      <form class="hero-search" id="heroSearch" autocomplete="off">
+      <div class="home-task-mount" id="homeTaskMount"></div>
+      <form class="hero-search" id="heroSearch" role="search" aria-label="全局搜索" autocomplete="off">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <input id="heroQ" placeholder="搜画布、灵感、提示词…" aria-label="搜索画布、灵感与提示词"
+        <input id="heroQ" placeholder="全局搜索 · 画布、素材、灵感、应用…" aria-label="全局搜索" maxlength="160" enterkeyhint="search"
                role="combobox" aria-autocomplete="list" aria-controls="homeMatches" aria-expanded="false">
         <kbd class="hero-kbd">Ctrl K</kbd>
-        <button type="submit" class="hero-go" title="搜索">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h13M12 5l7 7-7 7"/></svg>
-        </button>
-        <!-- 输入即筛：画布与灵感各取前几条；回车仍然直达市集（?q=） -->
-        <div id="homeMatches" role="listbox" aria-label="搜索结果" hidden></div>
+        <button type="button" class="hm-clear" aria-label="清空搜索" hidden>×</button>
+        <div id="homeSearchPanel" hidden>
+          <div class="hm-scopes" role="group" aria-label="搜索范围"></div>
+          <div id="homeMatches" role="listbox" aria-label="搜索结果"></div>
+          <div class="hm-foot">
+            <span role="status" aria-live="polite"></span>
+            <div class="hm-pager" hidden><button type="button" data-step="-1">上一页</button><button type="button" data-step="1">下一页</button></div>
+            <span class="hm-keys">↑ ↓ 选择　↵ 打开　Esc 关闭</span>
+          </div>
+        </div>
       </form>
       <!-- 桌面壳里在浏览器打开同一份服务：地址取 location.origin，端口跟着实际监听走，
            不写死 3200。浏览器里本就是网页版，这个入口隐藏。 -->
@@ -68,8 +80,122 @@
 
     <div class="home-scroll" id="homeScroll">
 
-      <!-- ------------------------------- 首屏 ------------------------------- -->
-      <div class="banner-wrap">
+      <!-- ------------------------ 首屏：多功能创作综合台（默认） ------------------------ -->
+      <section class="home-hub-wrap" id="homeHubWrap" aria-label="多功能创作综合台">
+        <div class="hub-inner">
+          <div class="hub-head">
+            <h1 class="hub-heading">今天想创作点什么？</h1>
+            <div class="hub-mode-switch" role="group" aria-label="创作模式">
+              <button type="button" class="hub-mode-btn on" data-hub-mode="gen" aria-pressed="true">生成</button>
+              <button type="button" class="hub-mode-btn" data-hub-mode="canvas" aria-pressed="false">画布</button>
+            </div>
+          </div>
+
+          <!-- 模式 1：多功能生成综合台 -->
+          <div class="hub-stage" id="hubGenStage">
+            <div class="hub-tabs-bar">
+              <div class="hub-tabs" role="tablist" aria-label="AI 创作类型">
+                <button type="button" class="hub-tab on" data-hub-tab="agent" role="tab" aria-selected="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M9.5 16.2c.8.6 1.6.9 2.5.9s1.7-.3 2.5-.9"/></svg>
+                  <span>AI Agent</span>
+                </button>
+                <button type="button" class="hub-tab" data-hub-tab="image" role="tab" aria-selected="false"><span>AI图片</span></button>
+                <button type="button" class="hub-tab" data-hub-tab="video" role="tab" aria-selected="false"><span>AI视频</span></button>
+                <button type="button" class="hub-tab" data-hub-tab="audio" role="tab" aria-selected="false"><span>AI 音频</span></button>
+              </div>
+              <button type="button" class="hub-tab-extra" data-settings-open="1" data-settings-tab="banner" title="首页顶部外观 / 切换经典横幅" aria-label="自定义首页顶部">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2.4"/><path d="M7 20h10M8 10h8M8 13.5h5"/></svg>
+                <span>经典横幅</span>
+              </button>
+            </div>
+
+            <div class="hub-card" id="hubCard">
+              <p class="hub-sub" id="hubSub">先和 Agent 聊清意图：咨询直接回答，要执行先给确认卡，你点头才建画布。</p>
+
+              <div class="hub-box" id="hubBox">
+                <div class="hub-atts" id="hubAtts" hidden></div>
+                <div class="hub-cpa-bar" id="hubCpaBar" hidden>
+                  <div class="hub-cpa-actions">
+                    <button type="button" class="hub-cpa-btn" data-hub-cpa="expand" title="把短想法扩成可生成的提示词">AI 扩写</button>
+                    <button type="button" class="hub-cpa-btn" data-hub-cpa="adapt" title="改写成 H3 六段式" hidden>H3 适配</button>
+                    <button type="button" class="hub-cpa-btn" data-hub-cpa="translate" title="只翻译，不改结构">翻译</button>
+                    <button type="button" class="hub-cpa-btn" data-hub-cpa="polish" title="理顺镜头与动词，不新增事实">润色</button>
+                    <button type="button" class="hub-cpa-undo" id="hubCpaUndo" hidden>撤销</button>
+                  </div>
+                  <div class="hub-cpa-picks">
+                    <select class="hub-cpa-sel" id="hubCpaLang" title="翻译目标语言">
+                      <option value="auto">自动互译</option>
+                      <option value="zh">译中文</option>
+                      <option value="en">译英文</option>
+                    </select>
+                    <select class="hub-cpa-sel hub-cpa-model" id="hubCpaModel" title="用哪个已配置的大模型"></select>
+                  </div>
+                </div>
+                <div class="hub-prompt-wrap" id="hubPromptWrap">
+                  <textarea id="hubPrompt" class="hub-input" rows="3" placeholder="一本 6 页水彩绘本，讲述小狐狸学习分享的故事" aria-label="输入创作想法或提示词"></textarea>
+                  <div class="hub-ovl" id="hubOvl" hidden aria-hidden="true"></div>
+                  <span class="hub-count" id="hubCount" hidden></span>
+                </div>
+                <input type="file" id="hubFileInput" multiple hidden>
+                <div class="hub-toolbar">
+                  <div class="hub-tools-l">
+                    <button type="button" class="hub-icon-btn" id="hubAttachBtn" title="上传参考图或文档给 AI Agent" aria-label="上传附件">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.49a1.5 1.5 0 0 1-2.12-2.12l7.78-7.78"/></svg>
+                    </button>
+                    <div class="hub-sel-wrap">
+                      <button type="button" class="hub-pill-sel" id="hubModelBtn" aria-haspopup="listbox" aria-expanded="false">
+                        <svg class="hub-sp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/></svg>
+                        <span id="hubModelLabel">自动（推荐）</span>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+                      </button>
+                      <div class="hub-pop" id="hubPop" role="listbox" hidden></div>
+                    </div>
+                    <div id="hubExtraCtrl" class="hub-tools-l"></div>
+                  </div>
+                  <div class="hub-tools-r">
+                    <button type="button" class="hub-send" id="hubSendBtn" title="开始创作（Enter）" aria-label="开始创作">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="hub-agent-tools" id="hubAgentTools" hidden></div>
+              <div class="hub-live" id="hubLive" hidden></div>
+              <div class="hub-chips" id="hubChips"></div>
+              <div class="hub-foot-cta" id="hubFootCta"></div>
+            </div>
+          </div>
+
+          <!-- 模式 2：画布快建 -->
+          <div class="hub-stage" id="hubCanvasStage" hidden>
+            <div class="hub-card hub-canvas-card is-round-tl">
+              <p class="hub-sub">给新画布起个名字，或直接选择起步方式进入无限画布。</p>
+              <div class="hub-canvas-row">
+                <input id="hubCanvasTitle" type="text" maxlength="60" placeholder="输入画布名称（留空默认「画布」），回车立即进入分镜台…" aria-label="新建画布名称">
+                <button type="button" class="hub-send" id="hubCanvasGo" title="创建画布并进入分镜台" aria-label="创建画布">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+                </button>
+              </div>
+              <div class="hub-chips">
+                <button type="button" class="hub-chip" id="hubBlankCanvasBtn"><span>＋ 新建空白画布</span></button>
+                <a class="hub-chip" href="/asset-manager.html?tab=market"><span>灵感市集</span></a>
+                <a class="hub-chip" href="/canvas-list.html"><span>全部画布</span></a>
+                <a class="hub-chip" href="/asset-manager.html"><span>素材库</span></a>
+              </div>
+              <div class="hub-stats-line" aria-label="工作区概览">
+                <span><b id="hubStCanvas">—</b> 画布</span>
+                <span><b id="hubStInsp">—</b> 灵感配方</span>
+                <span><b id="hubStAsset">—</b> 素材</span>
+                <span><b id="hubStSource">—</b> 提示词来源</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ------------------------------- 经典横幅（外观设置可选切回） ------------------------------- -->
+      <div class="banner-wrap" id="homeBannerWrap" hidden>
       <section class="home-hero" data-style="wave" data-size="standard" aria-label="首页横幅">
         <img class="bn-art" alt="" hidden>
         <button class="bn-edit" data-settings-open="1" data-settings-tab="banner" title="配置首页横幅" aria-label="配置首页横幅">
@@ -152,7 +278,7 @@
         <div class="home-foot-l">
           <span>听音</span>
           <span class="dot">·</span>
-          <span id="footVer">v0.2.0</span>
+          <span id="footVer">v—</span>
           <span class="dot">·</span>
           <span>本地运行，数据不出这台机器</span>
         </div>
@@ -172,6 +298,9 @@
 <script src="/static/js/settings-modal.js"></script>
 <script src="/static/js/app-nav.js" defer></script>
 <script src="/static/js/home.js" defer></script>
+<script src="/static/js/canvas-activity.js" defer></script>
+<script src="/static/js/home-hub.js" defer></script>
+<script src="/static/js/model-picker.js" defer></script>
 <script type="module" src="/static/js/home-banner.js"></script>
 <!-- 版本行的「网盘下载」入口（与其它页同一份实现，链接只从 /api/dist 取） -->
 <script src="/static/js/side-dist.js" defer></script>

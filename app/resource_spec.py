@@ -631,9 +631,9 @@ def tool_status(node: dict, class_id: str, mode: Optional[dict],
            "provider": "", "modes": [], "modes_source": "", "billing": "",
            "needs_config": False, "compatible": True, "reason": "", "level": ""}
     if not raw:
+        if str(node.get("type") or "").strip() == "longform": return out  # 长视频节点走配方，不要求单镜 workflow 绑定
         if mode and mode.get("needs_model_modes"):
-            out.update({"compatible": False, "level": "warn",
-                        "reason": f"未绑定{binding['label']}，将按默认项运行"})
+            out.update({"compatible": False, "level": "warn", "reason": f"未绑定{binding['label']}，将按默认项运行"})
         return out
     if isinstance(model, dict):
         # 调用方已经解析过，这里不重复查目录，但要把「靠什么键认出来的」说清楚
@@ -750,6 +750,7 @@ def tools_for(class_id: str, mode: Optional[dict] = None,
     rows = _catalog_rows(binding["kinds"])
     need = [str(m) for m in (mode or {}).get("needs_model_modes") or []]
     current = tool_status(node or {}, class_id, mode)
+    primary, edit_id = _type_defaults(class_id)
     out = []
     taken: set[str] = set()
     for row in rows:
@@ -788,7 +789,10 @@ def tools_for(class_id: str, mode: Optional[dict] = None,
             "base_lora": bool((row.get("request") or {}).get("base_lora")),
             "base_lora_match": dict((((row.get("request") or {}).get("base_lora") or {})
                                      .get("match") or {})),
-            "default": bool(row.get("default")),
+            # 按节点类型的注册表默认（t2i/i2i/…）：用户换过模型后这里跟着变，
+            # 注册表读不到才退回目录条目的 default 标记
+            "default": (str(row.get("id") or "") == primary) if primary else bool(row.get("default")),
+            "edit_default": bool(edit_id) and str(row.get("id") or "") == edit_id,
             "current": str(row.get("id") or "") == current.get("id"),
             # 4K 等档位是否超出这个模型的声明能力：只给提示，不删档、不夹值
             "size_over_cap": _image_size_over_cap(row) if class_id == "image" else {},
@@ -812,8 +816,26 @@ def _catalog_rows(kinds: Iterable[str]) -> list[dict]:
     except Exception:  # noqa: BLE001
         return []
     wanted = {str(k) for k in kinds}
-    rows = gen_catalog.models(include_hidden=True)
+    # on_canvas=True：应用里关了「上画布节点」的条目不出现在画布工具下拉里
+    rows = gen_catalog.models(include_hidden=True, on_canvas=True)
     return [row for row in rows if not wanted or str(row.get("kind") or "") in wanted]
+
+
+# 画布节点类型 → 能力槽位（主默认 / 第二默认）：图片节点按文生图与图片编辑分两套
+_TYPE_SLOTS = {"image": ("t2i", "i2i"), "video": ("video-h3", ""), "audio": ("audio", "")}
+
+
+def _type_defaults(class_id: str) -> tuple[str, str]:
+    """这类节点当前的默认工作流 id（注册表槽位默认；读不到就空，退回目录标记）。"""
+    primary, second = _TYPE_SLOTS.get(class_id, ("", ""))
+    if not primary:
+        return "", ""
+    try:
+        from . import workflow_registry
+        return (workflow_registry.default_for_kind(primary),
+                workflow_registry.default_for_kind(second) if second else "")
+    except Exception:  # noqa: BLE001 - 注册表坏了只退旧口径，不拦工具列表
+        return "", ""
 
 
 def needs_source(row: dict) -> bool:
@@ -875,6 +897,31 @@ def _enum_aligned(entries: dict, row: dict, name: str, value: Any) -> Any:
         return value
     fixed = workflow_vars.loosen_enum(value, options)
     return value if fixed is None else fixed
+
+
+def _scaled_value(entries: dict, name: str, value: Any) -> Any:
+    """单落点参数的单位换算（契约 entry 的 scale），与 vars 通道同一换算器。
+
+    compose 把值直写节点补丁，绕过 `workflow_spec.normalize` 的换算：
+    kandinsky-sr2 的放大倍数对外是纯数字档 '2'，节点枚举是 'x2'，直写
+    进图到真 ComfyUI 就是 value not in list（2026-12-23 节点测试 B1；
+    窄接口走 vars 换算所以是对的）。多落点参数不在这里——它们走
+    group_vars 契约通道，换算在 normalize 里按落点分别做。
+    已是节点枚举写法的值（模板原值回递）原样放行，不二次换算报错。
+    """
+    entry = (entries or {}).get(name)
+    if not isinstance(entry, dict):
+        return value
+    scale = entry.get("scale") or (entry.get("def") or {}).get("scale") or {}
+    kind = str(scale.get("kind") or "identity")
+    if kind == "identity":
+        return value
+    try:
+        return workflow_vars.scale_value(scale, value)
+    except workflow_vars.SpecError as exc:
+        if kind == "sr2_factor" and str(value) in ("x1", "x2", "x4"):
+            return value
+        raise ResourceSpecError("bad_value", str(exc)) from exc
 
 
 def _write(params: dict, at: str, value: Any) -> None:
@@ -1310,7 +1357,7 @@ def build_request(class_id: str, tool: str, values: Optional[dict] = None,
         if style and isinstance(value, str) and value:
             value = prompt_refs.to_style(value, style)
         value = _enum_aligned(entries, row, name, value)
-        _write(params, at, value)
+        _write(params, at, _scaled_value(entries, name, value))
         filled[name] = value
     ref_files = {str(k): v for k, v in (refs or {}).items() if v}
     _promote_context(req.get("refs") or {}, ref_files, entries)

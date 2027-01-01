@@ -13,25 +13,24 @@
 
 做什么
 ------
-按 `workflows/_spec/builtin_apps.json` 逐条真跑（约 10-25 分钟，占 GPU）：
+与 `workflows/_spec/builtin_apps.json` 的 ship 清单双向核对后逐条真跑（占 GPU）：
 
-  · 图片 5 条（t2i/moss/edit/inpaint/remove/outpaint）→ 产物是 PNG
-  · 超分 2 条（ESRGAN / VOSR2+SeedVR2）→ 产物是 PNG
-  · 视频 5 条（lossless / full-single / lipsync / anchor / lipsync-anchor）→ 产物是 MP4
-  · 音频 1 条（Qwen3 音色克隆）→ 产物是音频
+  · 清单含图片、音频、视频、图片超分、视频超分；当前共 27 套。
 
 素材自造（渐变 PNG / 正弦 WAV），视频模板的驱动音频与接续源视频由第一条跑出的
 成片回灌——这正是用户真实用法（拿上一段输出当下一段输入）。
 
 用法
 ----
-    python scripts/live_all_check.py                # 全量 14 条（占 GPU，十几分钟）
+    python scripts/live_all_check.py                # 全量随包模板（占 GPU，十几分钟）
     python scripts/live_all_check.py --quick        # 只跑 4 条代表（图/编/超分/视频，~5 分钟）
     python scripts/live_all_check.py --app builtin/qwen21-turbo-edit
     python scripts/live_all_check.py --json         # 机器可读
     python scripts/live_all_check.py --timeout 600
 
-产物与报告留档在 `data/tmp/live-all-<ts>/`。退出码：0 全过 / 1 有失败 / 2 连不上 ComfyUI。
+报告留档在数据根的 tmp/live-all-<ts>/，或 --out 指定目录。
+--plan 只校验覆盖并列出计划，不接执行端、不占GPU。
+退出码：0 全过 / 1 有失败 / 2 连不上 ComfyUI。
 """
 from __future__ import annotations
 
@@ -51,62 +50,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-# 每条模板的输入与断言：不按「能组装」判过，按「status=success 且有目标类型产物」判过。
-# values/refs 是这套脚本自己声明的事实（测试素材名），不是产品配置 ——
-# hardcode-ok: 真跑清单本身就是被测对象，素材名是本脚本造出来的临时文件。
-CASES: list[dict] = [
-    {"id": "builtin/qwen21-turbo-t2i", "kind": "image", "expect": "image",
-     "values": {"prompt": "雨后街巷，暖黄路灯", "width": 1024, "height": 576,
-                "seed": 20261201, "batch_size": 1}},
-    {"id": "builtin/moss-t2i", "kind": "image", "expect": "image",
-     "values": {"prompt": "一只橘猫", "width": 1024, "height": 576,
-                "seed": 20261201, "batch_size": 1}},
-    {"id": "builtin/qwen21-turbo-edit", "kind": "image", "expect": "image",
-     "values": {"source": "@IMG", "prompt": "把杯子换成红色"}},
-    {"id": "builtin/qwen21-turbo-inpaint", "kind": "image", "expect": "image",
-     "values": {"source": "@IMG", "prompt": "在杯子旁边加一朵云"}},
-    {"id": "builtin/qwen21-turbo-remove", "kind": "image", "expect": "image",
-     "values": {"source": "@IMG", "prompt": "去掉杯子的把手"}},
-    {"id": "builtin/qwen21-turbo-outpaint", "kind": "image", "expect": "image",
-     "values": {"source": "@IMG", "prompt": "把画面向四周扩展"}},
-    {"id": "builtin/upscale-esrgan", "kind": "upscale", "expect": "image",
-     "values": {"source": "@IMG"}},
-    {"id": "builtin/upscale-vosr2-seedvr2", "kind": "upscale", "expect": "image",
-     "values": {"source": "@IMG"}},
-    {"id": "builtin/audio-voiceclone-qwen3", "kind": "audio", "expect": "audio",
-     "values": {"source": "@WAV", "prompt": "这是一条用于测试的台词。", "seed": 20261201}},
-    {"id": "builtin/h3-lossless", "kind": "video-h3", "expect": "video",
-     "values": {"prompt": "一只猫在草地上走路", "seed": 20261201,
-                "aspect_ratio": "16:9 (Widescreen)", "megapixels": 0.3, "duration": 2},
-     "refs": {"images": ["@IMG"]}},
-    {"id": "builtin/h3-full-single", "kind": "video-h3", "expect": "video",
-     "values": {"prompt": "一只猫在草地上走路", "seed": 20261201,
-                "aspect_ratio": "16:9 (Widescreen)", "megapixels": 0.3, "duration": 2},
-     "refs": {"images": ["@IMG"]}},
-    {"id": "builtin/h3-lipsync", "kind": "video-h3", "expect": "video",
-     "values": {"prompt": "测试口型", "seed": 20261201,
-                "aspect_ratio": "16:9 (Widescreen)", "megapixels": 0.3, "duration": 2},
-     "refs": {"images": ["@IMG"], "audios": ["@DRV"]}, "needs": ["video_with_audio"]},
-    {"id": "builtin/h3-anchor", "kind": "video-h3", "expect": "video",
-     "values": {"prompt": "测试接续", "seed": 20261201,
-                "aspect_ratio": "16:9 (Widescreen)", "megapixels": 0.3, "duration": 2},
-     "refs": {"images": ["@IMG"], "context": ["@CTX"]}, "needs": ["video_any"]},
-    {"id": "builtin/h3-lipsync-anchor", "kind": "video-h3", "expect": "video",
-     "values": {"prompt": "测试口播锚点", "seed": 20261201,
-                "aspect_ratio": "16:9 (Widescreen)", "megapixels": 0.3, "duration": 2},
-     "refs": {"images": ["@IMG"], "audios": ["@DRV"], "context": ["@CTX"]},
-     "needs": ["video_with_audio", "video_any"]},
-    # 全员到齐才补齐第 15 条：continuum 的必填是「驱动音频 + 1 张参考图」，
-    # 两样都不是模板自带的（模板里是空槽），所以只能排在出过成片之后跑。
-    {"id": "builtin/h3-continuum", "kind": "video-h3", "expect": "video",
-     "values": {"prompt": "一只猫在草地上继续走", "seed": 20261201,
-                "aspect_ratio": "16:9 (Widescreen)", "megapixels": 0.3, "duration": 2},
-     "refs": {"images": ["@IMG"], "audios": ["@DRV"]}, "needs": ["video_with_audio"]},
-]
-# 代表集：--quick 用。挑「最容易坏的方向」各一条 —— 纯文生图 / 带底图编辑 /
-# 超分（纯工具模板，不接提示词）/ 视频图生视频。它们挂了基本能代表同一类全挂。
-QUICK_IDS = ("builtin/qwen21-turbo-t2i", "builtin/qwen21-turbo-edit",
-             "builtin/upscale-vosr2-seedvr2", "builtin/h3-lossless")
+from scripts.live_case_catalog import (coverage_errors, load_catalog, select_cases,
+                                       shipped_apps)
+
+# 测试夹具不属于产品目录；随包覆盖每次与真实ship清单双向核对。
+_CATALOG = load_catalog()
+CASES: list[dict] = _CATALOG["cases"]
+QUICK_IDS = tuple(_CATALOG["quick_ids"])
+
 
 IMG_NAME = "livetest_upscale_in.png"
 WAV_NAME = "livetest_voice_ref.wav"
@@ -274,11 +225,11 @@ def run_case(case: dict, names: dict[str, str], timeout: float) -> dict:
     items = comfy.outputs_of(graph, entry)
     want = case.get("expect") or "image"
     hit = _first_output(items, want)
-    if status == "error":
+    if status != "success":
         messages = (entry.get("status") or {}).get("messages") or []
         return {"ok": False, "app": case["id"], "kind": want, "app_kind": case["kind"],
                 "prompt_id": prompt_id, "seconds": round(time.time() - started),
-                "detail": f"ComfyUI 报错：{json.dumps(messages, ensure_ascii=False)[:300]}"}
+                "detail": f"ComfyUI 未成功（{status}）：{json.dumps(messages, ensure_ascii=False)[:300]}"}
     if not hit:
         kinds = sorted({str(item.get('kind')) for item in items}) or ["（无产物）"]
         return {"ok": False, "app": case["id"], "kind": want, "app_kind": case["kind"],
@@ -291,79 +242,78 @@ def run_case(case: dict, names: dict[str, str], timeout: float) -> dict:
 
 
 def harvest_videos(results: list[dict], names: dict[str, str]) -> None:
-    """把本次跑出的成片回灌成后续模板的驱动音频/接续源。
+    """只回灌本轮成功结果，不从用户历史产物里找最近的视频。"""
+    inp, out = input_dir(), output_dir().resolve()
+    for result in reversed(results):
+        if not result.get("ok") or result.get("kind") != "video":
+            continue
+        source = (out / result.get("subfolder", "") / (result.get("file") or "")).resolve()
+        if not source.is_relative_to(out) or not source.is_file():
+            continue
+        if "@CTX" not in names:
+            shutil.copyfile(source, inp / CTX_NAME)
+            names["@CTX"] = CTX_NAME
+        if source.name.endswith("-audio.mp4") and "@DRV" not in names:
+            shutil.copyfile(source, inp / DRV_NAME)
+            names["@DRV"] = DRV_NAME
 
-    LoadAudio/LoadVideo 只认 input 目录，所以要复制过去；文件名带 -audio 的
-    才有音轨（无损融合带 VFS mancha 的产物才混音）。
-    """
-    inp = input_dir()
-    out = output_dir() / VIDEO_SUBDIR
-    if not out.is_dir():
-        return
-    with_audio = sorted(out.glob("*-audio.mp4"), key=lambda p: p.stat().st_mtime)
-    any_video = sorted(out.glob("*.mp4"), key=lambda p: p.stat().st_mtime)
-    if with_audio and "@DRV" not in names:
-        shutil.copy(with_audio[-1], inp / DRV_NAME)
-        names["@DRV"] = DRV_NAME
-    if any_video and "@CTX" not in names:
-        shutil.copy(any_video[-1], inp / CTX_NAME)
-        names["@CTX"] = CTX_NAME
+
+def run_cases(cases: list[dict], timeout: float, outdir: Path) -> dict:
+    names = seed_materials()
+    print(f"证据目录：{outdir}")
+    print(f"真跑 {len(cases)} 条内置工作流（占 GPU）……", flush=True)
+    results = []
+    for index, case in enumerate(cases, 1):
+        result = run_case(case, names, timeout)
+        results.append(result)
+        mark = "OK" if result.get("ok") else "FAIL"
+        print(f"  [{index}/{len(cases)}] {mark} {case['id']}："
+              f"{result.get('file') or result.get('detail')}", flush=True)
+        if result.get("kind") == "video" and result.get("ok"):
+            harvest_videos(results, names)
+    return {"started": time.strftime("%Y-%m-%d %H:%M:%S"), "total": len(cases),
+            "failed": sum(not row.get("ok") for row in results), "results": results}
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="打包前内置工作流全量真跑")
-    parser.add_argument("--quick", action="store_true", help="只跑 4 条代表（约 5 分钟）")
-    parser.add_argument("--app", action="append", default=[], help="只跑指定 id（可重复）")
-    parser.add_argument("--timeout", type=float, default=480.0, help="单条等待秒数")
+    parser.add_argument("--quick", action="store_true", help="只跑代表集")
+    parser.add_argument("--app", action="append", default=[], help="只跑指定id，可重复")
+    parser.add_argument("--timeout", type=float, default=480.0)
     parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--plan", action="store_true", help="只查覆盖与列计划，不连接ComfyUI")
+    parser.add_argument("--out", default="", help="报告目录，默认写数据根tmp")
     args = parser.parse_args(argv)
-
-    from app import comfy  # noqa: PLC0415  延迟导入，--help 不拉起 app
-
+    try:
+        errors = coverage_errors(CASES, shipped_apps())
+        if errors:
+            raise ValueError("；".join(errors))
+        ids = args.app or (list(QUICK_IDS) if args.quick else [])
+        cases = select_cases(CASES, ids)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if args.plan:
+        print(json.dumps({"total": len(cases), "cases": cases}, ensure_ascii=False))
+        return 0
+    from app import comfy, config  # noqa: PLC0415
     try:
         comfy.object_info()
     except Exception as exc:  # noqa: BLE001
         print(f"连不上 ComfyUI：{exc}")
-        print("先启动 ComfyUI 再跑；打包门禁（release_check）会把这一项记为 fail。")
         return 2
-
-    cases = CASES
-    if args.app:
-        cases = [c for c in cases if c["id"] in args.app]
-    elif args.quick:
-        cases = [c for c in cases if c["id"] in QUICK_IDS]
-
-    outdir = ROOT / "data" / "tmp" / ("live-all-" + time.strftime("%Y%m%d-%H%M%S"))
+    outdir = (Path(args.out) if args.out else Path(config.DATA_DIR) / "tmp"
+              / ("live-all-" + time.strftime("%Y%m%d-%H%M%S")))
     outdir.mkdir(parents=True, exist_ok=True)
-    names = seed_materials()
-    print(f"证据目录：{outdir}")
-    print(f"真跑 {len(cases)} 条内置工作流（占 GPU）……", flush=True)
-
-    results: list[dict] = []
-    failed = 0
-    for index, case in enumerate(cases, 1):
-        result = run_case(case, names, args.timeout)
-        results.append(result)
-        if result.get("ok"):
-            print(f"  [{index}/{len(cases)}] OK   {case['id']} → {result.get('file')}"
-                  f"（{result.get('seconds')}s）", flush=True)
-        else:
-            failed += 1
-            print(f"  [{index}/{len(cases)}] FAIL {case['id']}：{result.get('detail')}",
-                  flush=True)
-        # lipsync/anchor 要上一段的成片当素材：跑完视频条目立刻回灌
-        if result.get("kind") == "video" and result.get("ok"):
-            harvest_videos(results, names)
-
-    report = {"started": time.strftime("%Y-%m-%d %H:%M:%S"),
-              "total": len(cases), "failed": failed, "results": results}
+    report = run_cases(cases, args.timeout, outdir)
     (outdir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2),
                                         encoding="utf-8")
     if args.as_json:
         print(json.dumps(report, ensure_ascii=False))
     else:
-        print(f"\n{len(cases) - failed}/{len(cases)} 条真跑通过；报告 {outdir / 'report.json'}")
-    return 1 if failed else 0
+        print(f"\n{report['total'] - report['failed']}/{report['total']} 条真跑通过；"
+              f"报告 {outdir / 'report.json'}")
+    return 1 if report["failed"] else 0
 
 
 if __name__ == "__main__":

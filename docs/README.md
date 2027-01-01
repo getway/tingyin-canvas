@@ -62,6 +62,7 @@
 
 | 我想… | 看这篇 |
 | --- | --- |
+| 查看 V3.2 的功能范围与验收标准 | [V3.2-PLAN.md](V3.2-PLAN.md) |
 | 跑测试、验证改动 | [DEVELOPMENT.md](DEVELOPMENT.md) |
 | 了解目录、节点标准、资源模型 | [INTERNALS.md](INTERNALS.md) |
 | 打安装包、走发布门禁 | [RELEASE.md](RELEASE.md) |
@@ -69,6 +70,7 @@
 | 开源合规现状 | [open-source-readiness.md](open-source-readiness.md) |
 | **查「这条规矩什么时候定的、当时踩了什么」** | 作者本机的私有日志 `docs/history/`，不随仓库分发；AGENTS.md §26 有旧编号对照 |
 | 写插件 / 自定义节点 | [node-dev/](node-dev/) · [../examples/node-kit/](../examples/node-kit/) |
+| 打成容器镜像交给别人：首次配置、数据放云存储、忘记密码 | [REMOTE-IMAGE.md](REMOTE-IMAGE.md) |
 
 ---
 
@@ -97,6 +99,7 @@
 | [API.md](API.md) | HTTP 接口一览 | 开发者 |
 | [CONFIG.md](CONFIG.md) | 环境变量清单 | 部署者 |
 | [INTERNALS.md](INTERNALS.md) | 目录结构、节点标准、资源模型 | 贡献者 |
+| [V3.2-PLAN.md](V3.2-PLAN.md) | V3.2 功能规划、交付顺序与验收标准 | 贡献者 / 维护者 |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | 测试与验证 | 贡献者 |
 | [RELEASE.md](RELEASE.md) | 打包、CI、发布门禁 | 维护者 |
 | [open-source-readiness.md](open-source-readiness.md) | 开源合规检查项 | 维护者 |

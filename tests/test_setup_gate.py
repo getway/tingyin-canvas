@@ -205,6 +205,34 @@ class SetupGuardTests(unittest.TestCase):
         (self.tmp / "setup.json").write_text("{ 不是 json", encoding="utf-8")
         self.assertFalse(setup_guard.done())
 
+    def test_unauthenticated_allowed_matrix(self):
+        """免鉴权只有一格：向导开 + 未完成 + 尚无密码（P0-1 收紧口径）。"""
+        auth_guard.reset()
+        try:
+            with mock.patch.object(config, "SETUP_WIZARD", False):
+                self.assertFalse(setup_guard.unauthenticated_allowed(),
+                                 "向导关着永远不免鉴权")
+            with mock.patch.object(config, "SETUP_WIZARD", True):
+                self.assertTrue(setup_guard.unauthenticated_allowed(),
+                                "全新部署走向导不能被鉴权挡住")
+                auth_guard.update({"username": "admin", "password": "tingyin-2026",
+                                   "enabled": True})
+                self.assertFalse(setup_guard.unauthenticated_allowed(),
+                                 "已有密码就回归鉴权")
+                setup_guard.mark_done(by="test", auth="set")
+                self.assertFalse(setup_guard.unauthenticated_allowed())
+        finally:
+            auth_guard.reset()
+            setup_guard.reset()
+
+    def test_finish_token_is_one_time(self):
+        token = setup_guard.issue_finish_token()
+        self.assertTrue(setup_guard.finish_token_ok(token))
+        setup_guard.consume_finish_token(token)
+        self.assertFalse(setup_guard.finish_token_ok(token), "用过一次就作废")
+        self.assertFalse(setup_guard.finish_token_ok(""))
+        self.assertFalse(setup_guard.finish_token_ok("not-a-token"))
+
     def test_can_move_follows_home_source(self):
         for source, expect in (("default", True), ("pointer", True),
                                ("dotenv", False), ("env", False)):
@@ -325,9 +353,16 @@ class SetupRouteTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/status").status_code, 200)
 
     def test_skip_keeps_existing_password(self):
-        """本来有密码的部署重新走向导：跳过**不能**把密码抹掉。"""
+        """本来有密码的部署重新走向导：跳过**不能**把密码抹掉。
+
+        P0-1 之后这一步先要过鉴权（已有密码就不再免鉴权）：无凭据 401，
+        带原凭据才走得通，且跳过不动现有密码。
+        """
         auth_guard.update({"username": "admin", "password": "tingyin-2026", "enabled": True})
-        res = self.client.post("/api/setup/account", json={"skip": True})
+        denied = self.client.post("/api/setup/account", json={"skip": True})
+        self.assertEqual(denied.status_code, 401)
+        res = self.client.post("/api/setup/account", json={"skip": True},
+                               headers=self._basic("admin", "tingyin-2026"))
         self.assertEqual(res.status_code, 200)
         self.assertTrue(auth_guard.enabled())
         self.assertTrue(auth_guard.view()["has_password"])
@@ -367,6 +402,70 @@ class SetupRouteTests(unittest.TestCase):
         self.assertEqual(authed.status_code, 200)
         self.assertEqual(self.client.get("/api/status").status_code, 401)
 
+    def test_finish_after_account_needs_the_same_browser(self):
+        """设完密码 → finish 靠一次性 cookie 衔接，不靠免鉴权窗口。
+
+        同一个浏览器（TestClient 的 cookie 罐）能收尾；另一个无凭据的
+        客户端抢先 finish 必须 401——否则局域网里谁都能替部署方收尾。
+        """
+        ok = self.client.post("/api/setup/account",
+                              json={"username": "admin", "password": "tingyin-2026",
+                                    "confirm": "tingyin-2026"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertIn(setup_guard.FINISH_COOKIE, ok.headers.get("set-cookie", ""))
+
+        stranger = TestClient(app, base_url="http://127.0.0.1")
+        denied = stranger.post("/api/setup/finish")
+        self.assertEqual(denied.status_code, 401)
+        self.assertFalse(setup_guard.done(), "被拒的 finish 不能落状态")
+
+        fin = self.client.post("/api/setup/finish")
+        self.assertEqual(fin.status_code, 200)
+        self.assertTrue(setup_guard.done())
+
+    def test_existing_password_setup_requires_credentials(self):
+        """向导开着但已有密码：setup 页与接口都回归鉴权，GET 不泄露路径/用户名。"""
+        auth_guard.update({"username": "boss", "password": "tingyin-2026",
+                           "enabled": True})
+        for res in (self.client.get("/setup"),
+                    self.client.get("/api/setup"),
+                    self.client.post("/api/setup/finish"),
+                    self.client.post("/api/setup/home",
+                                     json={"target": str(self.tmp / "x"),
+                                           "migrate": False})):
+            self.assertEqual(res.status_code, 401, res.request.url)
+            self.assertNotIn(str(config.HOME_ROOT), res.text)
+            self.assertNotIn("boss", res.text)
+        self.assertFalse(setup_guard.done())
+
+        # 带对凭据就照常：快照全量、finish 能收尾
+        snap = self.client.get("/api/setup",
+                               headers=self._basic("boss", "tingyin-2026"))
+        self.assertEqual(snap.status_code, 200)
+        self.assertEqual(snap.json()["home"], str(config.HOME_ROOT))
+        self.assertEqual(snap.json()["auth"]["username"], "boss")
+        fin = self.client.post("/api/setup/finish",
+                               headers=self._basic("boss", "tingyin-2026"))
+        self.assertEqual(fin.status_code, 200)
+        self.assertTrue(setup_guard.done())
+
+    def test_password_set_but_auth_off_still_protects_setup(self):
+        """设过密码但鉴权开关关着：全站照常开，唯独改密码这步不白送。"""
+        auth_guard.update({"username": "boss", "password": "tingyin-2026",
+                           "enabled": False})
+        self.assertFalse(auth_guard.enabled())
+        res = self.client.post("/api/setup/account",
+                               json={"username": "evil", "password": "takeover-1",
+                                     "confirm": "takeover-1"})
+        self.assertEqual(res.status_code, 401)
+        snap = self.client.get("/api/setup")
+        self.assertEqual(snap.status_code, 401)
+        self.assertNotIn(str(config.HOME_ROOT), snap.text)
+        self.assertNotIn("boss", snap.text)
+        # 原密码没被换掉
+        self.assertTrue(auth_guard.check_any(
+            self._basic("boss", "tingyin-2026")["Authorization"], ""))
+
     def test_home_step_refused_when_pinned(self):
         with mock.patch.object(config, "HOME_SOURCE", "env"):
             res = self.client.post("/api/setup/home", json={"target": str(self.tmp / "x")})
@@ -383,6 +482,79 @@ class SetupRouteTests(unittest.TestCase):
             self.assertFalse(res.json()["migrated"])
             self.assertFalse(target.exists(), "预检不许建目录")
             self.assertFalse(home_pointer.pointer_path().is_file(), "预检不许写指针")
+
+
+class PendingHomeTests(unittest.TestCase):
+    """改完数据目录之后，账号与「已完成」必须落在**重启后真正会读**的根。
+
+    踩过的坑（远程镜像实测）：`POST /api/setup/home` 写完指针只回 `restart_needed`，
+    而 `auth.json` / `setup.json` 仍按 `config.DATA_DIR`（旧根）落盘。用户一次配完
+    → 重启 → 新根是空的 → 向导重来、刚设的密码不见了。他要的「配过就不再出现」
+    正好被这一处吃掉，且现场看不出是路径落错了。
+    """
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="pending-home-"))
+        self.old = self.tmp / "oldhome"
+        self.new = self.tmp / "newhome"
+        (self.old / "data").mkdir(parents=True)
+        self._patches = [
+            mock.patch.object(config, "DATA_DIR", self.old / "data"),
+            mock.patch.object(config, "HOME_ROOT", self.old),
+            mock.patch.object(config, "HOME_SOURCE", "default"),
+            mock.patch.dict(os.environ, {"SIMPLE_CONFIG_HOME": str(self.tmp / "cfg"),
+                                         "SIMPLE_DATA_DIR": "", "SIMPLE_HOME": ""}),
+        ]
+        for item in self._patches:
+            item.start()
+        auth_guard.reset()
+        setup_guard.reset()
+
+    def tearDown(self):
+        auth_guard.reset()
+        setup_guard.reset()
+        for item in reversed(self._patches):
+            item.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_no_pointer_stays_in_current_data_dir(self):
+        self.assertEqual(config.pending_data_dir(), self.old / "data")
+        self.assertEqual(config.pending_home_root(), self.old)
+
+    def test_pointer_moves_the_pending_root(self):
+        home_pointer.write(self.new)
+        self.assertEqual(config.pending_data_dir(), self.new / "data")
+        self.assertEqual(config.pending_home_root(), self.new)
+
+    def test_pinned_sources_ignore_the_pointer(self):
+        """`SIMPLE_HOME` 来自环境变量 / `.env` 时，指针不生效 —— 落盘也得跟当前根。"""
+        home_pointer.write(self.new)
+        for source in ("env", "dotenv"):
+            with mock.patch.object(config, "HOME_SOURCE", source):
+                self.assertEqual(config.pending_data_dir(), self.old / "data",
+                                 f"{source} 钉死的数据根不该被指针推翻")
+
+    def test_explicit_data_dir_ignores_the_pointer(self):
+        """`SIMPLE_DATA_DIR` 单点钉死（不是 `data/` 时尤其）—— 一律不挪。"""
+        home_pointer.write(self.new)
+        with mock.patch.object(config, "HOME_SOURCE", "default"):
+            with mock.patch.dict(os.environ, {"SIMPLE_DATA_DIR": str(self.tmp / "pin")}):
+                self.assertEqual(config.pending_data_dir(), self.old / "data")
+
+    def test_account_and_finish_follow_the_new_root(self):
+        """端到端：写完指针再设账号、点完成 → 两份文件都在新根，旧根一个都不留。"""
+        home_pointer.write(self.new)
+        (self.new / "data").mkdir(parents=True, exist_ok=True)
+        auth_guard.update({"username": "admin", "password": "abcdef", "enabled": True})
+        setup_guard.mark_done(by="setup", auth="set")
+
+        self.assertTrue((self.new / "data" / "auth.json").is_file(), "账号要落在新根")
+        self.assertTrue((self.new / "data" / "setup.json").is_file(), "完成标记要落在新根")
+        self.assertFalse((self.old / "data" / "auth.json").exists(), "旧根不该再写账号")
+        self.assertFalse((self.old / "data" / "setup.json").exists(), "旧根不该再写标记")
+        # 记录的数据根也必须是「下一次启动会用的」，不是当前进程的旧值
+        record = json.loads((self.new / "data" / "setup.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["home"], str(self.new))
 
 
 class WizardOffTests(unittest.TestCase):
@@ -424,6 +596,85 @@ class WizardOffTests(unittest.TestCase):
         res = self.client.get("/setup")
         self.assertEqual(res.status_code, 200)
         self.assertIn("首次设置", res.text)
+
+
+class WizardOffWithPasswordTests(unittest.TestCase):
+    """P0-1 本体：向导关（默认）+ 未完成设置 + 已设密码开鉴权。
+
+    这是绝大多数真实部署的形态（`setup.json` 永远不存在）：以前 setup
+    接口在此形态下永久免鉴权，局域网无凭据即可 POST account 接管管理员、
+    POST home 复制数据、GET 读走数据目录与用户名。现在一律 401。
+    """
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="setup-p0-"))
+        self._patches = [
+            mock.patch.object(config, "DATA_DIR", self.tmp),
+            mock.patch.object(config, "ALLOW_REMOTE", True),
+            mock.patch.object(config, "SETUP_WIZARD", False),
+            mock.patch.dict(os.environ, {"SIMPLE_CONFIG_HOME": str(self.tmp / "cfg")}),
+        ]
+        for item in self._patches:
+            item.start()
+        auth_guard.reset()
+        auth_guard.throttle_reset()
+        setup_guard.reset()
+        auth_guard.update({"username": "boss", "password": "tingyin-2026",
+                           "enabled": True})
+        self.client = TestClient(app, base_url="http://127.0.0.1")
+
+    def tearDown(self):
+        auth_guard.reset()
+        auth_guard.throttle_reset()
+        setup_guard.reset()
+        for item in reversed(self._patches):
+            item.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _basic(user: str, password: str) -> dict:
+        import base64
+
+        token = base64.b64encode(f"{user}:{password}".encode()).decode()
+        return {"Authorization": "Basic " + token}
+
+    def test_unauthenticated_takeover_is_rejected(self):
+        res = self.client.post("/api/setup/account",
+                               json={"username": "evil", "password": "takeover-1",
+                                     "confirm": "takeover-1"})
+        self.assertEqual(res.status_code, 401)
+        # 管理员没被换掉：原凭据仍有效，攻击者的凭据无效
+        self.assertTrue(auth_guard.check_any(
+            self._basic("boss", "tingyin-2026")["Authorization"], ""))
+        self.assertFalse(auth_guard.check_any(
+            self._basic("evil", "takeover-1")["Authorization"], ""))
+
+    def test_unauthenticated_home_and_finish_are_rejected(self):
+        home = self.client.post("/api/setup/home",
+                                json={"target": str(self.tmp / "stolen")})
+        self.assertEqual(home.status_code, 401)
+        self.assertFalse((self.tmp / "stolen").exists())
+        fin = self.client.post("/api/setup/finish")
+        self.assertEqual(fin.status_code, 401)
+        self.assertFalse(setup_guard.done())
+        page = self.client.get("/setup")
+        self.assertEqual(page.status_code, 401)
+
+    def test_unauthenticated_snapshot_leaks_nothing(self):
+        res = self.client.get("/api/setup")
+        self.assertEqual(res.status_code, 401)
+        self.assertNotIn(str(config.HOME_ROOT), res.text)
+        self.assertNotIn("boss", res.text)
+
+    def test_authorized_snapshot_is_full(self):
+        res = self.client.get("/api/setup",
+                              headers=self._basic("boss", "tingyin-2026"))
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertFalse(data["done"])
+        self.assertFalse(data["required"])
+        self.assertEqual(data["home"], str(config.HOME_ROOT))
+        self.assertEqual(data["auth"]["username"], "boss")
 
 
 class HostGatePageTests(unittest.TestCase):
@@ -469,6 +720,125 @@ class HostGatePageTests(unittest.TestCase):
         res = self.client.get("/api/status")
         self.assertEqual(res.status_code, 421)
         self.assertIn("SIMPLE_ALLOW_REMOTE", res.json()["detail"])
+
+
+class AuthRequiredTests(unittest.TestCase):
+    """`SIMPLE_AUTH_REQUIRED=1`（云端镜像）：必须有密码、首次设置不可跳过。
+
+    默认 0 时完全不影响原有形态（上面各用例）；打开后：
+    - 没有密码时远程先走向导（不要求另开 SETUP_WIZARD）；
+    - `/api/setup/account` 拒绝 `skip=true`，`finish` 必须先有密码；
+    - 设置完成后鉴权生效，且 `/api/auth/config` 不能把开关关掉；
+    - 清掉 auth.json（逃生/误删）后远程重新回到向导补密码。
+    """
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="auth-required-"))
+        self._patches = [
+            mock.patch.object(config, "DATA_DIR", self.tmp),
+            mock.patch.object(config, "ALLOW_REMOTE", True),
+            mock.patch.object(config, "SETUP_WIZARD", False),
+            mock.patch.object(config, "AUTH_REQUIRED", True),
+            mock.patch.dict(os.environ, {"SIMPLE_CONFIG_HOME": str(self.tmp / "cfg")}),
+        ]
+        for item in self._patches:
+            item.start()
+        auth_guard.reset()
+        auth_guard.throttle_reset()
+        setup_guard.reset()
+        self.client = TestClient(app, base_url="http://127.0.0.1")
+
+    def tearDown(self):
+        auth_guard.reset()
+        auth_guard.throttle_reset()
+        setup_guard.reset()
+        for item in reversed(self._patches):
+            item.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _basic(self, user: str, password: str) -> dict:
+        import base64
+
+        token = base64.b64encode(f"{user}:{password}".encode()).decode()
+        return {"Authorization": "Basic " + token}
+
+    def test_remote_goes_to_wizard_without_wizard_flag(self):
+        page = self.client.get("/", headers={"Accept": "text/html"}, follow_redirects=False)
+        self.assertEqual(page.status_code, 302)
+        self.assertEqual(page.headers["location"], "/setup")
+        api = self.client.get("/api/status")
+        self.assertEqual(api.status_code, 428)
+        self.assertEqual(api.json()["setup_url"], "/setup")
+        data = self.client.get("/api/setup").json()
+        self.assertTrue(data["auth_required"])
+        self.assertTrue(data["required"])
+        self.assertFalse(data["done"])
+
+    def test_loopback_not_blocked_by_auth_required(self):
+        req = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+        self.assertFalse(setup_guard.required(req))
+        self.assertTrue(setup_guard.required(
+            SimpleNamespace(client=SimpleNamespace(host="192.168.1.9"))))
+
+    def test_skip_is_rejected(self):
+        res = self.client.post("/api/setup/account", json={"skip": True})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("SIMPLE_AUTH_REQUIRED", res.json()["detail"])
+        self.assertFalse(auth_guard.view()["has_password"])
+        self.assertFalse(auth_guard.enabled())
+
+    def test_finish_without_password_is_rejected(self):
+        res = self.client.post("/api/setup/finish")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("管理员密码", res.json()["detail"])
+        self.assertFalse(setup_guard.done())
+
+    def test_password_flow_then_login_required(self):
+        res = self.client.post("/api/setup/account",
+                               json={"username": "admin", "password": "abcdef",
+                                     "confirm": "abcdef"})
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json()["auth_enabled"])
+        self.assertTrue(auth_guard.enabled())
+
+        # 设完密码还没收尾：带一次性 cookie 令牌走 finish，再记下完成
+        fin = self.client.post("/api/setup/finish")
+        self.assertEqual(fin.status_code, 200)
+        self.assertEqual(fin.json()["auth_state"], "set")
+        self.assertTrue(setup_guard.done())
+
+        # 之后全站要登录：无凭据 401（带 WWW-Authenticate），带凭据 200
+        denied = self.client.get("/", headers={"Accept": "text/html"})
+        self.assertEqual(denied.status_code, 401)
+        self.assertTrue(denied.headers.get("www-authenticate"))
+        self.assertEqual(self.client.get("/api/status").status_code, 401)
+        ok = self.client.get("/", headers=self._basic("admin", "abcdef"))
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(self.client.get("/api/status",
+                                         headers=self._basic("admin", "abcdef")).status_code, 200)
+
+    def test_auth_cannot_be_disabled_when_required(self):
+        auth_guard.update({"username": "admin", "password": "abcdef", "enabled": True})
+        setup_guard.mark_done(by="test", auth="set")
+        headers = self._basic("admin", "abcdef")
+        res = self.client.post("/api/auth/config", json={"enabled": False}, headers=headers)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("SIMPLE_AUTH_REQUIRED", res.json()["detail"])
+        self.assertTrue(auth_guard.enabled(), "被拒绝的关闭不能把开关改成 false")
+
+    def test_deleted_password_returns_remote_to_wizard(self):
+        auth_guard.update({"username": "admin", "password": "abcdef", "enabled": True})
+        setup_guard.mark_done(by="test", auth="set")
+        auth_guard.reset()
+        page = self.client.get("/", headers={"Accept": "text/html"}, follow_redirects=False)
+        self.assertEqual(page.status_code, 302)
+        self.assertEqual(page.headers["location"], "/setup")
+        # 无密码状态可重新设置（免鉴权格子）
+        res = self.client.post("/api/setup/account",
+                               json={"username": "admin", "password": "newpass",
+                                     "confirm": "newpass"})
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(auth_guard.enabled())
 
 
 if __name__ == "__main__":

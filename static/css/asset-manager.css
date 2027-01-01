@@ -230,16 +230,65 @@
 code{background:var(--pill);border-radius:4px;padding:0 3px;font-size:11px}
 
 /* ---------- 提示词模板 tab ---------- */
+.tpl-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.tpl-bar-info{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.tpl-bar-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tpl-bar-actions .btn.sm{padding:5px 10px;font-size:12px}
+.btn.danger-text{color:var(--tone-danger,#f87171)}
+.btn.danger-text:hover{background:rgba(248,113,113,.12);color:#fca5a5}
 .template-grid{
   display:grid;gap:14px;
   grid-template-columns:repeat(auto-fill,minmax(320px,1fr));
 }
 .tpl-card{
+  position:relative;
   display:flex;gap:13px;align-items:flex-start;text-align:left;cursor:pointer;
   background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;
   transition:border-color .14s,transform .14s;color:var(--text);
+  overflow:hidden;
 }
+.tpl-card.has-cover{flex-direction:column;padding:0}
+.tpl-card-cover{width:100%;aspect-ratio:16/9;background:#0e1015;overflow:hidden;position:relative;border-bottom:1px solid var(--line)}
+.tpl-card-cover img{width:100%;height:100%;object-fit:cover;display:block}
+.tpl-card-body{display:flex;gap:13px;align-items:flex-start;width:100%;min-width:0}
+.tpl-card.has-cover .tpl-card-body{padding:12px 14px 14px}
+.tpl-card.has-cover .tpl-card-del{background:rgba(12,14,18,.72);color:#e4e6ed;opacity:.85}
+.tpl-card.has-cover .tpl-card-del:hover{background:rgba(220,38,38,.85);color:#fff}
+.tpl-card.has-cover .tpl-pick{position:absolute;top:10px;left:10px;z-index:2;background:#0e1015}
+.tpl-preview-bar{
+  display:flex;align-items:center;gap:14px;padding:12px 18px;
+  border-bottom:1px solid var(--line);background:rgba(255,255,255,.02);
+}
+.tpl-preview-bar.is-drag{outline:2px dashed var(--tone-accent,#5b8cff);outline-offset:-4px;background:rgba(91,140,255,.08)}
+.tpl-preview-thumb{
+  flex:none;width:144px;aspect-ratio:16/9;border-radius:8px;overflow:hidden;
+  border:1px solid var(--line);background:#0f1116;display:grid;place-items:center;
+  font-size:11px;color:var(--text3);
+}
+.tpl-preview-thumb img{width:100%;height:100%;object-fit:cover;display:block;cursor:zoom-in}
+.tpl-preview-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.tpl-preview-info b{font-size:12.5px;color:var(--text)}
+.tpl-preview-info small{font-size:11px;color:var(--text3);line-height:1.45}
+.tpl-preview-acts{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}
+.tpl-preview-acts .btn.sm{padding:4px 10px;font-size:11.5px}
 .tpl-card:hover{border-color:var(--tone-accent,#5b8cff);transform:translateY(-2px)}
+.tpl-card.sel{border-color:var(--tone-accent,#5b8cff);box-shadow:0 0 0 1px var(--tone-accent,#5b8cff) inset}
+.tpl-card.is-hidden{opacity:.82;border-style:dashed}
+.tpl-pick{flex:none;width:16px;height:16px;margin-top:4px;accent-color:var(--tone-accent,#5b8cff);cursor:pointer}
+.tpl-card-del{
+  position:absolute;top:10px;right:10px;width:24px;height:24px;border-radius:7px;
+  border:1px solid transparent;background:transparent;color:var(--text3);
+  font-size:15px;line-height:1;cursor:pointer;display:grid;place-items:center;
+  opacity:.55;transition:opacity .12s,background .12s,color .12s;
+}
+.tpl-card:hover .tpl-card-del,.tpl-card-del:focus-visible{opacity:1}
+.tpl-card-del:hover{background:rgba(248,113,113,.16);color:#fca5a5}
+.tpl-card-restore{
+  flex:none;align-self:center;padding:5px 10px;border-radius:8px;
+  border:1px solid var(--line2,var(--line));background:var(--pill);
+  color:var(--text);font-size:11.5px;cursor:pointer;
+}
+.tpl-card-restore:hover{border-color:var(--tone-accent,#5b8cff);color:#fff}
 .tpl-card-icon{
   flex:none;width:46px;height:46px;border-radius:11px;display:grid;place-items:center;
   font-size:22px;color:#cbdaff;background:rgba(91,140,255,.14);border:1px solid rgba(91,140,255,.28);
@@ -662,3 +711,7 @@ code{background:var(--pill);border-radius:4px;padding:0 3px;font-size:11px}
   .mk-cmp-grid{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}
   .mk-cmp-label{flex-basis:46px}
 }
+/* 计数读取失败的重试小钮（跟在「—」后面，不抢导航点击） */
+.count-retry{margin-left:6px;padding:1px 7px;border-radius:999px;border:1px solid var(--line2,rgba(255,255,255,.2));
+  background:transparent;color:inherit;font-size:11px;cursor:pointer}
+.count-retry:hover{border-color:var(--accent,#7c5cff);color:var(--accent,#7c5cff)}

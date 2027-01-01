@@ -35,6 +35,13 @@
      调度器）。整批全失败就不续了 —— 那不是轮次不够，是它卡住了。 */
   const MAX_ROUNDS = 6;
   const MAX_BATCHES = 3;
+  /* 画布上下文总预算（字）：buildContext 的截断与界面文案共用这一个常量。
+     以前界面写「超过 12k 截断」、实际 slice(0, 3000)，模型每轮只看到三千字
+     还被无声截掉尾巴的上下游/模型信息（P0-5）。12k 与界面原口径一致；
+     结构信息先占位，提示词正文吃剩下的，超了带「已截断」标记。 */
+  const CTX_LIMIT = 12000;
+  const CTX_NODE_LIST_MAX = 30;   // 节点 ≤30 直接发 brief 清单，超过让模型 node.list
+  const CTX_MULTI_MAX = 30;       // 多选清单最多列这么多，余下报总数
 
   /* 快捷指令是“交互借形”的最小集：不引入外部聊天库，先解决小白不知道能问什么。 */
   const QUICK_PROMPTS = [
@@ -50,6 +57,7 @@
        刷新一次又变回第一个模型——用户会以为刚才那段对话被重置了。 */
     models: {},
     open: false, opened: false, ctxOn: true, autoRun: true, width: 420,
+    turnModifyCount: 0,   // 本轮（用户一句话）累计已声明的修改影响节点数，防拆批绕过批量授权
     /* 画面：把当前视口里的卡片拼成一张图随消息发出去。
        默认关 —— 它不是免费的（每轮多一张图的 token），而且会为「看画面」把模型
        切到视觉模型上。用户点了才发，是对「这一轮要谈画面」的显式声明。 */
@@ -285,40 +293,87 @@
     };
   }
 
+  /* 多选集只读补丁层暴露的 window.__msel.selection()（与 canvas-groups /
+     canvas-multi-plus 同一取法）；没加载就当没有多选，不猜基线字段。 */
+  function multiSelectedIds() {
+    try {
+      const m = window.__msel;
+      if (!m || typeof m.selection !== 'function') return [];
+      const seen = new Set();
+      return (m.selection() || []).map(String).filter((id) => {
+        if (!id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    } catch (err) { return []; }
+  }
+
+  function ctxNodeLine(n) {
+    return `- ${n.id} [${n.type}] ${nodeName(n).slice(0, 40)}`;
+  }
+
+  /* id 清单封顶：上下游连了上百条时只列前 20 个并报总数，结构信息不许
+     把整个预算吃光，更不许被总截断无声切掉一半。 */
+  function ctxIdList(ids) {
+    if (!ids.length) return '无';
+    const head = ids.slice(0, 20).join(', ');
+    return ids.length > 20 ? `${head} …（共 ${ids.length} 个，已截断）` : head;
+  }
+
   function buildContext() {
     const s = st();
     if (!s) return '画布尚未载入';
     const nodes = s.nodes || [];
+    const byId = {};
+    nodes.forEach((n) => { byId[n.id] = n; });
     const counts = {};
     nodes.forEach((n) => { counts[n.type] = (counts[n.type] || 0) + 1; });
+    /* 结构信息先拼、提示词正文最后吃剩余预算：以前整串 slice 把排在后面的
+       上下游与可用模型无声截掉，模型还以为自己看全了（P0-5）。 */
     const lines = [
       `画布 id：${state.canvasId}`,
-      `标题：${(s.canvas && s.canvas.title) || '(未命名)'}`,
+      `标题：${String((s.canvas && s.canvas.title) || '(未命名)').slice(0, 120)}`,
       `节点总数 ${nodes.length}，连线 ${(s.connections || []).length}`,
       `类型分布：${Object.keys(counts).map((k) => `${k}=${counts[k]}`).join(', ') || '空画布'}`,
     ];
     const sel = nodes.find((n) => n.id === s.selId);
     if (sel) {
       lines.push(`【当前选中节点】${nodeBrief(sel)}`);
-      const prompt = promptOf(sel) || '(空)';
-      lines.push(`选中节点提示词${prompt.length > 4000 ? '（超长截断）' : '全文'}：\n${
-        prompt.length > 4000
-          ? prompt.slice(0, 4000) + `\n…（还有 ${prompt.length - 4000} 字，用 node.get 读全文）`
-          : prompt}`);
+      const model = modelOfNode(sel);
+      lines.push(`选中节点模型：${model || '(未钉，生成时走默认)'}`
+        + (sel.workflow ? `；工作流：${String(sel.workflow).slice(0, 80)}` : ''));
       const up = (s.connections || []).filter((c) => c.to === sel.id).map((c) => c.from);
       const down = (s.connections || []).filter((c) => c.from === sel.id).map((c) => c.to);
-      lines.push(`选中节点上游：${up.join(', ') || '无'}；下游：${down.join(', ') || '无'}`);
+      lines.push(`选中节点上游：${ctxIdList(up)}；下游：${ctxIdList(down)}`);
     } else {
       lines.push('【当前选中节点】无');
     }
-    /* 节点清单不再每轮重发：大模型画布动辄上百节点，50 条 brief 会白烧几千
-       token。列表本来就有 node.list / node.get 工具，让模型按需查更划算；
-       system prompt 里也写了「不确定 id 先 node.list，不要凭记忆猜」。 */
-    lines.push('【节点清单】不随每轮重发。需要全量时调 node.list(query,type,limit)；'
-      + '需要某个节点的完整参数或提示词时调 node.get(node_id)。');
+    /* 多选状态进上下文：用户说「把这几个连起来」时，模型得知道「这几个」是谁，
+       以前多选只在补丁层里，上下文一个字没提（P0-5）。 */
+    const multi = multiSelectedIds();
+    if (multi.length) {
+      lines.push(`【多选节点】共 ${multi.length} 个：`);
+      multi.slice(0, CTX_MULTI_MAX).forEach((id) => {
+        lines.push(byId[id] ? ctxNodeLine(byId[id]) : `- ${id} [已不在画布]`);
+      });
+      if (multi.length > CTX_MULTI_MAX) {
+        lines.push(`…多选清单已截断：共 ${multi.length} 个，只列前 ${CTX_MULTI_MAX} 个`);
+      }
+    } else {
+      lines.push('【多选节点】无');
+    }
+    /* 节点不多就直接发 brief 清单（id/类型/标题），省掉每轮先 node.list 探路；
+       超过上限不发并明说可用 node.list——大画布全量 brief 会白烧几千 token。 */
+    if (nodes.length <= CTX_NODE_LIST_MAX) {
+      lines.push(`【节点清单】共 ${nodes.length} 个：`);
+      nodes.forEach((n) => lines.push(ctxNodeLine(n)));
+    } else {
+      lines.push(`【节点清单】共 ${nodes.length} 个，超过 ${CTX_NODE_LIST_MAX} 个不随每轮重发。`
+        + '需要全量时调 node.list(query,type,limit)；'
+        + '需要某个节点的完整参数或提示词时调 node.get(node_id)。');
+    }
     /* 生成前要让用户拍板模型，助手就得知道目录里有哪些（写死型号清单是另一份
-       来源，永远会与目录不一致）。放在末尾：长提示词优先，清单被截掉时助手
-       仍可只用 node.get 回显的当前模型发确认卡。 */
+       来源，永远会与目录不一致）。 */
     try {
       const models = (window.__h3 && window.__h3.imageModels) || [];
       if (models.length) {
@@ -326,7 +381,20 @@
           + (m.default ? '（默认）' : '') + (m.mode === 'edit' ? '[编辑]' : '')).join('、'));
       }
     } catch (err) { /* 清单读不到不影响对话 */ }
-    return lines.join('\n').slice(0, 3000);
+    const head = lines.join('\n');
+    /* 结构段本身都超预算（id/型号名异常长）时的最后兜底：截断必须带标记，
+       不许无声切掉。正常画布走不到这里——各清单都已封顶。 */
+    if (head.length > CTX_LIMIT - 128) {
+      return head.slice(0, CTX_LIMIT - 24) + '\n…（上下文已截断）';
+    }
+    if (!sel) return head;
+    const prompt = promptOf(sel) || '(空)';
+    const label = '\n选中节点提示词';
+    /* 给截断标记留位，保证拼完仍在 CTX_LIMIT 内且标记不被切掉。 */
+    const room = Math.max(0, CTX_LIMIT - head.length - label.length - 64);
+    if (prompt.length <= room) return `${head}${label}全文：\n${prompt}`;
+    return `${head}${label}（已截断）：\n${prompt.slice(0, room)}`
+      + `\n…（提示词已截断，还有 ${prompt.length - room} 字，用 node.get 读全文）`;
   }
 
   /* 画布概览：把「当前视口里能看到的卡片」按 DOM 实测矩形拼成一张 JPEG。
@@ -340,7 +408,7 @@
      像素，模型什么也看不清。而「用户正看着的这一屏」恰好就是他说「这几个镜头」
      时指的范围 —— 视口语义比「全图」更贴近问题。
 
-     为什么不把节点名写进正文图例：正文预算只有 3000 字，一份图例就吃掉小半；
+     为什么不把节点名写进正文图例：正文预算是 CTX_LIMIT，一份图例就吃掉小半；
      名字画在卡片自己的位置上，图本身就自带「哪块是哪条」。 */
   function fitText(g, text, maxW) {
     if (g.measureText(text).width <= maxW) return text;
@@ -570,7 +638,7 @@
     }
     if (text && h3()) h3().setPromptOf(n, text);
     else if (text) { if (n.type === 'prompt') n.text = text; else n.prompt = text; }
-    if (args.name) n.name = String(args.name);
+    if (args.name) n.title = String(args.name).trim().slice(0, 24);
     if (type === 'image' && Array.isArray(args.materials) && args.materials.length) {
       n.images = args.materials.slice(0, 5).map((u) => ({ url: String(u), kind: 'image', name: '' }));
     }
@@ -909,9 +977,105 @@
         });
       } catch (err) { /* 图片版本池钩子缺失 */ }
     }
+    /* 音频节点没有 segments：产物落在 n.history（applyVoiceResult / 账本回补都写这里），
+       以前只探结果、不探 history，音频一出片就被 waitRuns 判成「任务结束了但没有新产物」。 */
+    if (Array.isArray(n.history)) {
+      n.history.forEach((h) => {
+        const u = typeof h === 'string' ? h : (h && h.url);
+        if (u && urls.indexOf(u) < 0) urls.push(u);
+      });
+    }
     if (!urls.length && n.finalUrl) urls.push(n.finalUrl);
     return { count: urls.length, url: urls[urls.length - 1] || '',
       err: String(n.runError || '') };
+  }
+
+  /* ---------------- 服务端任务产物挂回画布 ----------------
+     generation_submit 只把任务交给服务端账本：画布节点上不会自己长出产物。
+     这里提供「挂回」口径（与 canvas-task-recover.js 的 kindOf/put 对齐）：节点按类型
+     分音频 / 视频 / 图片；已有同 URL 不重复写；节点正在等别的任务时不动运行态。 */
+  function outKind(n) {
+    if (!n) return '';
+    if (n.type === 'voice') return 'audio';
+    if (n.type === 'video' || (Array.isArray(n.segments) && n.segments.length)) return 'video';
+    if (n.type === 'image' || n.type === 'output') return 'image';
+    return '';
+  }
+
+  function collectUrlsOf(n, kind) {
+    const set = new Set();
+    const add = (u) => {
+      const x = typeof u === 'string' ? u : (u && u.url);
+      if (x) set.add(String(x).split('?')[0]);
+    };
+    if (kind === 'video') {
+      (n.segments || []).forEach((s) => {
+        (s.results || []).forEach(add);
+        if (s.result) add(s.result);
+      });
+    } else if (kind === 'audio') (n.history || []).forEach(add);
+    else (n.images || []).forEach(add);
+    if (n.finalUrl) add(n.finalUrl);
+    return set;
+  }
+
+  /* rows: [{ url, prompt, model, name?, ts?, runMs? }] → 写进节点；返回新增条数 */
+  function mountRows(s, n, kind, rows) {
+    const have = collectUrlsOf(n, kind);
+    const now = Date.now();
+    const fresh = (rows || []).filter((r) => r && r.url && !have.has(String(r.url).split('?')[0]));
+    if (!fresh.length) return 0;
+    const cur = (h3() && h3().pendingTaskOf) ? String(h3().pendingTaskOf(n.id) || '') : '';
+    fresh.forEach((r) => {
+      const row = { url: r.url, kind, name: r.name || String(r.url).split('/').pop(),
+        prompt: String(r.prompt || ''), model: String(r.model || ''),
+        ts: Number(r.ts) || now, origin: 'agent' };
+      if (Number(r.runMs) > 0) row.runMs = Number(r.runMs);
+      if (kind === 'video') {
+        const segs = Array.isArray(n.segments) ? n.segments : (n.segments = []);
+        const seg = segs.find((x) => x.id === n.selectedSegmentId) || segs[0]
+          || (segs.push({ id: uid() + '_seg' }), segs[0]);
+        seg.results = Array.isArray(seg.results) ? seg.results : [];
+        seg.results.unshift(row);
+        if (!seg.result || !seg.result.url) seg.result = { url: row.url, kind: 'video' };
+      } else if (kind === 'audio') {
+        n.history = Array.isArray(n.history) ? n.history : [];
+        n.history.push(row);
+        n.images = [{ url: row.url, kind: 'audio', name: row.name }];
+      } else {
+        n.images = Array.isArray(n.images) ? n.images : [];
+        n.images.push(row);
+        n.finalUrl = row.url;
+        const st = h3() && h3().state;
+        if (st && st.imgIndex) st.imgIndex[n.id] = n.images.length - 1;
+      }
+      have.add(String(r.url).split('?')[0]);
+    });
+    if (!cur) {
+      n.runStatus = 'done';
+      n.runError = '';
+      if (kind === 'audio') {
+        const last = fresh[fresh.length - 1];
+        if (last.runMs > 0) n.lastRunSecs = Math.max(1, Math.round(last.runMs / 1000));
+      }
+    }
+    return fresh.length;
+  }
+
+  /* 一行任务 → 待挂产物列表（images/videos/audios/items 都认，按 URL 去重） */
+  function mountTaskRows(row) {
+    const pv = (row && (row.result_preview || row.result || row)) || {};
+    const urls = [].concat(pv.images || [], pv.videos || [], pv.audios || [], pv.items || [])
+      .map((x) => (typeof x === 'string' ? x : (x && x.url))).filter(Boolean);
+    const uniq = [];
+    urls.forEach((u) => { if (uniq.indexOf(u) < 0) uniq.push(u); });
+    const runS = Number(row.run_s || 0);
+    const ts = Number(row.created_at || 0)
+      ? (Number(row.created_at) + runS) * 1000 : Date.now();
+    return uniq.map((u) => ({
+      url: u, prompt: String(row.prompt_full || row.prompt || ''), model: String(row.model_id || ''),
+      name: String(u).split('/').pop(), ts, runMs: runS > 0 ? runS * 1000 : 0,
+    }));
   }
 
   /* `wait` 参数：不写 true/false，也可以直接给秒数。
@@ -1047,6 +1211,115 @@
     return out;
   }
 
+  /* 取一条任务详情（task_get 与自动挂回共用；接口返回 {task, result} 与扁平两种都认） */
+  async function taskById(id) {
+    try {
+      const one = await apiJson(`${API}/gen/tasks/${encodeURIComponent(id)}`);
+      return Object.assign({}, one.task || one, one.result || {});
+    } catch (err) { return null; }
+  }
+
+  /* 把一个已成功的服务端任务写进它的节点（节点缺了/类型不支持就如实报原因） */
+  function mountTask(s, merged) {
+    const rows = mountTaskRows(merged);
+    if (!rows.length) return { mounted: 0, reason: '任务没有产物' };
+    const nodeId = String((merged && merged.node_id) || '').trim();
+    const node = nodeId ? (s.nodes || []).find((x) => x.id === nodeId) : null;
+    if (!node) return { mounted: 0, reason: '找不到对应节点', node_id: nodeId };
+    const kind = outKind(node);
+    if (!kind) return { mounted: 0, reason: '节点类型挂不了产物', node_id: nodeId };
+    const added = mountRows(s, node, kind, rows);
+    return { mounted: added, node_id: nodeId, url: rows[rows.length - 1].url };
+  }
+
+  /* 自动挂回：把本轮 generation_submit 成功、且账本已 succeeded 的任务产物写进对应节点。
+     没成功的任务号留在 state.autoMount 下一轮再试（最多 40 个）。 */
+  async function autoMount(s, tokens) {
+    const mounted = [];
+    const skipped = [];
+    const pending = [];
+    if (!s || !s.canvasId || !tokens.length) return { mounted, skipped };
+    try {
+      const data = await apiJson(`${API}/gen/tasks?canvas_id=${encodeURIComponent(s.canvasId)}&limit=50`);
+      const bySid = new Map();
+      ((data && data.tasks) || []).forEach((r) => {
+        const sid = String((r && r.snapshot_id) || '').trim();
+        if (sid) bySid.set(sid, r);
+      });
+      for (const token of tokens) {
+        let row = bySid.get(String(token || '')) || null;
+        if (!row) {
+          try {
+            const one = await apiJson(`${API}/gen/tasks/${encodeURIComponent(token)}`);
+            row = Object.assign({}, one.task || one, one.result || {});
+          } catch (err) { row = null; }
+        }
+        if (!row) continue;
+        const st = String(row.status || '');
+        if (st !== 'succeeded' && st !== 'completed') { pending.push(token); continue; }
+        const res = mountTask(s, row);
+        if (res.node_id) mounted.push({ task_id: token, node_id: res.node_id, added: res.mounted || 0, url: res.url || '' });
+        else if (res.reason === '找不到对应节点') skipped.push({ task_id: token, node_id: res.node_id || '', reason: res.reason });
+      }
+      state.autoMount = pending.slice(-40);
+      if (mounted.length) commit(s);
+      return { mounted, skipped };
+    } catch (err) {
+      state.autoMount = tokens.slice(-40);
+      return { mounted: [], skipped: [] };
+    }
+  }
+
+  /* 收尾挂回：把本轮 generation_submit 已成功的任务产物写进节点。
+     任务成功但账本没记节点、或节点已被删时，最终一轮补一个按产物类型判定的节点再挂，
+     保证画布上一定能看到产物；过程写进流水（notice），用户看得见。 */
+  async function flushAutoMount(msg, finalPass) {
+    const tokens = Array.isArray(state.autoMount) ? state.autoMount.slice() : [];
+    if (!tokens.length) return;
+    const s = st();
+    if (!s) return;
+    const note = [];
+    const still = [];
+    let addedTotal = 0;
+    for (const token of tokens) {
+      const row = await taskById(token);
+      if (!row) continue;
+      const stt = String(row.status || '');
+      if (stt !== 'succeeded' && stt !== 'completed') { still.push(token); continue; }
+      const rows = mountTaskRows(row);
+      if (!rows.length) continue;
+      let node = String(row.node_id || '').trim()
+        ? (s.nodes || []).find((x) => x.id === String(row.node_id)) : null;
+      if (node && !outKind(node)) node = null;
+      let made = false;
+      if (!node) {
+        if (!finalPass) { still.push(token); continue; }   /* 等最终一轮再补节点 */
+        const raw = mediaKindOf(rows[0].url);
+        node = createNodeLocal(s, raw === 'audio' ? 'audio' : raw,
+          { name: `任务产物 · ${String(token).slice(-6)}` });
+        made = true;
+      }
+      const kind = outKind(node);
+      const added = kind ? mountRows(s, node, kind, rows) : 0;
+      if (made && added === 0) {
+        /* 新建了节点却没挂上任何产物（节点类型不支持）：不留空壳 */
+        const i = (s.nodes || []).indexOf(node);
+        if (i >= 0) s.nodes.splice(i, 1);
+        continue;
+      }
+      addedTotal += added;
+      if (added > 0) commit(s);
+    }
+    state.autoMount = still.slice(-40);
+    if (addedTotal > 0) {
+      note.push(`已自动挂回 ${addedTotal} 条产物到画布节点`);
+      try { toast(`已挂回 ${addedTotal} 条产物`); } catch (err) { /* 无 toast 钩子 */ }
+    }
+    if (note.length && msg) {
+      try { pushNotice(msg, note.join('；')); renderMessages(); } catch (err) { /* 渲染失败不影响 */ }
+    }
+  }
+
   async function runTool(name, args) {
     args = args || {};
     const s = st();
@@ -1057,6 +1330,17 @@
         (s.nodes || []).forEach((n) => { counts[n.type] = (counts[n.type] || 0) + 1; });
         return { ok: true, title: (s.canvas && s.canvas.title) || '', nodes: (s.nodes || []).length,
           connections: (s.connections || []).length, counts, selected: s.selId || '' };
+      }
+      case 'canvas.create': {
+        const title = String(args.title || args.name || '画布').trim() || '画布';
+        const body = { title, kind: 'h3' };
+        if (args.project) body.project = String(args.project);
+        const data = await postJson(`${API}/canvases`, body);
+        const c = (data && data.canvas) || {};
+        if (!c.id) throw new Error('未能创建新画布');
+        const url = `/h3/${encodeURIComponent(c.id)}`;
+        return { ok: true, canvas_id: c.id, title: c.title || title, url,
+          summary: `已新建画布「${c.title || title}」` };
       }
       case 'node.list': {
         const q = String(args.query || '').toLowerCase();
@@ -1160,9 +1444,15 @@
       }
       case 'node.rename': {
         const n = resolveNode(args);
-        n.name = String(args.name || '');
+        /* 用户可见名唯一落在 n.title（手动「重命名 / 分类」弹窗、资产插入都写它）；
+           n.name 只是上传文件名/建节点时的回退字段，素材卡的 nodeTitle 还优先取
+           images[0].name。以前这里写 n.name，AI 改完名字卡片照旧显示原名，
+           看似「没生效、要刷新」（2026-12-15 用户实测）。 */
+        const name = String(args.name || '').trim();
+        if (name) n.title = name.slice(0, 24);
+        else delete n.title;
         commit(s);
-        return { ok: true, node_id: n.id, name: n.name };
+        return { ok: true, node_id: n.id, name: nodeName(n) };
       }
       case 'node.connect': {
         const from = String(args.from || '');
@@ -1717,6 +2007,48 @@
           note: '放大已提交（ComfyUI），结果用 generation_status{task_id} 查；'
             + '出片后新节点自动落在原节点旁' };
       }
+      case 'node.mount': {
+        /* 服务端统一提交（generation_submit）的产物挂回画布：
+           这条路不经过画布基线 runXxx，任务跑完产物只躺在任务账本里、节点上是空的。
+           task_id 给任务号（账本取产物与提示词快照）；或 url 直接给产物地址。
+           node_id 省略时用账本记录的节点 / 当前选中节点；都没有就新建节点。 */
+        const taskId = String(args.task_id || '').trim();
+        let nodeId = String(args.node_id || '').trim();
+        let rows = [];
+        let taskRow = null;
+        if (taskId) {
+          taskRow = await taskById(taskId);
+          if (!taskRow) throw new Error(`查不到任务 ${taskId}`);
+          const status = String(taskRow.status || '');
+          if (status && status !== 'succeeded' && status !== 'completed') {
+            throw new Error(`任务还没成功（状态 ${status}），先用 task_get 确认再挂回`);
+          }
+          rows = mountTaskRows(taskRow);
+          if (!rows.length) throw new Error('这个任务没有可挂回的产物');
+        } else if (args.url) {
+          rows = [{ url: String(args.url), prompt: String(args.prompt || ''), model: '' }];
+        } else {
+          throw new Error('node.mount 需要 task_id 或 url');
+        }
+        if (!nodeId) nodeId = String((taskRow && taskRow.node_id) || s.selId || '');
+        let n = nodeId ? (s.nodes || []).find((x) => x.id === nodeId) : null;
+        if (!n && nodeId && !args.create && args.url) {
+          /* 显式给了 node_id 却不存在、又是裸 url 挂法：报错让模型先建节点，
+             别悄悄新建一个「游离节点」冒充它指的那个 */
+          throw new Error(`找不到节点 ${nodeId}（先 node.create 或去掉 node_id 让它新建）`);
+        }
+        if (!n) {
+          const raw = mediaKindOf(rows[0].url);
+          n = createNodeLocal(s, raw === 'audio' ? 'audio' : raw, { name: String(args.name || '') });
+        }
+        const kind = outKind(n);
+        if (!kind) throw new Error(`节点 ${n.id} 的类型挂不了产物`);
+        const added = mountRows(s, n, kind, rows);
+        commit(s);
+        return { ok: true, node_id: n.id, name: nodeName(n), kind, url: rows[rows.length - 1].url,
+          added, total: (kind === 'audio' ? (n.history || []).length : (n.images || []).length),
+          note: added ? `已挂回画布节点 ${n.id}` : '该节点已有这份产物（未重复挂）' };
+      }
       default:
         throw new Error(`未知工具 ${name}`);
     }
@@ -1759,6 +2091,63 @@
     if (!group) return false;
     const caps = (currentAgent() || {}).capabilities || { read: true, write: true, delete: false };
     return caps[group] !== false && !(group === 'delete' && !caps.delete);
+  }
+
+  /* 删除 / 大批量修改授权（2026-12-25 用户口径）：「自动」只免小改动的逐条确认，
+     删除（任意数量）和大批量修改永远先停在确认卡，用户点了执行才跑。
+     大批量 = 单步、单批或本轮累计影响 > BULK_LIMIT 个已有节点；累计计数防
+     模型把 20 个节点拆成四批各改 5 个绕过。新建/复制/存素材是加法，不计；
+     flow.batch 只有 auto_run 真开跑生成时才按镜头数计（花钱的批量动作）。 */
+  const BULK_LIMIT = 5;
+  const MODIFY_TOOLS = new Set([
+    'prompt.set', 'prompt.append', 'node.move', 'node.rename', 'node.connect',
+    'node.set_params', 'node.group', 'node.generate', 'node.generate_many',
+    'media.op', 'media.crop', 'media.frame', 'media.interpolate', 'media.upscale',
+    'pipeline.start', 'pipeline.confirm',
+  ]);
+  function affectedCount(step) {
+    const args = (step && step.args) || {};
+    for (const key of ['node_ids', 'ids', 'nodes', 'items', 'connections']) {
+      if (Array.isArray(args[key]) && args[key].length) return args[key].length;
+    }
+    if (step.tool === 'flow.batch') {
+      return args.auto_run && Array.isArray(args.shots) ? args.shots.length : 0;
+    }
+    return MODIFY_TOOLS.has(step.tool) || step.tool === 'node.delete' ? 1 : 0;
+  }
+  function isModifyStep(step) {
+    return MODIFY_TOOLS.has(step.tool)
+      || (step.tool === 'flow.batch' && !!(step.args && step.args.auto_run));
+  }
+  /* 给一批步骤标风险并定状态。返回前把本批修改量记进本轮累计（跳过也算，
+     保守口径：声明过的大批量不因用户跳过一次就让下一批免确认）。 */
+  function gateSteps(steps) {
+    const batchModify = steps.filter(isModifyStep)
+      .reduce((sum, step) => sum + affectedCount(step), 0);
+    const turnModify = (state.turnModifyCount || 0) + batchModify;
+    state.turnModifyCount = turnModify;
+    steps.forEach((step) => {
+      if (step.status === 'server' || step.bad) return;
+      const group = groupOf(step.tool);
+      if (!group) { step.status = 'pending'; return; }
+      const n = affectedCount(step);
+      if (step.tool === 'node.delete' || group === 'delete') {
+        if (!isAllowed(step.tool)) {
+          step.status = 'blocked';
+          step.note = '该助手未开启删除权限（管理界面可开）';
+          return;
+        }
+        step.risk = '删除操作，需你授权后才执行';
+        step.status = 'confirm';
+      } else if (isModifyStep(step)
+          && (n > BULK_LIMIT || batchModify > BULK_LIMIT || turnModify > BULK_LIMIT)) {
+        step.risk = `大批量修改（本批影响 ${batchModify} 个节点、本轮累计 ${turnModify} 个），需你授权后才执行`;
+        step.status = 'confirm';
+      } else {
+        step.status = (group === 'write' || group === 'delete') && !state.autoRun
+          ? 'confirm' : 'pending';
+      }
+    });
   }
 
   /* ------------------------------ 消息与工具协议 ------------------------------ */
@@ -2026,7 +2415,8 @@
     server: '服务端' };
 
   const TOOL_LABEL = {
-    'canvas.stats': '读取画布统计', 'node.list': '列出节点', 'node.get': '读取节点',
+    'canvas.stats': '读取画布统计', 'canvas.create': '新建画布',
+    'node.list': '列出节点', 'node.get': '读取节点',
     'asset.search': '搜索资产', 'prompt.set': '替换提示词', 'prompt.append': '追加提示词',
     'node.create': '新建节点', 'node.move': '移动节点', 'node.rename': '重命名节点',
     'node.connect': '连接节点',
@@ -2035,7 +2425,7 @@
        脸上），看起来就像「工具坏了」。和 app/agent_protocol.LABELS 保持一致。 */
     'node.set_params': '改生成参数', 'node.copy': '复制节点',
     'node.generate_many': '批量生成', 'flow.batch': '批量建镜头',
-    'node.group': '编组节点', 'assets.save': '存入资产库',
+    'node.group': '编组节点', 'assets.save': '存入资产库', 'node.mount': '产物挂回画布',
     /* 媒体工具：实现只在 canvas-media-tools / h3-canvas 一份，这里只是入口名 */
     'media.op': '图片旋转翻转', 'media.crop': '裁剪图片', 'media.frame': '视频截帧',
     'media.interpolate': '视频插帧', 'media.upscale': '分辨率放大',
@@ -2049,7 +2439,7 @@
        app/agent_protocol.LABELS 保持一致 */
     'listening_status': '执行端体检', 'models_list': '列模型目录',
     'generation_submit': '提交生成任务', 'task_get': '查任务详情',
-    'task_list': '列最近任务', 'task_cancel': '取消任务',
+    'task_list': '列最近任务', 'task_cancel': '取消任务', 'skill_search': '检索技能',
     /* 确认卡：只渲染、不执行（见 agent_store.NON_EXECUTABLE_TOOLS）。
        它走的是 ask 事件而不是 step，标签表留着只是为了契约完整。 */
     'ui.ask': '向用户确认',
@@ -2060,20 +2450,21 @@
      两者混用会让外部 agent 看到一份被某个助手配置裁过的清单。
      加 case 时把名字一起加进来；漏写只是清单少一项，工具本身照旧能用。 */
   const AGENT_TOOL_NAMES = [
-    'canvas.stats', 'node.list', 'node.get', 'asset.search',
+    'canvas.stats', 'canvas.create', 'node.list', 'node.get', 'asset.search',
     'prompt.set', 'prompt.append', 'node.create', 'node.move', 'node.rename',
     'node.connect', 'node.focus', 'node.generate', 'node.delete', 'node.set_params',
     'node.copy', 'node.group', 'assets.save', 'node.generate_many', 'flow.batch',
     'media.op', 'media.crop', 'media.frame', 'media.interpolate', 'media.upscale',
     'sys.check', 'h3.lint', 'pipeline.start', 'pipeline.status', 'pipeline.confirm',
-    'skill.files', 'skill.read',
+    'skill.files', 'skill.read', 'node.mount',
   ];
   const AGENT_TOOL_WRITE = new Set([
+    'canvas.create',
     'prompt.set', 'prompt.append', 'node.create', 'node.move', 'node.rename',
     'node.connect', 'node.focus', 'node.generate', 'node.delete', 'node.set_params',
     'node.copy', 'node.group', 'assets.save', 'node.generate_many', 'flow.batch',
     'media.op', 'media.crop', 'media.frame', 'media.interpolate', 'media.upscale',
-    'pipeline.start', 'pipeline.confirm',
+    'pipeline.start', 'pipeline.confirm', 'node.mount',
   ]);
 
   function stepsOf(msg) {
@@ -2216,6 +2607,10 @@
         push('节点', r.nodes); push('连线', r.connections);
         push('选中', r.selected ? nodeRef(r.selected) : '无');
         break;
+      case 'canvas.create':
+        push('画布', r.title || r.canvas_id);
+        push('链接', r.url || '');
+        break;
       case 'node.list': push('命中', `${r.total || 0} 个节点`); break;
       case 'node.get': push('节点', r.node ? `${nodeRef(r.node.id)} · ${r.node.type}` : ''); break;
       case 'asset.search': push('命中', `${r.total || 0} 个素材`); break;
@@ -2255,6 +2650,11 @@
       case 'node.copy': push('已复制', `${r.copied || 0} 个节点`); break;
       case 'node.group':
         push('分组', r.name); push('成员', `${r.count || 0} 个节点`);
+        break;
+      case 'node.mount':
+        push('挂回', nodeRef(r.node_id));
+        push('新增', `${r.added || 0} 个产物`);
+        if (r.url) push('产物', fileOf(r.url));
         break;
       case 'assets.save': {
         push('已入库', `${(r.saved || []).length} 条`);
@@ -2519,6 +2919,9 @@
     const fields = resultFields(step);
     const diff = stepDiff(step);
     let body = '';
+    if (status === 'confirm' && step.risk) {
+      body += `<div class="ag-step-note">⚠ ${esc(step.risk)}</div>`;
+    }
     if (fields.length) {
       body += '<dl class="ag-step-fields">' + fields.map(([k, v]) =>
         `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') + '</dl>';
@@ -2585,7 +2988,9 @@
       ? stepHtml(b, mi, bi)
       : b.kind === 'think'
         ? thinkHtml(b, bi, msg)
-        : `<div class="ag-btext" data-blk="${bi}">${mdToHtml(b.text)}</div>`)).join('');
+        : b.kind === 'notice'
+          ? `<div class="ag-note" data-blk="${bi}">${esc(b.text || '')}</div>`
+          : `<div class="ag-btext" data-blk="${bi}">${mdToHtml(b.text)}</div>`)).join('');
   }
 
   /* ---------------- 过程聚合：把一串步骤卡收成一条 ----------------
@@ -2602,6 +3007,8 @@
     let run = null;
     (msg.blocks || []).forEach((block, bi) => {
       if (block.kind === 'text') { run = null; out.push({ kind: 'text', bi, block }); return; }
+      /* notice 不进过程聚合：降级提示被折进「已完成 N 步」里等于没提示 */
+      if (block.kind === 'notice') { run = null; out.push({ kind: 'notice', bi, block }); return; }
       if (!run) { run = { kind: 'run', first: bi, items: [] }; out.push(run); }
       run.items.push({ bi, block });
     });
@@ -2676,7 +3083,9 @@
     if (!segs.length) return '';
     return segs.map((seg) => (seg.kind === 'run'
       ? runHtml(seg, msg, mi)
-      : `<div class="ag-btext" data-blk="${seg.bi}">${plain ? plainHtml(seg.block.text) : mdToHtml(seg.block.text)}</div>`)).join('');
+      : seg.kind === 'notice'
+        ? `<div class="ag-note" data-blk="${seg.bi}">${esc(seg.block.text || '')}</div>`
+        : `<div class="ag-btext" data-blk="${seg.bi}">${plain ? plainHtml(seg.block.text) : mdToHtml(seg.block.text)}</div>`)).join('');
   }
 
   /* 等待态要把「在等什么、等了多久」说出来。原来只有一句「正在作答」，
@@ -2799,6 +3208,18 @@
     } else msg.blocks.push({ kind: 'think', text: scrub(text), raw: text });
   }
 
+  /* 后端系统提示（契约：{"type":"notice","text":"..."}，如 tools 被上游拒绝后
+     降级为无工具重试）。单独成块（kind='notice'）只给人看：textOf/thinkOf/
+     saveSession 都不读它，所以不进历史正文、不回喂模型污染上下文——
+     与 think 块同一待遇，只是渲染成常显的一行系统提示而不是折叠思考。 */
+  function pushNotice(msg, text) {
+    const value = String(text || '').trim();
+    if (!value) return;
+    const last = msg.blocks[msg.blocks.length - 1];
+    if (last && last.kind === 'notice' && last.text === value) return;
+    msg.blocks.push({ kind: 'notice', text: value });
+  }
+
   function pushText(msg, delta) {
     const text = String(delta || '');
     if (!text) return;
@@ -2824,6 +3245,20 @@
      status 用 'server' —— 不进 runPending（前端没有这些工具的实现），
      也不进 sendResults（结果已在服务端回喂过模型，再传就是重复）。 */
   function pushServerStep(msg, event) {
+    /* 后端先发 step 宣告、再发 step_done：把同名 pending 卡就地合并成
+       已完成卡，别另建一张——否则 pending 卡会被当画布工具执行，
+       每个服务端工具都多一张「未支持」红卡（2026-12-25 实测）。 */
+    const pending = [...msg.blocks].reverse().find((b) => b.kind === 'step'
+      && b.status === 'pending' && b.tool === String(event.tool || ''));
+    if (pending) {
+      pending.status = 'server';
+      pending.label = String(event.label || pending.label || '');
+      pending.brief = String(event.brief || pending.brief || '');
+      pending.result = { ok: event.ok !== false, summary: event.note || '' };
+      pending.note = String(event.note || '');
+      pending.bad = false;
+      return;
+    }
     msg.blocks.push({
       kind: 'step', tool: String(event.tool || ''), label: String(event.label || ''),
       brief: String(event.brief || ''), args: event.args || {},
@@ -2885,6 +3320,13 @@
       step.note = '该助手未开启此工具权限（管理界面可开）';
       return;
     }
+    /* 硬门：删除 / 大批量步骤没被用户点过「执行」就不许跑，哪怕别的路径
+       把它误标成 pending。authorized 只由确认卡的执行按钮设置。 */
+    if (step.risk && !step.authorized) {
+      step.status = 'confirm';
+      renderMessages();
+      return;
+    }
     const started = Date.now();
     step.status = 'running';
     renderMessages();
@@ -2901,6 +3343,15 @@
     try {
       step.result = await runTool(step.tool, step.args || {});
       step.status = step.result && step.result.ok === false ? 'error' : 'done';
+      /* generation_submit 提交成功：记下任务号，本轮收尾把产物自动挂回画布节点。
+         服务端任务不经过画布生成链，不挂回的话画布上永远是空的（2026-12-26）。 */
+      if (step.tool === 'generation_submit' && step.result && step.result.ok !== false) {
+        const tid = String(step.result.task_id || step.result.id || '').trim();
+        if (tid) {
+          state.autoMount = Array.isArray(state.autoMount) ? state.autoMount : [];
+          if (state.autoMount.indexOf(tid) < 0) state.autoMount.push(tid);
+        }
+      }
       /* 用户按了停止：这一步没跑完，但不是失败，别标红 */
       if (step.result && step.result.aborted) {
         step.status = 'skipped';
@@ -2964,6 +3415,8 @@
     /* 停了就是停了：不再把结果回喂给模型。否则「停止」之后助手会自己再发一轮，
        用户看到的就是「怎么点了停止还在跑」。 */
     if (state.aborted) return;
+    /* 回喂前兜底：本批 generation_submit 若已成功、产物还没挂回，先补挂。 */
+    try { await flushAutoMount(msg, true); } catch (err) { /* 挂回失败不挡回喂 */ }
     await sendResults(msg);
   }
 
@@ -3021,9 +3474,10 @@
        不兜这一下，升级顺序反过来（服务端未更新）就会变成「工具静默消失」。 */
     if (!stepsOf(msg).length && textOf(msg).indexOf('```agent-tool') >= 0) {
       const parsed = parseToolCalls(textOf(msg));
-      /* 思考过程块要留着：这条兜底只该重建正文与步骤，把 think 块一起抹掉，
-         界面上「思考过程」会在流结束后凭空消失。 */
-      const keepThink = (msg.blocks || []).filter((b) => b.kind === 'think');
+      /* 思考过程与 notice 块要留着：这条兜底只该重建正文与步骤，把它们一起
+         抹掉，界面上「思考过程」/降级提示会在流结束后凭空消失。 */
+      const keepThink = (msg.blocks || [])
+        .filter((b) => b.kind === 'think' || b.kind === 'notice');
       msg.blocks = [...keepThink, { kind: 'text', text: parsed.text }];
       parsed.calls.forEach((call) => msg.blocks.push({ kind: 'step', tool: call.name,
         label: TOOL_LABEL[call.name] || call.name, brief: '', args: call.args,
@@ -3031,17 +3485,12 @@
       msg.content = parsed.text;
     }
     stepsOf(msg).forEach((step) => {
-      if (step.status === 'server') return;   // 服务端工具已执行完，别改回待执行
       if (step.bad) {
         step.status = 'error';
         step.note = step.note || '工具块没读懂，已跳过';
-        return;
       }
-      const group = groupOf(step.tool);
-      if (!group) { step.status = 'pending'; return; }
-      step.status = (group === 'write' || group === 'delete') && !state.autoRun
-        ? 'confirm' : 'pending';
     });
+    gateSteps(stepsOf(msg));
   }
 
   async function send(text, opts) {
@@ -3060,7 +3509,7 @@
     if (!options.internal) state.aborted = false;
     /* 熔断计数按「用户发一句话」为一轮重置：上一句话里被拒的工具名不该连带
        影响下一句（用户可能正是改了问法来绕开它）。 */
-    if (!options.internal) state.deadTools = {};
+    if (!options.internal) { state.deadTools = {}; state.turnModifyCount = 0; }
     /* 用户消息也要有正文块：历史回喂、落盘、渲染都走 textOf(m)，
        blocks 留空的话用户自己说的话在下一轮就消失了（多轮对话等于只有最后一句）。 */
     state.messages.push({ id: uid(), role: 'user', kind: options.internal ? 'tool' : '',
@@ -3158,6 +3607,7 @@
           if (obj.type === 'step') { pushStep(msg, obj); renderMessages(); continue; }
           if (obj.type === 'step_done') { pushServerStep(msg, obj); renderMessages(); continue; }
           if (obj.type === 'thinking') { pushThinking(msg, obj.delta); scheduleFlush(msg, index); continue; }
+          if (obj.type === 'notice') { pushNotice(msg, obj.text); renderMessages(); continue; }
           if (obj.type === 'text') {
             /* 字一出来，等待态就该消失：计时器停在「等待首字 6s」只会碍眼 */
             if (msg.phase) { msg.phase = ''; renderMessages(); }
@@ -3177,7 +3627,15 @@
       finishStream(msg);
       renderMessages();
       saveSession();
-      if (!state.aborted) await runPending(msg);
+      if (stepsOf(msg).some((step) => step.status === 'pending')) {
+        /* 先挂回已成功的服务端任务：模型下一轮读到的画布已经带着产物，
+           不会再当它「没出来」。补节点放到 runPending 收尾（finalPass）。 */
+        try { await flushAutoMount(msg, false); } catch (err) { /* 挂回失败不挡续跑 */ }
+        if (!state.aborted) await runPending(msg);
+      } else {
+        /* 这一轮已结束（没有待执行步骤）：挂回 + 必要时补节点，画布上看得见产物。 */
+        try { await flushAutoMount(msg, true); } catch (err) { /* 挂回失败不影响正文 */ }
+      }
     } catch (err) {
       msg.streaming = false;
       msg.phase = '';
@@ -3450,9 +3908,15 @@
       + `placeholder="${esc(keyHint)}"></label>`
       + `<div class="ag-key-row"><span>Key 只存服务端，列表只显示后四位。</span>`
       + `<button class="ag-mini" data-cfg="clearkey">清除已保存的 Key</button></div>`
-      + '<details class="ag-advanced"><summary>高级：模型名</summary><div class="ag-adv-body">'
+      + '<details class="ag-advanced"><summary>高级：模型名 / 温度</summary><div class="ag-adv-body">'
       + `<label>模型（逗号分隔，第一个为默认）<input name="models" `
       + `value="${esc((d.models || []).join(', '))}"></label>`
+      + `<label>温度 temperature（留空 = 不发送，只接受默认温度的模型填空）`
+      + `<input name="temperature" type="number" min="0" max="2" step="0.1" `
+      + `value="${d.temperature == null ? '' : esc(d.temperature)}" placeholder="0.7"></label>`
+      + `<label>最大输出 max_tokens（留空 / 0 = 按模型默认）`
+      + `<input name="max_tokens" type="number" min="0" max="32000" step="1" `
+      + `value="${d.max_tokens ? esc(d.max_tokens) : ''}" placeholder="自动"></label>`
       + '</div></details>';
   }
 
@@ -3635,7 +4099,20 @@
       vendor: val('vendor'),
       type: val('type') || 'openai-http',
       system_prompt: val('system_prompt'),
-      temperature: Number(val('temperature')) || 0.7,
+      /* 0 是合法温度（只接受 temperature=1 的模型另说，0 本身不许被 || 0.7
+         改掉，P0-4）；空/读不到才回落草稿现值，再没有才用默认 0.7，
+         与后端 agent_store._clamp(..., 0.0, 2.0, 0.7) 同口径。旧表单没有
+         温度输入框时 val 恒为空——以前每次保存都把已存温度打回 0.7。 */
+      temperature: (() => {
+        /* 有输入框且留空 = 不发送（null）；没输入框（CLI 表单）才回落草稿现值 */
+        if (!q('temperature')) {
+          const cur = state.draft && state.draft.temperature;
+          return cur == null ? null : Number(cur);
+        }
+        const raw = val('temperature');
+        if (raw === '') return null;
+        return Number.isFinite(Number(raw)) ? Number(raw) : 0.7;
+      })(),
       // 留空 / 0 = 自动：后端不发 max_tokens，按模型默认上限输出
       max_tokens: Number(val('max_tokens')) > 0 ? Number(val('max_tokens')) : 0,
       enabled: checked('enabled'),
@@ -3754,11 +4231,14 @@
       const saved = await saveConfig();
       if (!saved) return;
       try {
+        const wantModel = state.model || (saved.models || [])[0] || '';
         const result = await postJson(`${API}/agents/${encodeURIComponent(saved.id)}/test`,
-          { model: state.model || (saved.models || [])[0] });
+          { model: wantModel });
+        const shownModel = result.model || wantModel || '未指定型号';
+        const warn = result.warning ? `（警告：${result.warning}）` : '';
         cfgMsg(result.ok
-          ? `连接正常 · ${result.latency_ms}ms · ${result.model} ${result.preview || ''}`
-          : `失败：${result.reason}`, !result.ok);
+          ? `连接正常 · 型号 ${shownModel} · ${result.latency_ms}ms${warn} ${result.preview || ''}`
+          : `连不上（型号 ${shownModel}）：${result.reason || '未知原因'}${warn}`, !result.ok);
       } catch (err) { cfgMsg(String((err && err.message) || err), true); }
     }
   }
@@ -4772,7 +5252,7 @@
       el.ctxBar.textContent = state.ctxOn ? `上下文 ${(size / 1000).toFixed(1)}k 字` : '上下文已关';
       el.ctxBar.classList.toggle('is-off', !state.ctxOn);
       el.ctxBar.title = state.ctxOn
-        ? '每条消息都会把画布结构注入系统提示；超过 12k 字会被截断'
+        ? `每条消息都会把画布结构注入系统提示；超过 ${CTX_LIMIT / 1000}k 字会被截断`
         : '不注入画布结构，助手只能按你的文字理解';
     }
     if (el.send) el.send.disabled = state.busy || !state.agentId;
@@ -4870,7 +5350,7 @@
          像素（这一屏长什么样）。用户说「风格不统一」「这个构图怪」时，只有后者有用。 */
       + '<label title="把当前视口里的卡片拼成一张图给助手看；会为读图切到能看图的模型，每轮多花一张图的 token">'
       + '<input type="checkbox" id="agShot">画面</label>'
-      + '<label title="助手声明的画布操作直接执行，不逐条确认">'
+      + '<label title="小改动直接执行；删除和大批量修改（影响超过 5 个节点）始终先经你授权">'
       + '<input type="checkbox" id="agAuto">自动</label>'
       /* 贴边吸附只对「浮窗」有意义：停靠形态下窗口钉死在右边，没有可吸附的位置。
          所以它留在 DOM 里（切到浮窗就出现），但不占停靠时的界面。 */
@@ -5058,6 +5538,7 @@
           }
           return;
         }
+        step.authorized = true;
         step.status = 'pending';
         await runPending(msg);
         return;
@@ -5066,7 +5547,10 @@
         const msg = state.messages[Number(hit.dataset.mi)];
         if (!msg) return;
         stepsOf(msg).forEach((step) => {
-          if (step.status === 'confirm') step.status = action === 'runall' ? 'pending' : 'skipped';
+          if (step.status === 'confirm') {
+            if (action === 'runall') step.authorized = true;
+            step.status = action === 'runall' ? 'pending' : 'skipped';
+          }
         });
         renderMessages();
         if (action === 'runall') await runPending(msg);
@@ -5212,10 +5696,11 @@
 
   /* 测试钩子（vm 回归用）：阶段 2 的纯函数（切块后的解析、差异、卡片）都在这里，
      浏览器里跑不了单测，但它们是「看得对不对」的全部依据。 */
-  window.__agent = { state, buildContext, canvasOverview, paintOverview, fitText,
+  window.__agent = { state, buildContext, CTX_LIMIT, pushNotice,
+    canvasOverview, paintOverview, fitText,
     parseToolCalls, runTool,
     promptOf, nodeBrief,
-    isAllowed, groupOf, renderMessages, render, renderConfig, mount, toggle,
+    isAllowed, groupOf, gateSteps, affectedCount, BULK_LIMIT, renderMessages, render, renderConfig, mount, toggle,
     loadState, switchAgent, openConfig, closeConfig, send,
     diffLines, stepDiff, stepsOf, textOf, stepAt, stepHtml, finishStream, blocksHtml,
     /* 过程聚合 / 停止 / 输入区（vm 回归用） */

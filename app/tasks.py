@@ -21,9 +21,9 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
-from . import (channels, comfy, comfy_result, config, diag, error_hints, exec_pool,
-               health_last_run, progress_hub, snapshots, task_outputs,
-               workflow_models, workflows)
+from . import (channels, comfy, comfy_result, config, diag, error_hints, exec_pool, ext,
+               health_last_run, native_runner, progress_hub, snapshots, task_outputs,
+               tela_runner, workflow_models, workflows)
 health_last_run.bind(lambda model_id, limit=1: list_recent(model_id, limit=limit))  # 给体检查最近一次执行
 
 # 采样预览的注入器。开源版**随包发**（视频预览不是内部版能力）；这里留容错是
@@ -52,7 +52,7 @@ STATUS_LABEL = {
     "succeeded": "成功", "failed": "失败", "cancelled": "已取消",
 }
 SOURCE_LABEL = {
-    "local": "本机 ComfyUI", "external": "外部 API",
+    "native": "独立推理", "local": "本机 ComfyUI", "external": "外部 API",
     # 云端厂商（RunningHub）已下线：只保留给历史任务显示来源，新任务不再产生。
     "cloud": "云端（已下线）", "plugin": "插件执行端",
     # comfy-local 是 provider 类别（自托管 ComfyUI），同一条链路可以落本机也可以落
@@ -241,9 +241,11 @@ def get(task_id: str) -> Optional[dict]:
         return None
     # 服务重启后内存里没有这个任务：查 ComfyUI 历史把它收尾，否则前端会一直等到超时。
     if task.get("status") in ("queued", "submitting", "running"):
+        if task.get("provider") == "native":
+            return _abandon(task, "服务重启，独立推理已中断")
+        if task.get("provider") == "tela-studio":
+            return _abandon(task, "服务重启，Tela Studio 任务已中断")
         if task.get("remote_task_id"):
-            # 云端通道（RunningHub）已下线，历史任务接不回来：如实判失败，
-            # 别让它在列表里永远「运行中」骗人。
             task = _finish_offline_task(task)
         else:
             recovered = _recover(task)
@@ -285,40 +287,27 @@ def _abandon(task: dict, reason: str) -> dict:
     return task
 
 
-def _recover_browser(task: dict) -> Optional[dict]:
-    """豆包（本机浏览器渠道）任务在服务重启后的收尾。
-
-    产物在网页里，进程没了就查不到 ComfyUI 那种历史。豆包自己的台账
-    ``data/doubao/jobs.json`` 记得「发没发出去、对话在哪」，按它说人话：
-
-      * 已发出去（``state=submitted/switching``）→ 网页可能已经出片，**不自动重发**
-        （重发会再消耗一次额度），让用户先去原对话看；
-      * 台账里没有 → 还没发出去，重新提交是安全的；
-      * 网页已生成完、只是没来得及回写任务 → 台账里有 result，直接接回成功。
-    """
-    try:
-        from .doubao import store as doubao_store   # 局部导入：任务表不必依赖浏览器包
-    except ImportError:
-        # 开源包没有豆包。走到这里说明任务记录是内部版留下的（升级前提交、
-        # 服务重启后接着查）：如实说这一版接不回来，别让 ImportError 打穿查询。
-        return _abandon(task, "豆包渠道只随内部版提供，这条旧任务在本版本无法接回；"
-                              "请到内部版查看，或在画布重新提交")
-
-    row = doubao_store.ledger(str(task.get("id") or ""))
-    result = row.get("result")
-    if row.get("state") == "completed" and isinstance(result, dict) and result.get("outputs"):
-        task.update(status="succeeded", result=result, error="", finished_at=time.time())
-        _push_event(task, "服务重启前网页已生成完成，产物已接回", "succeeded")
-        _persist(task)
-        with LOCK:
-            TASKS.setdefault(task["id"], task)
-        return task
-    if row.get("state") in ("submitted", "switching"):
+def _recover_ext(task: dict, provider: str) -> Optional[dict]:
+    """扩展渠道任务在服务重启后的收尾：委托给扩展注册的 `recover(task, helpers)`。"""
+    handler = ext.registry.task_handler_of(provider)
+    if handler is None or handler.recover is None:
         return _abandon(
             task,
-            "服务重启，豆包这条任务中断了；它可能已经在网页里跑完——先到豆包原对话看有没有出片，"
-            "确认没有再去画布重新生成（重发会再消耗一次额度）")
-    return _abandon(task, "服务重启，豆包这条任务还没发出去就中断了，请重新提交")
+            f"渠道扩展（{provider}）未安装或已停用，这条旧任务无法接回；"
+            "请启用对应扩展后查看，或在画布重新提交")
+    helpers = {
+        "abandon": _abandon,
+        "push_event": _push_event,
+        "persist": _persist,
+        "remember": _remember_recovered,
+    }
+    return handler.recover(task, helpers)
+
+
+def _remember_recovered(task: dict) -> dict:
+    with LOCK:
+        TASKS.setdefault(task["id"], task)
+    return task
 
 
 def _workflow_of_snapshot(snapshot_id: str) -> dict:
@@ -353,8 +342,10 @@ def _recover(task: dict) -> Optional[dict]:
     豆包（浏览器渠道）没有 ComfyUI 任务号，走 `_recover_browser`：产物在网页里，
     口径完全不同，不能拿这段 ComfyUI 的话去判它。
     """
-    if str(task.get("provider") or "") == "doubao":
-        return _recover_browser(task)
+    provider = str(task.get("provider") or "")
+    if provider and provider not in ("", "comfy", "comfy-local", "external", "protocol-v2",
+                                     "native", "tela-studio", "runninghub"):
+        return _recover_ext(task, provider)
     prompt_id = str(task.get("prompt_id") or "")
     if not prompt_id:
         if str(task.get("status") or "") == "submitting":
@@ -424,6 +415,31 @@ def _recover(task: dict) -> Optional[dict]:
     return task
 
 
+def _with_default_channel(request: dict) -> dict:
+    """提交没带 ``exec_targets`` 时按渠道补齐（显式 channel_id 优先，
+    没带就跟随全局默认渠道；没设默认保持原行为——空 = 执行池调度）。
+
+    ``gen_api.submit`` 两条分支都写了 exec_targets，这里兜的是直达
+    ``tasks.submit`` 的入口（快照重跑、视频插帧）：它们以前不带
+    channel_id 就不跟随默认渠道，云端默认时任务还往本机派。
+    键存在但为空列表 = 上层已表态（豆包不挂池 / 老配置全池均衡），不动。
+    外部 API / 协议 v2 / 豆包不参与 ComfyUI 选机，同样不动。
+    """
+    if not isinstance(request, dict) or "exec_targets" in request:
+        return request
+    if str(request.get("provider") or "").strip().lower() in (
+            "external", "protocol-v2", "doubao", "runninghub"):
+        return request
+    try:
+        from . import app_exec
+        keys = app_exec.channel_keys(
+            str(request.get("channel_id") or ""),
+            str(request.get("channel_node") or ""))
+    except Exception:  # noqa: BLE001 - 渠道读不到不能拖垮提交
+        return request
+    return {**request, "exec_targets": keys}
+
+
 def submit(request: dict) -> dict:
     """提交一条任务：落账、起线程、立刻返回 task_id。
 
@@ -431,6 +447,7 @@ def submit(request: dict) -> dict:
     超限回 429；正常批量远够不到，真正排队的地方是 ComfyUI 自己的队列。
     """
     global _ACTIVE
+    request = _with_default_channel(request)
     with _ACTIVE_LOCK:
         if _ACTIVE >= MAX_ACTIVE:
             raise HTTPException(status_code=429, detail=(
@@ -444,6 +461,7 @@ def submit(request: dict) -> dict:
             "task_id": task_id,
             "type": str(request.get("type") or "comfy"),
             "provider": str(request.get("provider") or ""),
+            "source_kind": ext.registry.task_source_of(request),
             "model_id": str(request.get("model_id") or ""),
             "status": "queued",
             "created_at": stamp,
@@ -658,10 +676,10 @@ def _slim_request(request: dict) -> dict:
         "prompt": request.get("prompt") or "",
         "params": request.get("params") or {},
         "vars": request.get("vars") or {},
-        # 生成工具里用户实际选的那份选项：params 是「展开/写回后」的契约变量，
-        # resolution 已被换成 width/height、output_route 更是只存在于顶层 request，
-        # 没有这份原始值，画布就只知道像素、不知道用户选的是「9:16 + 1K」。
+        **({"refs": request.get("refs") or {}, "ref_convert": False} if request.get("provider") in ("native", "tela-studio") else {}),
         "ui_options": request.get("ui_options") or {},
+        # 挂了哪些 LoRA 要能审计：以前 request 不回显，跑完查不到挂了什么
+        "loras": request.get("loras") or [],
         "output_route": request.get("output_route") or "",
         # 静音出片（workflows._strip_output_audio 消费）：留档才能重放出一样的无声片
         "mute_audio": request.get("mute_audio") or False,
@@ -675,12 +693,7 @@ TERMINAL = ("succeeded", "failed", "cancelled")
 
 # ------------------------- 任务记录（任务中心） -------------------------
 #
-# 一张表管两条执行路径（本机 ComfyUI / 外部 API），前端只认这一份结构：
-#   row     —— 列表行：什么时候提的、发给谁、成没成、跑了多久、花了多少
-#   detail  —— 详情：入参（含最终 workflow）、出参（产物 + usage）、审计报文、流水
-#
-# 「所有任务都是异步任务」体现在这里：提交即返回 task_id，进度与结果都靠这张表，
-# 没有任何一条路径是「同步等结果再返回」。
+# 各执行端统一异步提交，任务表保留请求、进度、产物与审计流水。
 
 def source_of(task: dict) -> str:
     """执行端归类：browser（豆包网页）/ external（第三方 REST）/ cloud（已下线的云端通道，只有旧任务）/ local（本机 ComfyUI）。
@@ -688,6 +701,8 @@ def source_of(task: dict) -> str:
     「模型接入」登记的模型（protocol-v2）在展示上等同 external：都是打厂商接口、
     都要等对方队列、都可能按次计费。差别只在执行器走哪条代码，不该让任务中心多一列。
     """
+    if task.get("provider") in ("native", "tela-studio"):
+        return "native"
     remote = str(task.get("remote_provider") or "")
     if remote in ("external", "protocol-v2"):
         return "external"
@@ -706,9 +721,10 @@ def source_of(task: dict) -> str:
         return "external"
     if provider == "runninghub":
         return "cloud"
-    # 豆包是浏览器渠道：没有工作流、没有 ComfyUI 任务号，别落到下面的「本机」默认。
-    if provider == "doubao" or str(task.get("type") or "") == "doubao":
-        return "browser"
+    # 扩展渠道（如本机浏览器渠道）：先查扩展注册表，再读任务落盘的 source_kind。
+    ext_source = ext.registry.task_source_of(task)
+    if ext_source:
+        return ext_source
     # 剩下的都是自托管 ComfyUI（provider=comfy-local）。跑在本机还是云端执行端，
     # 看任务落下的 endpoint：它是执行池 lease.target.base。老任务没这个字段，
     # 继续算本机——不能凭空把历史记录改头换面。
@@ -1018,9 +1034,9 @@ def row_of(task: dict, *, name: str = "") -> dict:
         "progress_text": progress_text(task, progress),
         # 生成过程预览帧（本地 ComfyUI 才有）；前端按 node_id 把图叠在对应节点上
         "preview": preview_of(task, progress),
-        "node_id": str(((task.get("request") or {}).get("snapshot") or {}).get("node_id") or ""),
+        "node_id": str(((task.get("request") or {}).get("snapshot") or {}).get("node_id") or ""), "canvas_id": str(((task.get("request") or {}).get("snapshot") or {}).get("canvas_id") or ""), "snapshot_label": str(((task.get("request") or {}).get("snapshot") or {}).get("label") or ""),
         # 「重新生成」：本地靠快照原样重跑，远端靠留存的入参重发
-        "can_retry": bool(task.get("snapshot_id") or source in ("external", "cloud")),
+        "can_retry": bool(task.get("snapshot_id") or source in ("native", "external", "cloud")),
     }
 
 
@@ -1139,6 +1155,8 @@ def resubmit(task_id: str) -> dict:
         return snapshots.rerun(snapshot_id, {"label": "rerun of %s" % task_id}, submit=submit)
     request = task.get("request") if isinstance(task.get("request"), dict) else {}
     model_id = _row_model_id(task)
+    if source == "native":
+        return submit({**request, "snapshot": {"label": "rerun of " + task_id}})
     if source in ("external", "cloud") and model_id:
         params = dict(request.get("params") or {})
         params.setdefault("model", model_id)
@@ -1229,9 +1247,18 @@ def cancel(task_id: str) -> Optional[dict]:
         snapshot = dict(task)
     _persist(snapshot)
 
-    # 云端任务没有取消接口：只停本地等待（轮询循环会看到 cancelled），别去连 ComfyUI 白等一次超时
-    if task.get("remote_provider"):
+    if task.get("provider") == "native":
+        detail = {"native": "已请求终止独立推理"}
+    elif task.get("provider") == "tela-studio":
+        detail = {"tela_studio": "已请求终止 Tela Studio 任务"}
+    elif task.get("remote_provider"):
         detail = {"remote": "云端任务无取消接口，已停止本地等待；平台侧仍会跑完并计费"}
+    elif ext.registry.task_handler_of(str(task.get("provider") or "")):
+        handler = ext.registry.task_handler_of(str(task.get("provider") or ""))
+        if handler and handler.cancel:
+            detail = handler.cancel(task) or {"extension": f"已请求终止 {handler.label} 任务"}
+        else:
+            detail = {"extension": f"{handler.label if handler else '扩展'}任务已停止本地等待"}
     else:
         # 取消来自 HTTP 线程，线程里没有任务提交时绑定的 target；重启后
         # comfy._PROMPT_TARGETS 也是空的。按落盘 endpoint 指名原机器，
@@ -1274,9 +1301,10 @@ def _error_text(exc: Exception) -> str:
 
 def _run(task_id: str, request: dict) -> None:
     try:
-        # 外部厂商与本地 ComfyUI 是两条完全不同的执行路径，但共用任务表、状态值与结果结构，
-        # 前端 waitTask / pickOutputs / 取消按钮都不用改。
         provider = _remote_provider(request)
+        if provider in ("native", "tela-studio"):
+            runner = native_runner if provider == "native" else tela_runner
+            return runner.run(task_id, request, _update, _cancel_requested)
         if provider == "external":
             _update(task_id, started_at=time.time())
             from . import tasks_external
@@ -1288,19 +1316,13 @@ def _run(task_id: str, request: dict) -> None:
             from . import tasks_provider
             tasks_provider.run(task_id, request, update=_update, cancel_requested=_cancel_requested)
             return
-        if provider == "doubao":
-            # 豆包渠道：驱动本机浏览器里已登录的豆包账号。它不占执行池、不占显存，
-            # 也不该被「本机 ComfyUI」这条链路挡住 —— 两条链路互不相干。
+        ext_handler = ext.registry.task_handler_of(provider)
+        if ext_handler is not None:
             _update(task_id, started_at=time.time())
-            try:
-                from . import tasks_doubao
-            except ImportError as exc:
-                # 开源包不带豆包驱动。渠道本身不存在，正常不会选到这条路；
-                # 会到这里只有一种情况——旧任务记录（升级前提交的）。抛中文原因，
-                # 让 _run 的统一兜底按「任务失败」收尾，别留一条永远 running 的僵尸。
-                raise RuntimeError("豆包渠道只随内部版提供，本版本无法执行这条任务") from exc
-            tasks_doubao.run(task_id, request, update=_update, cancel_requested=_cancel_requested)
+            ext_handler.run(task_id, request, update=_update, cancel_requested=_cancel_requested)
             return
+        if provider and provider not in ("", "comfy", "comfy-local", "h3"):
+            raise RuntimeError(f"渠道扩展「{provider}」未安装或已停用，本版本无法执行这条任务")
         # 本地 ComfyUI：**不做执行位排队**，执行池只负责「挑哪台」。
         # ComfyUI 自己有队列，客户端再排一次就是双队列：任务在本地等的时候
         # ComfyUI 队列里看不到它，服务一重启这条请求就丢了。

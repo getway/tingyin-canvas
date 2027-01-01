@@ -93,6 +93,15 @@ def _rel_path(file_name: str, role: str) -> str:
     return f"{dirs[0]}/{clean}" if dirs else clean
 
 
+def role_of(class_type: str, input_name: str) -> str:
+    """节点输入属于哪种权重 role：先按「类 + 输入名」精确表，再按 inputs 通用表。"""
+    table = layout()
+    by_class = ((table.get("role_by_class_input") or {}).get(str(class_type or "")) or {})
+    if input_name in by_class:
+        return str(by_class[input_name])
+    return str((table.get("role_by_input") or {}).get(input_name) or "unknown")
+
+
 def _role_of_dir(directory: str) -> str:
     """ComfyUI 模板里的 `directory`（如 text_encoders）反查 role。
 
@@ -222,7 +231,6 @@ def extract(workflow: dict, declared: Optional[dict] = None,
          也带这个字段，所以「导入即可下载」不用额外配置。
     """
     declared = declared if isinstance(declared, dict) else {}
-    role_by_input = layout().get("role_by_input") or {}
     skip = set(layout().get("skip_nodes") or [])
     models: dict[str, dict] = {}
     nodes: dict[str, dict] = {}
@@ -268,7 +276,7 @@ def extract(workflow: dict, declared: Optional[dict] = None,
             add_node({"class_type": node.get("class_type")})
             for name, value in (node.get("inputs") or {}).items():
                 if workflow_probe.is_model_file(value):
-                    role = str(role_by_input.get(name) or "unknown")
+                    role = role_of(str(node.get("class_type") or ""), str(name))
                     add_model({"file": value, "role": role})
 
     for node in (ui or {}).get("nodes") or []:

@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
+import hmac
 import io
 import json
 import re
@@ -37,7 +39,7 @@ from urllib.parse import urlencode, urljoin, urlsplit
 
 import httpx
 
-from . import diag, http_guard, param_std, provider_policies
+from . import diag, http_guard, param_std, provider_policies, proxy_env
 
 VERSION = 2
 CONNECT_TIMEOUT = 10.0
@@ -325,11 +327,19 @@ def _upload_spec(raw: Any, base: str) -> dict[str, Any]:
 
     两种写法可以混用：有分种类条目就按种类取，没写的那一类退回 `default`（若声明），
     再没有就跳过——跳过等于「这一类素材原样发」，不会凭空造一个端点。
+
+    归一结果是 ``{"byKind": {...}}`` 并会落盘，build/run 时对落盘协议再
+    validate 一次——所以已归一的 `byKind` 输入必须同样认（幂等），否则
+    分种类 upload 的模型一落盘就再也跑不起来（`byKind` 被当扁平规则，
+    path 为空报错）。
     """
     if not isinstance(raw, dict) or not raw:
         return {}
-    keyed = {kind: raw[kind] for kind in REF_KINDS
-             if isinstance(raw.get(kind), dict) and raw[kind]}
+    by_kind = raw.get("byKind") if isinstance(raw.get("byKind"), dict) else {}
+    keyed = {kind: by_kind[kind] for kind in REF_KINDS
+             if isinstance(by_kind.get(kind), dict) and by_kind[kind]}
+    keyed.update({kind: raw[kind] for kind in REF_KINDS
+                  if isinstance(raw.get(kind), dict) and raw[kind]})
     if not keyed:
         return _upload_rule(raw, base, "upload")
     out: dict[str, Any] = {"byKind": {kind: _upload_rule(sub, base, f"upload.{kind}")
@@ -419,6 +429,7 @@ def validate(protocol: Any, base: str = "") -> dict[str, Any]:
         "error": str(response.get("error") or ""),
         "usage": str(response.get("usage") or ""),
         "balance": str(response.get("balance") or ""),
+        "fileId": str(response.get("fileId") or ""),
     }
     if mode == "async":
         if not response_clean["taskId"]:
@@ -466,6 +477,18 @@ def validate(protocol: Any, base: str = "") -> dict[str, Any]:
 
     upload_clean = _upload_spec(proto.get("upload"), base)
     download_clean = _sidecar(proto.get("download"), base, "download")
+    if download_clean:
+        # download 两种形态：binary=端点直接回成片字节；json-url=先打一个
+        # retrieve 端点拿 JSON 里的临时下载链接（MiniMax 海螺 v1 就是这样：
+        # 轮询只给 file_id，download_url 要再查一次，1 小时过期）。
+        dl_mode = str((proto.get("download") or {}).get("mode") or "binary").lower()
+        if dl_mode not in ("binary", "json-url"):
+            raise ProtocolError("download.mode 只能是 binary 或 json-url")
+        download_clean["mode"] = dl_mode
+        download_clean["urls"] = str((proto.get("download") or {}).get("urls") or "")
+        if dl_mode == "json-url" and not download_clean["urls"]:
+            raise ProtocolError("download.mode=json-url 必须声明 download.urls（下载链接在响应里的路径）")
+        _scan_secret_placeholders(download_clean["path"], "download.path")
 
     _scan_secret_placeholders(submit_clean["body"], "submit.body")
     _check_each(submit_clean["body"], "submit.body")
@@ -845,11 +868,36 @@ def _join(base: str, path: str, path_mode: str) -> str:
     return base + str(path)
 
 
+def _jwt_aksk(key: str) -> str:
+    """AK/SK → HS256 JWT（可灵 Kling 官方鉴权）。
+
+    Key 字段填 ``AK:SK`` 一串（向导只有一个 Key 输入框，拆成两个字段要动
+    全链路存储；冒号分隔与 Basic 凭据同口径，用户也熟悉）。iss=AK，
+    exp 30 分钟、nbf 提前 5 秒容忍时钟偏差——与官方文档一致。
+    格式不对时抛人话错误，不把 SK 拼进任何日志。
+    """
+    ak, sep, sk = str(key or "").partition(":")
+    ak, sk = ak.strip(), sk.strip()
+    if not sep or not ak or not sk:
+        raise ProtocolError("这个厂商要用 Access Key + Secret Key 签 JWT："
+                            "Key 字段请填成 AK:SK（冒号分隔），在厂商开放平台创建 AK/SK 后复制")
+    def b64(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    now = int(time.time())
+    head = b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    body = b64(json.dumps({"iss": ak, "exp": now + 1800, "nbf": now - 5},
+                          separators=(",", ":")).encode())
+    sig = b64(hmac.new(sk.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest())
+    return f"{head}.{body}.{sig}"
+
+
 def _auth_headers(provider: dict[str, Any], key: str) -> dict[str, str]:
     auth = (provider or {}).get("auth") or {}
     mode = str(auth.get("mode") or "header").lower()
     if not key or mode == "none":
         return {}
+    if mode == "jwt-aksk":
+        return {"Authorization": "Bearer " + _jwt_aksk(key)}
     if mode == "header":
         header = str(auth.get("header") or "Authorization")
         return {header: str(auth.get("prefix") or "") + key}
@@ -1057,16 +1105,12 @@ def _client(url: str, timeout: float) -> httpx.Client:
     httpx 会把没指定的 write 退回 connect 的 10s，长 body（参考素材上传）就是被这
     10s 判死的，报 `WriteTimeout`，现象看着像「执行端没启动」。
     """
-    host = ""
-    try:
-        host = (urlsplit(url).hostname or "").lower()
-    except ValueError:
-        host = ""
-    loopback = host in ("127.0.0.1", "localhost", "::1", "0.0.0.0")
     limits = httpx.Timeout(CONNECT_TIMEOUT, read=timeout,
                            write=max(timeout, CONNECT_TIMEOUT),
                            pool=CONNECT_TIMEOUT)
-    return httpx.Client(timeout=limits, trust_env=not loopback, follow_redirects=False)
+    # 代理显式解析（proxy_env）：trust_env=True 解析 NO_PROXY 的 [::1] 会崩
+    return httpx.Client(timeout=limits, follow_redirects=False,
+                        **proxy_env.httpx_kwargs(url))
 
 
 def _transport_reason(exc: Exception) -> str:
@@ -1317,7 +1361,33 @@ def _download_content(provider: dict[str, Any], proto: dict[str, Any], task_id: 
     name = f"ext_{int(time.time() * 1000)}_{abs(hash(url)) % 100000:05d}{ext}"
     target = media.media_path_for_save(name, "output")
     target.write_bytes(resp.content)
+    if ext in media.VIDEO_EXTS:
+        media.schedule_warm_video(target)
     return name, media.output_url(name, "output")
+
+
+def _retrieve_urls(provider: dict[str, Any], proto: dict[str, Any],
+                   file_id: str, key: str = "") -> list[str]:
+    """download.mode=json-url：拿 file_id 打 retrieve 端点，取临时下载链接。"""
+    rule = proto.get("download") or {}
+    base = str(provider.get("base") or "")
+    url = _join(base, str(rule["path"]).replace("{{file_id}}", str(file_id)),
+                rule["pathMode"])
+    headers = dict(rule.get("headers") or {})
+    headers.update(_provider_static_headers(provider))
+    headers.update(_auth_headers(provider, key))
+    request = {"url": url, "method": str(rule.get("method") or "GET"),
+               "headers": headers, "params": _auth_query(provider, key),
+               "json": None, "data": None}
+    status, text, ctype = _send(request, POLL_TIMEOUT, key)
+    reason = http_guard.check_response(status, text, ctype, key)
+    if reason:
+        raise ProtocolError(reason)
+    data = _parse(text, key)
+    urls = _urls(data, rule.get("urls") or "")
+    if not urls:
+        raise ProtocolError("retrieve 响应里没找到下载链接（检查 download.urls 路径）")
+    return urls
 
 
 def submit(provider: dict[str, Any], model: dict[str, Any], ctx: dict[str, Any],
@@ -1533,13 +1603,19 @@ def poll(provider: dict[str, Any], model: dict[str, Any], task_id: str,
             str(http_guard._walk(data, response.get("error") or "") or ""), key)
         return {"state": "failed", "status": status, "urls": [], "raw": data,
                 "reason": detail[:200] or f"任务失败（状态 {state or '?'}）"}
-    if state in success or (not success and urls):
+    pending = [s.lower() for s in (status_rule.get("pending") or [])]
+    # 产物地址已出现且状态不在 pending 里 = 完成。fal 这类「查结果端点」
+    # 完成时回产物本体、没有 status 字段，只认 success 清单会永远 running。
+    if state in success or (urls and state not in pending):
         if not urls and not (proto.get("download") or {}):
             # 没有 download 段的协议，成功却拿不到地址就是配置错——当场报，
             # 不要交给 run 再猜。声明了 download 的（成片另开端点取）走另一条。
             return {"state": "failed", "status": status, "raw": data,
                     "reason": "任务显示成功，但产物地址为空（检查 response.urls 路径）"}
+        file_id = http_guard._walk(data, response.get("fileId") or "") \
+            if response.get("fileId") else ""
         return {"state": "finished", "status": status, "urls": urls, "raw": data,
+                "file_id": str(file_id or ""),
                 "usage": _usage(data, response)}
     return {"state": "running", "status": status, "urls": [], "raw": data,
             "message": state or "等待中"}
@@ -1563,6 +1639,19 @@ def run(provider: dict[str, Any], model: dict[str, Any], ctx: dict[str, Any], *,
     _upload_refs(provider, peek, ctx, key)
     handle = submit(provider, model, ctx, key)
     if handle["mode"] == "sync":
+        return handle
+    if handle["mode"] == "text" and str((model or {}).get("capability") or "") \
+            in ("image", "video", "audio"):
+        # 对话契约被拿来生成图片/视频：以前这里直接 KeyError('task_id')，
+        # 任务 error 只有一个英文词。说清是协议套错、该去哪改。
+        # 文本型号合法走 text 模式，不拦。
+        return {"mode": "text", "state": "failed", "urls": [],
+                "audit": handle.get("audit") or {},
+                "message": "这个型号套的是对话契约（/chat/completions），"
+                           "上游回的是文本、不是图片/视频产物。多半是添加型号时"
+                           "能力选错或厂商没声明媒体端点：到「模型接入」把该型号"
+                           "能力改对后重新采纳，或手写媒体协议"}
+    if handle["mode"] == "text":
         return handle
     proto = handle["protocol"]
     # 预览留痕跟着每种收尾走：任务记录要能回答「我们到底发了什么」。
@@ -1608,6 +1697,21 @@ def run(provider: dict[str, Any], model: dict[str, Any], ctx: dict[str, Any], *,
             continue
         if result["state"] == "finished":
             urls = result["urls"]
+            if not urls and (proto.get("download") or {}).get("mode") == "json-url":
+                # 海螺 v1 形态：轮询成功只给 file_id，下载链接要二次 retrieve
+                file_id = str(result.get("file_id") or "")
+                if not file_id:
+                    return {"mode": "async", "task_id": handle["task_id"], "audit": audit,
+                            "state": "failed", "urls": [],
+                            "elapsed": int(time.time() - started),
+                            "message": "任务显示成功，但响应里没有 file_id（检查 response.fileId 路径）"}
+                try:
+                    urls = _retrieve_urls(provider, proto, file_id, key)
+                except ProtocolError as exc:
+                    return {"mode": "async", "task_id": handle["task_id"], "audit": audit,
+                            "state": "failed", "urls": [],
+                            "elapsed": int(time.time() - started),
+                            "message": f"取下载链接失败：{exc}"}
             if not urls:
                 # 响应里没有地址：这类厂商的成片只能从 `download` 端点取，JSON 里
                 # 只有状态。取不到才是真失败，不能报「成功但没有产物」交给前端
@@ -1637,6 +1741,31 @@ def run(provider: dict[str, Any], model: dict[str, Any], ctx: dict[str, Any], *,
                          "elapsed": int(time.time() - started)})
 
 
+def _catalog_rows(data: Any) -> Optional[list]:
+    """目录响应的行列表：顶层 list，或 `data` / `models` / `items` / `results`。
+
+    找不到就回 None——「结构像不像模型目录」与「抽不抽得出型号」共用这一份
+    判定，两处口径分叉就会出现「判连通但型号为空」或反过来的假绿。
+    """
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("data", "models", "items", "results"):
+            if isinstance(data.get(key), list):
+                return data[key]
+    return None
+
+
+def _is_catalog_path(path: str) -> bool:
+    """这个探测路径是不是在问「模型目录」（`/models`、`/v1/models`、`/api/tags`…）。
+
+    策略表里媒体类连接的探测路径是 `/`（只验地址活着、回的是不是 API），
+    那种不该按目录结构判；但只要路径指向目录，响应就必须是目录的形状。
+    """
+    segments = [seg for seg in str(path or "").split("?")[0].split("/") if seg]
+    return bool(segments) and segments[-1].lower() in {"models", "model", "tags"}
+
+
 def probe(provider: dict[str, Any], path: str = "/models", method: str = "GET",
           key: str = "") -> dict[str, Any]:
     """连通性自检 / 拉目录：打一次只读端点，把结论翻成人话。
@@ -1644,13 +1773,25 @@ def probe(provider: dict[str, Any], path: str = "/models", method: str = "GET",
     刻意只做 GET：`/models` 这类端点不会扣费，也不会生成东西。要「测试对话」
     就传 path=/chat/completions 并自己给 body——那是另一件事，不在通用探测里做，
     免得有人在设置页点一下「测试」就被扣了钱。
+
+    **200 不等于连通**（P0-4.5）：base_url 少了 `/v1` 时，`GET /models`
+    经常打到官网首页 / SPA 兜底页，200 + 一整页 HTML，以前照样判 ok，
+    用户看到「测试通过」却一个型号都拉不到。现在判据是：响应必须是可解析
+    JSON；路径指向目录时结构还得像模型列表（`_catalog_rows`）；明确的
+    JSON 错误体由 `http_guard.check_response` 先行判失败。HTML / 非 JSON /
+    空响应一律判失败并给人话原因。
     """
     base = str((provider or {}).get("base") or "").rstrip("/")
     if not base:
         return {"ok": False, "reason": "还没填 API 地址"}
-    url = base + ("/" + str(path or "/models").lstrip("/"))
+    probe_path = "/" + str(path or "/models").lstrip("/")
+    url = base + probe_path
     headers = dict((_provider_static_headers(provider)))
-    headers.update(_auth_headers(provider, key))
+    try:
+        headers.update(_auth_headers(provider, key))
+    except ProtocolError as exc:
+        # AK:SK 格式错这类凭据形状问题是用户可修的，连接测试要回人话而不是 500
+        return {"ok": False, "reason": str(exc)}
     request = {"url": url, "method": str(method or "GET").upper(), "headers": headers,
                "params": _auth_query(provider, key), "json": None, "data": None}
     started = time.time()
@@ -1669,9 +1810,21 @@ def probe(provider: dict[str, Any], path: str = "/models", method: str = "GET",
     if reason:
         return {"ok": False, "status": status, "latency_ms": latency, "reason": reason}
     try:
-        data = json.loads(text) if text.strip() else {}
+        data = json.loads(text) if text.strip() else None
     except ValueError:
         data = None
+    if not isinstance(data, (dict, list)):
+        # HTML 首页 / SPA 兜底 / 纯文本 / 空响应：地址活着，但回的不是 API。
+        # 这是最常见的「测试假绿」——base_url 少了 /v1，或填的是官网地址。
+        return {"ok": False, "status": status, "latency_ms": latency,
+                "content_type": ctype,
+                "reason": "地址返回的是网页不是 API，请检查 base_url 是否少了 /v1"
+                          "（或填的是官网 / 控制台地址，不是接口地址）"}
+    if _is_catalog_path(probe_path) and _catalog_rows(data) is None:
+        return {"ok": False, "status": status, "latency_ms": latency,
+                "content_type": ctype,
+                "reason": "地址返回了 JSON，但不是模型目录（没有 data / models 列表），"
+                          "请检查 base_url 是否少了 /v1，或目录路径填得不对"}
     return {"ok": True, "status": status, "latency_ms": latency, "raw": data,
             "models": _model_ids(data), "meta": model_meta(data)}
 
@@ -1687,14 +1840,7 @@ def _provider_static_headers(provider: dict[str, Any]) -> dict[str, str]:
 
 def _model_ids(data: Any) -> list[str]:
     """从常见的目录响应里抽模型名（OpenAI 的 data[].id，或 results/items 同形）。"""
-    if not isinstance(data, (dict, list)):
-        return []
-    rows = data if isinstance(data, list) else None
-    if rows is None:
-        for key in ("data", "models", "items", "results"):
-            if isinstance(data.get(key), list):
-                rows = data[key]
-                break
+    rows = _catalog_rows(data)
     out: list[str] = []
     for row in rows or []:
         if isinstance(row, str):
@@ -1718,12 +1864,46 @@ _CONTEXT_KEYS = ("context_length", "context_window", "max_context_length",
 _OUTPUT_KEYS = ("max_output_tokens", "max_completion_tokens", "max_output")
 
 
+def _extract_modalities(row: dict[str, Any]) -> list[str]:
+    """从上游目录记录里抽输入模态（如 `["text", "image"]`）。"""
+    arch = row.get("architecture") if isinstance(row.get("architecture"), dict) else {}
+    caps = row.get("capabilities") if isinstance(row.get("capabilities"), dict) else {}
+    raw = (row.get("input_modalities") or arch.get("input_modalities")
+           or caps.get("input_modalities") or row.get("modalities"))
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        val = str(item or "").strip().lower()[:20]
+        if val and val not in out:
+            out.append(val)
+        if len(out) >= 8:
+            break
+    return out
+
+
+def _extract_created(row: dict[str, Any]) -> int:
+    """从上游目录记录里抽发布时间戳（Unix 秒，无则返回 0）。"""
+    for key in ("created", "created_at"):
+        raw = row.get(key)
+        if isinstance(raw, bool) or raw is None:
+            continue
+        try:
+            val = int(float(raw))
+        except (TypeError, ValueError):
+            continue
+        if val > 0:
+            return val
+    return 0
+
+
 def _meta_of_row(row: dict[str, Any]) -> dict[str, Any]:
-    """从一条目录记录里抽元数据：窗口 / 输出上限 / 端点类型 / 归属。
+    """从一条目录记录里抽元数据：窗口 / 输出上限 / 端点类型 / 模态 / 发布时间 / 归属。
 
     `endpoints` 与 `owner` 是**上游自己说的**产物类型（`image-generation`、
     `openai-video`、`doubao`…）。导入面板靠它分图片组与视频组——按型号名猜，
     `deepseek-v4-pro` 这种会被当成图片模型挤进推荐位（2026-12-11 实测）。
+    `input_modalities` 与 `created` 供 AI 助手识别看图能力并自动挑最新多模态型号。
     """
     out: dict[str, Any] = {}
 
@@ -1755,6 +1935,32 @@ def _meta_of_row(row: dict[str, Any]) -> dict[str, Any]:
         clean = [str(x).strip()[:40] for x in ends if str(x).strip()][:8]
         if clean:
             out["endpoints"] = clean
+    mods = _extract_modalities(row)
+    if mods:
+        out["input_modalities"] = mods
+    # 输出模态：OpenRouter 式 `architecture.modality: "text->image"` 与
+    # `output_modalities: ["video"]`。以前只抽输入模态，拉目录分类拿不到
+    # 产物信息，只能整表一个标签（2026-12-23 任务E P1-1）。
+    arch = row.get("architecture") if isinstance(row.get("architecture"), dict) else {}
+    caps = row.get("capabilities") if isinstance(row.get("capabilities"), dict) else {}
+    modality = str(arch.get("modality") or row.get("modality") or "").strip()[:60]
+    if modality:
+        out["modality"] = modality
+        if "->" in modality and not mods:
+            left = [p.strip() for p in modality.rsplit("->", 1)[0].split("+")
+                    if p.strip() in ("text", "image", "video", "audio")]
+            if left:
+                out["input_modalities"] = left
+    raw_out = (row.get("output_modalities") or arch.get("output_modalities")
+               or caps.get("output_modalities"))
+    if isinstance(raw_out, list):
+        clean_out = [str(x).strip().lower()[:20] for x in raw_out
+                     if str(x).strip().lower() in ("text", "image", "video", "audio")][:4]
+        if clean_out:
+            out["output_modalities"] = clean_out
+    created = _extract_created(row)
+    if created:
+        out["created"] = created
     owner = str(row.get("owned_by") or "").strip()
     if owner:
         out["owner"] = owner[:40]
@@ -1851,6 +2057,19 @@ PRESET_PARAMS: dict[str, dict[str, Any]] = {
         "output_format": {"label": "输出格式", "type": "text", "default": "",
                           "hint": "jpeg / png；留空用型号默认"},
     },
+    "openai-image": {
+        "resolution": {"label": "画面尺寸", "type": "text", "default": "",
+                       "hint": "如 1024x1024；留空用型号默认"},
+        "count": {"label": "出图张数", "type": "int", "default": 1,
+                  "min": 1, "max": 10},
+    },
+    "videos-task": {
+        "aspect_ratio": {"type": "select", "default": "",
+                         "options": _standard_options("ratio"),
+                         "hint": "留空用型号默认"},
+        "duration": {"type": "number", "default": "", "min": 1, "max": 60,
+                     "hint": "秒；留空用型号默认"},
+    },
 }
 
 
@@ -1925,6 +2144,45 @@ def presets() -> dict[str, dict[str, Any]]:
                                 "messages": "{{params.messages}}",
                                 "stream": False}},
             "response": {"mode": "text", "text": "data.choices[0].message.content"},
+        }),
+        # OpenAI 风格同步生图（/images/generations，路径相对 base——base 已含
+        # /v1 或 /api/v1 时正好拼对）。openai-compatible 连接下的图片型号套
+        # 这份，不再套对话契约（2026-12-23：套错后生成 error 只有 'task_id'）。
+        "openai-image": validate({
+            "version": VERSION,
+            "submit": {"method": "POST", "path": "/images/generations",
+                       "pathMode": "append", "headers": {}, "bodyMode": "json",
+                       "body": {"model": "{{params.model}}",
+                                "prompt": "{{prompt}}",
+                                "size": "{{params.resolution}}",
+                                "n": "{{params.count}}",
+                                "response_format": "url"}},
+            "response": {"mode": "sync", "urls": "data[].url",
+                         "error": "error.message"},
+        }),
+        # OpenAI 风格视频任务的相对路径版（/videos，base 已含版本段时用）：
+        # 提交回 id、轮询状态、成片或在 unsigned_urls 或走 content 下载。
+        "videos-task": validate({
+            "version": VERSION,
+            "submit": {"method": "POST", "path": "/videos", "pathMode": "append",
+                       "headers": {}, "bodyMode": "json",
+                       "body": {"model": "{{params.model}}",
+                                "prompt": "{{prompt}}",
+                                "aspect_ratio": "{{params.aspect_ratio}}",
+                                "duration": "{{params.duration}}",
+                                "image_urls": "{{refs.images}}"}},
+            "response": {"mode": "async", "taskId": "id", "urls": "unsigned_urls",
+                         "status": {"path": "status",
+                                    "success": ["completed", "succeeded"],
+                                    "pending": ["queued", "pending", "in_progress",
+                                                "processing", "running"],
+                                    "failed": ["failed", "error", "canceled"]},
+                         "error": "error.message"},
+            "download": {"method": "GET", "path": "/videos/{{task_id}}/content",
+                         "pathMode": "append", "headers": {}},
+            "poll": {"method": "GET", "path": "/videos/{{task_id}}",
+                     "pathMode": "append", "interval": 5, "backoff": 1.2,
+                     "maxInterval": 20, "maxWait": 1800, "maxRetries": 6},
         }),
         "rest-async": validate({
             "version": VERSION,
@@ -2351,12 +2609,41 @@ def starter_contract(policy_id: str, model_name: str, provider: Any = None,
     """
     provider_base = provider if isinstance(provider, str) else (
         (provider or {}).get("base") if isinstance(provider, dict) else "")
-    if is_a2a_fans_base(provider_base):
-        return a2a_image_contract(model_name)
+    cap = str(capability or "").strip().lower()
     table = library_protocols()
+    # 型号级声明最准，压过一切域名/策略兜底：A2A 视频型号带自己的契约时
+    # 绝不能再被域名规则套成生图契约（2026-12-23 P0）。
+    if str(preset or "").strip() not in table and is_a2a_fans_base(provider_base) \
+            and cap in ("", "image"):
+        return a2a_image_contract(model_name)
+    if str(preset or "").strip() not in table and is_a2a_fans_base(provider_base) \
+            and cap in ("video", "text", "audio") \
+            and not _preset_for(provider, cap, ""):
+        # A2A 视频按系列分端点（minimax / magi-2 / seedance-2-5），没声明的
+        # 新型号猜不出该打哪条；套通用 /v1/generate 只会静默 404。明确报错，
+        # 让用户更新插件或手写协议，而不是落盘一个跑不起来的型号。
+        raise ProtocolError(
+            f"A2A Fans 型号 {model_name} 没有型号级协议声明，{cap} 端点按系列"
+            "分开、猜不出来。请更新 A2A Fans 插件后再采纳，或在模型协议里"
+            "按厂商文档手写 submit/poll 路径")
     fallback = str(((provider_policies.get(policy_id).get("protocol") or {})
                     .get("default") or ""))
     preset_name = _preset_for(provider, capability, preset) or fallback
+    # 能力与策略默认错配时按能力改套，不许把图片型号套对话契约（生成时
+    # error 只有 'task_id'，用户无从下手）、也不许把对话型号套媒体契约。
+    # 只在「没拿到型号/连接级声明、落到策略默认」时纠正；声明了就尊重声明。
+    if preset_name == fallback:
+        if fallback == "openai-chat" and cap == "image":
+            preset_name = "openai-image"
+        elif fallback == "openai-chat" and cap == "video":
+            preset_name = "videos-task"
+        elif fallback == "openai-chat" and cap == "audio":
+            raise ProtocolError(
+                f"型号 {model_name} 是音频型号，但这条 OpenAI 兼容连接没有声明"
+                "音频端点契约（/audio/speech 是二进制返回，通用契约接不住）。"
+                "请改用厂商预置连接，或在模型协议里手写音频契约后再添加")
+        elif fallback in ("rest-async", "rest-sync", "openai-videos") and cap == "text":
+            preset_name = "openai-chat"
     preset = table.get(preset_name) or table.get(fallback)
     if not preset:
         return {"protocol": {}, "params": {}}

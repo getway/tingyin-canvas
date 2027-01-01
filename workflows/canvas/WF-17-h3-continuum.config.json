@@ -82,6 +82,11 @@
       "var": "duration_seconds",
       "node": "20",
       "input": "chunks",
+      "label": "分块数（每块 5 秒）",
+      "min": 1,
+      "max": 16,
+      "step": 1,
+      "note": "这是分块数不是秒数：3 块 = 15 秒，16 块 = 80 秒",
       "scale": {
         "kind": "identity"
       }

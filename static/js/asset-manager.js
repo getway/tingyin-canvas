@@ -26,7 +26,8 @@ const state = {
   promptOnly: false, favOnly: false, trash: false,
   assets: [], facets: null, stats: null, marketStats: null, canvases: [], current: null,
   total: 0, selectMode: false, selected: new Set(), limit: PAGE,
-  templates: [], tpl: null, tplValues: {},
+  templates: [], hiddenTemplates: [], tplHiddenCount: 0, tplShowHidden: false,
+  tplSelectMode: false, tplSelected: new Set(), tpl: null, tplValues: {},
 };
 
 function toast(msg, isErr) {
@@ -67,9 +68,38 @@ function posterUrl(asset, w) {
 
 /* ------------------------------- 左栏 ------------------------------- */
 
+/* 计数失败不许假零（2026-12-18 QA）：显「—」+ 一颗重试，
+   别让用户以为库被清空了。重试成功后按钮自己摘掉。 */
+function countFailed(id, retry) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = '—';
+  const old = el.parentNode.querySelector('.count-retry');
+  if (old) old.remove();
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'count-retry';
+  btn.textContent = '重试';
+  btn.title = '计数没读出来，点这里再读一次';
+  btn.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); retry(); };
+  el.after(btn);
+}
+function countOk(id, value) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = value;
+  const old = el.parentNode.querySelector('.count-retry');
+  if (old) old.remove();
+}
+
 async function loadFacets() {
-  state.facets = await api('/api/assets/facets');
-  $('#mediaCount').textContent = state.facets.total || 0;
+  try {
+    state.facets = await api('/api/assets/facets');
+  } catch (e) {
+    countFailed('#mediaCount', () => loadFacets());
+    return;
+  }
+  countOk('#mediaCount', state.facets.total || 0);
   renderTree();
   renderTags();
   renderModels();
@@ -193,13 +223,29 @@ async function reload() {
   await loadAssets();
 }
 
-/* 空态分两种：库真空 vs 「按来源筛出来是空」。
-   后者如果还写「资产库还是空的」，用户会以为素材丢了。 */
+/* 空态分三类：库真空 / 按来源筛空 / 搜索筛选无结果。
+   后两类还写「资产库还是空的」，用户会以为素材丢了（2026-12-18 QA）。 */
 function renderEmpty() {
   const box = $('#assetEmpty');
   const empty = state.assets.length === 0;
   box.hidden = !empty;
   if (!empty) { box.innerHTML = ''; return; }
+  const filtered = state.query || state.kind || state.category || state.tag
+    || state.model || state.promptOnly || state.favOnly;
+  if (filtered && !state.trash) {
+    const what = state.query ? `没有找到和「${esc(state.query)}」相关的素材` : '没有符合当前筛选的素材';
+    box.innerHTML = `<b>${what}</b>
+      <small>资产库本身不是空的，只是这组条件没命中。换个关键词，或清除筛选看全部。</small>
+      <button class="btn ghost" id="clearAllFilters">清除筛选</button>`;
+    const btn = $('#clearAllFilters');
+    if (btn) btn.onclick = () => {
+      state.query = ''; state.kind = ''; state.category = ''; state.tag = '';
+      state.model = ''; state.promptOnly = false; state.favOnly = false;
+      const q = $('#searchInput'); if (q) q.value = '';
+      reload();
+    };
+    return;
+  }
   if (state.source) {
     const label = SOURCE_LABEL[state.source] || state.source;
     box.innerHTML = `<b>还没有来自「${esc(label)}」的素材</b>
@@ -370,7 +416,7 @@ function updateBulkBar() {
   $('#bulkRestore').hidden = !state.trash;
   $('#bulkTrash').hidden = state.trash;
   ['bulkRestore', 'bulkTrash', 'bulkPurge'].forEach(sel => {
-    $(sel).disabled = count === 0;
+    $('#' + sel).disabled = count === 0;
   });
 }
 
@@ -556,14 +602,24 @@ function genSection(asset) {
   push('模型键', gen.model_key);
   push('尺寸', gen.width && gen.height ? `${gen.width}×${gen.height}` : '');
   push('画幅', gen.aspect_ratio);
+  push('分辨率档位', gen.resolution);
   push('清晰度', gen.megapixels ? `${gen.megapixels} MP` : '');
   push('时长', gen.duration ? `${gen.duration}s` : '');
   push('步数', gen.steps);
+  push('CFG', gen.cfg);
   push('张数', gen.count);
   push('放大', gen.upscale ? `×${gen.upscale}` : '');
   push('种子', gen.seed);
+  push('负面提示词', gen.negative_prompt);
   push('参考素材', Array.isArray(gen.refs) ? `${gen.refs.length} 个` : '');
   push('工作流', gen.workflow);
+  if (gen.params && typeof gen.params === 'object') {
+    const shown = new Set(['width', 'height', 'aspect_ratio', 'resolution', 'megapixels',
+      'duration', 'steps', 'cfg', 'count', 'upscale', 'seed', 'negative_prompt']);
+    Object.entries(gen.params).forEach(([k, v]) => {
+      if (!shown.has(k)) push(k, v);
+    });
+  }
   if (!rows.length) return '';
   const sameModel = gen.model
     ? `<button class="btn ghost" id="sameModel" title="按这个模型筛整个资产库">看同模型</button>` : '';
@@ -706,8 +762,13 @@ function bindDrawer(asset) {
   $('#copyPrompt').onclick = () => copyText(asset.prompt, '提示词已复制');
   const copyGen = $('#copyGen');
   if (copyGen) {
-    copyGen.onclick = () => copyText(
-      JSON.stringify((asset.meta && asset.meta.gen) || {}, null, 2), '生成参数已复制');
+    copyGen.onclick = () => {
+      const payload = Object.assign(
+        asset.prompt ? { prompt: asset.prompt } : {},
+        (asset.meta && asset.meta.gen) || {},
+      );
+      copyText(JSON.stringify(payload, null, 2), '生成参数已复制');
+    };
   }
   const sameModel = $('#sameModel');
   if (sameModel) {
@@ -779,11 +840,11 @@ function bindDrawer(asset) {
       const ok = window.siteConfirm
         ? await window.siteConfirm({
           title: '移入回收站',
-          message: '把这个素材移入回收站？',
+          message: `把素材「${asset.name || '未命名素材'}」移入回收站？`,
           note: '文件与画布引用都保留，随时可以恢复。',
           okText: '移入回收站'
         })
-        : confirm('移入回收站？文件与画布引用都保留，可随时恢复。');
+        : confirm(`把素材「${asset.name || '未命名素材'}」移入回收站？文件与画布引用都保留，可随时恢复。`);
       if (!ok) return;
       try {
         await api(`/api/assets/${encodeURIComponent(asset.id)}`, { method: 'DELETE' });
@@ -810,10 +871,10 @@ function bindDrawer(asset) {
     const first = window.siteConfirm
       ? await window.siteConfirm({
         title: '彻底删除素材',
-        message: '文件会被物理删除，不可恢复。',
+        message: `素材「${asset.name || '未命名素材'}」的文件会被物理删除，不可恢复。`,
         okText: '彻底删除', danger: true
       })
-      : confirm('彻底删除？文件会被物理删除，不可恢复。');
+      : confirm(`彻底删除素材「${asset.name || '未命名素材'}」？文件会被物理删除，不可恢复。`);
     if (!first) return;
     const run = async force => api(
       `/api/assets/${encodeURIComponent(asset.id)}?purge=1${force ? '&force=1' : ''}`,
@@ -857,13 +918,19 @@ async function copyText(text, okMsg) {
 async function loadStats() {
   // 灵感市集也是资产库的一部分：存储概览要把它那 80MB 封面缓存算进来，
   // 否则「占用空间」永远比实际小一截。取不到就只显示资产库，不挡主路径。
-  const [stats, market] = await Promise.all([
-    api('/api/assets/stats'),
-    api('/api/inspirations/cache').catch(() => null),
-  ]);
+  let stats, market;
+  try {
+    [stats, market] = await Promise.all([
+      api('/api/assets/stats'),
+      api('/api/inspirations/cache').catch(() => null),
+    ]);
+  } catch (e) {
+    countFailed('#mediaCount', () => loadStats());
+    return;
+  }
   state.stats = stats;
   state.marketStats = market;
-  $('#mediaCount').textContent = stats.assets || 0;
+  countOk('#mediaCount', stats.assets || 0);
   renderStats();
   primeMarketCount();
 }
@@ -879,8 +946,8 @@ async function primeMarketCount() {
     ]);
     const remote = (sources.sources || []).filter(row => row.enabled)
       .reduce((sum, row) => sum + (row.count || 0), 0);
-    $('#marketCount').textContent = (local.total || 0) + remote;
-  } catch (e) { /* 计数拿不到不影响列表 */ }
+    countOk('#marketCount', (local.total || 0) + remote);
+  } catch (e) { countFailed('#marketCount', () => primeMarketCount()); }
 }
 
 function renderStats() {
@@ -912,35 +979,229 @@ function renderStats() {
 /* ------------------------------- 提示词模板 ------------------------------- */
 
 async function loadTemplates() {
-  const data = await api('/api/asset-templates');
+  const data = await api('/api/asset-templates?include_hidden=true');
   state.templates = data.templates || [];
+  state.hiddenTemplates = data.hidden || [];
+  state.tplHiddenCount = Number(data.hidden_count) || state.hiddenTemplates.length;
+  const validVisible = new Set(state.templates.map(t => t.id));
+  [...state.tplSelected].forEach(id => { if (!validVisible.has(id)) state.tplSelected.delete(id); });
+  if (state.tplShowHidden && !state.hiddenTemplates.length) state.tplShowHidden = false;
   $('#templateCount').textContent = state.templates.length;
+  syncTemplateBar();
   renderTemplateGrid();
+}
+
+function syncTemplateBar() {
+  const showingHidden = state.tplShowHidden;
+  const selBtn = $('#tplSelectBtn');
+  const bulkBtn = $('#tplBulkDeleteBtn');
+  const cancelBtn = $('#tplSelectCancelBtn');
+  const hidBtn = $('#tplHiddenToggle');
+  const resAllBtn = $('#tplRestoreAllBtn');
+  if (selBtn) selBtn.hidden = showingHidden || state.tplSelectMode || !state.templates.length;
+  if (bulkBtn) {
+    bulkBtn.hidden = showingHidden || !state.tplSelectMode;
+    bulkBtn.textContent = `删除所选 (${state.tplSelected.size})`;
+    bulkBtn.disabled = state.tplSelected.size === 0;
+  }
+  if (cancelBtn) cancelBtn.hidden = showingHidden || !state.tplSelectMode;
+  if (hidBtn) {
+    hidBtn.hidden = !state.tplHiddenCount && !showingHidden;
+    hidBtn.textContent = showingHidden ? '返回模板列表' : `已删除 (${state.tplHiddenCount})`;
+    hidBtn.classList.toggle('on', showingHidden);
+  }
+  if (resAllBtn) resAllBtn.hidden = !showingHidden || !state.hiddenTemplates.length;
+}
+
+function tplPreviewSrc(url, w) {
+  const u = String(url || '').trim();
+  if (!u) return '';
+  if (u.startsWith('/assets/')) return `/api/media-preview?url=${encodeURIComponent(u)}&w=${w || 480}`;
+  return u;
 }
 
 function renderTemplateGrid() {
   const box = $('#templateGrid');
-  if (!state.templates.length) {
-    box.innerHTML = '<div class="empty"><b>暂无模板</b><small>内置模板会显示在这里</small></div>';
+  const list = state.tplShowHidden ? state.hiddenTemplates : state.templates;
+  if (!list.length) {
+    box.innerHTML = state.tplShowHidden
+      ? '<div class="empty"><b>没有已删除的模板</b><small>删除的模板会留在这里，可随时恢复</small></div>'
+      : '<div class="empty"><b>暂无可见模板</b><small>' +
+        (state.tplHiddenCount ? '你可以点击右上角「已删除」恢复模板' : '内置模板会显示在这里') + '</small></div>';
     return;
   }
-  box.innerHTML = state.templates.map(t => {
+  box.innerHTML = list.map(t => {
     const tags = (t.tags || []).slice(0, 3).map(x => `<span class="tpl-tag">${esc(x)}</span>`).join('');
     const params = t.params || {};
     const size = params.width && params.height ? `${params.width}×${params.height}` : '';
-    return `<button class="tpl-card" data-tpl="${esc(t.id)}">
-      <div class="tpl-card-icon">${esc(t.icon || '▤')}</div>
-      <div class="tpl-card-main">
-        <div class="tpl-card-title">${esc(t.name)}${size ? `<span class="tpl-card-size">${esc(size)}</span>` : ''}</div>
-        <div class="tpl-card-desc">${esc(t.desc || '')}</div>
-        <div class="tpl-card-tags">${tags}</div>
+    const picked = state.tplSelected.has(t.id);
+    const hasCover = !!String(t.preview || '').trim();
+    const cls = ['tpl-card'];
+    if (hasCover) cls.push('has-cover');
+    if (state.tplShowHidden) cls.push('is-hidden');
+    if (picked && !state.tplShowHidden) cls.push('sel');
+    const coverHtml = hasCover
+      ? `<div class="tpl-card-cover"><img src="${esc(tplPreviewSrc(t.preview, 480))}" alt="${esc(t.name)} 预览图" loading="lazy" onerror="this.parentElement.remove();this.closest&&this.closest('.tpl-card')?.classList.remove('has-cover')"></div>`
+      : '';
+    const lead = (!state.tplShowHidden && state.tplSelectMode)
+      ? `<input type="checkbox" class="tpl-pick" data-tpl-pick="${esc(t.id)}"${picked ? ' checked' : ''} aria-label="选择 ${esc(t.name)}">`
+      : '';
+    const delBtn = (!state.tplShowHidden && !state.tplSelectMode)
+      ? `<button type="button" class="tpl-card-del" data-tpl-del="${esc(t.id)}" title="删除此模板（可在已删除中恢复）" aria-label="删除 ${esc(t.name)}">×</button>`
+      : '';
+    const tail = state.tplShowHidden
+      ? `<button type="button" class="tpl-card-restore" data-tpl-restore="${esc(t.id)}">恢复</button>`
+      : (state.tplSelectMode ? '' : '<div class="tpl-card-go">使用 →</div>');
+    return `<div class="${cls.join(' ')}" role="button" tabindex="0" data-tpl="${esc(t.id)}">
+      ${lead}${delBtn}${coverHtml}
+      <div class="tpl-card-body">
+        ${hasCover ? '' : `<div class="tpl-card-icon">${esc(t.icon || '▤')}</div>`}
+        <div class="tpl-card-main">
+          <div class="tpl-card-title">${esc(t.name)}${size ? `<span class="tpl-card-size">${esc(size)}</span>` : ''}</div>
+          <div class="tpl-card-desc">${esc(t.desc || '')}</div>
+          <div class="tpl-card-tags">${tags}</div>
+        </div>
+        ${tail}
       </div>
-      <div class="tpl-card-go">使用 →</div>
-    </button>`;
+    </div>`;
   }).join('');
   box.querySelectorAll('[data-tpl]').forEach(el => {
-    el.onclick = () => openTemplateModal(el.dataset.tpl);
+    const id = el.dataset.tpl;
+    const activate = () => {
+      if (state.tplShowHidden) return;
+      if (state.tplSelectMode) {
+        if (state.tplSelected.has(id)) state.tplSelected.delete(id);
+        else state.tplSelected.add(id);
+        syncTemplateBar();
+        renderTemplateGrid();
+        return;
+      }
+      openTemplateModal(id);
+    };
+    el.onclick = activate;
+    el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); } };
   });
+  box.querySelectorAll('[data-tpl-pick]').forEach(el => {
+    el.onclick = e => {
+      e.stopPropagation();
+      const id = el.dataset.tplPick;
+      if (el.checked) state.tplSelected.add(id); else state.tplSelected.delete(id);
+      syncTemplateBar();
+      renderTemplateGrid();
+    };
+  });
+  box.querySelectorAll('[data-tpl-del]').forEach(el => {
+    el.onclick = e => { e.stopPropagation(); deleteTemplate(el.dataset.tplDel); };
+  });
+  box.querySelectorAll('[data-tpl-restore]').forEach(el => {
+    el.onclick = e => { e.stopPropagation(); restoreTemplate(el.dataset.tplRestore); };
+  });
+}
+
+async function confirmTplDelete(title, message) {
+  return window.siteConfirm
+    ? await window.siteConfirm({ title, message, note: '删除后可在「已删除」中随时恢复。', okText: '删除', danger: true })
+    : confirm(`${title}\n${message}\n删除后可在「已删除」中随时恢复。`);
+}
+
+async function deleteTemplate(id) {
+  const tpl = state.templates.find(t => t.id === id);
+  const name = tpl ? tpl.name : id;
+  if (!await confirmTplDelete('删除模板', `确定删除模板「${name}」？`)) return;
+  try {
+    await api(`/api/asset-templates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (state.tpl && state.tpl.id === id) closeTemplateModal();
+    toast(`已删除模板「${name}」`);
+    await loadTemplates();
+  } catch (err) { toast('删除失败：' + err.message, true); }
+}
+
+async function deleteSelectedTemplates() {
+  const ids = [...state.tplSelected];
+  if (!ids.length) return;
+  if (!await confirmTplDelete(`删除 ${ids.length} 个模板`, `确定删除所选的 ${ids.length} 个模板？`)) return;
+  try {
+    await api('/api/asset-templates/batch-delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    state.tplSelected.clear();
+    state.tplSelectMode = false;
+    toast(`已删除 ${ids.length} 个模板`);
+    await loadTemplates();
+  } catch (err) { toast('批量删除失败：' + err.message, true); }
+}
+
+async function restoreTemplate(id) {
+  try {
+    await api(`/api/asset-templates/${encodeURIComponent(id)}/restore`, { method: 'POST' });
+    toast('已恢复模板');
+    await loadTemplates();
+  } catch (err) { toast('恢复失败：' + err.message, true); }
+}
+
+async function restoreAllTemplates() {
+  try {
+    await api('/api/asset-templates/restore-all', { method: 'POST' });
+    state.tplShowHidden = false;
+    toast('已恢复全部模板');
+    await loadTemplates();
+  } catch (err) { toast('恢复失败：' + err.message, true); }
+}
+
+function syncTplPreviewUI(tpl) {
+  const thumb = $('#tplPreviewThumb');
+  const clr = $('#tplClearPreviewBtn');
+  if (!thumb) return;
+  const pv = tpl && tpl.preview ? String(tpl.preview).trim() : '';
+  if (pv) {
+    thumb.innerHTML = `<img src="${esc(tplPreviewSrc(pv, 360))}" alt="${esc(tpl.name)} 预览图">`;
+    const img = thumb.querySelector('img');
+    if (img) img.onclick = () => window.open(pv, '_blank', 'noopener');
+  } else {
+    thumb.innerHTML = '<span>暂无预览图</span>';
+  }
+  if (clr) clr.hidden = !(tpl && tpl.has_custom_preview);
+}
+
+async function uploadTplPreview(file) {
+  if (!state.tpl || !file) return;
+  if (!String(file.type || '').startsWith('image/')) return toast('请上传图片文件', true);
+  const tid = state.tpl.id;
+  const form = new FormData();
+  form.append('files', file, file.name || 'preview.png');
+  toast('上传预览图…');
+  try {
+    const up = await api('/api/upload', { method: 'POST', body: form });
+    const first = (up.files || [])[0];
+    if (!first || !first.url) throw new Error('未返回图片地址');
+    const saved = await api(`/api/asset-templates/${encodeURIComponent(tid)}/preview`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: first.url }),
+    });
+    if (state.tpl && state.tpl.id === tid) {
+      state.tpl.preview = saved.preview;
+      state.tpl.has_custom_preview = !!saved.preview;
+      syncTplPreviewUI(state.tpl);
+    }
+    toast('已设置模板预览图');
+    await loadTemplates();
+  } catch (err) { toast('设置预览图失败：' + err.message, true); }
+}
+
+async function clearTplPreview() {
+  if (!state.tpl) return;
+  const tid = state.tpl.id;
+  try {
+    await api(`/api/asset-templates/${encodeURIComponent(tid)}/preview`, { method: 'DELETE' });
+    if (state.tpl && state.tpl.id === tid) {
+      state.tpl.preview = '';
+      state.tpl.has_custom_preview = false;
+      syncTplPreviewUI(state.tpl);
+    }
+    toast('已清除预览图');
+    await loadTemplates();
+  } catch (err) { toast('清除失败：' + err.message, true); }
 }
 
 function openTemplateModal(id) {
@@ -955,6 +1216,7 @@ function openTemplateModal(id) {
     }
   });
   $('#tplTitle').textContent = tpl.name;
+  syncTplPreviewUI(tpl);
   renderTplFields();
   refreshTplOutput();
   $('#tplMask').hidden = false;
@@ -1100,14 +1362,19 @@ async function uploadFiles(files) {
     const data = await api('/api/upload', { method: 'POST', body: form });
     const uploaded = data.files || [];
     let saved = 0;
+    const failed = [];
     for (const file of uploaded) {
-      await api('/api/hooks/capture', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: file.url, name: file.name || file.filename, source: 'upload' }),
-      });
-      saved += 1;
+      try {
+        await api('/api/hooks/capture', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: file.url, name: file.name || file.filename, source: 'upload' }),
+        });
+        saved += 1;
+      } catch (err) { failed.push(file.name || file.filename || '未知文件'); }
     }
-    toast(`已保存 ${saved} 个素材到资产库`);
+    toast(failed.length
+      ? `已保存 ${saved} 个素材，跳过 ${failed.length} 个坏文件：${failed.join('、')}`
+      : `已保存 ${saved} 个素材到资产库`, failed.length > 0);
     await refreshAll();
   } catch (err) { toast('上传失败：' + err.message, true); }
 }
@@ -1200,6 +1467,45 @@ function bind() {
   $('#tplMask').onclick = e => { if (e.target === $('#tplMask')) closeTemplateModal(); };
   $('#tplCopyPrompt').onclick = () => tplCopyPrompt();
   $('#tplGenerate').onclick = () => tplGenerate();
+  $('#tplDeleteBtn').onclick = () => { if (state.tpl) deleteTemplate(state.tpl.id); };
+  $('#tplUploadPreviewBtn').onclick = () => $('#tplPreviewFile').click();
+  $('#tplPreviewFile').onchange = async e => {
+    const f = e.target.files && e.target.files[0];
+    if (f) await uploadTplPreview(f);
+    e.target.value = '';
+  };
+  $('#tplClearPreviewBtn').onclick = () => clearTplPreview();
+  const pvBar = $('#tplPreviewBar');
+  if (pvBar) {
+    pvBar.ondragover = e => { e.preventDefault(); e.stopPropagation(); pvBar.classList.add('is-drag'); };
+    pvBar.ondragleave = () => pvBar.classList.remove('is-drag');
+    pvBar.ondrop = async e => {
+      e.preventDefault(); e.stopPropagation(); pvBar.classList.remove('is-drag');
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) await uploadTplPreview(f);
+    };
+  }
+  $('#tplSelectBtn').onclick = () => {
+    state.tplSelectMode = true;
+    state.tplSelected.clear();
+    syncTemplateBar();
+    renderTemplateGrid();
+  };
+  $('#tplSelectCancelBtn').onclick = () => {
+    state.tplSelectMode = false;
+    state.tplSelected.clear();
+    syncTemplateBar();
+    renderTemplateGrid();
+  };
+  $('#tplBulkDeleteBtn').onclick = () => deleteSelectedTemplates();
+  $('#tplHiddenToggle').onclick = () => {
+    state.tplShowHidden = !state.tplShowHidden;
+    state.tplSelectMode = false;
+    state.tplSelected.clear();
+    syncTemplateBar();
+    renderTemplateGrid();
+  };
+  $('#tplRestoreAllBtn').onclick = () => restoreAllTemplates();
   document.addEventListener('keydown', e => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
     if (e.key === 'Escape') {

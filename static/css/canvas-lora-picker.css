@@ -110,3 +110,96 @@
   margin-bottom: 7px;
 }
 
+
+/* ------------------------------------------------------------------ 长视频导演台（底部标准栏）的额外 LoRA 区
+   复用同一份选择器结构（canvas-lora-picker.js），只按导演台深色底重排色板与密度。 */
+.lfd-lorawrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 12px 10px;
+  border-top: 1px dashed #1f1f26;
+  background: #0b0b0e;
+  color: #d7d7de;
+}
+.lfd-lorawrap[hidden] { display: none !important; }
+.lfd-lorawrap .h3-pop-sec { flex: 1 1 280px; min-width: 250px; }
+.lfd-lorawrap .h3-pop-sec > label {
+  display: block;
+  font-size: 11px;
+  color: #9595a1;
+  margin-bottom: 5px;
+  letter-spacing: .02em;
+}
+.lfd-lorawrap .h3-lora-row { margin-bottom: 5px; gap: 5px; }
+.lfd-lorawrap .h3-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 27px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid #2a2a33;
+  background: #15151a;
+  color: #e6e6ec;
+  font-size: 12px;
+}
+.lfd-lorawrap .h3-lora-num {
+  width: 52px;
+  height: 27px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  border: 1px solid #2a2a33;
+  background: #15151a;
+  color: #e6e6ec;
+  font-size: 12px;
+}
+.lfd-lorawrap .h3-lora-num:focus { border-color: #d5a552; outline: none; }
+.lfd-lorawrap .h3-lora-del {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 27px;
+  border-radius: 6px;
+  border: 1px solid #2a2a33;
+  background: #1d1d24;
+  color: #c9c9d2;
+  cursor: pointer;
+}
+.lfd-lorawrap .h3-lora-del:hover { border-color: #8c3b3b; color: #f0bcbc; }
+.lfd-lorawrap .h3-lora-add {
+  margin-top: 2px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px dashed #34343f;
+  background: #16161c;
+  color: #d6d6df;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lfd-lorawrap .h3-lora-add:hover { border-color: #d5a552; color: #f0d9a8; }
+.lfd-lorawrap .h3-lora-add[hidden] { display: none !important; }
+.lfd-lorawrap .h3-lora-note { margin-top: 4px; font-size: 11px; line-height: 1.5; color: #868692; }
+.lfd-lorawrap .h3-lora-builtin {
+  padding: 3px 5px;
+  border-radius: 6px;
+  background: #131318;
+  border: 1px solid #22222b;
+}
+.lfd-lorawrap .h3-lora-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: #ccccd6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lfd-lorawrap .h3-lora-tag {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: #9d9daa;
+  border: 1px solid #32323e;
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.lfd-lora-ro { padding: 2px 0; font-size: 12px; color: #9a9aa6; }
+.lfd-btn.lfd-lora-btn.on { border-color: #d5a552; color: #f0d9a8; }

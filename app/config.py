@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from . import home_pointer, sysenv, workflow_seed
@@ -28,12 +29,24 @@ from . import home_pointer, sysenv, workflow_seed
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "static"
 
+# 启动时就已存在的键 = 系统 / 命令行真给的，任何 .env 都不许碰。必须在第一次
+# 加载之前拍快照：.env 一旦写进 os.environ，就分不出「用户真设了」和「文件里
+# 写着」了 —— 这两者结论不同（真变量钉死数据目录，见 app/setup_guard.py）。
+_REAL_ENV_KEYS = frozenset(os.environ)
 
-def _load_dotenv(env_file: Path) -> None:
-    """把一份 .env 灌进 os.environ：已经有值的键不覆盖。
 
-    「不覆盖」是有意的：同一台机器上可能既有仓库根的 .env、又有数据根的 .env，
-    还有真的环境变量。先读到的赢，命令行/系统环境变量永远赢。
+def _load_dotenv(env_file: Path, override: bool = False,
+                 protect: tuple[str, ...] = ()) -> None:
+    """把一份 .env 灌进 os.environ。
+
+    同一台机器上可能有两份 .env（项目根一份、数据根一份），语义是**数据根优先**：
+
+    - 第一遍读项目根：``override=False`` —— 已经有值的不覆盖，真实环境变量最硬；
+    - 第二遍读数据根：``override=True`` —— 覆盖前一份 .env 读进来的同名键，但
+      ``_REAL_ENV_KEYS`` 里的（真环境变量）和 ``protect`` 里的永不被覆盖。
+
+    为什么是这个顺序：交付给别人的机器上，项目目录随镜像被整个替换，用户改在
+    那里等于白改；数据根在云存储上、跟着账号走，那份才是「用户自己的配置」。
     """
     if not env_file.is_file():
         return
@@ -48,8 +61,11 @@ def _load_dotenv(env_file: Path) -> None:
         key, value = line.split("=", 1)
         key = key.strip()
         value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
+        if not key or key in _REAL_ENV_KEYS or key in protect:
+            continue
+        if not override and key in os.environ:
+            continue
+        os.environ[key] = value
 
 
 # 真实环境变量必须在 `_load_dotenv` **之前**记下来：`.env` 一旦把 SIMPLE_HOME
@@ -94,18 +110,52 @@ else:
         HOME_SOURCE = "pointer"
 HOME_ROOT = Path(_HOME_ENV).expanduser().resolve() if _HOME_ENV else ROOT
 
-# 数据根的第二份 .env：安装版里 ROOT 是 `_internal`（可能装在 Program Files，
-# 只读、而且升级会被整个换掉），用户没有地方放自己的模型映射与端口配置。
-# 这里再读一份 `<SIMPLE_HOME>/.env`：后读、不覆盖，所以仓库根那份仍然优先；
-# 桌面版把 SIMPLE_HOME 指到用户数据目录，这份就是「升级冲不掉」的配置文件。
+# 数据根的第二份 .env，**优先级高于项目根那份**（用户目录为准，项目里的当兜底）。
+# 顺序上它只能后读：数据根自己是由 SIMPLE_HOME 算出来的，而 SIMPLE_HOME 只能来自
+# 真环境变量、项目根 .env 或指针，先读它无从谈起。
+#
+# 这条在交付出去的机器上是必须的：项目目录跟着镜像走、升级时整目录替换，用户改在
+# 那里等于白改；数据根在云存储上、跟着账号走，那份才留得住。
+#   SIMPLE_HOME 本身被 protect 掉：它已经被用来算 HOME_ROOT 了，再改会让
+#   os.environ 与 config.HOME_ROOT 说的是两个目录，后面所有路径都跟着歪。
 _home_env = HOME_ROOT / ".env"
 if _home_env != ROOT / ".env":
-    _load_dotenv(_home_env)
+    _load_dotenv(_home_env, override=True, protect=("SIMPLE_HOME",))
 
 
 def env_file() -> Path:
-    """用户该改哪份 .env：数据根那份（不存在时给它的预期路径，便于报错里直说）。"""
+    """用户该改哪份 .env：数据根那份（不存在时给它的预期路径，便于报错里直说）。
+
+    这份优先级最高（真环境变量除外），所以「照提示去改」改的就是真正生效的那份。
+    """
     return _home_env
+
+
+def pending_data_dir() -> Path:
+    """**下一次启动**会用的数据目录——第一次设置里落盘要写到这儿，不是 `DATA_DIR`。
+
+    为什么要单独一个函数：数据根是启动期常量，向导第一步刚写下指针，当前进程还
+    在写旧目录（`POST /api/setup/home` 就是靠 `restart_needed` 说明这件事）。而
+    账号（`auth.json`）和「已完成」（`setup.json`）是**下一次启动才读**的东西：
+    若跟着 `DATA_DIR` 一起落在旧根，重启后新根是空的 —— 用户看到的是向导重来、
+    刚设的密码不见了，而他明明「配过」。所以这两份按「指针生效后的根」落。
+
+    三种情况不动，保持原样（写了指针也不该被推翻）：
+    `SIMPLE_DATA_DIR` 显式钉死、`SIMPLE_HOME` 来自真实环境变量、`.env` 里写了。
+    """
+    if env("DATA_DIR"):
+        return DATA_DIR
+    if HOME_SOURCE in ("env", "dotenv"):
+        return DATA_DIR
+    target = home_pointer.read()
+    return (target / "data") if target is not None else DATA_DIR
+
+
+def pending_home_root() -> Path:
+    """`pending_data_dir()` 对应的数据根（给人看 / 记进 setup.json 的那个路径）。"""
+    data = pending_data_dir()
+    return HOME_ROOT if data == DATA_DIR else data.parent
+
 
 DATA_DIR = Path(env("DATA_DIR") or (HOME_ROOT / "data"))
 CANVAS_DIR = Path(env("CANVAS_DIR") or (DATA_DIR / "canvases"))
@@ -156,19 +206,79 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 # 进来就知道该把数据放哪，不会把画布写在会被回收的可写层里。本机回环永不拦。
 SETUP_WIZARD = env("SETUP_WIZARD", "0").strip().lower() in {"1", "true", "yes", "on"}
 
+# 部署级强制鉴权（云端镜像 / 对外部署在 `.env` 写 1；默认 0，保持 clone 即用）：
+# - 必须有管理员密码：没有密码时远程访问先被送去首次设置（不要求另开 SETUP_WIZARD）；
+# - 首次设置的密码步骤不可跳过：POST /api/setup/account 拒绝 skip=true，finish 要求已有密码；
+# - 「访问鉴权」开关不能关（auth_guard.update 拒绝 enabled=false）。
+# 本机回环不因此被拦；忘了密码时的逃生口仍是 SIMPLE_AUTH_DISABLED=1 重启。
+AUTH_REQUIRED = env("AUTH_REQUIRED", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+# 首次设置页在「这台机器没有独立持久盘」时补一句该去哪挂盘。默认留空，用通用说法
+# （「平台控制台 → 云存储」）；部署方按自己的平台写具体路径，代码里不点名厂商。
+STORAGE_HINT = env("STORAGE_HINT", "")
+
 # 浏览器只在「页面与接口不同源」时才需要 CORS；本地默认只放行本机两个回环地址，
 # 不要用 *（任意网页都能跨域读写画布与素材）。
-ALLOW_ORIGINS = [item.strip() for item in env(
+#
+# 条目写完整源：`<scheme>://<host>[:port]`（不要带路径/尾斜杠），可以带 `*` 通配
+# **一段**主机标签。为什么要通配：容器 / 沙箱的公网域名常带随机前缀，换一次就是
+# 一个新源，逐条枚举等于每次都要改配置再重启。`*` 只吃 `[A-Za-z0-9-]+`，不跨点、
+# 不吞协议与端口 —— `https://*.container.example.com` 命中
+# `ab12-3200.container.example.com`，命中不了 `evil.com`，也命中不了
+# `x.container.example.com.evil.com`。条目没写端口时允许显式端口
+# （浏览器只在非默认端口才把端口写进 Origin）。
+ALLOW_ORIGINS = [item.strip().rstrip("/") for item in env(
     "ALLOW_ORIGINS",
     f"http://127.0.0.1:{PORT},http://localhost:{PORT}",
 ).split(",") if item.strip()]
+ALLOW_ORIGINS_EXACT = [item for item in ALLOW_ORIGINS if "*" not in item]
+
+
+def _origin_glob(pattern: str) -> str:
+    """把一条白名单条目转成正则片段：`*` 只匹配一段标签，其余按字面量。"""
+    body = "".join("[A-Za-z0-9-]+" if ch == "*" else re.escape(ch) for ch in pattern)
+    hostport = pattern.split("://", 1)[-1]
+    if ":" not in hostport:                # 没写端口 → 显式端口也认
+        body += r"(:\d+)?"
+    return body
+
+
+# 通配条目合成的一条正则（无锚）。改这里要同步 `origin_allowed()` 与 CORS：
+# 两处都只读这个常量，口径不会分叉。
+ALLOW_ORIGIN_GLOB = "|".join(
+    _origin_glob(item) for item in ALLOW_ORIGINS if "*" in item
+)
+
+
+def allowed_origin_regex() -> str:
+    """CORS 中间件要的那条正则；没有通配条目时给空串（= 不启用这一路）。"""
+    return f"^(?:{ALLOW_ORIGIN_GLOB})$" if ALLOW_ORIGIN_GLOB else ""
+
+
+def origin_allowed(origin: str) -> bool:
+    """这个 Origin 算不算自己人：精确条目 + 通配条目，**唯一判定口**。
+
+    `main._origin_allowed`（跨站写闸）与 `CORSMiddleware` 都走这里，免得
+    「预检放行、写请求 403」这种两套判定才有的怪现象。
+    """
+    org = (origin or "").strip().rstrip("/")
+    if not org:
+        return False
+    if org in ALLOW_ORIGINS_EXACT:
+        return True
+    if not ALLOW_ORIGIN_GLOB:
+        return False
+    return re.fullmatch(ALLOW_ORIGIN_GLOB, org, re.IGNORECASE) is not None
 
 # 生成通道默认开启；SIMPLE_GENERATION_ENABLED=0 可退回「只看画布」的只读形态
 EDITION = "simple"
 GENERATION_ENABLED = env("GENERATION_ENABLED", "1").lower() not in {"0", "false", "off", "no"}
 
 # 本地 ComfyUI：生成任务的执行端（不可达时任务直接失败，不阻塞其他接口）
-COMFY_URL = env("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
+# COMFY_LOCAL_DEFAULT = 本机 ComfyUI 的出厂端口，也是渠道页「本地 ComfyUI」预设的预填值
+# （.env 把 COMFY_URL 指到云端时，本地预设仍应预填本机地址，见 routes_channels）
+COMFY_LOCAL_DEFAULT = "http://127.0.0.1:8188"
+COMFY_URL = env("COMFY_URL", COMFY_LOCAL_DEFAULT).rstrip("/")
 # 依赖检查用的模型搜索根：多个用系统路径分隔符（见 sysenv.split_paths）。
 # 留空时只自动探测 COMFY_ROOT/models；跨盘符/外接硬盘的模型目录在这里列全，
 # 导入时同名文件才算「别处已有」，不会误报缺失、也不会重复下载。
@@ -240,11 +350,10 @@ UPDATE_URL = env(
 # 公告与更新同源：把 UPDATE_URL 的 `/v1/latest` 换成 `/v1/notices` 即公告地址。
 # 单独一个变量而非从 UPDATE_URL 推导：自建发布渠道的人可能只想要更新不要公告
 # （置空即关），推导会把「换更新源」和「公告跟着走」两件事悄悄绑死。
-HUB_NOTICES_URL = env(
-    "HUB_NOTICES_URL",
-    "https://oneops.top/hub/v1/notices",
-).strip()
+HUB_NOTICES_URL = env("HUB_NOTICES_URL", "https://oneops.top/hub/v1/notices").strip()
 # 检查是短请求，超时给短一点：宁可这次没查成，也不要在设置页上转五秒以上。
+# 主源不可达兜底 GitHub Release（开源仓），置空关闭；hub 清单更全（含网盘/插件小版）。
+UPDATE_FALLBACK_URL = env("UPDATE_FALLBACK_URL", "https://api.github.com/repos/getway/tingyin-canvas/releases/latest").strip()
 UPDATE_TIMEOUT = float(env("UPDATE_TIMEOUT", "5") or 5)
 # 查成功缓存 6 小时，查失败缓存 5 分钟（失败不缓存的话每点一次都要再等一次超时）
 UPDATE_TTL = int(env("UPDATE_TTL", "21600") or 21600)
@@ -253,6 +362,9 @@ UPDATE_TTL = int(env("UPDATE_TTL", "21600") or 21600)
 GEN_PROVIDERS_FILE = Path(env("GEN_PROVIDERS_FILE") or (DATA_DIR / "gen_providers.json"))
 GEN_CATALOG_FILE = Path(env("GEN_CATALOG_FILE") or (DATA_DIR / "gen_catalog.json"))
 EXTERNAL_MODELS_FILE = Path(env("EXTERNAL_MODELS_FILE") or (DATA_DIR / "external_models.json"))
+# 资产面子元数据（展示别名 / 手动任务模式 / 一句话简介）：只存用户改过的那几条，
+# 目录、AI 应用、画布模型菜单共用这一份；见 app/ui_meta.py。
+UI_META_FILE = Path(env("UI_META_FILE") or (DATA_DIR / "ui_meta.json"))
 # 画布工具联动：<数据目录>/tool_links.json 只存「用户改过的那几条」，
 # 出厂清单在 workflows/_spec/tool_links.json（见 app/tool_links.py）。
 TOOL_LINKS_FILE = Path(env("TOOL_LINKS_FILE") or (DATA_DIR / "tool_links.json"))
@@ -417,14 +529,10 @@ def comfy_model_dirs() -> list[Path]:
         candidates.extend(_desktop_shared_models(
             Path(roaming) / "Comfy Desktop" / "shared_model_paths.yaml"))
     for root in (
-        home / "Documents" / "ComfyUI",
-        home / "ComfyUI",
-        home / "comfyui",
-        home / "Library" / "Application Support" / "ComfyUI",   # macOS
-        home / ".config" / "ComfyUI",                          # Linux XDG
-        home / ".local" / "share" / "ComfyUI",                 # Linux XDG
-        Path("/opt/ComfyUI"),
-        Path("/usr/local/ComfyUI"),
+        home / "Documents" / "ComfyUI", home / "ComfyUI", home / "comfyui",
+        home / "Library" / "Application Support" / "ComfyUI",
+        home / ".config" / "ComfyUI", home / ".local" / "share" / "ComfyUI",
+        Path("/opt/ComfyUI"), Path("/usr/local/ComfyUI"),
     ):
         candidates.append(root / "models")
 
@@ -449,16 +557,8 @@ def ensure_dirs() -> None:
 
 def kind_of(name: str) -> str:
     ext = os.path.splitext(str(name or ""))[1].lower()
-    if ext in IMAGE_EXTS:
-        return "image"
-    if ext in VIDEO_EXTS:
-        return "video"
-    if ext in AUDIO_EXTS:
-        return "audio"
-    if ext in TEXT_EXTS:
-        return "text"
-    if ext in DOC_EXTS:
-        # 文档单独一类：它不是纯文本（要解 XML / PDF），但也不是「读不到的其它
-        # 文件」。助手那边要靠这个分类决定去解正文还是只报文件名。
-        return "doc"
+    for exts, label in ((IMAGE_EXTS, "image"), (VIDEO_EXTS, "video"),
+                        (AUDIO_EXTS, "audio"), (TEXT_EXTS, "text"), (DOC_EXTS, "doc")):
+        if ext in exts:
+            return label
     return "file"

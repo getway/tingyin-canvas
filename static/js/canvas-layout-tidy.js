@@ -74,6 +74,10 @@
   var ARR_TITLE = '源图与它的派生结果排成一块（源在左、派生向右、兄弟依次下叠），块与块对齐成阵列';
   var ARR_KEYS = {};
   ARR_KEYS[LABEL_ARR] = 1;
+  /* 用户 2026-12-20「像这种有分组的要支持组合排版，避免重新排以后混乱」：
+     分组排版 = 整组作块，组内紧凑对齐、块按依赖与阅读顺序组合排列。 */
+  var LABEL_GROUP = '分组排版';
+  var GROUP_TITLE = '按画布分组组合成块：整组不拆散，组内紧凑对齐，组与组按依赖和阅读顺序排成整齐阵列';
 
   function isLayoutMenu(el) {
     var items = el && el._items;
@@ -84,6 +88,39 @@
      存盘走 window.__h3 / __ab 桥；分组要用的小工具（图片列表 / 类型猜测 /
      镜头序 / 分集标题）在本文件内按基线口径复刻，不碰基线。 */
   function h3s() { var h = window.__h3; return (h && h.state) || null; }
+
+  /* 镜头顺序（2026-12-21 用户：导演台/长视频子节点/模板排序都以镜头顺序为准）：
+     长视频展开后的子视频节点在所有排版模板里按父段下标排——同父按镜头序，
+     不同父按父节点先后分块；普通节点不带镜头序，比较返回 0 落回各模板原排序。 */
+  function shotOf(n) {
+    var lf = window.__longform;
+    if (!lf || typeof lf.shotOrderOf !== 'function' || !n) return null;
+    try { return lf.shotOrderOf(n); } catch (e) { return null; }
+  }
+  function shotCmp(a, c) {
+    var lf = window.__longform;
+    if (!lf || typeof lf.cmpShot !== 'function') return 0;
+    var oa = shotOf(a), oc = shotOf(c);
+    if (!oa || !oc) return 0;
+    try { return lf.cmpShot(a, c) || (oa.parentId < oc.parentId ? -1 : 1); } catch (e) { return 0; }
+  }
+  function blockShotNode(b) {
+    var list = b && b.nodes;
+    if (!list || !list.length) return null;
+    for (var i = 0; i < list.length; i++) if (shotOf(list[i])) return list[i];
+    return null;
+  }
+  function layerShotCmp(a, c) {
+    var an = a && a.nodes ? blockShotNode(a) : a;
+    var cn = c && c.nodes ? blockShotNode(c) : c;
+    return shotCmp(an, cn);
+  }
+  function enforceShotLayers(layers) {
+    (layers || []).forEach(function (L) {
+      if (L && L.length > 1) L.sort(layerShotCmp);
+    });
+    return layers;
+  }
 
   function kindGuess(url) {
     var u = String(url || '').split('?')[0].toLowerCase();
@@ -109,13 +146,30 @@
   var NO_EPISODE = 1e6;
   function episodeRank(n) {
     var v = Number(n && n.episode);
-    return isFinite(v) && v > 0 ? v : NO_EPISODE;
+    if (isFinite(v) && v > 0) return v;
+    /* 长视频子节点跟随父节点的分集（父节点带 episode 时仍排进同一集按镜头序） */
+    var o = (typeof shotOf === 'function') ? shotOf(n) : null;
+    if (o) {
+      var s = h3s(), nodes = (s && s.nodes) || [];
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i] && String(nodes[i].id) === o.parentId) {
+          var pv = Number(nodes[i].episode);
+          if (isFinite(pv) && pv > 0) return pv;
+          break;
+        }
+      }
+    }
+    return NO_EPISODE;
   }
   function clipIdx(n) {
     if (!n) return 999;
     var label = String(n.title || n.name || '');
     var hash = label.match(/#\s*(\d{1,3})(?!\d)/);
     if (hash) return Number(hash[1]);
+    /* 导演台分镜标题就是「镜N」（studio_run 同步），旧节点 studioRef 没带
+       order 时靠它认段序，别让整排分镜都落到 999 按数组顺序混排。 */
+    var shot = label.match(/镜\s*(\d{1,3})(?!\d)/);
+    if (shot) return Number(shot[1]);
     var explicit = Number(n.clipIndex != null ? n.clipIndex : n.shotIndex);
     if (isFinite(explicit) && explicit > 0) return explicit;
     var id = String(n.id || '');
@@ -127,20 +181,149 @@
     return isFinite(start) && start > 0 ? start : 999;
   }
 
-  /* 分镜按集分组（基线 groupedShots 口径）：无集节点沉到最后，集内按镜头序 */
+  /* —— 长视频分组（2026-12-22 用户「默认给长视频分节点分组，避免
+     排序到其他长视频节点下」）——
+     身份两条同口径：导演台同步节点认 studioRef.project_id（同步时
+     写入，含 order 段序与 project_title）；手动创建的长视频节点
+     （type=longform）以自己为一路（pid=manual:<节点id>），它的段
+     节点带 longformRef.node_id 指回它、longformRef.order 记段序，
+     增量段只进自己这组。排版的每条路都先按路分块/分段，组内按
+     段序，不许两条长视频的段节点在同一列/同一网格里交替或串行。 */
+  function studioPid(n) {
+    var ref = n && n.studioRef;
+    if (ref && ref.project_id) return String(ref.project_id);
+    if (n && String(n.type) === 'longform' && n.id) return 'manual:' + n.id;
+    var lf = n && n.longformRef;
+    if (lf && lf.node_id) return 'manual:' + lf.node_id;
+    return '';
+  }
+  function isManualPid(pid) { return String(pid || '').indexOf('manual:') === 0; }
+  /* 手动长视频的组名标题：节点名优先，没有就取提示词首段；
+     与导演台同口径拼「<标题> · 长视频」（ensureStudioGroups）。 */
+  function manualTitle(n) {
+    var t = String((n && (n.name || n.title)) || '').trim();
+    if (!t) t = String((n && n.prompt) || '').replace(/\s+/g, ' ').trim();
+    if (t.length > 20) t = t.slice(0, 20) + '…';
+    return t;
+  }
+  function studioOrder(n) {
+    var ref = (n && (n.studioRef || n.longformRef)) || {};
+    var v = Number(ref.order);
+    if (isFinite(v) && v >= 0) return v;
+    v = Number(ref.no);
+    if (isFinite(v) && v > 0) return v - 1;
+    var c = clipIdx(n);
+    return c >= 999 ? 999 : c - 1;
+  }
+  function studioStageRank(n) {
+    /* 手动长视频本体当资产列的锚点，段节点进分镜网格 */
+    if (n && String(n.type) === 'longform') return 0;
+    var stage = String(((n && (n.studioRef || n.longformRef)) || {}).stage || '');
+    if (stage === 'asset') return 0;
+    if (stage === 'board') return 1;
+    return (n && n.longformRef && n.type === 'minimax') ? 1 : 2;
+  }
+  /* 项目次序按当前锚点（左上角）排：重排后还是原来那一路，不跳序 */
+  function studioProjects(s) {
+    var map = new Map();
+    (s.nodes || []).forEach(function (n) {
+      var pid = n && studioPid(n);
+      if (!pid || n.hidden) return;
+      if (!map.has(pid)) {
+        map.set(pid, {
+          pid: pid, nodes: [], assets: [], board: [], other: [],
+          title: String((n.studioRef || {}).project_title || ''),
+          minX: Infinity, minY: Infinity
+        });
+      }
+      var p = map.get(pid);
+      p.nodes.push(n);
+      if (!p.title) p.title = String((n.studioRef || {}).project_title || '');
+      /* 手动路的标题认长视频本体（段节点先被扫到时别拿段名当组名） */
+      if (String(n.type) === 'longform' && manualTitle(n)) {
+        p.title = manualTitle(n);
+      }
+      var rank = studioStageRank(n);
+      (rank === 0 ? p.assets : (rank === 1 ? p.board : p.other)).push(n);
+      p.minX = Math.min(p.minX, Number(n.x) || 0);
+      p.minY = Math.min(p.minY, Number(n.y) || 0);
+    });
+    var byOrder = function (a, b) {
+      return studioOrder(a) - studioOrder(b)
+        || (Number(a.y) || 0) - (Number(b.y) || 0)
+        || String(a.id).localeCompare(String(b.id));
+    };
+    var out = Array.from(map.values());
+    out.forEach(function (p) {
+      p.assets.sort(byOrder); p.board.sort(byOrder); p.other.sort(byOrder);
+    });
+    out.sort(function (a, b) {
+      return a.minY - b.minY || a.minX - b.minX
+        || String(a.pid).localeCompare(String(b.pid));
+    });
+    out.forEach(function (p, i) { p.rank = i; });
+    return out;
+  }
+  function studioRankMap(s) {
+    var rank = {};
+    studioProjects(s).forEach(function (p) { rank[p.pid] = p.rank; });
+    return rank;
+  }
+  /* 任意节点清单按「项目块连续」排序：同项目挨在一起、组内段序；
+     无项目节点保持相对顺序排在项目块之后（旧画布行为不变）。 */
+  function sortStudioContiguous(list, rank) {
+    return (list || []).map(function (n, i) { return { n: n, i: i }; })
+      .sort(function (a, b) {
+        var pa = studioPid(a.n), pb = studioPid(b.n);
+        var ra = pa ? (rank[pa] != null ? rank[pa] : 500) : 900;
+        var rb = pb ? (rank[pb] != null ? rank[pb] : 500) : 900;
+        if (ra !== rb) return ra - rb;
+        if (pa && pa === pb) {
+          return studioStageRank(a.n) - studioStageRank(b.n)
+            || studioOrder(a.n) - studioOrder(b.n) || a.i - b.i;
+        }
+        return a.i - b.i;
+      }).map(function (x) { return x.n; });
+  }
+  /* 一列/一层内把同项目节点收成连续段（网络排版列内、区域桶内用）：
+     段与段的先后按各段首个节点原来的位置，段内保持原相对序。 */
+  function partitionStudio(list) {
+    var segs = [], byPid = {};
+    (list || []).forEach(function (n) {
+      var pid = studioPid(n) || ('\0' + n.id);
+      if (!byPid[pid]) { byPid[pid] = []; segs.push(byPid[pid]); }
+      byPid[pid].push(n);
+    });
+    var out = [];
+    segs.forEach(function (seg) { seg.forEach(function (n) { out.push(n); }); });
+    return out;
+  }
+
+  /* 分镜按集+长视频项目分组：两个长视频各成一块网格，段序在块内排，
+     不再共用一张网格把乙的段排到甲的段下面。无项目分镜保持旧口径。 */
   function shotGroups(s) {
+    var rank = studioRankMap(s);
     var map = new Map();
     s.nodes.forEach(function (n) {
       if (!n || n.type !== 'minimax') return;
-      var ep = episodeRank(n);
-      if (!map.has(ep)) map.set(ep, []);
-      map.get(ep).push(n);
+      var ep = episodeRank(n), pid = studioPid(n);
+      var key = ep + '|' + pid;
+      if (!map.has(key)) map.set(key, [ep, [], pid]);
+      map.get(key)[1].push(n);
     });
-    return Array.from(map.entries()).sort(function (a, b) { return a[0] - b[0]; })
-      .map(function (pair) {
-        pair[1].sort(function (a, b) { return clipIdx(a) - clipIdx(b); });
-        return pair;
+    return Array.from(map.values()).sort(function (a, b) {
+      var ra = a[2] ? (rank[a[2]] != null ? rank[a[2]] : 500) : 900;
+      var rb = b[2] ? (rank[b[2]] != null ? rank[b[2]] : 500) : 900;
+      return ra - rb || a[0] - b[0];
+    }).map(function (pair) {
+      pair[1].sort(function (a, b) {
+        if (pair[2]) {
+          return studioOrder(a) - studioOrder(b) || clipIdx(a) - clipIdx(b);
+        }
+        return shotCmp(a, b) || (clipIdx(a) - clipIdx(b));
       });
+      return pair;
+    });
   }
 
   function episodeTitleOf(s, ep) {
@@ -171,6 +354,25 @@
     if (mt && mt.toast) mt.toast(msg, err);
   }
 
+  /* 被吞的成片壳不参与排版：output 无出边时上游不渲染它（absorbedOutputIds），
+     排版把它收进来只会白搬坐标 + 触发 paintAll 给它挂出一张幽灵卡
+     （2026-12-13 用户：截尾帧后自己多了一个视频节点）。唯一真源仍优先走
+     __ab.absorbedIds，补丁层只留同口径兜底。分组排版与标签分类共用这一份。 */
+  function absorbedIdSet(s) {
+    if (window.__ab && window.__ab.absorbedIds) return window.__ab.absorbedIds(s) || {};
+    var s2 = s || {};
+    var hasDown = {};
+    (s2.connections || []).forEach(function (c) { hasDown[c.from] = 1; });
+    var out = {};
+    (s2.connections || []).forEach(function (c) {
+      var from = (s2.nodes || []).find(function (n) { return n && n.id === c.from; });
+      var to = (s2.nodes || []).find(function (n) { return n && n.id === c.to; });
+      var gen = from && (from.type === 'minimax' || from.type === 'voice');
+      if (gen && to && to.type === 'output' && !hasDown[c.to]) out[c.to] = 1;
+    });
+    return out;
+  }
+
   /* 分组口径与基线 layoutCategory 完全一致：
      场景顶排 / 人物左列 / 未标注随后 / 音频再后 / 道具右侧 / 分镜按集网格。 */
   function catGroups(s) {
@@ -181,23 +383,8 @@
         : /四视图|人物|角色|主角/.test(nameOf(n)) ? 'character' : '';
     };
     var catOf = function (n) { return n.category || autoName(n); };
-    /* 被吞的成片壳不参与排版：output 无出边时上游不渲染它（absorbedOutputIds），
-       排版把它收进来只会白搬坐标 + 触发 paintAll 给它挂出一张幽灵卡
-       （2026-12-13 用户：截尾帧后自己多了一个视频节点）。 */
-    var absorbed = (window.__ab && window.__ab.absorbedIds)
-      ? window.__ab.absorbedIds(s)
-      : (function () {
-        var hasDown = {};
-        (s.connections || []).forEach(function (c) { hasDown[c.from] = 1; });
-        var out = {};
-        (s.connections || []).forEach(function (c) {
-          var from = (s.nodes || []).find(function (n) { return n && n.id === c.from; });
-          var to = (s.nodes || []).find(function (n) { return n && n.id === c.to; });
-          var gen = from && (from.type === 'minimax' || from.type === 'voice');
-          if (gen && to && to.type === 'output' && !hasDown[c.to]) out[c.to] = 1;
-        });
-        return out;
-      })();
+    /* 被吞的成片壳不参与排版（见 absorbedIdSet 注释）。 */
+    var absorbed = absorbedIdSet(s);
     var assets = s.nodes.filter(function (n) {
       return !!n && !absorbed[n.id]
         && n.type !== 'minimax' && n.type !== 'prompt' && n.type !== 'output' && nodeImagesOf(n).length;
@@ -207,12 +394,15 @@
     var chars = imgs.filter(function (n) { return catOf(n) === 'character'; });
     var rest = imgs.filter(function (n) { return scenes.indexOf(n) < 0 && chars.indexOf(n) < 0; });
     var hasRoles = scenes.length > 0 || chars.length > 0;
+    /* 长视频资产在各自分类列里也要按项目成段连续，不与另一个长视频交替 */
+    var rank = studioRankMap(s);
+    var contig = function (list) { return sortStudioContiguous(list, rank); };
     return {
-      scenes: scenes,
-      chars: chars,
-      audio: assets.filter(function (n) { return kindOf(n) === 'audio'; }),
-      props: hasRoles ? rest.filter(function (n) { return catOf(n) !== 'other'; }) : [],
-      loose: hasRoles ? rest.filter(function (n) { return catOf(n) === 'other'; }) : rest
+      scenes: contig(scenes),
+      chars: contig(chars),
+      audio: contig(assets.filter(function (n) { return kindOf(n) === 'audio'; })),
+      props: contig(hasRoles ? rest.filter(function (n) { return catOf(n) !== 'other'; }) : []),
+      loose: contig(hasRoles ? rest.filter(function (n) { return catOf(n) === 'other'; }) : rest)
     };
   }
 
@@ -224,6 +414,8 @@
   function compactCategory() {
     var s = h3s();
     if (!s) { toastOf('画布还没准备好，稍后再试', true); return; }
+    /* 有分组：按组块组合排版（不再按类别拆散同组节点） */
+    if (hasGroupBlocks(s)) { groupLayout('category'); return; }
     /* 用户配过区域方位：分类总览直接按他的习惯落位（同一套 3×3 分区），
        没配过才走下面这套固定紧凑版式。 */
     if (s.canvas && s.canvas.settings && s.canvas.settings.layoutZones) {
@@ -261,8 +453,9 @@
         touched.push(title);
         cursorY += 110 + 18;
       }
-      var box = packRows(kept(list), shotX, cursorY, 5, G, true);
-      cursorY += box.h + 56;
+      var box = packRows(kept(list), shotX, cursorY, pair[2] ? 4 : 5, G, true);
+      /* 长视频块之间留大空档，组框包得住、读得出是两条长视频 */
+      cursorY += box.h + (pair[2] ? 110 : 56);
     });
 
     var pxv = 0;
@@ -274,6 +467,7 @@
         touched.push(n);
       });
     paintAll(touched);
+    reflowShotPaint(s);
   }
 
   /* —— 还原排版 —— 整理会改节点 x/y/w/h 与派生卡的布局尺寸（cardW/cardH），全记进快照。 */
@@ -383,7 +577,7 @@
   }
 
   function orderLayers(layers, pairs) {
-    if (layers.length < 2) return layers;
+    if (layers.length < 2) return enforceShotLayers(layers);
     var down = {}, up = {};
     pairs.forEach(function (p) {
       (down[p[0]] = down[p[0]] || []).push(p[1]);   // 我的下游
@@ -426,12 +620,19 @@
         best = cur.map(function (l) { return l.slice(); });
       }
     }
-    return best;
+    return enforceShotLayers(best);
   }
 
   function netColumns(s) {
-    var col = {}, degIn = {}, degAll = {};
-    (s.connections || []).forEach(function (c) {
+    var col = {}, degIn = {}, degAll = {}, byIdN = {};
+    (s.nodes || []).forEach(function (n) { if (n) byIdN[n.id] = n; });
+    /* 同一长视频父节点的兄弟镜头段同列竖排：兄弟间衔接边不参与列深度计算 */
+    var conns = (s.connections || []).filter(function (c) {
+      if (!c) return false;
+      var oa = shotOf(byIdN[c.from]), ob = shotOf(byIdN[c.to]);
+      return !(oa && ob && oa.parentId === ob.parentId);
+    });
+    conns.forEach(function (c) {
       degIn[c.to] = (degIn[c.to] || 0) + 1;
       degAll[c.from] = (degAll[c.from] || 0) + 1;
       degAll[c.to] = (degAll[c.to] || 0) + 1;
@@ -442,7 +643,7 @@
     var changed = true, rounds = 0;
     while (changed && rounds < 200) {
       changed = false; rounds++;
-      (s.connections || []).forEach(function (c) {
+      conns.forEach(function (c) {
         if (col[c.to] < col[c.from] + 1) { col[c.to] = col[c.from] + 1; changed = true; }
       });
     }
@@ -451,7 +652,20 @@
       var k = degAll[n.id] ? String(col[n.id] || 0) : 'iso';
       (groups[k] = groups[k] || []).push(n);
     });
+    var rank = studioRankMap(s);
     var byName = function (a, b) {
+      /* 长视频先按项目成段、段内段序，再按名称聚拢（同名素材挨着） */
+      var pa = studioPid(a), pb = studioPid(b);
+      var ra = pa ? (rank[pa] != null ? rank[pa] : 500) : 900;
+      var rb = pb ? (rank[pb] != null ? rank[pb] : 500) : 900;
+      if (ra !== rb) return ra - rb;
+      if (pa && pa === pb) {
+        var d = studioStageRank(a) - studioStageRank(b)
+          || studioOrder(a) - studioOrder(b);
+        if (d) return d;
+      }
+      var sc = shotCmp(a, b);
+      if (sc) return sc;
       var na = nameOf(a), nb = nameOf(b);
       if (na !== nb) return na < nb ? -1 : 1;
       return clipIdx(a) - clipIdx(b);
@@ -460,22 +674,26 @@
       return k !== 'iso' && groups[k].length;
     }).sort(function (a, b) { return Number(a) - Number(b); });
     var layers = keys.map(function (k) { return groups[k].sort(byName); });
-    var out = orderLayers(layers, (s.connections || []).map(function (c) {
+    var out = orderLayers(layers, conns.map(function (c) {
       return [c.from, c.to];
     }));
+    /* 交叉优化会把两个长视频的段在同一列里交替排开——收尾按项目收成
+       连续段（段内保持优化后的相对序），分组优先于少几对交叉。 */
+    out = out.map(function (layer) { return partitionStudio(layer); });
     /* 用户 2026-11-12「空节点排在最左侧，不要混进里面」：无连线的孤立列排最前。
        它们没有边，不参与交叉计算，放哪都不影响线。 */
     if (groups.iso && groups.iso.length) out.unshift(groups.iso.sort(byName));
     return out;
   }
 
-  function fitAllLike(s) {
+  function fitAllLike(s, boxFn) {
+    var measure = boxFn || boxOf;
     var h = window.__h3;
     var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, n = 0;
     (s.nodes || []).forEach(function (o) {
       if (typeof o.x !== 'number' || typeof o.y !== 'number') return;
       x0 = Math.min(x0, o.x); y0 = Math.min(y0, o.y);
-      var b = boxOf(o);
+      var b = measure(o);
       x1 = Math.max(x1, o.x + b.w);
       y1 = Math.max(y1, o.y + b.h);
       n++;
@@ -564,9 +782,273 @@
 
   function heightOf(n) { return boxOf(n).h; }
 
+  /* —— 长视频分块落位（模板排版收尾）——
+     分类/分镜网格/逐镜检查是按类型摆的，长视频资产与分镜会被拆到不同
+     区域、两个项目的段还会共用一张网格。收尾把每个长视频收成自己一
+     块：资产一列在左、分镜按段序网格在右，块与块纵向大空档分开；
+     整摞避开非长视频节点（压上就落到它们下方），不搬别人的卡。
+     只出坐标的 plan 与落位分开，探针可单测。 */
+  var STUDIO_GAP = 140, STUDIO_COLS = 4;
+  function studioBlockPlan(s) {
+    var projects = studioProjects(s);
+    if (!projects.length) return { at: [], blocks: [] };
+    var G = 18, blocks = [], at = [];
+    var originX = Math.min.apply(null, projects.map(function (p) { return p.minX; }));
+    var originY = Math.min.apply(null, projects.map(function (p) { return p.minY; }));
+    var cursorY = 0, totalW = 0;
+    projects.forEach(function (p) {
+      var local = [], assetBox = packCols(p.assets, 0, 0, 99, G, false);
+      var boardX = p.assets.length ? assetBox.w + 96 : 0;
+      var cols = Math.max(1, Math.min(STUDIO_COLS, p.board.length || 1));
+      var boardBox = packRows(p.board, 0, 0, cols, G, false);
+      var otherY = Math.max(assetBox.h, boardBox.h) + (p.other.length ? G : 0);
+      var otherBox = packRows(p.other, 0, 0, cols, G, false);
+      var w = Math.max(assetBox.w, boardX + boardBox.w, otherBox.w);
+      var h = Math.max(assetBox.h, boardBox.h,
+        p.other.length ? otherY + otherBox.h : 0);
+      /* 先量后摆：packCols/packRows 只读模式量尺寸，落位坐标自己算，
+         避免量一遍摆一遍时读到刚改过的坐标。 */
+      var y = 0;
+      p.assets.forEach(function (n) {
+        local.push({ n: n, x: 0, y: y }); y += boxOf(n).h + G;
+      });
+      var colW = [], rows = [], i;
+      for (i = 0; i < p.board.length; i += cols) rows.push(p.board.slice(i, i + cols));
+      rows.forEach(function (row) {
+        row.forEach(function (n, k) {
+          colW[k] = Math.max(colW[k] || 0, boxOf(n).w);
+        });
+      });
+      var by = 0;
+      rows.forEach(function (row) {
+        var bx = boardX, rowH = 0;
+        row.forEach(function (n, k) {
+          local.push({ n: n, x: bx, y: by });
+          bx += colW[k] + G;
+          rowH = Math.max(rowH, boxOf(n).h);
+        });
+        by += rowH + G;
+      });
+      var ox = 0;
+      p.other.forEach(function (n) {
+        local.push({ n: n, x: ox, y: otherY });
+        ox += boxOf(n).w + G;
+      });
+      blocks.push({ pid: p.pid, title: p.title, x: 0, y: cursorY, w: w, h: h });
+      local.forEach(function (it) {
+        at.push({ n: it.n, x: it.x, y: cursorY + it.y });
+      });
+      totalW = Math.max(totalW, w);
+      cursorY += h + STUDIO_GAP;
+    });
+    var totalH = cursorY - STUDIO_GAP;
+    /* 整摞与非长视频节点撞了就落到它们下方（模板刚摆好的别家卡不动） */
+    var others = (s.nodes || []).filter(function (n) {
+      return n && !n.hidden && !studioPid(n);
+    });
+    var hits = others.some(function (n) {
+      var b = boxOf(n), nx = Number(n.x) || 0, ny = Number(n.y) || 0;
+      return originX < nx + b.w + 24 && nx < originX + totalW + 24
+        && originY < ny + b.h + 24 && ny < originY + totalH + 24;
+    });
+    if (hits && others.length) {
+      originY = Math.max.apply(null, others.map(function (n) {
+        return (Number(n.y) || 0) + boxOf(n).h;
+      })) + STUDIO_GAP;
+    }
+    at.forEach(function (it) { it.x += originX; it.y += originY; });
+    blocks.forEach(function (b) { b.x += originX; b.y += originY; });
+    return { at: at, blocks: blocks };
+  }
+
+  /* 自动建组：与后端 studio_canvas_layout.ensure_group 同一口径——
+     确定性组 id、只认领无组节点、手动解组（dismissed）后不重建。
+     老画布同步时没建组的，排版/打开画布时补上，位置一像素不动。 */
+  var STUDIO_COLORS = ['#6f8dff', '#39b98a', '#e79a3c', '#b483ff', '#ef6b8a', '#3fb6d8'];
+  function studioGroupId(pid) {
+    /* 手动长视频组与导演台组分开命名空间，id 仍确定性（重复建组认同一组） */
+    if (isManualPid(pid)) {
+      return 'grp_longform_' + String(pid).slice(7)
+        .replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    }
+    return 'grp_studio_' + String(pid).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  }
+  function ensureStudioGroups(s) {
+    if (!s || !s.canvas) return 0;
+    var projects = studioProjects(s);
+    if (!projects.length) return 0;
+    var set = s.canvas.settings || (s.canvas.settings = {});
+    var dismissed = set.studioGroupDismissed || {};
+    var groups = Array.isArray(set.canvasGroups)
+      ? set.canvasGroups : (set.canvasGroups = []);
+    var changed = 0;
+    projects.forEach(function (p) {
+      if (dismissed[p.pid]) return;
+      var gid = studioGroupId(p.pid);
+      var mine = groups.find(function (g) {
+        return g && (g.id === gid || g.studioProjectId === p.pid);
+      }) || null;
+      var elsewhere = {};
+      groups.forEach(function (g) {
+        if (g && g !== mine) {
+          (g.nodeIds || []).forEach(function (id) { elsewhere[id] = 1; });
+        }
+      });
+      var live = {};
+      (s.nodes || []).forEach(function (n) { if (n && n.id) live[n.id] = 1; });
+      var keep = mine ? (mine.nodeIds || []).filter(function (id) {
+        return live[id];
+      }) : [];
+      p.nodes.forEach(function (n) {
+        if (keep.indexOf(n.id) < 0 && !elsewhere[n.id]) keep.push(n.id);
+      });
+      if (!keep.length) return;
+      var name = p.title ? p.title + ' · 长视频' : '长视频';
+      if (!mine) {
+        var used = {};
+        groups.forEach(function (g) { if (g) used[g.color] = 1; });
+        var color = STUDIO_COLORS.find(function (c) { return !used[c]; })
+          || STUDIO_COLORS[groups.length % STUDIO_COLORS.length];
+        var grp = {
+          id: gid, name: name, color: color, nodeIds: keep,
+          studioProjectId: p.pid, ts: Date.now()
+        };
+        if (isManualPid(p.pid)) grp.longformNodeId = String(p.pid).slice(7);
+        groups.push(grp);
+        changed += 1;
+      } else if (mine.id !== gid || mine.studioProjectId !== p.pid
+        || (mine.nodeIds || []).join() !== keep.join()
+        || (!mine.name || mine.name === '长视频') && name !== '长视频') {
+        mine.id = gid;
+        mine.studioProjectId = p.pid;
+        if (isManualPid(p.pid)) mine.longformNodeId = String(p.pid).slice(7);
+        mine.nodeIds = keep;
+        /* 用户改过的组名不覆盖；只有空名/占位名才补标题 */
+        if (!mine.name || mine.name === '长视频') mine.name = name;
+        changed += 1;
+      }
+    });
+    if (changed) {
+      try { window.__grp && window.__grp.sync && window.__grp.sync(); } catch (e) { }
+      try { window.__h3 && window.__h3.scheduleSave && window.__h3.scheduleSave(); } catch (e) { }
+    }
+    return changed;
+  }
+
+  function layoutStudioBlocks() {
+    var s = h3s();
+    if (!s) return [];
+    var plan = studioBlockPlan(s);
+    if (!plan.at.length) return [];
+    var touched = [];
+    plan.at.forEach(function (it) {
+      if ((Number(it.n.x) || 0) !== Math.round(it.x)
+        || (Number(it.n.y) || 0) !== Math.round(it.y)) touched.push(it.n);
+      place(it.n, Math.round(it.x), Math.round(it.y));
+    });
+    ensureStudioGroups(s);
+    if (touched.length) paintAll(touched);
+    return touched;
+  }
+
+  /* —— 多选对齐 / 等距分布（UX 18）——
+     纯函数 plan 只吃 [{id,x,y,w,h}] 出 [{id,x,y}]，可单测；落位走既有
+     place()（同步 w/h）+ paintAll()（局部重绘 + 连线 + 存盘），与其它
+     排版同一条通道。对齐基准是选区包围盒；分布是「等间隙」口径
+     （首尾两端不动，中间按各自尺寸匀分空隙），≥3 个才有意义。 */
+  function alignPlan(items, mode) {
+    if (!items || items.length < 2) return [];
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    items.forEach(function (it) {
+      minX = Math.min(minX, it.x); minY = Math.min(minY, it.y);
+      maxX = Math.max(maxX, it.x + it.w); maxY = Math.max(maxY, it.y + it.h);
+    });
+    return items.map(function (it) {
+      var x = it.x, y = it.y;
+      if (mode === 'left') x = minX;
+      else if (mode === 'center') x = (minX + maxX) / 2 - it.w / 2;
+      else if (mode === 'right') x = maxX - it.w;
+      else if (mode === 'top') y = minY;
+      else if (mode === 'middle') y = (minY + maxY) / 2 - it.h / 2;
+      else if (mode === 'bottom') y = maxY - it.h;
+      return { id: it.id, x: Math.round(x), y: Math.round(y) };
+    });
+  }
+  function distributePlan(items, axis) {
+    if (!items || items.length < 3) return [];
+    var horiz = axis !== 'y';
+    var sorted = items.slice().sort(function (a, b) {
+      return horiz ? (a.x - b.x || a.y - b.y) : (a.y - b.y || a.x - b.x);
+    });
+    var startOf = function (it) { return horiz ? it.x : it.y; };
+    var sizeOf = function (it) { return horiz ? it.w : it.h; };
+    var first = sorted[0], last = sorted[sorted.length - 1];
+    var span = (startOf(last) + sizeOf(last)) - startOf(first);
+    var total = sorted.reduce(function (sum, it) { return sum + sizeOf(it); }, 0);
+    var gap = (span - total) / (sorted.length - 1);
+    var cursor = startOf(first);
+    return sorted.map(function (it) {
+      var pos = cursor;
+      cursor += sizeOf(it) + gap;
+      return {
+        id: it.id,
+        x: Math.round(horiz ? pos : it.x),
+        y: Math.round(horiz ? it.y : pos)
+      };
+    });
+  }
+  function selectionItems(ids) {
+    var s = h3s();
+    if (!s) return [];
+    var byId = {};
+    (s.nodes || []).forEach(function (n) { if (n && n.id) byId[n.id] = n; });
+    return (ids || []).map(function (id) { return byId[id]; }).filter(Boolean)
+      .map(function (n) {
+        var b = boxOf(n);
+        return { id: n.id, node: n, x: Number(n.x) || 0, y: Number(n.y) || 0, w: b.w, h: b.h };
+      });
+  }
+  function applyPlan(items, plan) {
+    var byId = {};
+    items.forEach(function (it) { byId[it.id] = it.node; });
+    var touched = [];
+    plan.forEach(function (p) {
+      var n = byId[p.id];
+      if (!n) return;
+      if ((Number(n.x) || 0) !== p.x || (Number(n.y) || 0) !== p.y) touched.push(n);
+      place(n, p.x, p.y);
+    });
+    if (touched.length) paintAll(touched);
+    return touched.length;
+  }
+  var ALIGN_LABEL = {
+    left: '左对齐', center: '水平居中', right: '右对齐',
+    top: '顶对齐', middle: '垂直居中', bottom: '底对齐'
+  };
+  function alignSelection(ids, mode) {
+    var items = selectionItems(ids);
+    if (items.length < 2 || !ALIGN_LABEL[mode]) return 0;
+    var moved = applyPlan(items, alignPlan(items, mode));
+    toastOf(moved ? '已' + ALIGN_LABEL[mode] + ' ' + items.length + ' 个节点'
+      : '已经是' + ALIGN_LABEL[mode] + '了');
+    return moved;
+  }
+  function distributeSelection(ids, axis) {
+    var items = selectionItems(ids);
+    if (items.length < 3) {
+      toastOf('等距分布要选中至少 3 个节点', true);
+      return 0;
+    }
+    var moved = applyPlan(items, distributePlan(items, axis));
+    toastOf(moved ? '已' + (axis === 'y' ? '垂直' : '水平') + '等距分布 '
+      + items.length + ' 个节点' : '已经等距了');
+    return moved;
+  }
+
   function networkLayout() {
     var s = h3s();
     if (!s) { toastOf('画布还没准备好，稍后再试', true); return; }
+    if (hasGroupBlocks(s)) { groupLayout('network'); return; }
     var cols = netColumns(s);
     if (!cols.length) return;
     /* 2026-11-15：网络排版以前只改坐标不记规范，刷新后新派生节点无从遵循。
@@ -616,7 +1098,9 @@
       });
     });
     paintAll(touched);
+    reflowShotPaint(s);
     fitAllLike(s);
+    ensureStudioGroups(s);
     toastOf('已按连线关系排成网络');
   }
 
@@ -642,6 +1126,24 @@
      「几块并排、块内几列几行」的阵列就是这么来的，不是一条几米长的竖蛇。 */
   var ARR = { col: 72, row: 28, blockH: 2400, blockX: 160 };
 
+  /* 多节点分组判定（分组排版的路由闸门）：画布 settings.canvasGroups 里存在
+     至少 2 个可见成员的组 → 排版按「整组 = 一个块」走，不再逐节点拆散。
+     自包含、不依赖后面的分组引擎：阵列探针只切到「区域排版」之前也能跑。 */
+  function hasGroupBlocks(s) {
+    var set = (s && s.canvas && s.canvas.settings) || {};
+    var gs = Array.isArray(set.canvasGroups) ? set.canvasGroups : [];
+    if (!gs.length) return false;
+    var live = {};
+    (s.nodes || []).forEach(function (n) { if (n && !n.hidden) live[n.id] = 1; });
+    for (var i = 0; i < gs.length; i++) {
+      var ids = gs[i] && Array.isArray(gs[i].nodeIds) ? gs[i].nodeIds : [];
+      var c = 0;
+      for (var k = 0; k < ids.length; k++) if (live[ids[k]]) c++;
+      if (c >= 2) return true;
+    }
+    return false;
+  }
+
   /* 一组 = **一个连通块**（按连线无向连通），不是「一张源图 + 它的后代」。
      12-12 第二次返工（用户截图「有些左侧的节点放右边，最好遵循左右节点关系」）：
      按「第一条上游」分族时，多上游的分镜节点（H3-C07 同时吃两张图）只归到其中
@@ -663,6 +1165,19 @@
       (downs[c.from] = downs[c.from] || []).push(c.to);
       edges.push([c.from, c.to]);
     });
+    /* 同一长视频的节点先并成一个连通块：没连线的段节点（资产没挂上、
+       单独同步的段）也归自己项目，不许散成单卡被打包到别的长视频下。 */
+    var byPid = {};
+    nodes.forEach(function (n) {
+      var pid = studioPid(n);
+      if (!pid) return;
+      if (byPid[pid]) {
+        (adj[byPid[pid]] = adj[byPid[pid]] || []).push(n.id);
+        (adj[n.id] = adj[n.id] || []).push(byPid[pid]);
+      } else {
+        byPid[pid] = n.id;
+      }
+    });
     var seen = {}, groups = [];
     nodes.forEach(function (n) {
       if (seen[n.id]) return;
@@ -682,6 +1197,19 @@
     groups.forEach(function (g) {
       g.depth = depthsOf(g.members, ups);
       g.layers = arrayOrder(g);
+      /* 长视频块内层内按段序：交叉优化排出的顺序让位给段序可读性 */
+      var pid = studioPid(g.members[0]);
+      g.studioPid = (pid && g.members.every(function (n) {
+        return studioPid(n) === pid;
+      })) ? pid : '';
+      if (g.studioPid) {
+        g.layers.forEach(function (L) {
+          L.sort(function (a, b) {
+            return studioStageRank(a) - studioStageRank(b)
+              || studioOrder(a) - studioOrder(b);
+          });
+        });
+      }
       g.members = [];
       g.layers.forEach(function (L) {
         L.forEach(function (n) { g.members.push(n); });
@@ -714,12 +1242,12 @@
   function arrayOrder(g) {
     var maxD = 0, layers = [], d, sweep, sc;
     g.members.forEach(function (n) { maxD = Math.max(maxD, g.depth[n.id] || 0); });
-    if (g.edges.length > ORDER_MAX_EDGES) return roughLayers(g, maxD, layers);
+    if (g.edges.length > ORDER_MAX_EDGES) return enforceShotLayers(roughLayers(g, maxD, layers));
     for (d = 0; d <= maxD; d++) layers.push([]);
     g.members.forEach(function (n) { layers[g.depth[n.id] || 0].push(n); });
     layers.forEach(function (L) {
       L.sort(function (a, c) {
-        return (Number(a.y) || 0) - (Number(c.y) || 0)
+        return shotCmp(a, c) || (Number(a.y) || 0) - (Number(c.y) || 0)
           || (Number(a.x) || 0) - (Number(c.x) || 0) || (a.id < c.id ? -1 : 1);
       });
     });
@@ -735,7 +1263,7 @@
         best = layers.map(function (L) { return L.slice(); });
       }
     }
-    return best;
+    return enforceShotLayers(best);
   }
 
   /* 大图的退路：一趟重心排序（按上游原始 y 的平均），不数交叉。
@@ -756,7 +1284,7 @@
     });
     layers.forEach(function (L) {
       L.sort(function (a, c) {
-        return key[a.id] - key[c.id]
+        return shotCmp(a, c) || key[a.id] - key[c.id]
           || (Number(a.y) || 0) - (Number(c.y) || 0) || (a.id < c.id ? -1 : 1);
       });
     });
@@ -779,7 +1307,7 @@
       key[n.id] = cnt ? sum / cnt : (pos[n.id] ? pos[n.id].y : 0);
     });
     L.sort(function (a, c) {
-      return key[a.id] - key[c.id]
+      return shotCmp(a, c) || key[a.id] - key[c.id]
         || (Number(a.y) || 0) - (Number(c.y) || 0) || (a.id < c.id ? -1 : 1);
     });
     if (arrayScore(layers, g).score > s0) {
@@ -796,6 +1324,8 @@
       improved = false;
       round += 1;
       for (k = 0; k + 1 < L.length; k++) {
+        /* 镜头序是硬约束：同父/跨父子视频节点不参与局部换位 */
+        if (shotOf(L[k]) || shotOf(L[k + 1])) continue;
         s0 = arrayScore(layers, g).score;
         t = L[k]; L[k] = L[k + 1]; L[k + 1] = t;
         if (arrayScore(layers, g).score >= s0) {
@@ -948,6 +1478,8 @@
   function arrayLayout() {
     var s = h3s();
     if (!s) { toastOf('画布还没准备好，稍后再试', true); return; }
+    /* 有分组：整组作为块组合排版，不把同组节点拆进不同连通块列 */
+    if (hasGroupBlocks(s)) return groupLayout('array');
     var groups = arrayGroups(s);
     if (!groups.length) { toastOf('画布上没有图片节点', true); return; }
     var x0 = Infinity, y0 = Infinity;
@@ -963,8 +1495,10 @@
       y0 = Math.min(y0, sy);
     });
     if (!isFinite(x0) || !isFinite(y0)) { x0 = 0; y0 = 0; }
-    /* 阅读顺序：先上后下、再左后右——重排完还是原来那一路排下来，不会跳序 */
-    groups.sort(function (a, c) { return a.sortY - c.sortY || a.sortX - c.sortX; });
+    /* 阅读顺序：先上后下、再左后右；长视频子节点块按镜头序优先 */
+    groups.sort(function (a, c) {
+      return shotCmp(a.root, c.root) || a.sortY - c.sortY || a.sortX - c.sortX;
+    });
     var cols = arrayCols(groups);
     /* 切块：一族一族往当前块里试，装不下就另起一块（先试后定，不写坐标）。
        装不下的是**这一族本身**，换块后必须重试它——用 for + continue 会把这一族
@@ -977,7 +1511,11 @@
       arrayPlan([groups[i]], cols.xs, trial);
       var h = 0;
       for (k in trial) h = Math.max(h, trial[k]);
-      if (cur.length && h > ARR.blockH) {
+      /* 长视频组独占一块：不与别的组同列上下拼（那正是「排到其他
+         长视频节点下」），也不让别的组拼进它的块里。 */
+      var ownBlock = groups[i].studioPid
+        || cur.some(function (g) { return g.studioPid; });
+      if (cur.length && (h > ARR.blockH || ownBlock)) {
         blocks.push(cur);
         cur = [];
         cursor = {};
@@ -1009,7 +1547,9 @@
     });
     s.canvas.settings = Object.assign({}, s.canvas.settings || {}, { layout: 'array' });
     paintAll(touched);
+    reflowShotPaint(s);
     fitAllLike(s);
+    ensureStudioGroups(s);
     toastOf('已按原图-派生排成阵列 · ' + blocks.length + ' 块 / ' + touched.length + ' 张');
     /* 门禁要验「块内列等距、块间距固定」，把用过的列位带出去（只读，不改行为） */
     return { blocks: blocks, cols: usedCols, at: at, spot: spot };
@@ -1068,7 +1608,8 @@
       character: (g.chars || []).slice(),
       prop: (g.props || []).slice(),
       audio: (g.audio || []).slice(),
-      shot: (s.nodes || []).filter(function (n) { return n && n.type === 'minimax'; }),
+      shot: (s.nodes || []).filter(function (n) { return n && n.type === 'minimax'; })
+        .sort(function (a, c) { return shotCmp(a, c); }),
       loose: (g.loose || []).slice()
     };
     var used = {};
@@ -1079,6 +1620,11 @@
       if (!n || used[n.id] || n.type === 'minimax') return;
       map.loose.push(n);
       used[n.id] = 1;
+    });
+    /* 区域格内同样按长视频成段：视频格里两条长视频的段不交替 */
+    var rank = studioRankMap(s);
+    Object.keys(map).forEach(function (k) {
+      map[k] = sortStudioContiguous(map[k], rank);
     });
     return map;
   }
@@ -1094,6 +1640,8 @@
   function zoneLayout() {
     var s = h3s();
     if (!s) { toastOf('画布还没准备好，稍后再试', true); return; }
+    /* 有分组：组块不拆，统一按分组组合排版（分区对跨类分组没有唯一格位） */
+    if (hasGroupBlocks(s)) { groupLayout('zones'); return; }
     if (!zoneSpec().length) { toastOf('分区目录还没加载好，刷一下页面再试', true); return; }
     var cfg = zoneCfg(s);
     var groups = zoneGroups(s);
@@ -1135,7 +1683,9 @@
     if (!touched.length) { toastOf('画布上还没有可排的节点', true); return; }
     s.canvas.settings = Object.assign({}, s.canvas.settings || {}, { layout: 'zones' });
     paintAll(touched);
+    reflowShotPaint(s);
     fitAllLike(s);
+    ensureStudioGroups(s);
     toastOf('已按你的分区习惯重排');
   }
 
@@ -1336,6 +1886,25 @@
          ——它的分档列本来就是越往右越靠下游，校正只会把漏网的补上。 */
   var FLOW_GAP = 72;
 
+  /* 分组保护集：多节点组里的成员不许被左右依赖校正单独搬走（单搬一张会把
+     组块扯歪）。整组位置由分组组合排版负责；只有成对移动的块才动。 */
+  function protectedGrouped(s) {
+    var set = (s && s.canvas && s.canvas.settings) || {};
+    var raw = Array.isArray(set.canvasGroups) ? set.canvasGroups : [];
+    var live = {};
+    (s.nodes || []).forEach(function (n) { if (n && !n.hidden) live[n.id] = 1; });
+    var out = {};
+    raw.forEach(function (g) {
+      if (!g || !Array.isArray(g.nodeIds)) return;
+      var ids = [];
+      g.nodeIds.forEach(function (id) {
+        if (live[id] && !out[id] && ids.indexOf(id) < 0) ids.push(id);
+      });
+      if (ids.length >= 2) ids.forEach(function (id) { out[id] = 1; });
+    });
+    return out;
+  }
+
   function keepLinksFlow(onlyIds) {
     var s = h3s();
     var nodes = s && s.nodes;
@@ -1345,12 +1914,35 @@
       allow = {};
       onlyIds.forEach(function (id) { allow[id] = 1; });
     }
+    var protect = protectedGrouped(s);
     var byId = {};
     nodes.forEach(function (n) { if (n && !n.hidden) byId[n.id] = n; });
     var links = (s.connections || []).filter(function (c) {
       return c && byId[c.from] && byId[c.to] && c.from !== c.to;
     });
     if (!links.length) return [];
+    /* 长视频块包围盒：校正落点不许塞进别的长视频块里（哪怕那块里
+       正好有空位），非长视频节点也不许落进任何长视频组框范围。 */
+    var studioBox = {};
+    /* typeof 守卫：探针切片抽取 keepLinksFlow 时 studio* 不在切片内 */
+    (typeof studioProjects === 'function' ? studioProjects(s) : []).forEach(function (p) {
+      var x1 = -Infinity, y1 = -Infinity;
+      p.nodes.forEach(function (n) {
+        var b = boxOf(n);
+        x1 = Math.max(x1, (Number(n.x) || 0) + b.w);
+        y1 = Math.max(y1, (Number(n.y) || 0) + b.h);
+      });
+      studioBox[p.pid] = { x: p.minX, y: p.minY, x1: x1, y1: y1 };
+    });
+    var inOtherStudio = function (node, x, y, w, h) {
+      var pid = (typeof studioPid === 'function') ? studioPid(node) : '';
+      return Object.keys(studioBox).some(function (k) {
+        if (k === pid) return false;
+        var bb = studioBox[k];
+        return x < bb.x1 + 24 && bb.x < x + w + 24
+          && y < bb.y1 + 24 && bb.y < y + h + 24;
+      });
+    };
     var touched = [];
     /* 上游按 y 排：同一条链上「父先子后」，一趟就能把三层链收敛掉；
        再来两趟兜住同 x 的并排链。 */
@@ -1362,6 +1954,7 @@
       links.forEach(function (c) {
         var a = byId[c.from], b = byId[c.to];
         if (allow && !allow[b.id]) return;
+        if (protect[b.id]) return;   /* 组块成员不单搬，见 protectedGrouped */
         var bb = boxOf(b), w = bb.w, h = bb.h;
         var need = Math.round(Number(a.x || 0) + boxOf(a).w + FLOW_GAP);
         if (Number(b.x || 0) >= need) return;
@@ -1370,7 +1963,7 @@
           var x = need + col * (w + FLOW_GAP);
           for (var row = 0; row < 12; row++) {
             var y = y0 + row * (h + 18);
-            var hit = nodes.some(function (o) {
+            var hit = inOtherStudio(b, x, y, w, h) || nodes.some(function (o) {
               if (!o || o.hidden || o.id === b.id) return false;
               var ob = boxOf(o);
               var ox = Number(o.x || 0), oy = Number(o.y || 0);
@@ -1391,21 +1984,528 @@
     return touched;
   }
 
+  /* 基线三档（分镜网格 / 逐镜检查 / 分类总览）的镜头序只认 clipIndexOf（显式
+     clipIndex → 标题 #N → id → 段 start）。长视频子视频节点没有这些镜号字段，
+     基线会把它们全排成 999、按导入顺序乱排。这里在调用基线模板期间临时按
+     「父节点先后 × 镜头序」给子节点填 clipIndex，排完立刻还原（不落盘）。 */
+  function withShotClipIndex(fn) {
+    var s = h3s(), nodes = (s && s.nodes) || [];
+    var pRank = {}, pi = 0, saved = [], any = false;
+    nodes.forEach(function (n) {
+      var o = shotOf(n);
+      if (!o || pRank[o.parentId] != null) return;
+      pRank[o.parentId] = pi++;
+    });
+    nodes.forEach(function (n) {
+      var o = shotOf(n);
+      if (!o) return;
+      any = true;
+      saved.push({ n: n, had: Object.prototype.hasOwnProperty.call(n, 'clipIndex'), v: n.clipIndex });
+      var pr = pRank[o.parentId];
+      if (pr == null) pr = 999;
+      n.clipIndex = 100000 + pr * 1000 + (o.idx + 1);
+    });
+    if (!any) { fn(); return; }
+    try { fn(); } finally {
+      saved.forEach(function (r) {
+        if (r.had) r.n.clipIndex = r.v;
+        else { try { delete r.n.clipIndex; } catch (e) { r.n.clipIndex = undefined; } }
+      });
+    }
+  }
+
   function runPreset(it, opts) {
     var orig = it && (it._ltidyOrig || it.onClick);
     if (!orig) return false;
     var ask = !opts || opts.ask !== false;
     if (ask) { try { snapshotLayout(); } catch (e) { } }
-    orig();
+    /* 有分组画布：基线三档（分类总览 / 分镜网格 / 逐镜检查）同样按「整组 = 块」
+       组合排版，不调用基线逐节点模板（否则会先拆散分组再排回来时越排越乱） */
+    var s = h3s();
+    if (hasGroupBlocks(s)) {
+      var ok = false;
+      try { ok = !!groupLayout(); } catch (e) { }
+      if (ask) offerKeepOrRevert();
+      return ok;
+    }
+    /* 模板排序以镜头顺序为准：基线模板临时吃子节点镜头序（排完还原字段） */
+    withShotClipIndex(function () { orig(); });
     if (it.label === '分类总览') { try { compactCategory(); } catch (e) { } }
+    /* 基线分类总览 / 分镜网格会把长视频子节点当普通分镜单卡排；收尾统一按
+       镜头顺序校正子节点在各自位置上的次序（不改其它节点） */
+    try { compactShotChildren(s); } catch (e) { }
     var mt = window.__mt;
     if (mt && mt.tidyAllDerived) {
       try { mt.tidyAllDerived({ silent: !ask }); } catch (e) { }
     }
+    /* 长视频收尾分块：模板按类型摆完后，每个项目收成自己一块并建组，
+       段节点不留在别的长视频网格/列里。无长视频节点时零动作。 */
+    try { layoutStudioBlocks(); } catch (e) { }
     /* 模板只管分镜落位；收尾把跨画布的连线两端收回同一侧 */
     try { keepLinksFlow(); } catch (e) { }
+    /* 长视频子节点按镜头序归位（父卡可能刚被 keepLinksFlow 挪过） */
+    try { reflowShotPaint(s); } catch (e) { }
     if (ask) offerKeepOrRevert();
     return true;
+  }
+
+  /* 基线模板落位后：同一父节点的子视频节点若坐标顺序与镜头序不一致，按镜头序
+     交换它们已有的位置（保留基线给整块分镜网格的槽位与尺寸，不额外挪区）。 */
+  function compactShotChildren(s) {
+    if (!s || !Array.isArray(s.nodes)) return;
+    var byParent = {};
+    s.nodes.forEach(function (n) {
+      var o = shotOf(n);
+      if (!o) return;
+      (byParent[o.parentId] = byParent[o.parentId] || []).push({ n: n, o: o });
+    });
+    Object.keys(byParent).forEach(function (pid) {
+      var list = byParent[pid];
+      if (list.length < 2) return;
+      list.sort(function (a, c) { return a.o.idx - c.o.idx; });
+      /* 按原位置的阅读序（上→下、左→右）取槽位，按镜头序依次填回 */
+      var slots = list.map(function (it) {
+        return { x: Number(it.n.x) || 0, y: Number(it.n.y) || 0, w: it.n.w, h: it.n.h,
+          cardW: it.n.cardW, cardH: it.n.cardH };
+      }).sort(function (a, c) { return a.y - c.y || a.x - c.x; });
+      list.forEach(function (it, i) {
+        var sl = slots[i], n = it.n;
+        n.x = sl.x; n.y = sl.y;
+        if (sl.w != null) n.w = sl.w;
+        if (sl.h != null) n.h = sl.h;
+        if (sl.cardW != null) n.cardW = sl.cardW;
+        if (sl.cardH != null) n.cardH = sl.cardH;
+      });
+    });
+  }
+
+  /* 长视频子节点在任何模板（无分组路径）后都按镜头序归位到父卡右侧一列：
+     子节点跟随父卡，模板只管其它节点；模板把子节点排进网格后 keepLinksFlow
+     又会因父卡在左侧把它们推散，所以模板收尾统一再归位一次。
+     2026-12-21：收起态父卡的子节点同样要归位——它们只是 DOM 隐藏（收起只隐藏
+     子节点与内部连线，坐标仍是展开后的落点），旧版 `!n.expanded` 判断把它们漏掉，
+     模板把子节点排进网格后散落在画布各处（实测画布 79d3740b：父在 y858、子散在
+     y0/311/622，连线拉到画布底部）。syncChildren 本身只要求 isParent、不检查
+     expanded，对收起态父卡调用安全；重排隐藏子节点不影响观感，展开时正好在父卡右侧。 */
+  function reflowShotChildren(s) {
+    var lf = window.__longform;
+    if (!lf || typeof lf.syncChildren !== 'function' || typeof lf.isParent !== 'function') return [];
+    var nodes = (s && s.nodes) || [];
+    var touched = [];
+    nodes.forEach(function (n) {
+      if (!n || !lf.isParent(n)) return;
+      var kids = nodes.filter(function (c) {
+        return c && c.lfChild && String(c.lfChild.parentId) === String(n.id);
+      });
+      if (!kids.length) return;
+      /* 清镜头序签名 → syncChildren 强制按当前镜头序重排成列 */
+      n._lfChildOrderSig = '';
+      try { lf.syncChildren(n); } catch (e) { return; }
+      kids.forEach(function (c) { if (touched.indexOf(c) < 0) touched.push(c); });
+    });
+    return touched;
+  }
+  function reflowShotPaint(s) {
+    var touched = reflowShotChildren(s);
+    if (touched.length) paintAll(touched);
+    return touched.length;
+  }
+
+  /* —— 分组排版（组合排版）——
+     用户 2026-12-20「当前画布排版重新优化，支持分组排版 … 像这种有分组的要支持
+     组合排版，避免重新排以后混乱」：画布 settings.canvasGroups 里已经画好的组
+     是一个**不可拆的组合**。旧模板逐节点排（网络按单节点分层、阵列按连通块拆族、
+     分类/分区按类别分桶），同组卡片会被分到不同列/格，组框拉成一大片压在别人身上。
+     这里把每个分组夹成一个**块**：
+       · 块内：组内有连线的按深度分列（下游永远在父右边、列距 = FLOW_GAP 72）；
+         没连线的保持「宽横排 / 近方格」两种紧凑形态——原包围盒宽高比 ≥2.6（幕卡
+         + 一排镜头、总览、场景行）继续排一行，否则按 √n 列折成网格；
+       · 块之间：先按块连线建图，连通的一组块按深度排成列（同层按原阅读顺序，
+         过一遍 orderLayers 压交叉），子块整列按上游中心中位数对齐；没有连线的
+         孤立块（含解不开的零散卡）按「分组块在前、散卡在后」阅读顺序做搁架排版；
+       · 有分组时所有模板（分类总览 / 分镜网格 / 逐镜检查 / 网络 / 区域 / 阵列）
+         全部走这一份，`settings.layout = 'group'`；块间距 84 兜住组框 26px 留白
+         + 组头 32px 高度，组框与组头不会再压到别的块。 */
+  var GL = {
+    gap: 84,
+    innerX: 24,
+    innerY: 22,
+    innerFlow: 72,
+    compGap: 120
+  };
+
+  /* 块内几何量真实渲染框：长视频卡展开态（n.expanded → CSS 780×656）在
+     cardW/cardH 里仍是收起的 332×187，只读 boxOf 会把展开卡当成小卡，
+     排完实际 DOM 互相压住（12-20 副本实测 lf_flk_demo12s / fl_story_1,2 /
+     fl_preview_2022 三处重叠）。浏览器里直接读 offsetWidth/offsetHeight
+     （不受 world 缩放影响）；探针 / 无 DOM 环境退回 boxOf。 */
+  function layoutBoxOf(n) {
+    if (typeof document !== 'undefined' && n && n.id) {
+      var el = document.getElementById('n_' + n.id);
+      if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+        return { w: Math.round(el.offsetWidth), h: Math.round(el.offsetHeight) };
+      }
+    }
+    return boxOf(n);
+  }
+
+  function gNodeOrder(a, c) {
+    return shotCmp(a, c) || ((Number(a.y) || 0) - (Number(c.y) || 0))
+      || ((Number(a.x) || 0) - (Number(c.x) || 0))
+      || String(a.id).localeCompare(String(c.id));
+  }
+  function gNodeOrderX(a, c) {
+    return shotCmp(a, c) || ((Number(a.x) || 0) - (Number(c.x) || 0))
+      || ((Number(a.y) || 0) - (Number(c.y) || 0))
+      || String(a.id).localeCompare(String(c.id));
+  }
+  function blockReadOrder(a, c) {
+    var sc = shotCmp(blockShotNode(a), blockShotNode(c));
+    return sc || (a.origY - c.origY) || (a.origX - c.origX)
+      || String(a.id).localeCompare(String(c.id));
+  }
+
+  /* 组块清单：先认 settings.canvasGroups（同 canvas-groups 口径：一个节点只归
+     首个组），剩下的可见节点各成一个单卡块；被吞的成片壳、隐藏节点不参与。 */
+  function groupBlocks(s) {
+    var set = (s && s.canvas && s.canvas.settings) || {};
+    var raw = Array.isArray(set.canvasGroups) ? set.canvasGroups : [];
+    var abs = absorbedIdSet(s);
+    var visible = (s.nodes || []).filter(function (n) { return n && !n.hidden && !abs[n.id]; });
+    var live = {}, owner = {};
+    visible.forEach(function (n) { live[n.id] = 1; });
+    var blocks = [], byNode = {}, groupCount = 0;
+    raw.forEach(function (g) {
+      if (!g || !g.id) return;
+      var members = [];
+      (Array.isArray(g.nodeIds) ? g.nodeIds : []).forEach(function (id) {
+        if (!live[id] || owner[id]) return;
+        var n = visible.find(function (x) { return x.id === id; });
+        if (!n) return;
+        owner[id] = 1;
+        members.push(n);
+      });
+      if (!members.length) return;
+      var b = { id: 'g:' + g.id, gid: g.id, isGroup: true, name: String(g.name || ''),
+        group: g, nodes: members, conns: [] };
+      blocks.push(b);
+      groupCount += 1;
+      members.forEach(function (n) { byNode[n.id] = b; });
+    });
+    /* 长视频同父子镜头段（未入组的）合成一个「镜头网格块」：旧版每段一个单卡块，
+       同一深度全挤在一列里，多个长视频的段叠成几十张高的竖排（2026-12-25 用户
+       「排版模板全是竖排」）。整块按镜头序折成网格，口径与 syncChildren 同一份 childCols。 */
+    var shotBuckets = {}, shotPids = [];
+    visible.forEach(function (n) {
+      if (owner[n.id]) return;
+      var o = shotOf(n);
+      if (!o || o.parentId == null) return;
+      var pid = String(o.parentId);
+      if (!shotBuckets[pid]) { shotBuckets[pid] = []; shotPids.push(pid); }
+      shotBuckets[pid].push(n);
+    });
+    shotPids.forEach(function (pid) {
+      var members = shotBuckets[pid];
+      if (members.length < 2) return;
+      var b = { id: 'lf:' + pid, gid: '', isGroup: false, shotGrid: true, name: '',
+        group: null, nodes: members, conns: [] };
+      members.forEach(function (n) { owner[n.id] = 1; byNode[n.id] = b; });
+      blocks.push(b);
+    });
+    visible.forEach(function (n) {
+      if (owner[n.id]) return;
+      var b = { id: 'n:' + n.id, gid: '', isGroup: false,
+        name: String(n.name || n.title || ''), group: null, nodes: [n], conns: [] };
+      byNode[n.id] = b;
+      blocks.push(b);
+    });
+    blocks.forEach(function (b) {
+      b.origX = Infinity; b.origY = Infinity; b.outIds = []; b.inIds = [];
+      b.nodes.forEach(function (n) {
+        b.origX = Math.min(b.origX, Number(n.x) || 0);
+        b.origY = Math.min(b.origY, Number(n.y) || 0);
+      });
+    });
+    var edgeSeen = {}, byIdNode = {};
+    visible.forEach(function (n) { byIdNode[n.id] = n; });
+    (s.connections || []).forEach(function (c) {
+      if (!c) return;
+      var ba = byNode[c.from], bb = byNode[c.to];
+      if (!ba || !bb) return;
+      /* 同一长视频父节点的兄弟镜头段在块图里同列竖排：兄弟之间的衔接边
+         不参与深度/列序（否则后段被顶到下一列，镜头序被打乱） */
+      var oa = shotOf(byIdNode[c.from]), ob = shotOf(byIdNode[c.to]);
+      if (oa && ob && oa.parentId === ob.parentId) return;
+      if (ba === bb) { ba.conns.push(c); return; }
+      var k = ba.id + '>' + bb.id;
+      if (edgeSeen[k]) return;
+      edgeSeen[k] = 1;
+      ba.outIds.push(bb.id);
+      bb.inIds.push(ba.id);
+    });
+    return { blocks: blocks, byNode: byNode, groupCount: groupCount };
+  }
+
+  /* 组内有向链：每档深度一列，列距 = FLOW_GAP（与 keepLinksFlow 同宽），
+     列内按原上下顺序竖叠。 */
+  function innerLayered(nodes, ups) {
+    var items = [], dmap = depthsOf(nodes, ups), maxD = 0, cols = [];
+    nodes.forEach(function (x) {
+      var d = dmap[x.id] || 0;
+      maxD = Math.max(maxD, d);
+      (cols[d] = cols[d] || []).push(x);
+    });
+    var cx = 0;
+    for (var d0 = 0; d0 <= maxD; d0++) {
+      var list = (cols[d0] || []).slice().sort(gNodeOrder);
+      var cw = 0, y = 0;
+      list.forEach(function (x) {
+        var bb = layoutBoxOf(x);
+        cw = Math.max(cw, bb.w);
+        items.push({ n: x, dx: cx, dy: y });
+        y += bb.h + GL.innerY;
+      });
+      cx += cw + GL.innerFlow;
+    }
+    return items;
+  }
+
+  /* 组内无连线：原包围盒够宽（≥2.6）就保持一排，否则按 √n 列折成方正网格；
+     列宽按该列最宽卡、行高按该行最高卡，竖版横版混排也不压卡。 */
+  function innerGrid(nodes) {
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    nodes.forEach(function (x) {
+      var bb = layoutBoxOf(x), nx = Number(x.x) || 0, ny = Number(x.y) || 0;
+      minX = Math.min(minX, nx); minY = Math.min(minY, ny);
+      maxX = Math.max(maxX, nx + bb.w); maxY = Math.max(maxY, ny + bb.h);
+    });
+    var wide = nodes.length === 1
+      || ((maxY - minY) > 0 && (maxX - minX) / (maxY - minY) >= 2.6);
+    var order = nodes.slice().sort(wide ? gNodeOrderX : gNodeOrder);
+    var nc = wide ? nodes.length : Math.ceil(Math.sqrt(nodes.length));
+    var colW = [], colX = [], k, acc = 0, items = [];
+    for (k = 0; k < nc; k++) colW[k] = 0;
+    order.forEach(function (x, i) { colW[i % nc] = Math.max(colW[i % nc], layoutBoxOf(x).w); });
+    for (k = 0; k < nc; k++) { colX[k] = acc; acc += colW[k] + GL.innerX; }
+    var y = 0;
+    for (var s0 = 0; s0 < order.length; s0 += nc) {
+      var rh = 0;
+      for (k = 0; k < nc && s0 + k < order.length; k++) {
+        var x = order[s0 + k], bx = layoutBoxOf(x);
+        items.push({ n: x, dx: colX[k], dy: y });
+        rh = Math.max(rh, bx.h);
+      }
+      y += rh + GL.innerY;
+    }
+    return items;
+  }
+
+  /* 镜头网格块：按镜头序行优先折行，列数跟长视频子节点自己的 childCols 一致；
+     长视频组件没载入时回退同口径（≤4 一行，否则 √(n×1.5)、最多 5 列）。 */
+  function shotGridCols(total) {
+    var lf = window.__longform;
+    if (lf && typeof lf.childCols === 'function') {
+      try { return Math.max(1, Number(lf.childCols(total)) || 1); } catch (e) { }
+    }
+    if (total <= 4) return Math.max(1, total);
+    return Math.min(5, Math.ceil(Math.sqrt(total * 1.5)));
+  }
+  function innerShotGrid(nodes) {
+    var order = nodes.slice().sort(gNodeOrder);
+    var nc = shotGridCols(order.length), cw = 0, items = [], y = 0;
+    order.forEach(function (x) { cw = Math.max(cw, layoutBoxOf(x).w); });
+    for (var s0 = 0; s0 < order.length; s0 += nc) {
+      var rh = 0;
+      for (var k = 0; k < nc && s0 + k < order.length; k++) {
+        var x = order[s0 + k];
+        items.push({ n: x, dx: k * (cw + GL.innerX), dy: y });
+        rh = Math.max(rh, layoutBoxOf(x).h);
+      }
+      y += rh + GL.innerY;
+    }
+    return items;
+  }
+
+  function innerBlock(b) {
+    var nodes = b.nodes;
+    b.items = []; b.w = 0; b.h = 0;
+    if (!nodes || !nodes.length) return b;
+    if (b.shotGrid) {
+      b.items = innerShotGrid(nodes);
+      b.items.forEach(function (it) {
+        var sb = layoutBoxOf(it.n);
+        b.w = Math.max(b.w, it.dx + sb.w);
+        b.h = Math.max(b.h, it.dy + sb.h);
+      });
+      return b;
+    }
+    var byId = {}, ups = {}, hasEdge = false;
+    nodes.forEach(function (x) { byId[x.id] = x; });
+    (b.conns || []).forEach(function (c) {
+      if (!byId[c.from] || !byId[c.to] || c.from === c.to) return;
+      (ups[c.to] = ups[c.to] || []).push(c.from);
+      hasEdge = true;
+    });
+    b.items = hasEdge ? innerLayered(nodes, ups) : innerGrid(nodes);
+    b.items.forEach(function (it) {
+      var bb = layoutBoxOf(it.n);
+      b.w = Math.max(b.w, it.dx + bb.w);
+      b.h = Math.max(b.h, it.dy + bb.h);
+    });
+    return b;
+  }
+
+  /* 块图连通分量：有连线的进树区（按块深度分列），无连线的进孤立区（搁架排） */
+  function blockComponents(blocks) {
+    var byId = {}, adj = {}, seen = {}, trees = [], isolated = [];
+    blocks.forEach(function (b) { byId[b.id] = b; adj[b.id] = []; });
+    blocks.forEach(function (b) {
+      b.outIds.forEach(function (id) {
+        if (!byId[id]) return;
+        adj[b.id].push(id);
+        adj[id].push(b.id);
+      });
+    });
+    blocks.forEach(function (b) {
+      if (seen[b.id]) return;
+      var comp = [], q = [b.id], id, cur;
+      seen[b.id] = 1;
+      while (q.length) {
+        id = q.shift();
+        cur = byId[id];
+        comp.push(cur);
+        (adj[id] || []).forEach(function (k) { if (!seen[k]) { seen[k] = 1; q.push(k); } });
+      }
+      var linked = comp.some(function (x) { return x.outIds.length || x.inIds.length; });
+      if (linked) trees.push(comp);
+      else isolated.push(comp[0]);
+    });
+    return { trees: trees, isolated: isolated };
+  }
+
+  /* 一个块连通分量：深度定列（orderLayers 同层压交叉），列内竖叠；后列整列按
+     上游中心中位数上下平移，把连线拉平、不越顶。坐标相对分量左上角 (0,0)。 */
+  function rankTree(list) {
+    var ups = {}, pairs = [];
+    list.forEach(function (b) {
+      ups[b.id] = b.inIds.slice();
+      b.outIds.forEach(function (id) { pairs.push([b.id, id]); });
+    });
+    var dmap = depthsOf(list, ups), maxD = 0, layers = [];
+    list.forEach(function (b) {
+      var d = dmap[b.id] || 0;
+      maxD = Math.max(maxD, d);
+      (layers[d] = layers[d] || []).push(b);
+    });
+    for (var i = 0; i <= maxD; i++) layers[i] = (layers[i] || []).sort(blockReadOrder);
+    layers = orderLayers(layers, pairs);
+    var xs = [], x = 0;
+    layers.forEach(function (L) {
+      var mw = 0;
+      L.forEach(function (b) { mw = Math.max(mw, b.w); });
+      xs.push(x);
+      x += mw + GL.gap;
+    });
+    var centers = {}, placed = [], height = 0;
+    layers.forEach(function (L, r) {
+      var y = 0, itemsL = [];
+      L.forEach(function (b) {
+        var it = { b: b, x: xs[r], y: y };
+        itemsL.push(it);
+        placed.push(it);
+        y += b.h + GL.gap;
+      });
+      if (r > 0) {
+        var deltas = [];
+        itemsL.forEach(function (it) {
+          var ps = it.b.inIds.map(function (id) { return centers[id]; })
+            .filter(function (v) { return v != null; });
+          if (!ps.length) return;
+          deltas.push(medOfIndices(ps) - (it.y + it.b.h / 2));
+        });
+        if (deltas.length) {
+          var minY = Math.min.apply(null, itemsL.map(function (it) { return it.y; }));
+          var dy = Math.max(medOfIndices(deltas), -minY);
+          itemsL.forEach(function (it) { it.y = Math.round(it.y + dy); });
+        }
+      }
+      itemsL.forEach(function (it) {
+        centers[it.b.id] = it.y + it.b.h / 2;
+        height = Math.max(height, it.y + it.b.h);
+      });
+    });
+    return { placed: placed, w: Math.max(0, x - GL.gap), h: height };
+  }
+
+  function packBlockRows(list, W, GX, GY) {
+    var x = 0, y = 0, rowH = 0, placed = [], width = 0;
+    list.forEach(function (b) {
+      if (x > 0 && x + b.w > W) { x = 0; y += rowH + GY; rowH = 0; }
+      placed.push({ b: b, x: x, y: y });
+      width = Math.max(width, x + b.w);
+      x += b.w + GX;
+      rowH = Math.max(rowH, b.h);
+    });
+    return { placed: placed, w: width, h: placed.length ? y + rowH : 0 };
+  }
+
+  /* 唯一入口：分组组合排版（kind 只影响提示文案与调用来源，排法一套） */
+  function groupLayout(kind) {
+    var s = h3s();
+    if (!s) { toastOf('画布还没准备好，稍后再试', true); return null; }
+    var built = groupBlocks(s);
+    var blocks = built.blocks;
+    if (!blocks.length) { toastOf('画布上还没有可排的节点', true); return null; }
+    blocks.forEach(innerBlock);
+    var parts = blockComponents(blocks);
+    var isolated = parts.isolated.slice().sort(blockReadOrder);
+    /* 分组孤立块与未分组散卡分开：分组块在前、散卡收在最底部（不插进幕行/资产区中间） */
+    var isoGrouped = isolated.filter(function (b) { return b.isGroup; });
+    var isoLoose = isolated.filter(function (b) { return !b.isGroup; });
+    var trees = parts.trees.map(function (list) {
+      var t = rankTree(list), k = { y: Infinity, x: Infinity };
+      list.forEach(function (b) {
+        k.y = Math.min(k.y, b.origY);
+        k.x = Math.min(k.x, b.origX);
+      });
+      t.keyY = k.y; t.keyX = k.x;
+      return t;
+    }).sort(function (a, c) { return (a.keyY - c.keyY) || (a.keyX - c.keyX); });
+    var W = 1200;
+    blocks.forEach(function (b) { W = Math.max(W, b.w); });
+    trees.forEach(function (t) { W = Math.max(W, t.w); });
+    var G = GL.gap;
+    var iso = packBlockRows(isoGrouped, W, G, G);
+    var placed = iso.placed.slice();
+    var tx = 0, ty = iso.h ? iso.h + GL.compGap : 0, rowH = 0;
+    trees.forEach(function (t) {
+      if (tx > 0 && tx + t.w > W) { tx = 0; ty += rowH + GL.compGap; rowH = 0; }
+      t.placed.forEach(function (p) { placed.push({ b: p.b, x: tx + p.x, y: ty + p.y }); });
+      tx += t.w + GL.compGap;
+      rowH = Math.max(rowH, t.h);
+    });
+    var bottom = trees.length ? ty + rowH : iso.h;
+    var loose = packBlockRows(isoLoose, W, G, G);
+    var looseY = loose.h ? (bottom ? bottom + GL.compGap : 0) : 0;
+    loose.placed.forEach(function (p) {
+      placed.push({ b: p.b, x: p.x, y: looseY + p.y });
+    });
+    var totalH = loose.h ? looseY + loose.h : bottom;
+    var touched = [];
+    placed.forEach(function (p) {
+      p.b.items.forEach(function (it) {
+        place(it.n, Math.round(p.x + it.dx), Math.round(p.y + it.dy));
+        touched.push(it.n);
+      });
+    });
+    s.canvas.settings = Object.assign({}, s.canvas.settings || {}, { layout: 'group' });
+    paintAll(touched);
+    fitAllLike(s, layoutBoxOf);
+    var modeName = kind === 'network' ? '网络排版' : kind === 'array' ? '阵列排版'
+      : (kind === 'category' || kind === 'zones') ? '分类排版' : '分组排版';
+    toastOf('已按「' + modeName + '」组合 · ' + built.groupCount + ' 组 / '
+      + blocks.length + ' 块 / ' + touched.length + ' 张');
+    return { blocks: blocks, width: W, height: totalH, touched: touched.length };
   }
 
   /* 找菜单里某个模板项（带基线原始 onClick）。菜单没打开过时，主动点一次工具栏
@@ -1445,6 +2545,15 @@
   function placeDerived(ref) {
     var s = h3s();
     if (!s) return false;
+    /* 有分组画布：新派生节点按块重排一次（不逐节点搬，组块不散） */
+    if (hasGroupBlocks(s)) {
+      quiet = true;
+      var gok = false;
+      try { gok = !!groupLayout('group'); } catch (e) { }
+      quiet = false;
+      try { window.__h3 && window.__h3.scheduleSave && window.__h3.scheduleSave(); } catch (e) { }
+      return gok;
+    }
     var key = currentLayoutKey(s);
     var done = false;
     if (PRESET_LABELS[key]) {
@@ -1476,7 +2585,8 @@
     el._items.forEach(function (it) {
       if (!it || it.label === LABEL || it.label === LABEL_RESTORE
         || it.label === LABEL_NET || it.label === LABEL_ZONE
-        || it.label === LABEL_ARR || it._ltidyWrapped) return;
+        || it.label === LABEL_ARR || it.label === LABEL_GROUP
+        || it._ltidyWrapped) return;
       it._ltidyWrapped = '1';
       it._ltidyOrig = it.onClick;
       it.onClick = function () { runPreset(it, { ask: true }); };
@@ -1489,8 +2599,18 @@
   function appendItem(el) {
     if (el._items.some(function (it) {
       return it && (it.label === LABEL || it.label === LABEL_RESTORE ||
-        it.label === LABEL_NET || it.label === LABEL_ZONE || it.label === LABEL_ARR);
+        it.label === LABEL_NET || it.label === LABEL_ZONE || it.label === LABEL_ARR ||
+        it.label === LABEL_GROUP);
     })) return;
+    el._items.push({
+      label: LABEL_GROUP,
+      title: GROUP_TITLE,
+      onClick: function () {
+        try { snapshotLayout(); } catch (e) { }
+        groupLayout('group');
+        offerKeepOrRevert();
+      }
+    });
     el._items.push({
       label: LABEL_ARR,
       title: ARR_TITLE,
@@ -1519,14 +2639,15 @@
     var sep = document.createElement('div');
     sep.className = 'h3-ctx-sep';
     el.appendChild(sep);
-    var tail = [LABEL_ARR, LABEL_NET, LABEL_ZONE];
+    var tail = [LABEL_GROUP, LABEL_ARR, LABEL_NET, LABEL_ZONE];
     tail.forEach(function (label, k) {
       var idx = el._items.length - tail.length + k;
       var btn = document.createElement('button');
       btn.className = 'h3-ctx-item';
       btn.setAttribute('data-ctx-i', String(idx));
       btn.title = label === LABEL_NET ? NET_TITLE
-        : (label === LABEL_ARR ? ARR_TITLE : ZONE_TITLE);
+        : (label === LABEL_ARR ? ARR_TITLE
+          : (label === LABEL_GROUP ? GROUP_TITLE : ZONE_TITLE));
       btn.innerHTML = '<span>' + label + '</span>';
       el.appendChild(btn);
     });
@@ -1552,6 +2673,20 @@
     /* 分区清单在 UI spec 里（/api/canvas/resources/ui）；先催一次加载，
        用户点开面板时就能直接读到。 */
     try { window.__h3 && window.__h3.loadUiSpec && window.__h3.loadUiSpec(); } catch (e) { }
+    /* 老画布长视频节点默认补建组（只建组、不动坐标，手动解组过的不重建）：
+       画布数据异步载入，轮询到有 studioRef 节点就补一次。 */
+    var tries = 0;
+    var bootTimer = setInterval(function () {
+      tries += 1;
+      var s = h3s();
+      var has = s && (s.nodes || []).some(function (n) { return studioPid(n); });
+      if (has) {
+        clearInterval(bootTimer);
+        try { ensureStudioGroups(s); } catch (e) { }
+      } else if (tries > 25) {
+        clearInterval(bootTimer);
+      }
+    }, 800);
     var el = document.querySelector('.h3-ctx');
     if (el) {
       watch(el);
@@ -1566,7 +2701,12 @@
       obs.observe(document.body, { childList: true });
     }
     window.__ltidy = {
-      version: '16',
+      version: '18',
+      /* UX 18：多选浮条 / 右键菜单的对齐与等距分布（plan 是纯函数，供单测） */
+      alignPlan: alignPlan,
+      distributePlan: distributePlan,
+      alignSelection: alignSelection,
+      distributeSelection: distributeSelection,
       keepLinksFlow: keepLinksFlow,
       FLOW_GAP: FLOW_GAP,
       compactCategory: compactCategory,
@@ -1576,9 +2716,24 @@
       arrayLayout: arrayLayout,
       arrayGroups: arrayGroups,
       arrayOrder: arrayOrder,
+      shotCmp: shotCmp,
+      withShotClipIndex: withShotClipIndex,
+      compactShotChildren: compactShotChildren,
       depthsOf: depthsOf,
       arrayPlan: arrayPlan,
+      /* 分组组合排版（整组作块，不拆组） */
+      hasGroupBlocks: hasGroupBlocks,
+      groupBlocks: groupBlocks,
+      groupLayout: groupLayout,
+      protectedGrouped: protectedGrouped,
+      GL: GL,
       zoneLayout: zoneLayout,
+      studioProjects: studioProjects,
+      studioBlockPlan: studioBlockPlan,
+      layoutStudioBlocks: layoutStudioBlocks,
+      ensureStudioGroups: ensureStudioGroups,
+      shotGroups: shotGroups,
+      netColumns: netColumns,
       openZoneEditor: openZoneEditor,
       offerKeepOrRevert: offerKeepOrRevert,
       currentLayoutKey: currentLayoutKey,

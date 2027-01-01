@@ -2,9 +2,9 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
-<title>AI 助手</title>
+<title>流程编排</title>
 <link rel="stylesheet" href="/static/css/shell.css">
 <link rel="stylesheet" href="/static/css/app-nav.css">
 <link rel="stylesheet" href="/static/css/pipelines.css">
@@ -20,7 +20,7 @@
       </div>
       <div>
         <div class="brand-name">听音</div>
-        <div class="brand-sub">AI 助手</div>
+        <div class="brand-sub">流程编排</div>
       </div>
     </div>
     <div class="side-scroll" id="appNav"></div>
@@ -31,84 +31,83 @@
 
   <main class="main">
     <header class="topbar">
-      <h1>AI 助手</h1>
+      <h1>流程编排</h1>
       <span class="count" id="plCount">读取中…</span>
       <div class="spacer"></div>
       <span class="pl-saved" id="plSaved"></span>
+      <button class="btn ghost" type="button" data-act="open-agents">AI 助手设置</button>
+      <button class="btn ghost" type="button" data-act="open-packs">技能包管理</button>
       <button class="btn ghost" type="button" data-act="reset">恢复内置</button>
     </header>
 
     <div class="pl-body">
-      <div class="pl-intro">
-        <h2>助手用哪个模型、按什么配方干活，都在这一页。</h2>
-        <p>上面是助手本身（模型 + 系统提示词 + 能改画布到什么程度），下面是流程与提示词模板。
-           助手模型只从「模型接入」里勾了「对话」用途的模型里挑；生图 / 生视频那些勾「生成」的
-           只会出现在画布和应用的模型菜单里，两边不再混在一起。</p>
+      <div class="pl-status-bar" id="plAgentBar">
+        <span class="pl-status-lead">正在读取已配置助手与执行器…</span>
       </div>
 
-      <section class="pl-sec" id="plAgentSec">
+      <section class="pl-sec" id="plPresetSec">
         <div class="pl-sec-head">
-          <div><h3>助手</h3><p>换模型只影响下一轮对话；能力位决定它能读、能改还是能删</p></div>
-          <button class="btn ghost" type="button" data-act="agent-new">新建助手</button>
-        </div>
-        <div class="pl-agent" id="plAgent">
-          <label class="pl-field"><span>助手</span><select id="plAgentSel"></select></label>
-          <label class="pl-field"><span>名称</span>
-            <input type="text" id="plAgentName" maxlength="60" placeholder="例如：分镜助手"></label>
-          <label class="pl-field wide"><span>模型（只列「对话」用途的模型）</span>
-            <select id="plAgentModel"></select></label>
-          <div class="pl-field"><span>能力</span>
-            <div class="pl-caps">
-              <label><input type="checkbox" id="plCapRead"> 读画布</label>
-              <label><input type="checkbox" id="plCapWrite"> 改画布</label>
-              <label><input type="checkbox" id="plCapDelete"> 删节点</label>
-            </div>
+          <div>
+            <h3>一键全流程模板</h3>
+            <p>按业务路线与执行形态组织（切镜头 / 一镜到底 / 舞蹈 MV / 动作复刻 / 数字人 / 图片资产），第三方规则均标明来源与许可</p>
           </div>
-          <label class="pl-field"><span>上下文预算（字，0＝跟随模型窗口）</span>
-            <input type="number" id="plAgentCtx" min="0" max="4000000" step="1000"
-              placeholder="0"></label>
-          <label class="pl-field wide"><span>系统提示词（留空＝用内置默认，管“它是谁、怎么干活”）</span>
-            <textarea id="plAgentPrompt" rows="6" spellcheck="false"
-              placeholder="例如：你是分镜助手，先读画布再动手；出片前把规格问清楚。"></textarea></label>
-          <div class="pl-agent-acts">
-            <button class="btn primary" type="button" data-act="agent-save">保存助手</button>
-            <span class="pl-note" id="plAgentNote">模型接入里没有「对话」用途的模型时，
-              先到「设置 → 模型接入」给模型勾上「对话」用途。</span>
-          </div>
+          <div class="pl-cat-pills" id="plPresetCats" role="tablist"></div>
         </div>
+        <div class="pl-presets" id="plPresets"></div>
       </section>
 
       <section class="pl-sec">
         <div class="pl-sec-head">
-          <div><h3>全局默认</h3><p>所有没单独指定的步骤都落到这里</p></div>
-        </div>
-        <div class="pl-defaults">
-          <label class="pl-field"><span>默认技能</span><select id="plDefSkill"></select></label>
-          <label class="pl-field"><span>默认厂商</span><select id="plDefProvider"></select></label>
-          <label class="pl-field"><span>默认模型</span><select id="plDefModel"></select></label>
-        </div>
-        <div class="pl-auto-brief" id="plAutoBrief"></div>
-      </section>
-
-      <section class="pl-sec">
-        <div class="pl-sec-head">
-          <div><h3>流程</h3><p>一条流程 = 一串按顺序执行的步骤</p></div>
-          <button class="btn ghost" type="button" data-act="add-pipeline">新增流程</button>
+          <div>
+            <h3>已配置流程</h3>
+            <p>文本步选 AI 助手、图像 / 视频步按能力选生成模型；可设跑前/跑后确认闸门与上游参考传递</p>
+          </div>
+          <div class="pl-sec-actions">
+            <button class="btn primary sm" type="button" data-act="add-pipeline">＋ 新增空流程</button>
+          </div>
         </div>
         <div id="plList" class="pl-list"></div>
       </section>
 
       <section class="pl-sec">
+        <details class="pl-fold" id="plDefFold">
+          <summary>
+            <b>全局默认与自动内嵌</b>
+            <span class="pl-fold-sub" id="plDefSummary">未单独指定引擎的步骤会回落到这里</span>
+          </summary>
+          <div class="pl-fold-body">
+            <div class="pl-defaults">
+              <label class="pl-field"><span>默认技能</span><select id="plDefSkill"></select></label>
+              <label class="pl-field"><span>默认厂商</span><select id="plDefProvider"></select></label>
+              <label class="pl-field"><span>默认模型</span><select id="plDefModel"></select></label>
+            </div>
+            <div class="pl-auto-brief" id="plAutoBrief"></div>
+          </div>
+        </details>
+      </section>
+
+      <section class="pl-sec" id="plLibSec">
         <div class="pl-sec-head">
-          <div><h3>流程提示词模板（技能）</h3><p>技能的正文就是这一步的提示词配方，改完点保存（或直接点到别处）就会存下；画布提示词框也能按场景选用</p></div>
-          <div class="pl-sec-actions">
-            <button class="btn ghost" type="button" data-act="install-skills" title="把 data/prompt-skills 里内置的 ComfyUI 配方装进来（不覆盖已改过的）">装入内置</button>
-            <button class="btn ghost" type="button" data-act="upload-skill" title="上传 .md / .txt 的 SKILL.md，自动读 name / description / targets / tasks">导入 SKILL.md</button>
-            <button class="btn ghost" type="button" data-act="add-skill">新增技能</button>
+          <div class="pl-tabs" role="tablist">
+            <button class="pl-tab is-active" type="button" data-tab="packs" role="tab">已安装技能包 <span class="pl-tab-n" id="plPackCount">0</span></button>
+            <button class="pl-tab" type="button" data-tab="skills" role="tab">流程短配方 <span class="pl-tab-n" id="plSkillCount">0</span></button>
+          </div>
+          <div class="pl-sec-actions" id="plPackActs">
+            <button class="btn ghost sm" type="button" data-act="update-all-packs">全部更新外部包</button>
+            <button class="btn ghost sm" type="button" data-act="open-packs">安装 / 管理技能包</button>
+          </div>
+          <div class="pl-sec-actions" id="plSkillActs" hidden>
+            <button class="btn ghost sm" type="button" data-act="install-skills" title="把 data/prompt-skills 里内置的 ComfyUI 配方装进来（不覆盖已改过的）">装入内置</button>
+            <button class="btn ghost sm" type="button" data-act="upload-skill" title="上传 .md / .txt 的 SKILL.md，自动读 name / description / targets / tasks">导入 SKILL.md</button>
+            <button class="btn ghost sm" type="button" data-act="add-skill">＋ 新增配方</button>
           </div>
         </div>
         <input type="file" id="plSkillFile" accept=".md,.markdown,.txt" hidden>
-        <div id="plSkills" class="pl-skills"></div>
+        <div id="plPacksPane" class="pl-packs"></div>
+        <div id="plSkillsPane" hidden>
+          <p class="pl-pane-hint">短配方直接拼进上下文（适合精炼纪律）；长规则库请装入「技能包」，步骤按需分页读原文，不截断。</p>
+          <div id="plSkills" class="pl-skills"></div>
+        </div>
       </section>
     </div>
   </main>

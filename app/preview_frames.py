@@ -12,6 +12,9 @@
   * 新格式：uint32(BE) 事件类型 + 4 字节 mime 标记（'JPEG' / 'PNG '）+ 图片 bytes
   两种的图片本体都紧跟在 4~8 字节的头之后，找 `\\x89PNG` / `\\xff\\xd8\\xff` /
   `RIFF....WEBP` 就是本体起点。
+新版 ComfyUI（2026-12 起）只在客户端协商了 `supports_preview_metadata` 时推预览，
+且事件类型为 4：uint32(BE) 类型 + uint32(BE) 元数据长度 + JSON 元数据 + 图片本体。
+元数据里直接带 prompt_id（比按「当前在跑谁」认领更准），所以两种格式都要认。
 
 工程约束：
   * 写盘一律 tmp + os.replace（R2）：前端随时可能在读同一个路径，不能读到半张图；
@@ -21,13 +24,15 @@
 """
 from __future__ import annotations
 
+import json
 import os
+import struct
 import threading
 import time
 from pathlib import Path
 from typing import Optional
 
-from . import config
+from . import config, proxy_env
 
 # 落盘子目录：不跟 media.preview_path 的缩略图缓存混在一起（那是 {key}.webp）
 SUBDIR = "gen"
@@ -69,29 +74,58 @@ def root() -> Path:
     return target
 
 
+# 新版带元数据的预览帧：4 = BinaryEventTypes.PREVIEW_IMAGE_WITH_METADATA
+_WIRE_META = 4
+
+
+def meta_of(payload: bytes) -> dict:
+    """带元数据的预览帧里那段 JSON（prompt_id / node_id / image_type）。
+
+    布局：uint32(BE) 事件类型(=4) + uint32(BE) 元数据长度 + JSON + 图片本体。
+    不是这种格式 / 长度不合理就返回空字典，调用方退回老路径。
+    """
+    if not payload or len(payload) < 8:
+        return {}
+    if struct.unpack(">I", payload[:4])[0] != _WIRE_META:
+        return {}
+    size = struct.unpack(">I", payload[4:8])[0]
+    if size <= 0 or size > 65536 or 8 + size > len(payload):
+        return {}
+    try:
+        data = json.loads(payload[8:8 + size].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def strip_header(payload: bytes) -> Optional[tuple[bytes, str]]:
     """从 WS 二进制帧里切出图片本体，返回 (bytes, 扩展名)；不是图片返回 None。
 
     不按「前 4 字节事件类型 + 固定偏移」硬解：老版本发 PNG、新版本前面多 4 字节
     mime 标记，有的后端还会发 JPEG。找魔数最省事，也最能兼容。
+    带元数据的帧先剥掉元数据再找魔数（元数据 JSON 轻松上百字节，不能靠固定偏移）。
     """
     if not payload or len(payload) < 16:
         return None
-    head = payload[:_HEAD_BYTES]
+    body = payload
+    if meta_of(payload):
+        size = struct.unpack(">I", payload[4:8])[0]
+        body = payload[8 + size:]
+    head = body[:_HEAD_BYTES]
     for magic, ext in _MAGICS:
         at = head.find(magic)
         if at >= 0:
-            body = payload[at:]
-            return (body, ext) if len(body) > 128 else None
+            data = body[at:]
+            return (data, ext) if len(data) > 128 else None
     # WebP：RIFF????WEBP，两端都要对上才算
     at = head.find(b"RIFF")
-    if at >= 0 and payload[at + 8:at + 12] == b"WEBP":
-        body = payload[at:]
-        return (body, "webp") if len(body) > 128 else None
+    if at >= 0 and body[at + 8:at + 12] == b"WEBP":
+        data = body[at:]
+        return (data, "webp") if len(data) > 128 else None
     # mp4/mov：`....ftyp` 在偏移 4。采样预览的动图路径（NVENC 可用时执行端就编成它），
     # 只有 box 头，没有图片魔数可找。
-    if payload[4:8] == b"ftyp":
-        return (payload, "mp4") if len(payload) > 512 else None
+    if body[4:8] == b"ftyp":
+        return (body, "mp4") if len(body) > 512 else None
     return None
 
 
@@ -253,7 +287,8 @@ def fetch_view(base: str, headers: dict, item: dict, timeout: float = 3.0) -> Op
     try:
         import httpx
 
-        with httpx.Client(timeout=timeout, headers=headers or None) as client:
+        with httpx.Client(timeout=timeout, headers=headers or None,
+                          **proxy_env.httpx_kwargs(url)) as client:
             response = client.get(url, params={
                 "filename": filename,
                 "type": str(item.get("type") or "temp"),

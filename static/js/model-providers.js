@@ -35,8 +35,17 @@
     entriesBusy: {},
     /* 「＋ 添加」的自动识别：最近一次草稿 + 请求序号（旧响应不许盖新输入）。 */
     draft: null,
-    draftSeq: 0
+    draftSeq: 0,
+    adoptFilter: {},   // pid -> {cap, q} 采纳面板能力筛选+搜索
+    adoptMore: {},     // pid -> true 展开末尾「未声明用途」的裸名型号
+    testResults: {},   // pid -> 分段测试结果（localStorage 持久，留卡片）
+    defaults: {},      // 产物 -> model id（localStorage，picker 优先）
+    formBase: ''       // 高级表单脏状态基线
   };
+  var DEFAULTS_KEY = 'tingyin.defaultModels.v1';
+  var TESTS_KEY = 'tingyin.providerTests.v1';
+  var DEFAULT_SLOTS = [['image', '图片'], ['video', '视频'],
+    ['audio', '音频'], ['text', '对话']];
 
   function esc(v) { return window.TingyinDOM.esc(v); }
   function $(id) { return document.getElementById(id); }
@@ -74,9 +83,97 @@
 
   async function api(path, method, body) { return window.TingyinAPI.json(path, method, body); }
 
+  /* 价格统一口径：≈¥x/次起（目录起价）/ 本地免费 / 按点数 / 未声明，
+     与向导、picker 同一套文案，不再三处各说各的。 */
+  function priceText(row) {
+    var est = row && row.cost_estimate;
+    if (est) {
+      var amounts = [];
+      if (Number(est.amount) > 0) amounts.push(Number(est.amount));
+      (est.rules || []).forEach(function (r) {
+        var v = Number(r.amount);
+        if (v > 0) amounts.push(String(r.per || '') === 'duration' ? v * 5 : v);
+      });
+      if (amounts.length) return '≈¥' + Math.min.apply(null, amounts) + '/次起';
+    }
+    var v = String((row && (row.price || row.credit_hint)) || '').trim();
+    if (v) return v.indexOf('¥') >= 0 && v.indexOf('≈') < 0 ? '≈' + v : v;
+    if (row && row.billing === 'free') return '本地免费';
+    if (row && row.billing === 'credits') return '按点数计费';
+    return '价格未声明';
+  }
+  function humanize(msg) {
+    var t = String(msg || '未知原因');
+    if (/Connection refused|Errno 111|ECONNREFUSED/i.test(t))
+      return '连不上这个地址：对方拒绝连接——多半是地址/端口不对，或服务没启动';
+    if (/timed out|timeout|Errno 110/i.test(t)) return '连接超时：地址可能不对，或网络/代理挡住了';
+    if (/Name or service not known|getaddrinfo|Errno -2|nodename/i.test(t))
+      return '域名解析不了：检查地址拼写与网络';
+    if (/SSL|certificate/i.test(t)) return 'HTTPS 证书校验失败：检查地址与证书';
+    return t.replace(/^连不上[:：]\s*连不上地址[:：]\s*/, '连不上这个地址：')
+      .replace(/\[Errno \d+\]\s*/g, '');
+  }
+  function loadLocal() {
+    try { state.defaults = JSON.parse(localStorage.getItem(DEFAULTS_KEY) || '{}') || {}; }
+    catch (e) { state.defaults = {}; }
+    try { state.testResults = JSON.parse(localStorage.getItem(TESTS_KEY) || '{}') || {}; }
+    catch (e) { state.testResults = {}; }
+  }
+  function saveDefaults() {
+    try { localStorage.setItem(DEFAULTS_KEY, JSON.stringify(state.defaults)); } catch (e) {}
+  }
+  function modelSlot(m) {
+    var kinds = m.kinds || [];
+    if (kinds.indexOf('image') >= 0 && usesOfModel(m).indexOf('generate') >= 0) return 'image';
+    if (kinds.indexOf('video') >= 0) return 'video';
+    if (kinds.indexOf('audio') >= 0 && usesOfModel(m).indexOf('generate') >= 0) return 'audio';
+    if ((m.capability || '') === 'text' || usesOfModel(m).indexOf('chat') >= 0) return 'text';
+    return m.capability || '';
+  }
+  function isDefault(m) { return state.defaults[modelSlot(m)] === m.id; }
+  /* 失效判定：只认「厂商目录已验证(remote)」那份清单——本地登记/上次结果
+     不是上游事实，拿它判失效会误伤手填型号。 */
+  function staleModels(p) {
+    var cat = p.catalog || {};
+    if (cat.source !== 'remote' || !(cat.models || []).length) return [];
+    /* 带 warning 的目录（未声明官方目录、清单不保证覆盖全部产物）不是全集：
+       手填型号不在里面是正常的，拿它判「已消失」会误伤刚加上的型号。 */
+    if (cat.warning) return [];
+    var live = {};
+    cat.models.forEach(function (n) {
+      live[String(n).split('/').pop().toLowerCase()] = true;
+    });
+    return modelsOf(p.id).filter(function (m) {
+      var bare = String(m.name || m.id).split('/').pop().toLowerCase();
+      return !live[bare];
+    });
+  }
+  function formSnapshot() {
+    var host = $('mpForm');
+    if (!host || !host.innerHTML) return '';
+    var vals = Array.prototype.map.call(
+      host.querySelectorAll('input,select,textarea'), function (el) {
+        return el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value;
+      });
+    var chips = Array.prototype.map.call(host.querySelectorAll('.mp-chip.on'),
+      function (el) { return el.textContent; });
+    return vals.join('\u0001') + '\u0002' + chips.join(',');
+  }
+  function formDirty() {
+    if (!state.providerForm && !state.modelForm) return false;
+    return formSnapshot() !== state.formBase;
+  }
+  async function confirmDiscard() {
+    if (!formDirty()) return true;
+    return ask({ title: '放弃未保存的修改？',
+      message: '表单里改的内容还没保存，离开就没了。',
+      okText: '放弃修改', danger: true });
+  }
+
   /* ------------------------------------------------------------ 数据 */
 
   async function load() {
+    loadLocal();
     try {
       var data = await api(API);
       state.providers = data.providers || [];
@@ -167,8 +264,30 @@
       : '';
 
     renderForm();
+    renderDefaults();
     renderDomainsFilter();
     renderList();
+  }
+
+  /* 按产物设默认模型：后端暂无 default 字段，最小实现存 localStorage，
+     picker「自动（推荐）」与推荐排序优先读它（同 key）。 */
+  function renderDefaults() {
+    var host = $('mpDefaults');
+    if (!host) return;
+    host.innerHTML = '<b>默认模型</b><span class="mp-hint">按产物各钉一个，'
+      + '选择器「自动（推荐）」优先用它；留「自动」则按价格/用量推荐。</span>'
+      + DEFAULT_SLOTS.map(function (slot) {
+        var rows = state.models.filter(function (m) {
+          return m.enabled !== false && modelSlot(m) === slot[0];
+        });
+        var cur = state.defaults[slot[0]] || '';
+        var opts = '<option value="">自动（推荐）</option>' + rows.map(function (m) {
+          return '<option value="' + esc(m.id) + '"' + (m.id === cur ? ' selected' : '')
+            + '>' + esc(m.label || m.name) + ' · ' + esc(priceText(m)) + '</option>';
+        }).join('');
+        return '<label class="mp-default-slot"><span>默认' + slot[1] + '</span>'
+          + '<select data-default-slot="' + slot[0] + '">' + opts + '</select></label>';
+      }).join('');
   }
 
   /* 领域筛选：一条连接可能同时覆盖图片与视频（多模态厂商），所以是「任一命中」。 */
@@ -224,6 +343,14 @@
     }
     tags.push('<span class="mp-tag">' + models.length + ' 个模型</span>');
     if (!p.enabled) tags.push('<span class="mp-tag bad">已停用</span>');
+    var lastTest = state.testResults[p.id];
+    if (lastTest) {
+      tags.push('<span class="mp-tag ' + (lastTest.ok ? 'ok' : 'bad') + '">上次测'
+        + (lastTest.ok ? '通' : '不通') + ' ' + esc(lastTest.at || '')
+        + (lastTest.latency_ms ? ' · ' + lastTest.latency_ms + 'ms' : '') + '</span>');
+    }
+    var stale = staleModels(p);
+    if (stale.length) tags.push('<span class="mp-tag bad">失效模型 ' + stale.length + ' 个</span>');
 
     var catalog = p.catalog || {};
     var source = catalog.source || '';
@@ -249,6 +376,8 @@
           : '') +
         (p.notes ? '<div class="mp-kv"><span>备注</span><code>' + esc(p.notes) + '</code></div>' : '') +
         (catalog.warning ? '<p class="mp-note">' + esc(catalog.warning) + '</p>' : '') +
+        testPanel(p) +
+        stalePanel(p, stale) +
         adoptPanel(p) +
         keyPanel(p) +
         modelsPanel(p, models) +
@@ -265,11 +394,36 @@
           '<button class="btn ghost" type="button" data-act="key" data-id="' + esc(p.id) + '">设置 Key</button>' +
           '<button class="btn ghost" type="button" data-act="test" data-id="' + esc(p.id) + '">测连接</button>' +
           '<button class="btn ghost" type="button" data-act="catalog" data-id="' + esc(p.id) + '">拉目录</button>' +
+          '<button class="btn ghost" type="button" data-act="copy" data-id="' + esc(p.id) + '">复制</button>' +
+          '<button class="btn ghost" type="button" data-act="p-toggle" data-id="' + esc(p.id) + '">' +
+            (p.enabled ? '停用' : '启用') + '</button>' +
           '<button class="btn ghost" type="button" data-act="export" data-id="' + esc(p.id) + '">导出插件</button>' +
           '<button class="btn ghost" type="button" data-act="edit" data-id="' + esc(p.id) + '">编辑</button>' +
           '<button class="btn ghost danger" type="button" data-act="del" data-id="' + esc(p.id) + '">删除</button>' +
         '</div>' +
       '</div>' + body + '</div>';
+  }
+
+  function testPanel(p) {
+    var r = state.testResults[p.id];
+    if (!r || !r.stages) return '';
+    return '<div class="mp-stages"><b>连接测试（' + esc(r.at || '') + '）</b>'
+      + r.stages.map(function (st) {
+        var mark = st[1] === null ? '○' : st[1] ? '✓' : '✗';
+        var cls = st[1] === null ? 'is-wait' : st[1] ? 'is-ok' : 'is-bad';
+        return '<div class="mp-stage ' + cls + '"><i>' + mark + '</i><b>' + esc(st[0])
+          + '</b><span>' + esc(st[2]) + '</span></div>';
+      }).join('') + '</div>';
+  }
+  function stalePanel(p, stale) {
+    if (!stale.length) return '';
+    return '<div class="mp-stale"><b>目录里已消失 ' + stale.length + ' 个模型</b>'
+      + '<span>' + stale.map(function (m) { return esc(m.label || m.name); }).join('、')
+      + '——厂商目录刷新后已无此型号，继续用大概率报错。</span>'
+      + '<span class="mp-adopt-acts">'
+      + '<button class="btn ghost" type="button" data-act="stale-off" data-id="' + esc(p.id) + '">一键停用失效</button>'
+      + '<button class="btn ghost danger" type="button" data-act="stale-del" data-id="' + esc(p.id) + '">一键删除失效</button>'
+      + '</span></div>';
   }
 
   /* 目录行：优先后端给的富条目（说明 / 起价 / 推荐），没拉到时退回裸名。
@@ -330,18 +484,65 @@
       .map(function (el) { return el.getAttribute('data-adopt-name'); });
     state.adoptPicked[pid] = names;
     var left = boxes.filter(function (el) { return !el.disabled; }).length;
+    var visBoxes = boxes.filter(function (el) {
+      var row = el.closest('.mp-adopt-row'); return row && !row.hidden;
+    });
+    var visLeft = visBoxes.filter(function (el) { return !el.disabled; }).length;
     var cnt = host.querySelector('.mp-adopt-count');
-    if (cnt) cnt.textContent = left ? ('未导入 ' + left + ' 个') : '已全部添加';
+    if (cnt) cnt.textContent = left
+      ? ('未导入 ' + left + ' 个 · 当前筛选可见 ' + visBoxes.length + ' 个') : '已全部添加';
     var btn = host.querySelector('[data-act="adopt"]');
     if (btn) {
       btn.textContent = names.length ? ('导入选中 ' + names.length + ' 个') : '导入选中';
       btn.disabled = !names.length;
     }
     var all = host.querySelector('[data-act="adopt-all"]');
-    if (all) all.disabled = !left || names.length >= left;
+    if (all) all.disabled = !visLeft || visBoxes.every(function (el) {
+      return el.disabled || el.checked; });
     var none = host.querySelector('[data-act="adopt-none"]');
-    if (none) none.disabled = !names.length;
+    if (none) none.disabled = !visBoxes.some(function (el) { return el.checked; });
     return names;
+  }
+
+  /* 目录行 HTML：说明 / 推荐 / 起价标签统一在这里拼。`rest` 行是没声明用途的
+     裸名，默认折叠（`data-rest="1"`），搜索或点「展开」才显示。 */
+  function adoptRow(item, picked, af, rest, showRest) {
+    var has = item.has;
+    var on = !has && picked.indexOf(item.name) >= 0;
+    var tags = '';
+    if (item.capability) tags += '<span class="mp-tag dom">'
+      + esc(domainLabel(item.capability)) + '</span>';
+    if (item.recommended && !has) tags += '<span class="mp-tag ok">推荐</span>';
+    tags += '<span class="mp-tag">' + esc(priceText(item)) + '</span>';
+    if (ctxText(item.context_window)) tags += '<span class="mp-tag">上下文 '
+      + esc(ctxText(item.context_window)) + '</span>';
+    if (has) tags += '<span class="mp-tag">已添加</span>';
+    var searchText = [item.name, item.label, item.description, item.family,
+      (item.aliases || []).join(' '),
+      item.capability ? domainLabel(item.capability) : ''].join(' ').toLowerCase();
+    var visible = (!af.cap || (af.cap === 'other'
+        ? ['text','image','video','audio','multimodal'].indexOf(item.capability) < 0
+        : item.capability === af.cap))
+      && (!af.q || af.q.split(/\s+/).filter(Boolean).every(function (w) {
+        return searchText.indexOf(w) >= 0; }))
+      && (!rest || showRest);
+    return '<label class="mp-adopt-row' + (has ? ' is-has' : '') + '"'
+      + (rest ? ' data-rest="1"' : '')
+      + ' data-cap="' + esc(item.capability) + '" data-search="' + esc(searchText) + '"'
+      + (visible ? '' : ' hidden') + '>' +
+      '<input class="mp-adopt-pick" type="checkbox" data-adopt-name="' + esc(item.name) + '"' +
+        (on ? ' checked' : '') + (has ? ' disabled' : '') + '>' +
+      '<span class="mp-adopt-main">' +
+        '<code>' + esc(item.name) + '</code>' +
+        (item.label && item.label !== item.name
+          ? '<span class="mp-adopt-desc">' + esc(item.label) + '</span>' : '') +
+        (item.description
+          ? '<span class="mp-adopt-desc" title="' + esc(item.description) + '">' +
+            esc(item.description) + '</span>'
+          : '') +
+      '</span>' +
+      '<span class="mp-adopt-tags">' + tags + '</span>' +
+      '</label>';
   }
 
   function adoptPanel(p) {
@@ -354,37 +555,45 @@
     var items = rows.map(function (row) {
       var name = row.name;
       return {
-        name: name, description: row.description || '', price: row.price || '',
-        recommended: !!row.recommended, has: !!mine[String(name).toLowerCase()]
+        name: name, label: row.label || name, description: row.description || '',
+        price: row.price || '', capability: row.capability || '',
+        context_window: row.context_window || row.context_length || 0,
+        aliases: row.aliases || [], family: row.family || '',
+        recommended: !!row.recommended, declared: !!row.declared,
+        suggested: !!row.suggested, has: !!mine[String(name).toLowerCase()]
       };
     });
+    var af = state.adoptFilter[p.id] || { cap: '', q: '' };
     var pending = items.filter(function (item) { return !item.has; })
       .map(function (item) { return item.name; });
     var added = items.length - pending.length;
     var picked = adoptPicked(p, pending, items);
-    /* 已添加的也列出来（灰掉、带「已添加」），用户才知道目录总貌；
-       只列未导入的话，刷新后型号变少会让人以为目录被拉残了。
-       顺序就是后端给的顺序：低价在前、推荐在上，同价看声明档位。 */
-    var html = items.map(function (item) {
-      var has = item.has;
-      var on = !has && picked.indexOf(item.name) >= 0;
-      var tags = '';
-      if (item.recommended && !has) tags += '<span class="mp-tag ok">推荐</span>';
-      if (item.price) tags += '<span class="mp-tag">' + esc(item.price) + '</span>';
-      if (has) tags += '<span class="mp-tag">已添加</span>';
-      return '<label class="mp-adopt-row' + (has ? ' is-has' : '') + '">' +
-        '<input class="mp-adopt-pick" type="checkbox" data-adopt-name="' + esc(item.name) + '"' +
-          (on ? ' checked' : '') + (has ? ' disabled' : '') + '>' +
-        '<span class="mp-adopt-main">' +
-          '<code>' + esc(item.name) + '</code>' +
-          (item.description
-            ? '<span class="mp-adopt-desc" title="' + esc(item.description) + '">' +
-              esc(item.description) + '</span>'
-            : '') +
-        '</span>' +
-        '<span class="mp-adopt-tags">' + tags + '</span>' +
-        '</label>';
+    /* 侧重：声明过用途 / 被推荐 / 已添加的放上面，其余只有目录名的裸名折叠在末尾。
+       四五百个型号平铺时「推荐」标签根本看不出重点；一家一个声明都没有时
+       （通用中转 / 小厂）没有重点可言，照旧全列，不假装有侧重。 */
+    var focus = items.filter(function (it) {
+      return it.declared || it.recommended || it.has;
+    });
+    var rest = items.filter(function (it) {
+      return !(it.declared || it.recommended || it.has);
+    });
+    if (!focus.length) { focus = items; rest = []; }
+    var openMore = !!state.adoptMore[p.id];
+    var showRest = !!(af.q || af.cap) || openMore;
+    var html = focus.map(function (item) {
+      return adoptRow(item, picked, af, false, showRest);
     }).join('');
+    if (rest.length) {
+      html += '<div class="mp-adopt-more">'
+        + '<button class="btn ghost" type="button" data-act="adopt-more" data-id="' + esc(p.id) +
+          '" data-rest-n="' + rest.length + '">'
+        + (openMore ? '收起' : '展开') + '其余 ' + rest.length + ' 个未声明用途的型号</button>'
+        + '<span class="mp-hint">上面 ' + focus.length + ' 个有用途说明、被推荐或已添加；'
+        + '这几个只有目录名，搜索或按类型筛选时会展开。</span></div>'
+        + rest.map(function (item) {
+          return adoptRow(item, picked, af, true, showRest);
+        }).join('');
+    }
     return '<div class="mp-adopt" data-adopt-card="' + esc(p.id) + '">' +
       '<div class="mp-adopt-head"><b>厂商目录：' + items.length + ' 个型号</b>' +
         '<span class="mp-adopt-count">' +
@@ -392,9 +601,9 @@
         '<span class="mp-adopt-acts">' +
           (pending.length
             ? '<button class="btn ghost" type="button" data-act="adopt-all" data-id="' + esc(p.id) + '">' +
-                '全选未导入</button>' +
+                '全选当前筛选</button>' +
               '<button class="btn ghost" type="button" data-act="adopt-none" data-id="' + esc(p.id) + '">' +
-                '全不选</button>' +
+                '取消当前筛选</button>' +
               '<button class="btn primary" type="button" data-act="adopt" data-id="' + esc(p.id) + '"' +
                 (picked.length ? '' : ' disabled') + '>' +
                 (picked.length ? '导入选中 ' + picked.length + ' 个' : '导入选中') + '</button>'
@@ -402,16 +611,52 @@
         '</span>' +
       '</div>' +
       '<p class="mp-hint">按「低价优先、同价看档位」排好序；默认勾了推荐的低价型号，' +
-        '没有可推荐的会全选未导入。每行的灰字是型号说明（能干什么 · 参数 · 起价），' +
-        '来自厂商插件或目录声明。' +
+        '没有可推荐的会全选未导入。有用途说明、被推荐或已添加的排在前面，' +
+        '未声明用途的收在末尾。' +
         (added ? ' 已加的 ' + added + ' 个会自动跳过。' : '') + '</p>' +
-      /* 目录动辄四五百个：给一个按名字筛的框，只切显隐，不动勾选。 */
-      (items.length > 12
-        ? '<input class="mp-adopt-q" data-adopt-q="' + esc(p.id) + '"' +
-          ' placeholder="在 ' + items.length + ' 个型号里按名字筛…">'
-        : '') +
+      /* 搜索框常显 + 能力筛选（含未分类兜底），搜索含别名/说明/能力中文名；
+         只切显隐，不动勾选；全选只选可见行。 */
+      '<div class="mp-adopt-find">' +
+        '<input class="mp-adopt-q" data-adopt-q="' + esc(p.id) + '" value="' + esc(af.q || '') + '"' +
+          ' placeholder="搜型号 / 别名 / 说明（共 ' + items.length + ' 个）…">' +
+        '<span class="mp-adopt-caps">' +
+        [['', '全部'], ['text', '对话'], ['image', '图片'], ['video', '视频'],
+         ['audio', '音频'], ['other', '未分类']].map(function (c) {
+          var n = c[0] === '' ? items.length : items.filter(function (it) {
+            return c[0] === 'other'
+              ? ['text','image','video','audio','multimodal'].indexOf(it.capability) < 0
+              : it.capability === c[0];
+          }).length;
+          return '<button type="button" class="mp-chip' + (af.cap === c[0] ? ' on' : '')
+            + '" data-adopt-cap="' + c[0] + '" data-id="' + esc(p.id) + '">'
+            + c[1] + '<i>' + n + '</i></button>';
+        }).join('') + '</span></div>' +
       (pending.length ? '<div class="mp-adopt-list">' + html + '</div>' : '') +
       '</div>';
+  }
+
+  function applyAdoptFilter(pid) {
+    var host = document.querySelector('[data-adopt-card="' + pid + '"]');
+    if (!host) return;
+    var af = state.adoptFilter[pid] || { cap: '', q: '' };
+    var showRest = !!(af.q || af.cap) || !!state.adoptMore[pid];
+    Array.prototype.forEach.call(host.querySelectorAll('.mp-adopt-row'), function (row) {
+      var cap = row.getAttribute('data-cap') || '';
+      var capOk = !af.cap || (af.cap === 'other'
+        ? ['text','image','video','audio','multimodal'].indexOf(cap) < 0 : cap === af.cap);
+      var hay = row.getAttribute('data-search') || '';
+      var qOk = !af.q || af.q.split(/\s+/).filter(Boolean).every(function (w) {
+        return hay.indexOf(w) >= 0; });
+      var restOk = row.getAttribute('data-rest') !== '1' || showRest;
+      row.hidden = !(capOk && qOk && restOk);
+    });
+    Array.prototype.forEach.call(host.querySelectorAll('[data-adopt-cap]'), function (el) {
+      el.classList.toggle('on', el.getAttribute('data-adopt-cap') === af.cap);
+    });
+    var moreBtn = host.querySelector('[data-act="adopt-more"]');
+    if (moreBtn) moreBtn.textContent = (state.adoptMore[pid] ? '收起' : '展开')
+      + '其余 ' + moreBtn.getAttribute('data-rest-n') + ' 个未声明用途的型号';
+    syncAdopt(pid);
   }
 
   function keyPanel(p) {
@@ -485,9 +730,14 @@
     return String(n);
   }
 
-  function modelRow(m) {
-    var mode = ((m.protocol || {}).response || {}).mode || '未声明';
-    var modeCls = mode === 'text' ? 'info' : (mode === 'async' ? '' : 'ok');
+  function modelRow(m, staleIds) {
+    var mode = ((m.protocol || {}).response || {}).mode || '';
+    /* 矛盾徽标去掉：图片/视频模型挂原始枚举 text 只会让人懵；其余模式中文化。 */
+    var MODE_ZH = { async: '异步任务', sync: '同步返回', stream: '流式返回',
+      text: '文本返回', poll: '轮询取结果' };
+    var modeZh = MODE_ZH[mode] || '';
+    if (mode === 'text' && (m.kinds || []).some(function (k) { return k !== 'text'; })) modeZh = '';
+    var isStale = !!(staleIds && staleIds[m.id]);
     /* 对话模型的能力说的是「能看懂什么」（文本 / 看图 / 听音），生成模型说的是
        「能产出什么」。同一个徽标位，两边的解读不同——所以取哪一份标注要看用途，
        不能一律显示产物：助手模型显示成「文字」会把「能看图」藏起来。 */
@@ -496,7 +746,7 @@
       ? ((m.domains_label || []).length ? m.domains_label : (m.kinds_label || []))
       : (m.kinds_label || []);
     var kinds = labels.length ? labels.join(' · ') : '';
-    return '<div class="mp-model">' +
+    return '<div class="mp-model' + (isStale ? ' is-stale' : '') + '">' +
       '<div class="mp-model-main"><b>' + esc(m.label || m.name) + '</b>' +
         '<small>' + esc(m.id) + '</small></div>' +
       (kinds ? '<span class="mp-tag dom" title="' +
@@ -512,10 +762,19 @@
           esc(ctxText(m.context_window)) + '</span>' : '') +
       ((m.ops || []).length ? opsTag(m) : '') +
       refLimitTag(m) +
-      '<span class="mp-tag' + (modeCls ? ' ' + modeCls : '') + '">' + esc(mode) + '</span>' +
-      (m.billing && m.billing !== 'unknown' ? '<span class="mp-tag">' + esc(m.billing) + '</span>' : '') +
+      (modeZh ? '<span class="mp-tag">' + esc(modeZh) + '</span>' : '') +
+      '<span class="mp-tag" title="价格口径与添加时一致，实际以厂商账单为准">'
+        + esc(priceText(m)) + '</span>' +
+      (isStale ? '<span class="mp-tag bad" title="厂商目录刷新后已无此型号">失效 · 目录已无</span>' : '') +
       (m.enabled === false ? '<span class="mp-tag bad">停用</span>' : '') +
+      (isDefault(m) ? '<span class="mp-tag ok">默认' +
+        esc((DEFAULT_SLOTS.filter(function (x) { return x[0] === modelSlot(m); })[0] || [])[1] || '')
+        + '模型</span>' : '') +
       '<div class="mp-acts">' +
+        '<button class="btn ghost" type="button" data-act="m-default" data-id="' + esc(m.id) + '">'
+          + (isDefault(m) ? '取消默认' : '设为默认') + '</button>' +
+        '<button class="btn ghost" type="button" data-act="m-toggle" data-id="' + esc(m.id) + '">'
+          + (m.enabled === false ? '启用' : '停用') + '</button>' +
         '<button class="btn ghost" type="button" data-act="m-edit" data-id="' + esc(m.id) + '">协议</button>' +
         '<button class="btn ghost danger" type="button" data-act="m-del" data-id="' + esc(m.id) + '">删除</button>' +
       '</div></div>';
@@ -544,7 +803,9 @@
         (group.use.note ? '<span class="mp-hint">' + esc(group.use.note) + '</span>' : '') +
         '<button class="btn ghost" type="button" data-act="m-new" data-id="' + esc(p.id) +
           '" data-use="' + esc(group.use.id) + '">＋ 添加</button></div>';
-      var rows = group.rows.map(modelRow).join('');
+      var staleIds = {};
+      staleModels(p).forEach(function (m) { staleIds[m.id] = true; });
+      var rows = group.rows.map(function (m) { return modelRow(m, staleIds); }).join('');
       if (!rows) {
         rows = '<div class="mp-empty">' + (group.use.id === 'chat'
           ? '还没有对话模型。助手模型下拉只列这一块，生图 / 生视频模型不会出现在那里。'
@@ -563,9 +824,10 @@
 
   function renderForm() {
     var host = $('mpForm');
-    if (state.providerForm) { host.innerHTML = providerFormHtml(); return; }
-    if (state.modelForm) { host.innerHTML = modelFormHtml(); return; }
-    host.innerHTML = '';
+    if (state.providerForm) host.innerHTML = providerFormHtml();
+    else if (state.modelForm) host.innerHTML = modelFormHtml();
+    else host.innerHTML = '';
+    state.formBase = formSnapshot();
   }
 
   function authSelect(mode) {
@@ -1074,6 +1336,15 @@
       }
       return;
     }
+    var capBtn = ev.target.closest('[data-adopt-cap]');
+    if (capBtn) {
+      var pid3 = capBtn.getAttribute('data-id');
+      var af3 = state.adoptFilter[pid3] || { cap: '', q: '' };
+      af3.cap = capBtn.getAttribute('data-adopt-cap') || '';
+      state.adoptFilter[pid3] = af3;
+      applyAdoptFilter(pid3);
+      return;
+    }
     var domainBtn = ev.target.closest('[data-domain]');
     if (domainBtn) {
       state.domain = domainBtn.getAttribute('data-domain') || '';
@@ -1086,6 +1357,15 @@
   /* 目录型号的勾选：只同步状态与按钮文案，不重渲染。 */
   document.addEventListener('change', function (ev) {
     var el = ev.target;
+    if (el && el.hasAttribute && el.hasAttribute('data-default-slot')) {
+      var slot = el.getAttribute('data-default-slot');
+      if (el.value) state.defaults[slot] = el.value;
+      else delete state.defaults[slot];
+      saveDefaults();
+      renderList();
+      toast(el.value ? '已设为默认，选择器「自动（推荐）」会优先用它' : '已恢复自动推荐');
+      return;
+    }
     if (!el || !el.classList || !el.classList.contains('mp-adopt-pick')) return;
     var host = el.closest('[data-adopt-card]');
     if (host) syncAdopt(host.getAttribute('data-adopt-card'));
@@ -1106,6 +1386,9 @@
     }
 
     if (actName === 'new' || actName === 'new-adv') {
+      if (formDirty()) { confirmDiscard().then(function (ok) {
+        if (ok) { state.providerForm = null; state.modelForm = null;
+          el.click(); } }); return; }
       state.providerForm = { mode: 'new', row: { policy_id: (state.policies[0] || {}).id || '' } };
       state.modelForm = null; state.keyFor = ''; state.preview = null;
       renderAll();
@@ -1121,6 +1404,9 @@
     }
 
     if (actName === 'edit') {
+      if (formDirty()) { confirmDiscard().then(function (ok) {
+        if (ok) { state.providerForm = null; state.modelForm = null; el.click(); } });
+        return; }
       var row = null;
       state.providers.forEach(function (p) { if (p.id === id) row = p; });
       if (!row) return;
@@ -1132,8 +1418,11 @@
     }
 
     if (actName === 'p-cancel') {
-      state.providerForm = null; state.modelForm = null; state.preview = null;
-      renderAll();
+      confirmDiscard().then(function (ok) {
+        if (!ok) return;
+        state.providerForm = null; state.modelForm = null; state.preview = null;
+        renderAll();
+      });
       return;
     }
 
@@ -1181,13 +1470,31 @@
       el.disabled = true;
       act(async function () {
         var r = await api(API + '/' + encodeURIComponent(id) + '/test', 'POST', {});
-        if (r.ok) {
-          var n = (r.models || []).length;
-          toast('连得上（' + (r.latency_ms || 0) + 'ms，HTTP ' + r.status + '）' +
-            (n ? '，看到 ' + n + ' 个型号' : '，但没解析出型号清单'));
-        } else {
-          toast('连不上：' + (r.reason || '未知原因'), true);
-        }
+        var warn = r.warning ? '（警告：' + humanize(r.warning) + '）' : '';
+        var n = (r.models || []).length;
+        var reason = humanize(r.reason || '');
+        var status = Number(r.status || 0);
+        var unreachable = !r.ok && !status;
+        var authBad = status === 401 || status === 403 || /Key|鉴权/.test(reason);
+        var stages = [
+          ['地址可达', !unreachable, unreachable ? reason : '已连上对方服务'],
+          ['鉴权与目录接口', !!r.ok, r.ok
+            ? ('HTTP ' + (status || 200) + ' · ' + (r.latency_ms || 0) + 'ms')
+            : (authBad ? 'Key 不对或没权限：' + reason : reason)],
+          ['型号清单', r.ok ? !!n : null, r.ok
+            ? (n ? '看到 ' + n + ' 个型号（对话是否可用请在 AI 助手里测型号）'
+                 : '目录接口通了，但没解析出型号清单')
+            : '前一段没过，暂未确认']
+        ];
+        var d = new Date();
+        var at = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+        state.testResults[id] = { ok: !!r.ok, at: at,
+          latency_ms: r.latency_ms || 0, stages: stages };
+        try { localStorage.setItem(TESTS_KEY, JSON.stringify(state.testResults)); } catch (e) {}
+        state.open[id] = true;
+        renderList();
+        toast(r.ok ? ('目录连通（' + (r.latency_ms || 0) + 'ms），分段结果已留在卡片上' + warn)
+                   : (reason + warn), !r.ok);
       }).then(function () { el.disabled = false; });
       return;
     }
@@ -1202,8 +1509,12 @@
         delete state.entries[id];
         delete state.adoptPicked[id];
         await load();
-        if (c.source === 'remote') toast('已从厂商拉到 ' + (c.models || []).length + ' 个型号');
-        else toast('没能拉到目录：' + (c.warning || '原因不明') + '（界面已按策略标注来源，不会当成已验证）', true);
+        var prov = state.providers.filter(function (x) { return x.id === id; })[0];
+        var staleN = prov ? staleModels(prov).length : 0;
+        if (c.source === 'remote') toast('已从厂商拉到 ' + (c.models || []).length + ' 个型号'
+          + (staleN ? '；其中已添加的 ' + staleN + ' 个不在新目录里，已标失效可一键清理' : ''),
+          staleN > 0);
+        else toast('没能拉到目录：' + humanize(c.warning || '原因不明') + '（界面已按策略标注来源，不会当成已验证）', true);
       }).then(function () { el.disabled = false; });
       return;
     }
@@ -1296,9 +1607,17 @@
         await load();
         var failed = done.failed || [];
         toast('已添加 ' + (done.added || []).length + ' 个模型' +
-              (failed.length ? '；' + failed.length + ' 个失败：' + failed[0].error : ''),
+              (failed.length ? '；' + failed.length + ' 个失败：' + failed.map(function (f) {
+                return f.id + '：' + humanize(f.error); }).join('；') : ''),
               failed.length > 0);
       }).then(function () { el.disabled = false; });
+      return;
+    }
+
+    /* 展开 / 收起末尾「未声明用途」的裸名型号：只切显隐，不动勾选。 */
+    if (actName === 'adopt-more') {
+      state.adoptMore[id] = !state.adoptMore[id];
+      applyAdoptFilter(id);
       return;
     }
 
@@ -1308,8 +1627,10 @@
       var box = document.querySelector('[data-adopt-card="' + id + '"]');
       if (!box) return;
       var on = actName === 'adopt-all';
+      /* 全选/取消只动当前筛选可见行，隐藏项的勾选保持不动。 */
       Array.prototype.forEach.call(box.querySelectorAll('.mp-adopt-pick'), function (item) {
-        if (!item.disabled) item.checked = on;
+        var row = item.closest('.mp-adopt-row');
+        if (!item.disabled && row && !row.hidden) item.checked = on;
       });
       syncAdopt(id);
       return;
@@ -1331,6 +1652,9 @@
     }
 
     if (actName === 'm-edit') {
+      if (formDirty()) { confirmDiscard().then(function (ok) {
+        if (ok) { state.providerForm = null; state.modelForm = null; el.click(); } });
+        return; }
       var model = null;
       state.models.forEach(function (m) { if (m.id === id) model = m; });
       if (!model) return;
@@ -1362,6 +1686,118 @@
       return;
     }
 
+    if (actName === 'p-toggle') {
+      var pv = state.providers.filter(function (x) { return x.id === id; })[0];
+      if (!pv) return;
+      act(async function () {
+        await api(API + '/' + encodeURIComponent(id), 'PUT', { enabled: !pv.enabled });
+        await load();
+        toast(pv.enabled ? '连接已停用：它的模型不再出现在选择器里，登记保留'
+                         : '连接已启用');
+      });
+      return;
+    }
+    if (actName === 'copy') {
+      var src = state.providers.filter(function (x) { return x.id === id; })[0];
+      if (!src) return;
+      var srcModels = modelsOf(id);
+      act(async function () {
+        var ok = await ask({ title: '复制连接',
+          message: '复制「' + (src.label || src.id) + '」为一条新连接？',
+          note: '复制连接配置与 ' + srcModels.length + ' 个模型登记；不复制 Key，'
+            + '新连接需要重新设置 Key（换分组/换 Key 场景）。',
+          okText: '复制' });
+        if (!ok) return;
+        var nid = id + '-copy', k = 2;
+        while (state.providers.some(function (x) { return x.id === nid; })) {
+          nid = id + '-copy' + k; k += 1;
+        }
+        var auth = src.auth || {};
+        await api(API, 'POST', {
+          id: nid, label: (src.label || src.id) + ' 副本', base: src.base,
+          policy_id: src.policy_id, enabled: src.enabled !== false,
+          domains: src.domains || [], headers: src.headers || {},
+          notes: src.notes || '', protocols: src.protocols || {},
+          probe_path: src.probe_path || '',
+          auth: { mode: auth.mode || 'header', header: auth.header || 'Authorization',
+                  prefix: auth.prefix == null ? 'Bearer ' : auth.prefix,
+                  query: auth.query || 'api_key', env: auth.env || '' }
+        });
+        var failedCopy = [];
+        for (var i = 0; i < srcModels.length; i++) {
+          var m = srcModels[i];
+          try {
+            await api(API + '/' + encodeURIComponent(nid) + '/models', 'POST', {
+              provider: nid, name: m.name, label: m.label, capability: m.capability,
+              kinds: m.kinds, uses: m.uses, domains: m.domains, billing: m.billing,
+              credit_hint: m.credit_hint, description: m.description,
+              cost_estimate: m.cost_estimate, context_window: m.context_window,
+              max_output: m.max_output, enabled: m.enabled !== false,
+              protocol: m.protocol, params: m.params,
+              capabilities: m.capabilities, inputs: m.inputs, purpose: m.purpose
+            });
+          } catch (e) { failedCopy.push(m.name + '：' + humanize(e.message)); }
+        }
+        state.open[nid] = true;
+        await load();
+        toast('已复制为「' + nid + '」' + (failedCopy.length
+          ? '；' + failedCopy.length + ' 个模型没复制：' + failedCopy.join('；')
+          : '，记得给它设置 Key'), failedCopy.length > 0);
+      });
+      return;
+    }
+    if (actName === 'm-toggle' || actName === 'm-default') {
+      var mm = state.models.filter(function (x) { return x.id === id; })[0];
+      if (!mm) return;
+      if (actName === 'm-default') {
+        var slot2 = modelSlot(mm);
+        if (state.defaults[slot2] === mm.id) delete state.defaults[slot2];
+        else state.defaults[slot2] = mm.id;
+        saveDefaults(); renderDefaults(); renderList();
+        toast(state.defaults[slot2] === mm.id
+          ? '已设为默认，选择器「自动（推荐）」会优先用它' : '已取消默认');
+        return;
+      }
+      act(async function () {
+        await api(API + '/' + encodeURIComponent(mm.provider) + '/models/'
+          + modelSlug(mm), 'PUT', { name: mm.name, enabled: mm.enabled === false });
+        await load();
+        toast(mm.enabled === false ? '模型已启用' : '模型已停用：不再出现在选择器里，登记保留');
+      });
+      return;
+    }
+    if (actName === 'stale-off' || actName === 'stale-del') {
+      var sp = state.providers.filter(function (x) { return x.id === id; })[0];
+      if (!sp) return;
+      var staleList = staleModels(sp);
+      if (!staleList.length) return;
+      var del = actName === 'stale-del';
+      act(async function () {
+        var ok = await ask({ title: del ? '删除失效模型' : '停用失效模型',
+          message: (del ? '删除' : '停用') + '这 ' + staleList.length
+            + ' 个目录里已消失的模型？\n\n'
+            + staleList.map(function (m) { return '· ' + (m.label || m.name); }).join('\n'),
+          note: del ? '只删登记，不影响厂商后台；画布里用到它们的地方会失效。'
+                    : '停用后不再出现在选择器里，登记保留，可随时启用。',
+          okText: (del ? '删除 ' : '停用 ') + staleList.length + ' 个', danger: del });
+        if (!ok) return;
+        var fails = [];
+        for (var i = 0; i < staleList.length; i++) {
+          var m = staleList[i];
+          try {
+            if (del) await api(API + '/' + encodeURIComponent(id) + '/models/'
+              + modelSlug(m), 'DELETE');
+            else await api(API + '/' + encodeURIComponent(id) + '/models/'
+              + modelSlug(m), 'PUT', { name: m.name, enabled: false });
+          } catch (e) { fails.push((m.label || m.name) + '：' + humanize(e.message)); }
+        }
+        await load();
+        toast('已' + (del ? '删除' : '停用') + ' ' + (staleList.length - fails.length)
+          + ' 个失效模型' + (fails.length ? '；失败：' + fails.join('；') : ''),
+          fails.length > 0);
+      });
+      return;
+    }
     if (actName === 'p-save') { act(saveProvider); return; }
     if (actName === 'p-model-save') { act(saveModel); return; }
     if (actName === 'p-validate') { act(validateProtocol); return; }
@@ -1398,14 +1834,11 @@
     /* 目录筛选用例：四五百个型号，靠肉眼找等于没有。只切显隐——重渲染会把
        用户刚点的复选框连同滚动位置一起丢掉。 */
     if (ev.target && ev.target.classList && ev.target.classList.contains('mp-adopt-q')) {
-      var box = ev.target.closest('[data-adopt-card]');
-      if (!box) return;
-      var q = String(ev.target.value || '').trim().toLowerCase();
-      Array.prototype.forEach.call(box.querySelectorAll('.mp-adopt-row'), function (row) {
-        var code = row.querySelector('code');
-        var name = code ? String(code.textContent || '').toLowerCase() : '';
-        row.hidden = !!q && name.indexOf(q) < 0;
-      });
+      var pid2 = ev.target.getAttribute('data-adopt-q');
+      var af = state.adoptFilter[pid2] || { cap: '', q: '' };
+      af.q = String(ev.target.value || '').trim().toLowerCase();
+      state.adoptFilter[pid2] = af;
+      applyAdoptFilter(pid2);
     }
   });
 
@@ -1430,6 +1863,9 @@
 
   /* 向导提交后回来刷新：它挂在 window.top 上，只能靠这个钩子叫醒列表。 */
   window.__mpReload = load;
+  window.addEventListener('beforeunload', function (ev) {
+    if (formDirty()) { ev.preventDefault(); ev.returnValue = ''; }
+  });
 
   /* 服务状态：与渠道页同一口径——只判「后端在不在」，不猜执行端连没连上。
      这个页面全是配置类操作，不会因为 ComfyUI 掉线而不可用，标错反而让人以为不能改配置。 */

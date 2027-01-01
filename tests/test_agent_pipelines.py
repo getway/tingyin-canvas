@@ -178,6 +178,28 @@ class PipelineConfigTests(unittest.TestCase):
         self.assertEqual(limits["prompt"], ap.MAX_PROMPT)
         self.assertEqual(limits["context"], ap.SKILL_IN_CONTEXT)
 
+    def test_skill_pack_binding_roundtrip_and_context_doc(self):
+        ap.upsert_pipeline({
+            "id": "laoli-test",
+            "name": "老李测试流",
+            "steps": [
+                {"id": "assets", "name": "资产层", "capability": "text",
+                 "skill_pack": {"pack": "forest-laoli-h3", "path": "forest-laoli-h3/references/asset-layer.md"},
+                 "gate": {"after": True}},
+                {"id": "bad", "name": "越界", "capability": "text",
+                 "skill_pack": {"pack": "forest-laoli-h3", "path": "../secret.md"}},
+                {"id": "compose", "name": "合成", "capability": "compose"},
+            ],
+        })
+        saved = [r for r in ap.public()["pipelines"] if r["id"] == "laoli-test"][0]
+        self.assertEqual(saved["steps"][0]["skill_pack"]["pack"], "forest-laoli-h3")
+        self.assertTrue(saved["steps"][0]["gate"]["after"])
+        self.assertNotIn("skill_pack", saved["steps"][1])
+        self.assertEqual(saved["steps"][2]["resolved"]["source_label"], "自动合成")
+        doc = ap.context_doc()
+        self.assertIn("技能包=forest-laoli-h3/forest-laoli-h3/references/asset-layer.md", doc)
+        self.assertIn("skill.read", doc)
+
 
 class AskCardTests(unittest.TestCase):
     def _parse(self, block: str):

@@ -77,7 +77,12 @@ def _blueprint(provider: dict, row: dict, declared: dict, rows: list[dict],
                like: str, use: str) -> tuple[dict, dict, dict]:
     """协议 + 参数 + 来源说明。同族模板优先，插件声明覆盖模板。"""
     name = str(row.get("name") or "")
-    sibling = _sibling(rows, str(row.get("capability") or ""), use, like)
+    # 型号级声明协议最准（与向导首建 / 目录采纳同口径）：同族模板可能是
+    # 另一系列的端点（ZZ Seedance vs H3、A2A 图 vs 视频），借错就静默 404。
+    declared_proto = str(declared.get("protocol") or declared.get("contract")
+                         or row.get("protocol_name") or "").strip()
+    sibling = None if declared_proto else _sibling(
+        rows, str(row.get("capability") or ""), use, like)
     if sibling:
         old = str(sibling.get("name") or "")
         protocol = _swap(copy.deepcopy(sibling.get("protocol") or {}), old, name)
@@ -86,10 +91,10 @@ def _blueprint(provider: dict, row: dict, declared: dict, rows: list[dict],
     else:
         starter = model_protocol.starter_contract(
             str(provider.get("policy_id") or ""), name, provider,
-            capability=str(row.get("capability") or ""))
+            capability=str(row.get("capability") or ""), preset=declared_proto)
         protocol = starter.get("protocol") or {}
         params = starter.get("params") or {}
-        source = "starter"
+        source = "plugin" if declared_proto else "starter"
     overlaid = False
     for key, decl in (declared.get("params") or {}).items():
         if isinstance(decl, dict):

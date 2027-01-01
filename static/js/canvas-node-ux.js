@@ -176,8 +176,8 @@
     setBarNode(nodeId);
     if (!barW) barW = bar.offsetWidth || 150;
     const bw = barW;
-    const left = Math.min(Math.max(8, r.left + r.width / 2 - bw / 2), innerWidth - bw - 8);
-    const top = Math.max(8, r.top - 40);
+    const left = Math.round(Math.min(Math.max(8, r.left + r.width / 2 - bw / 2), innerWidth - bw - 8));
+    const top = Math.round(Math.max(8, r.top - 40));
     /* 变了才写：每帧无条件写 style 会喂给 observer（自己触发自己），拖动时开销翻倍 */
     if (bar.style.left !== left + 'px') bar.style.left = left + 'px';
     if (bar.style.top !== top + 'px') bar.style.top = top + 'px';
@@ -404,12 +404,17 @@
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       const fk = fileKindOf(f) || 'image';
-      /* 1. 先建 blob 占位节点，立刻出现在画布上（落点以鼠标为中心） */
+      /* 1. 先建 blob 占位节点，立刻出现在画布上（落点以鼠标为中心；
+         压住已有节点时经基线 freeSpotAt 挪到最近空位，逐个 push 互避） */
       const blobUrl = fk === 'image' ? URL.createObjectURL(f) : '';
+      const wantX = Math.round(cx - 166 + i * 340), wantY = Math.round(cy - 122);
+      const spot = (window.__h3 && typeof window.__h3.freeSpotAt === 'function')
+        ? window.__h3.freeSpotAt(wantX, wantY, 332, 244)
+        : { x: wantX, y: wantY };
       const node = {
         id: uid(fk === 'video' ? 'vid' : fk === 'audio' ? 'aud' : 'img'),
         type: 'image',
-        x: Math.round(cx - 166 + i * 340), y: Math.round(cy - 122),
+        x: spot.x, y: spot.y,
         w: 332, h: 244,
         nodeKind: 'asset',   // 拖进来的文件是素材，不是生成节点
         images: [{ url: blobUrl || '', kind: fk, name: f.name, _pending: true }],
@@ -504,8 +509,12 @@
            本身就能显示；这里只保证标题/角标正常） */
         if (!el._html) {
           /* 上游还没渲染过这块（节点刚加），手动铺一个最小卡面，等上游 render 接管 */
+          /* 宽高优先读 cardW/cardH（规范尺寸，与基线同口径），缺省才退回 w/h；
+             旧写法直接吃 n.w，宽卡默认 430 会把媒体框铺出卡片（2026-12-26）。 */
+          const pw = Number(n.cardW) || Number(n.w || 332);
+          const ph = Math.max(1, Number(n.cardH) || Number(n.h || 244));
           el.innerHTML = `<div class="h3-node-head"><b>${esc(nodeTitle(n))}</b></div>`
-            + `<div class="h3-card"><div class="h3-media" style="width:${Number(n.w || 332)}px;height:${Number(n.h || 244)}px">`
+            + `<div class="h3-card"><div class="h3-media" style="width:${pw}px;height:${ph}px">`
             + (it.url ? `<img src="${esc(it.url)}" alt="" style="object-fit:contain">` : `<div class="h3-ph"><span>上传中…</span></div>`)
             + `<span class="nux-up-tag">导入中…</span></div></div>`;
           el._html = 'nux-pending:' + it.url;
@@ -523,7 +532,7 @@
   function boot() {
     if (document.querySelector('style[data-nux]')) return;
     /* CSS 走独立文件（h3.html 已引入）；这里只挂 DOM 与事件 */
-    document.body.appendChild(bar);
+    (document.getElementById('h3app') || document.body).appendChild(bar);
 
     /* 1. 拖文件进画布：capture 阶段挂在 document 上，不与参考条 #panelRefs
           的既有 drop 打架（参考条自己 stopPropagation 与否都先到我这）。
@@ -675,6 +684,74 @@
 
     /* 5. 画布切换/面板打开时工具条立刻藏（上游没给钩子，按 selId 变化兜） */
     setInterval(() => { wakeBar(1); }, 500);
+
+    /* 6. 画布静止态清晰光栅化：平移/缩放中挂 .h3-world-moving 保合成层流畅，
+       停稳后撤掉并把 #world 与节点卡的零深度 translate3d 折回整数 2D translate，
+       消除非 100% 缩放与亚像素坐标引起的文字发糊。 */
+    setupCrispCanvas();
+  }
+
+  const RE_T3D = /^translate3d\(\s*([^,)]+),\s*([^,)]+),\s*0(?:px)?\s*\)(.*)$/;
+  const RE_T2D = /^translate\(\s*([^,)]+),\s*([^,)]+)\s*\)(.*)$/;
+  let crispTimer = 0;
+  let lastSettledTransform = '';
+
+  function snapTranslate(raw, allow2d) {
+    if (!raw) return '';
+    const m = RE_T3D.exec(raw) || (allow2d ? RE_T2D.exec(raw) : null);
+    if (!m) return '';
+    const x = parseFloat(m[1]), y = parseFloat(m[2]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return '';
+    const next = `translate(${Math.round(x)}px, ${Math.round(y)}px)${m[3] || ''}`;
+    return next !== raw ? next : '';
+  }
+
+  function settleCrisp() {
+    crispTimer = 0;
+    const world = document.getElementById('world');
+    if (world) {
+      if (world.classList) world.classList.remove('h3-world-moving');
+      const next = world.style && snapTranslate(world.style.transform, true);
+      if (next) {
+        world.style.transform = next;
+        lastSettledTransform = world.style.transform;
+      }
+    }
+    const layer = document.getElementById('nodeLayer');
+    const nodes = layer && layer.children;
+    if (nodes) {
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        if (!el || !el.style || !el.classList || !el.classList.contains('h3-node')) continue;
+        if (el.classList.contains('running')) continue;
+        const next = snapTranslate(el.style.transform, false);
+        if (next) el.style.transform = next;
+      }
+    }
+  }
+
+  function scheduleCrisp(delay) {
+    clearTimeout(crispTimer);
+    crispTimer = setTimeout(settleCrisp, delay);
+  }
+
+  function setupCrispCanvas() {
+    const world = document.getElementById('world');
+    if (!world || !world.style || typeof MutationObserver !== 'function') return;
+    new MutationObserver(() => {
+      if (lastSettledTransform && world.style.transform === lastSettledTransform) return;
+      lastSettledTransform = '';
+      if (world.classList) world.classList.add('h3-world-moving');
+      scheduleCrisp(160);
+    }).observe(world, { attributes: true, attributeFilter: ['style'] });
+    const layer = document.getElementById('nodeLayer');
+    if (layer) {
+      new MutationObserver(muts => {
+        if (muts.some(m => m.addedNodes && m.addedNodes.length)) scheduleCrisp(120);
+      }).observe(layer, { childList: true });
+    }
+    window.addEventListener('pointerup', () => scheduleCrisp(120), { passive: true });
+    scheduleCrisp(160);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
@@ -682,7 +759,7 @@
 
   /* 测试钩子：headless 起不来，靠 node + DOM stub 跑真脚本断言行为 */
   window.__nux = {
-    bar, syncBar, buildBarButtons, hideBar, placeBar,
+    bar, syncBar, buildBarButtons, hideBar, placeBar, settleCrisp,
     collectImageFiles, importExternal, finalMediaOf, fileKindOf,
     dropIsInternalMedia, disableNodeImgDrag,
     repaintPendingNodes, state: () => st(), _internal: nux

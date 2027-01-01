@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -19,9 +20,85 @@ import urllib.parse
 from pathlib import Path
 from typing import Optional
 
-from . import config, diag
+from . import config, diag, procutil
 
 _PREVIEW_CACHE: dict[str, str] = {}
+_VIDEO_SIZE_CACHE: dict[tuple[str, int, int], tuple[int, int]] = {}
+_DURATION_CACHE: dict[tuple[str, int, int], int] = {}
+VIDEO_EXTS = frozenset({".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi"})
+
+# 元数据（视频像素 / 音视频时长）落盘缓存：key 是「路径 + mtime + 大小」的 sha1。
+# 内存缓存一重启就空了，刷新一张 14 段的长视频画布会重新对每个视频 spawn 一次
+# ffprobe；落一份盘后每个文件整个生命周期只探一次。
+_META_FILE = "media_meta.json"
+_META: Optional[dict] = None
+_META_LOCK = threading.Lock()
+_META_LIMIT = 8000
+
+# 同一文件同一产物的并发请求只让一个去 spawn ffmpeg/ffprobe，其余等它落盘后直接命中。
+# 前端一次刷新会给同一个视频同时要 96/200/400/640/800 多个档位，不加单飞时
+# 5 个请求各抽一次首帧（14 段 = 70 次 ffmpeg，截图里那堆黑框就是这么来的）。
+_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _key_lock(key: str) -> threading.Lock:
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = _LOCKS[key] = threading.Lock()
+        return lock
+
+
+def _file_key(path: Path) -> Optional[tuple[str, int, int]]:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (str(path), st.st_mtime_ns, st.st_size)
+
+
+def _meta_digest(key: tuple[str, int, int]) -> str:
+    return hashlib.sha1(f"{key[0]}|{key[1]}|{key[2]}".encode("utf-8", "ignore")).hexdigest()
+
+
+def _load_meta() -> dict:
+    global _META
+    if _META is not None:
+        return _META
+    try:
+        raw = json.loads((config.PREVIEW_DIR / _META_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    _META = raw if isinstance(raw, dict) else {}
+    return _META
+
+
+def _meta_get(key: tuple[str, int, int], field: str):
+    with _META_LOCK:
+        entry = _load_meta().get(_meta_digest(key))
+        return entry.get(field) if isinstance(entry, dict) else None
+
+
+def _meta_put(key: tuple[str, int, int], field: str, value) -> None:
+    with _META_LOCK:
+        store = _load_meta()
+        digest = _meta_digest(key)
+        entry = store.get(digest)
+        if not isinstance(entry, dict):
+            entry = store[digest] = {}
+        entry[field] = value
+        if len(store) > _META_LIMIT:
+            for stale in list(store)[: len(store) - _META_LIMIT // 2]:
+                store.pop(stale, None)
+        try:
+            config.PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+            target = config.PREVIEW_DIR / _META_FILE
+            tmp = target.with_name(target.name + f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, target)
+        except OSError as exc:
+            diag.note("media.meta_save", exc, str(target))
 
 
 def _safe_name(name: str) -> str:
@@ -119,6 +196,8 @@ def adopt_file(ref: str) -> str:
     except OSError as exc:
         diag.note("media.adopt", exc, detail=text[:200])
         return text
+    if config.kind_of(target.name) == "video":
+        schedule_warm_video(target)
     return output_url(target.name, "input")
 
 
@@ -194,46 +273,132 @@ def image_size(path: Path | str) -> tuple[int, int]:
         return 0, 0
 
 
+def video_size(path: Path | str) -> tuple[int, int]:
+    """视频像素宽高（ffprobe，内存 + 落盘缓存，并发单飞）。"""
+    p = Path(path)
+    key = _file_key(p)
+    if key is None:
+        return 0, 0
+    mem = (key[0], key[1], key[2])
+    hit = _VIDEO_SIZE_CACHE.get(mem)
+    if hit is not None:
+        return hit
+    digest = _meta_digest(key)
+    with _key_lock("size:" + digest):
+        hit = _VIDEO_SIZE_CACHE.get(mem)
+        if hit is not None:
+            return hit
+        disk = _meta_get(key, "size")
+        if isinstance(disk, list) and len(disk) == 2:
+            try:
+                w, h = int(disk[0]), int(disk[1])
+            except (TypeError, ValueError):
+                w = h = 0
+            if w > 0 and h > 0:
+                _remember_size(mem, (w, h))
+                return w, h
+        probe = procutil.ffprobe_exe()
+        if not probe:
+            diag.note("media.video_size", detail="ffprobe not available")
+            return 0, 0
+        try:
+            proc = procutil.run_hidden(
+                [probe, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=width,height",
+                 "-of", "csv=p=0:s=x", str(p)],
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                diag.note("media.video_size.rc",
+                          detail=f"rc={proc.returncode} {proc.stderr[:120]!r}")
+                return 0, 0
+            line = proc.stdout.decode("utf-8", "ignore").strip().splitlines()[0]
+            parts = line.split("x")
+            if len(parts) >= 2:
+                w, h = int(parts[0]), int(parts[1])
+                if w > 0 and h > 0:
+                    _remember_size(mem, (w, h))
+                    _meta_put(key, "size", [w, h])
+                    return w, h
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError) as exc:
+            diag.note("media.video_size", exc, str(p))
+    return 0, 0
+
+
+def _remember_size(key: tuple[str, int, int], pair: tuple[int, int]) -> None:
+    if len(_VIDEO_SIZE_CACHE) > 512:
+        _VIDEO_SIZE_CACHE.clear()
+    _VIDEO_SIZE_CACHE[key] = pair
+
+
 def duration_ms(path: Path | str) -> int:
-    """音视频时长（毫秒）。没有 ffprobe 时返回 0，不阻断登记。"""
-    probe = shutil.which("ffprobe")
-    if not probe:
+    """音视频时长（毫秒）。没有 ffprobe 时返回 0，不阻断登记；落盘缓存同 video_size。"""
+    p = Path(path)
+    key = _file_key(p)
+    if key is None:
         return 0
-    try:
-        proc = subprocess.run(
-            [probe, "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=nw=1:nk=1", str(path)],
-            capture_output=True, timeout=15,
-        )
-        if proc.returncode != 0:
+    mem = (key[0], key[1], key[2])
+    if mem in _DURATION_CACHE:
+        return _DURATION_CACHE[mem]
+    digest = _meta_digest(key)
+    with _key_lock("dur:" + digest):
+        if mem in _DURATION_CACHE:
+            return _DURATION_CACHE[mem]
+        disk = _meta_get(key, "dur")
+        if isinstance(disk, int) and disk > 0:
+            _remember_duration(mem, disk)
+            return disk
+        probe = procutil.ffprobe_exe()
+        if not probe:
             return 0
-        text = proc.stdout.decode("utf-8", "ignore").strip()
-        return int(round(float(text) * 1000)) if text else 0
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        diag.note("media.duration_ms", exc, str(path))
-        return 0
+        try:
+            proc = procutil.run_hidden(
+                [probe, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=nw=1:nk=1", str(p)],
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                return 0
+            text = proc.stdout.decode("utf-8", "ignore").strip()
+            ms = int(round(float(text) * 1000)) if text else 0
+            if ms > 0:
+                _remember_duration(mem, ms)
+                _meta_put(key, "dur", ms)
+            return ms
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            diag.note("media.duration_ms", exc, str(p))
+            return 0
+
+
+def _remember_duration(key: tuple[str, int, int], ms: int) -> None:
+    if len(_DURATION_CACHE) > 512:
+        _DURATION_CACHE.clear()
+    _DURATION_CACHE[key] = ms
 
 
 def _has_ffmpeg() -> bool:
-    return bool(shutil.which("ffmpeg"))
+    return bool(procutil.ffmpeg_exe())
 
 
 def _video_poster(path: Path, width: int) -> Optional[Path]:
-    if not _has_ffmpeg():
+    ff = procutil.ffmpeg_exe()
+    if not ff:
         return None
     fd, frame = tempfile.mkstemp(prefix="storyboard_frame_", suffix=".jpg")
     os.close(fd)
     try:
         cmd = [
-            shutil.which("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y",
+            ff, "-hide_banner", "-loglevel", "error", "-y",
             "-ss", "0.5", "-i", str(path), "-frames:v", "1",
             "-vf", f"scale='min({width},iw)':-2", frame,
         ]
-        proc = subprocess.run(cmd, capture_output=True, timeout=60)
+        proc = procutil.run_hidden(cmd, timeout=60)
         if proc.returncode != 0 or not os.path.exists(frame) or os.path.getsize(frame) <= 0:
+            diag.note("media.video_poster", detail=f"rc={proc.returncode} {proc.stderr[:160]!r}")
             return None
         return Path(frame)
-    except Exception:
+    except Exception as exc:                 # noqa: BLE001 - 抽帧失败一律降级为「无预览」
+        diag.note("media.video_poster", exc, str(path))
         return None
     finally:
         # 成功时文件会在保存后删除；失败时这里也删除
@@ -260,7 +425,11 @@ def video_frame_path(source: Path) -> Path:
 
 
 def _video_frame(source: Path, width: int) -> Optional[Path]:
-    """返回首帧图片路径；width 超过默认抽帧宽度时按该宽度单独抽。"""
+    """返回首帧图片路径；width 超过默认抽帧宽度时按该宽度单独抽。
+
+    同一首帧的并发请求单飞：前端刷新时一张卡同时要多个档位，不单飞就会每个
+    档位各 spawn 一次 ffmpeg —— 画面能对，但白烧 CPU、还弹一串进程。
+    """
     want = _VIDEO_FRAME_WIDTH if width <= _VIDEO_FRAME_WIDTH else width
     if want < _VIDEO_FRAME_MIN:
         want = _VIDEO_FRAME_WIDTH
@@ -269,20 +438,31 @@ def _video_frame(source: Path, width: int) -> Optional[Path]:
         target = target.with_name(target.stem + f"_{want}.jpg")
     if target.is_file():
         return target
-    config.PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
-    frame = _video_poster(source, want)
-    if not frame:
-        return None
-    try:
-        # 并发请求同一源时可能各抽一次，但落盘走 os.replace 原子替换，内容一致
-        os.replace(frame, target)
-        return target
-    except OSError:
+    with _key_lock("frame:" + str(target)):
+        if target.is_file():
+            return target
+        config.PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+        frame = _video_poster(source, want)
+        if not frame:
+            return None
         try:
-            os.remove(frame)
+            # 并发请求同一源时可能各抽一次，但落盘走 os.replace 原子替换，内容一致
+            os.replace(frame, target)
+            return target
         except OSError:
-            pass
-        return target if target.is_file() else None
+            # 临时帧在系统 tmp、缓存目录在 SIMPLE_HOME，两者常不在同一文件系统
+            # （Linux /tmp 独立挂载、Windows 跨盘），os.replace 抛 EXDEV——
+            # 2026-12-23 第三卷实测 235 个 mp4 预览全 415 就是这里吞掉的。
+            # 退回 shutil.move（跨盘复制+删除），与 routes_media 截帧同口径。
+            try:
+                shutil.move(str(frame), str(target))
+                return target
+            except OSError:
+                try:
+                    os.remove(frame)
+                except OSError:
+                    pass
+                return target if target.is_file() else None
 
 
 # 缩略图档位的长边上限。1K 源（1024）就是原样出图；2K / 4K 源按原分辨率等比缩到
@@ -444,3 +624,54 @@ def preview_path(source: Path, width: object = None) -> Optional[Path]:
         return target
     except Exception:
         return None
+
+
+# --------------------------------------------------------------------------- #
+# 视频产物落盘即预热：成片一出就备好尺寸/时长/首帧/卡片各档位缩略图
+# --------------------------------------------------------------------------- #
+# 以前全靠「打开画布时前端来要」才现算：14 段长视频画布每次刷新都要对每个
+# 视频跑 ffprobe + ffmpeg（多档位并发还会多抽几次）。现在生成/合并/上传落盘
+# 那一刻就在后台线程备齐，打开画布全部命中磁盘缓存、零进程启动。
+# 预热是幂等的：已存在的缓存只做一次 stat。线程是 daemon，失败只记 diag，
+# 绝不影响出片主流程。
+_WARM_WIDTHS = (96, 200, 400, 640, 800)
+_WARM_PENDING: set[str] = set()
+_WARM_LOCK = threading.Lock()
+
+
+def warm_video(source: Path | str) -> bool:
+    """把一个视频的首帧 / 各档位缩略图 / 像素尺寸 / 时长一次备齐。"""
+    p = Path(source)
+    try:
+        if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
+            return False
+    except OSError:
+        return False
+    try:
+        video_size(p)
+        duration_ms(p)
+        _video_frame(p, _VIDEO_FRAME_WIDTH)
+        for w in _WARM_WIDTHS:
+            preview_path(p, w)
+        return True
+    except Exception as exc:                 # noqa: BLE001 - 预热失败不影响主流程
+        diag.note("media.warm_video", exc, str(p))
+        return False
+
+
+def schedule_warm_video(source: Path | str) -> None:
+    """产物落盘后异步预热（同一路径同时只起一个线程）。"""
+    p = str(source)
+    with _WARM_LOCK:
+        if p in _WARM_PENDING:
+            return
+        _WARM_PENDING.add(p)
+
+    def run() -> None:
+        try:
+            warm_video(p)
+        finally:
+            with _WARM_LOCK:
+                _WARM_PENDING.discard(p)
+
+    threading.Thread(target=run, name="video-warm", daemon=True).start()

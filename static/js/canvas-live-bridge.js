@@ -59,13 +59,26 @@
     return rows.map((m) => (typeof m === 'string' ? m : String((m && m.url) || ''))).filter(Boolean);
   }
 
+  /* 节点对外的名字只有一份口径：卡片上的 nodeTitle（自定义 title > 素材名 > 默认名）。
+     以前这里直接报 n.name，素材卡改名后 MCP 侧读到的还是旧文件名。 */
+  function displayName(n) {
+    try {
+      const fn = h3() && h3().nodeTitle;
+      if (typeof fn === 'function') {
+        const text = String(fn(n) || '').trim();
+        if (text) return text;
+      }
+    } catch (err) { /* 基线未就绪时走下面的回退 */ }
+    return String((n && (n.title || n.name)) || '');
+  }
+
   function brief(n, cut) {
     const text = promptOf(n);
     /* `images` 必须带上：AI 建完流、点了生成之后，唯一能判断「到底出没出片」的就是这个字段。
        之前只回 id/type/坐标/提示词，调用方只能看任务状态猜，节点其实已经有图也看不见。 */
     const urls = imageUrls(n);
     return {
-      id: String(n.id), type: String(n.type || ''), name: String(n.name || ''),
+      id: String(n.id), type: String(n.type || ''), name: displayName(n),
       x: Math.round(Number(n.x) || 0), y: Math.round(Number(n.y) || 0),
       w: Math.round(Number(n.w) || 0), h: Math.round(Number(n.h) || 0),
       prompt: cut ? text.slice(0, cut) : text,
@@ -99,11 +112,11 @@
     if (local.pushing) return;
     local.pushing = true;
     try {
-      await fetch(`${STATE_URL}?client_id=${encodeURIComponent(local.clientId)}`, {
+      const resp = await fetch(`${STATE_URL}?client_id=${encodeURIComponent(local.clientId)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), keepalive: true,
+        body: JSON.stringify(body),
       });
-      local.lastSig = sig;
+      if (resp && resp.ok) local.lastSig = sig;
     } catch (err) { /* 服务端没起来时静默：下次定时上报会补 */ }
     finally { local.pushing = false; }
   }
@@ -336,7 +349,7 @@
       const query = String(input.query || '').toLowerCase();
       const limit = Math.min(60, Math.max(1, Number(input.limit) || 30));
       const rows = (s.nodes || []).filter((n) => (!input.type || n.type === input.type)
-        && (!query || `${n.id} ${n.name || ''} ${promptOf(n)}`.toLowerCase().includes(query)));
+        && (!query || `${n.id} ${displayName(n)} ${promptOf(n)}`.toLowerCase().includes(query)));
       return { ok: true, total: rows.length, nodes: rows.slice(0, limit).map((n) => brief(n, 160)) };
     },
     'node_get': (input) => ({ ok: true, node: targetNode(input) }),
@@ -369,7 +382,7 @@
         const offset = i * (column ? 220 + gap : 340 + gap);
         const n = create('prompt', { text: String(item.text || ''), name: item.name,
           x: column ? start : start + offset, y: column ? startY + offset : startY });
-        made.push({ node_id: n.id, name: n.name || '', text: String(item.text || '').slice(0, 40) });
+        made.push({ node_id: n.id, name: displayName(n), text: String(item.text || '').slice(0, 40) });
       });
       commit();
       return { ok: true, count: made.length, nodes: made };
@@ -378,7 +391,14 @@
       const n = targetNode(input);
       const changed = [];
       if (typeof input.text === 'string') { h3().setPromptOf(n, input.text); changed.push('text'); }
-      if (typeof input.name === 'string') { n.name = input.name; changed.push('name'); }
+      if (typeof input.name === 'string') {
+        /* 与画布卡片同口径：用户可见名写 n.title（手动弹窗、AI node.rename 都写它）；
+           只写 n.name 会被素材文件名 / images[0].name 盖住，改完看不出变化。 */
+        const name = input.name.trim();
+        if (name) n.title = name.slice(0, 24);
+        else delete n.title;
+        changed.push('name');
+      }
       if (input.patch && typeof input.patch === 'object') {
         const patch = Object.assign({}, input.patch);
         if (Object.prototype.hasOwnProperty.call(patch, 'model')

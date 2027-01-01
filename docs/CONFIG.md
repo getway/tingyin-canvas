@@ -32,6 +32,7 @@ export SIMPLE_HOME="$HOME/.local/share/tingyin-canvas"
 | `SIMPLE_PORT` | `3200` | 监听端口（同上；桌面版被占用时在 3200–3209 顺延） |
 | `SIMPLE_ALLOW_REMOTE` | `0` | 默认只接受 Host 为本机名的请求（其它返 421）。对外服务**必须先开启访问鉴权** |
 | `SIMPLE_AUTH_DISABLED` | 空 | 设 `1` 强制关闭访问鉴权（忘了密码时的逃生口）；正常开关在「设置 → 常规 → 访问鉴权」 |
+| `SIMPLE_AUTH_REQUIRED` | `0` | 设 `1` 强制必须有管理员密码（云端镜像 / 对外部署用）：没有密码时远程先走向导、首次设置密码不可跳过（接口拒绝 `skip`）、访问鉴权不能在设置里关闭；清掉 `auth.json` 后远程回向导补密码。本机回环不拦，逃生口仍是 `SIMPLE_AUTH_DISABLED=1` |
 | `SIMPLE_ALLOW_MULTI_INSTANCE` | 空 | 设 `1` 允许同一个数据目录同时跑两个实例。默认拒绝：画布锁是进程内的，两个实例会互相覆盖画布文件（只有调试、迁移时才需要） |
 | `SIMPLE_OPEN_BROWSER` | `1` | 启动后自动开浏览器 |
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -80,8 +81,6 @@ DATA_DIRS = [
     ("scripts/live_tools.py", "scripts"),
     # 随包内置的官方厂商插件：首次启动由 app/bundled_plugins.py 装进插件目录。
     ("desktop/bundled-plugins", "bundled-plugins"),
-    ("desktop/doubao-host/target/release/doubao-host.exe",
-     "desktop/doubao-host/target/release"),
 ]
 
 # 私有打包时的真实分发配置（网盘下载链接 + 提取码），落到 _internal 根，
@@ -139,6 +138,29 @@ HIDDEN_IMPORTS = [
     "serve",
 ]
 
+# `app/*.py` 里的 `_lazy(attr, "name")` 是 `importlib.import_module(f".{name}")`，
+# 静态分析看不见这条 import 语句 → 冻结包里直接没有该模块。
+# 真实事故（2026-12-26，D:\tingyin 安装版 3201）：xgy_manager/lcc_manager 懒加载的
+# xgy_store/xgy_client/xgy_notify/lcc_store/lcc_client 全没进包，
+# GET /api/xiangongyun/config 抛 ModuleNotFoundError → 500 Internal Server Error，
+# 仙宫云整页「配置没读到」还看不到原因（那个错误态是后一天才补的）。
+# 不手写名单：每次构建扫一遍源码，新增懒加载模块自动带上，不再靠记性。
+_LAZY_CALL = re.compile(r'_lazy\(\s*"[^"]+"\s*,\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)')
+
+
+def lazy_app_imports() -> list[str]:
+    """扫 `app/*.py` 里 `_lazy(..., "name")` 的目标，返回 `app.<name>` 列表。"""
+    names: set[str] = set()
+    for path in sorted((ROOT / "app").glob("*.py")):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for m in _LAZY_CALL.finditer(text):
+            names.add("app." + m.group(1))
+    missing = [n for n in sorted(names) if not (ROOT / "app" / f"{n.split('.', 1)[1]}.py").is_file()]
+    if missing:
+        raise SystemExit(f"[build] app 里懒加载指向不存在的模块：{missing}")
+    return sorted(names)
+
+
 # 明确不用的重家伙：万一环境里装了也不让它们进来。
 EXCLUDES = [
     "tkinter",
@@ -153,53 +175,90 @@ EXCLUDES = [
     "PyQt5",
 ]
 
-# 版本档：internal 是现在发的那份，open 是开源包 —— 按 `app/edition.py` 的清单
-# 把内部版模块与前端资源摘掉。运行期判据读同一份清单，所以「包里没有」与
-# 「界面说仅内部版」不可能不一致；用户改 data/edition.json 也开不出来。
-DROP = {"modules": [], "files": [], "refs": [], "paths": []}  # paths：开源档整块缺席的路径
+# 随安装包合入的本地扩展（通过 `--with-ext <目录>` 传入）：
+# 开源包不传参数，产出的冻结后端不含任何私有扩展与专属依赖；
+# 内部版传 `--with-ext ../tingyin-ext/doubao`，扩展会被放到 `_internal/bundled-extensions/<id>/`，
+# 其 manifest.deps 自动补进 PyInstaller `--hidden-import`，原生宿主 exe 放入其 `bin/`。
+BUNDLED_EXTS: list[dict] = []
 
 
-def edition_drop(edition: str) -> None:
-    """按版本档收集要剔的东西，填进 DROP（清单唯一来源是 app/edition.py）。"""
-    if edition == "internal":
-        return
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
-    from app import edition as ed            # 纯 stdlib，不拉运行时依赖
-    names = list(ed.FEATURES)
-    DROP["modules"], DROP["files"] = ed.drop_plan(names)
-    # 清单里的模块名带包标记（`app.doubao/` = 整棵删），PyInstaller 只要点分名
-    DROP["modules"] = [m.rstrip("/") for m in DROP["modules"]]
-    DROP["paths"] = ed.open_drop_paths(names)
-    DROP["refs"] = ed.page_refs(names)
-    print(f"[build] 开源档：模块 {len(DROP['modules'])}、静态 {len(DROP['files'])}、"
-          f"引用 {len(DROP['refs'])}")
+def expand_bundle(bundle_path: str) -> list[str]:
+    """解析 `--bundle <清单.json>`，把清单里声明的扩展路径展开为绝对路径列表。"""
+    import json
+
+    file = Path(bundle_path).expanduser().resolve()
+    if not file.is_file():
+        raise SystemExit(f"[build] 找不到扩展组合清单：{file}")
+    raw = json.loads(file.read_text(encoding="utf-8"))
+    rows = raw.get("extensions") if isinstance(raw, dict) else raw
+    if not isinstance(rows, list):
+        raise SystemExit(f"[build] 清单格式不对（需要 extensions 数组）：{file}")
+    out: list[str] = []
+    for item in rows:
+        rel = item.get("path") if isinstance(item, dict) else str(item or "")
+        if rel:
+            out.append(str((file.parent / rel).resolve()))
+    print(f"[build] 组合清单 {file.name}：声明 {len(out)} 个扩展")
+    return out
 
 
-def prune(resources: Path) -> None:
-    """按清单删资源并抹掉页面里的引用行。
+def collect_extensions(paths: list[str]) -> list[dict]:
+    """校验并收集 `--with-ext` 指定的扩展目录。"""
+    import json
 
-    每一项都必须命中：清单和仓库不同步时宁可构建失败，也别产出「功能剔了一半」
-    的包 —— 那种包不报错，只是某个入口点开是空白。资源根在 PyInstaller 6 是
-    `_internal`，5 及以前在产物根。
+    out: list[dict] = []
+    for raw in paths:
+        ext_dir = Path(raw).expanduser().resolve()
+        mf_path = ext_dir / "manifest.json"
+        if not mf_path.is_file():
+            raise SystemExit(f"[build] 扩展目录缺少 manifest.json：{ext_dir}")
+        mf = json.loads(mf_path.read_text(encoding="utf-8"))
+        ext_id = str(mf.get("id") or "").strip()
+        if not ext_id:
+            raise SystemExit(f"[build] 扩展清单缺少 id：{mf_path}")
+        deps = []
+        for item in mf.get("deps") or []:
+            if isinstance(item, str) and item.strip():
+                deps.append(item.strip().split(">")[0].split("=")[0].split("<")[0].replace("-", "_"))
+            elif isinstance(item, dict) and item.get("import"):
+                deps.append(str(item["import"]).strip())
+        out.append({"id": ext_id, "dir": ext_dir, "deps": deps})
+        print(f"[build] 合入扩展：{ext_id}（{ext_dir}，依赖：{', '.join(deps) or '无'}）")
+    return out
+
+
+def copy_bundled_extensions(resources: Path) -> None:
+    """把内置扩展 + `--with-ext` 扩展复制到 `_internal/bundled-extensions/<id>/`。
+
+    仓库根 `bundled-extensions/` 是默认集成所有版本的内置扩展（新版 UI），
+    开源/云端/内部包都带；`--with-ext` 是内部版额外合入的私有扩展，
+    同 id 时 --with-ext 覆盖内置副本。
     """
+    builtin = []
+    builtin_root = ROOT / "bundled-extensions"
+    if builtin_root.is_dir():
+        for child in sorted(builtin_root.iterdir()):
+            if (child / "manifest.json").is_file():
+                builtin.append({"id": child.name, "dir": child, "deps": []})
+    items = {it["id"]: it for it in builtin}
+    items.update({it["id"]: it for it in BUNDLED_EXTS})
+    if not items:
+        return
     inner = resources / "_internal"
     root = inner if inner.is_dir() else resources
-    for rel in DROP["files"]:
-        path = root / rel
-        if not path.is_file():
-            raise SystemExit(f"[build] 剔除清单里的文件不存在：{rel}")
-        path.unlink()
-        print(f"[build] 剔除 {rel}")
-    for rel, line in DROP["refs"]:
-        page = root / rel
-        if not page.is_file():
-            raise SystemExit(f"[build] 剔除清单里的页面不存在：{rel}")
-        text = page.read_text(encoding="utf-8")
-        if line not in text:
-            raise SystemExit(f"[build] {rel} 里找不到要删的行：{line}")
-        page.write_text(text.replace(line, ""), encoding="utf-8")
-        print(f"[build] {rel} 去掉引用 {line[:44]}…")
+    base = root / "bundled-extensions"
+    ignore = shutil.ignore_patterns(".git", "__pycache__", "*.pyc", "tests", ".venv", "target")
+    for item in items.values():
+        dst = base / item["id"]
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(item["dir"], dst, ignore=ignore)
+        # 若扩展自带桌面宿主 release 产物，统一收拢进 <ext>/bin/，运行期零路径猜测。
+        for exe_path in (item["dir"] / "desktop").glob("*/target/release/*.exe"):
+            bin_dir = dst / "bin"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(exe_path, bin_dir / exe_path.name)
+            print(f"[build] 扩展 {item['id']} 附带宿主：{exe_path.name}")
 
 
 def data_args(canvas: list[Path]) -> list[str]:
@@ -207,16 +266,9 @@ def data_args(canvas: list[Path]) -> list[str]:
     args: list[str] = []
     for src_name, dst_name in DATA_DIRS:
         src = ROOT / src_name
-        rel = Path(src_name).as_posix()
-        if any(rel == d.rstrip("/") or rel.startswith(d) for d in DROP["paths"]):
-            continue                      # 开源档：这块能力整块不在，它的产物也别带
-        # 可以是目录，也可以是单个文件（`scripts/listening_bridge.py`）：
-        # PyInstaller 的 --add-data 对两者都支持，文件会被放进 dst_name 目录。
         if not src.exists():
             raise SystemExit(f"缺少资源：{src}")
-        # Windows 用 ; 分隔，别改成 : 否则会当成「源名里有冒号」。
         args += ["--add-data", f"{src}{os.pathsep}{dst_name}"]
-    # 可选资源：私有发布配置带真实下载链接；文件不存在（开源/公开 CI）就静默跳过。
     release_dist = ROOT / RELEASE_DIST_FILE
     if release_dist.exists():
         args += ["--add-data", f"{release_dist}{os.pathsep}."]
@@ -234,15 +286,16 @@ def build() -> Path:
            "--console", "--name", EXE_NAME, "--distpath", str(DIST_DIR),
            "--workpath", str(WORK_DIR), "--specpath", str(BUILD_DIR),
            "--paths", str(ROOT)]
-    for hidden in HIDDEN_IMPORTS:
+    extra_hidden = [dep for ext_item in BUNDLED_EXTS for dep in ext_item["deps"]]
+    lazy_hidden = lazy_app_imports()
+    print(f"[build] 懒加载模块补进 hidden-import：{', '.join(lazy_hidden)}")
+    seen: set[str] = set()
+    for hidden in HIDDEN_IMPORTS + lazy_hidden + extra_hidden:
+        if hidden in seen:
+            continue
+        seen.add(hidden)
         cmd += ["--hidden-import", hidden]
     for module in EXCLUDES:
-        cmd += ["--exclude-module", module]
-    # 内部版模块用 `--exclude-module` 剔除，而不是事后删目录：纯 Python 模块
-    # 冻结后打进 PYZ 归档（不是一堆散文件），删目录删不掉它，只有让收集阶段
-    # 就不收才算真的不在这台机器上。main.py 的 import 都在 try 里，收集不到
-    # 等于运行时 ImportError 被兜住 → 走降级，不会起不来。
-    for module in DROP["modules"]:
         cmd += ["--exclude-module", module]
     canvas = shipped_canvas()
     if not canvas:
@@ -278,9 +331,7 @@ def publish(out: Path) -> Path:
         shutil.rmtree(RESOURCES, ignore_errors=True)
     RESOURCES.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(out, RESOURCES)
-    # 剔资源放在复制之后：PyInstaller 的产物（dist）保留完整一份，重来时
-    # `--skip-build` 还能再用；真正交给壳的是 RESOURCES 里这一份。
-    prune(RESOURCES)
+    copy_bundled_extensions(RESOURCES)
     print(f"[build] 已复制到 {RESOURCES}")
     print(f"[build] 体积 {dir_size(RESOURCES) / 1024 / 1024:.1f} MB")
     return exe
@@ -349,35 +400,26 @@ def check(exe: Path, port: int = 39877, expect_locked: bool = False) -> None:
 
 
 def check_locked(port: int) -> None:
-    """开源档：内部版能力必须全判为不可用，说明页能开，预览必须还在。"""
+    """无扩展开源包自检：pack.kind 应为 open，视频预览完整保留。"""
     import json
 
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/edition", timeout=5) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    feats = data.get("features") or {}
-    open_ones = [k for k, v in feats.items() if v.get("available")]
-    if open_ones:
-        raise SystemExit(f"[check] 开源包里这几项居然可用（剔除没生效）：{open_ones}")
-    print(f"[check] 通过：{', '.join(feats) or '(无)'} 均为「仅内部版」")
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/doubao", timeout=5) as resp:
-        if resp.status != 200:
-            raise SystemExit(f"[check] /doubao 应渲染说明页，实际 {resp.status}")
-    print("[check] 通过：/doubao 渲染说明页（不是 404）")
+    kind = (data.get("pack") or {}).get("kind")
+    if kind != "open":
+        raise SystemExit(f"[check] 纯主干开源包的 pack.kind 应为 open，实际 {kind}")
+    print("[check] 通过：开源包 pack.kind=open，无私有扩展")
 
-    # 视频生成预览是**开源版默认能力**：它不在剔除清单里，这两样必须还在。
-    # 这条断言是为了拦住「顺手把预览也剔了」——那会让开源用户少了功能却无人察觉。
     for path in ("/static/js/canvas-gen-preview.js", "/h3"):
         with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as resp:
             lost = resp.status != 200 or (path == "/h3"
                                           and b"canvas-gen-preview.js" not in resp.read())
         if lost:
-            raise SystemExit(f"[check] {path} 丢了预览：视频预览是默认能力，不该被剔除")
+            raise SystemExit(f"[check] {path} 丢了预览：视频预览是默认能力，不该丢失")
     print("[check] 通过：视频生成预览随包（脚本与画布引用都在）")
 
 
 def main() -> int:
-    # 先切 UTF-8 再 print：Windows 英文区域（CI runner）控制台默认 cp1252，
-    # 输出里带中文会 UnicodeEncodeError 直接退出 1。
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from app.sysenv import setup_console
@@ -387,11 +429,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="构建冻结后端")
     parser.add_argument("--check", action="store_true", help="构建后起进程自检")
     parser.add_argument("--skip-build", action="store_true", help="跳过构建，只复制已有产物")
-    parser.add_argument("--edition", choices=("internal", "open"), default="internal",
-                        help="internal=全功能（默认）；open=开源包，剔掉内部版模块")
+    parser.add_argument("--with-ext", action="append", default=[],
+                        help="随安装包合入的本地扩展目录（可重复传多个；不传即为纯开源包）")
+    parser.add_argument("--bundle", default="",
+                        help="组合发行清单 JSON（声明多个扩展路径，如 bundles/pro.json）")
     args = parser.parse_args()
 
-    edition_drop(args.edition)
+    ext_paths = list(args.with_ext)
+    if args.bundle:
+        ext_paths = expand_bundle(args.bundle) + ext_paths
+    BUNDLED_EXTS.clear()
+    BUNDLED_EXTS.extend(collect_extensions(ext_paths))
 
     if args.skip_build:
         exe = publish(DIST_DIR / EXE_NAME)
@@ -399,7 +447,7 @@ def main() -> int:
         exe = build()
 
     if args.check:
-        check(RESOURCES / f"{EXE_NAME}.exe", expect_locked=bool(DROP["modules"]))
+        check(RESOURCES / f"{EXE_NAME}.exe", expect_locked=not BUNDLED_EXTS)
     return 0
 
 

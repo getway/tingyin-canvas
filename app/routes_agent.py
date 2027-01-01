@@ -22,7 +22,7 @@ import json
 import time
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from . import agent_approval as approval
@@ -34,14 +34,14 @@ from . import agent_mentions
 from . import agent_pipelines
 from . import agent_protocol as proto
 from . import agent_providers as providers
-from .agent_providers import cli_warm
+from .agent_providers import cli_models, cli_registry, cli_session, cli_warm
 from . import agent_store
 from . import agent_threads
 from . import agent_vendors
 from . import agent_vision
 from . import canvas_store
 from . import skill_packs
-from . import comfy, diag, error_hints, tasks as task_store
+from . import comfy, diag, error_hints, procutil, tasks as task_store
 
 router = APIRouter(tags=["agents"])
 
@@ -91,7 +91,60 @@ def list_agent_vendors():
             steps = providers.guide(agent_type)
             if steps:
                 mode["guide"] = steps
+            if mode.get("mode") == agent_vendors.MODE_CLI:
+                mode["cli_catalog"] = _cli_catalog_payload()
     return data
+
+
+def _cli_catalog_payload() -> list[dict[str, Any]]:
+    """本机 CLI 清单 + 每条已装 CLI 的模型候选（读缓存 / 推荐值，不阻塞）。"""
+    rows = cli_registry.catalog_with_status()
+    for row in rows:
+        opts = []
+        if row["status"].get("found"):
+            try:
+                opts = cli_models.options({"type": "cli-agent", "cli_id": row["id"]})
+            except Exception:                         # noqa: BLE001
+                opts = []
+        if not opts and row.get("suggested_models"):
+            opts = [{"name": m, "id": m, "label": m} for m in row["suggested_models"]]
+        row["model_options"] = opts
+    return rows
+
+
+@router.get("/api/agents/cli/catalog")
+def list_cli_catalog():
+    """实时重新扫描本机可用的 CLI 工具（Codex / Gemini / Claude / WorkBuddy / 自定义）。"""
+    return {"clis": _cli_catalog_payload()}
+
+
+@router.post("/api/agents/cli/launch")
+def launch_cli_terminal(request: Request, payload: dict = Body(default={})):
+    """在服务器本机打开终端跑白名单登录/安装命令（仅限回环访问，不接受任意命令串）。"""
+    host = str((request.client.host if request.client else "") or "").strip().lower()
+    if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(status_code=403, detail="一键打开本机终端只允许本机访问")
+    cli_id = str(payload.get("cli_id") or "").strip().lower()
+    action = str(payload.get("action") or "").strip().lower()
+    prof = cli_registry.get_profile(cli_id)
+    if not prof or prof["id"] == "custom":
+        raise HTTPException(status_code=400, detail="不支持为这个 CLI 自动打开终端")
+    if action not in ("login", "install"):
+        raise HTTPException(status_code=400, detail="action 只能是 login 或 install")
+    cmd = str(prof.get(action) or "").strip()
+    if not cmd:
+        raise HTTPException(status_code=400, detail=f"{prof['label']} 没有对应的 {action} 命令")
+    if action == "login":
+        # 弹终端去登录前先清掉可能带着旧未登录态的常驻 CLI 子进程，登录完立刻生效
+        cli_session.shutdown()
+        if prof.get("workbuddy_bundled"):
+            st = cli_registry.resolve_exe("workbuddy")
+            if st.get("found") and st.get("path"):
+                cmd = f'"{st["path"]}"'
+    ok = procutil.open_terminal(cmd)
+    if not ok:
+        raise HTTPException(status_code=500, detail=f"未能弹出系统终端，请手动运行：{cmd}")
+    return {"ok": True, "command": cmd, "cli_id": cli_id, "action": action}
 
 
 def _with_model_options(agent: dict[str, Any]) -> dict[str, Any]:
@@ -129,6 +182,7 @@ def _with_model_options(agent: dict[str, Any]) -> dict[str, Any]:
     # 老配置仍在 agents.json 里。界面据此标「已停用 · 接法已移除」并且不再把它当候选，
     # 否则用户选到它才在对话里报「未知的助手类型」。
     row["supported"] = providers.supports(row)
+    row["prompt_only"] = providers.is_prompt_only(row)
     return row
 
 
@@ -179,7 +233,41 @@ async def test_agent(agent_id: str, payload: dict = Body(default={})):
         pass  # 测试期间被删掉的助手不影响本次结果回显
     return {"ok": ok, "latency_ms": int(result.get("latency_") or 0),
             "model": result.get("model") or "", "preview": result.get("preview") or "",
-            "reason": result.get("reason") or ""}
+            "reason": result.get("reason") or "",
+            "stages": result.get("stages"), "warning": result.get("warning") or "",
+            "degraded": bool(result.get("degraded"))}
+
+
+@router.post("/api/agents/test-draft")
+async def test_agent_draft(payload: dict = Body(default={})):
+    """未保存草稿的「测试连接」：按表单当前值发一句极短的话，不落盘、不建任务。
+
+    新建助手时还没有 id，`/api/agents/{id}/test` 够不着；用户填完 Key 第一个
+    动作往往就是点测试，静默没反应会被当成坏了。探测本身只读（一条 16 token
+    的对话），也不写 tested_at——保存后的真实测试才算数。
+    """
+    model = str(payload.get("model") or "")
+    # 温度/max_tokens 与保存后聊天同口径：草稿测绿、保存后因温度被拒
+    # 就是测试与聊天不同形状的老病（sanitize 做三态收敛：留空=不发送）
+    clean = agent_store.sanitize(payload)
+    agent = {
+        "id": "draft", "type": str(payload.get("type") or "openai-http"),
+        "base_url": str(payload.get("base_url") or ""),
+        "cli_id": str(payload.get("cli_id") or "").strip(),
+        "exec": str(payload.get("exec") or "").strip(),
+        "cli_args": str(payload.get("cli_args") or "").strip(),
+        "models": [model] if model else [],
+        "_key": str(payload.get("api_key") or ""),
+        "temperature": clean.get("temperature"),
+        "max_tokens": clean.get("max_tokens") or 0,
+    }
+    result = await providers.test(agent, model)
+    ok = bool(result.get("ok"))
+    return {"ok": ok, "latency_ms": int(result.get("latency_") or 0),
+            "model": result.get("model") or model, "preview": result.get("preview") or "",
+            "reason": result.get("reason") or "",
+            "stages": result.get("stages"), "warning": result.get("warning") or "",
+            "degraded": bool(result.get("degraded"))}
 
 
 @router.post("/api/agents/test-draft")
@@ -387,12 +475,18 @@ def _pick_agent(agent_id: str, canvas_id: str) -> dict[str, Any]:
     if agent is None:
         agent = _first_usable(agent_store.list_agents())   # 只取 enabled 且未删除的
     elif not providers.supports(agent):
-        # 绑定/点名的是一个已经撤掉的接法（豆包网页版）：别把「未知的助手类型」
+        # 绑定/点名的是一个已经撤掉的接法：别把「未知的助手类型」
         # 丢给对话窗，换成一句能照着做的话。
         raise HTTPException(
             status_code=400,
             detail="这个助手的接法已移除（网页版已不在 AI 助手里提供），"
                    "到「设置 → AI 助手」换一个接口型助手或新建一个。",
+        )
+    elif providers.is_prompt_only(agent):
+        raise HTTPException(
+            status_code=400,
+            detail="网页版大模型仅限画布提示词框（AI 扩写 / H3 适配 / 翻译 / 润色）使用，"
+                   "画布助手请改用 OpenAI 接口或本机 CLI。",
         )
     if agent is None:
         raise HTTPException(
@@ -404,13 +498,9 @@ def _pick_agent(agent_id: str, canvas_id: str) -> dict[str, Any]:
 
 
 def _first_usable(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """第一条**真能跑**的助手：站点撤了的老配置（豆包网页版）不能当兜底。
-
-    兜底选到一个不支持的接法，用户问一句才拿到「未知的助手类型」——那比他没配
-    助手还难查，因为界面上明明有一个启用的助手。
-    """
+    """第一条**真能跑**的画布助手：跳过已移除或仅限提示词的接法。"""
     for item in rows or []:
-        if providers.supports(item):
+        if providers.supports(item) and not providers.is_prompt_only(item):
             agent = agent_store.get_agent(str(item.get("id") or ""), raw=True)
             if agent is not None:
                 return agent
@@ -418,31 +508,27 @@ def _first_usable(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def _with_tool_protocol(context: str, canvas_id: str, agent: dict | None = None) -> str:
-    """把工具协议追加到画布上下文尾部。
+    """把工具协议追加到画布上下文尾部，按本轮有没有 native tools 二选一。
 
     以前上下文只有「画布概览 + 节点清单」，模型从没收到过工具名与参数格式，只能
-    凭先验猜 —— 猜出 `canvas.get` / `read_node` 这类不存在的名字，或者漏参数，
-    用户看到的就是「一问就报错」。协议说明放在服务端拼，好处是唯一来源：前端
-    换实现、老版本前端、第三方面板拿到的都是同一份契约。
+    凭先验猜。协议说明放在服务端拼，好处是唯一来源。
 
-    用 `dual=True` 而不是在「原生函数调用」和「文本围栏」之间二选一：这里拼
-    context 时 provider 还没跟上游握手，不知道这一轮 tools 会不会被拒。写死
-    围栏会和 provider 的 NATIVE_HINT 打架，模型折中成 ```json 代码块，前端
-    既执行不了、又把它原样贴出来（2026-11-23 现场）。
-
-    **本机 CLI 接法例外**（2026-12-12）：cli_agent 从不给函数清单，条件式的
-    「若已作为函数下发就直接发起函数调用」反而把模型引向原生工具分支——CLI
-    进程里工具执行被禁，调用会停在授权等一个永远不来的回包（整轮挂到超时）。
-    所以这条接法只发 fence-only 版（`dual=False`），与 cli_prompt.TOOL_RULE 同一口径。
+    二选一的判据在这里就能定：只有 openai-http 接法会下发 tools 参数
+    （且助手没关 native_tools），其余接法（本机 CLI / 网页版 / codex）从不
+    给函数清单，只发围栏版。条件式 dual 版已废弃——两套指令同框，模型会在
+    函数调用与围栏之间摇摆、折中成 ```json 块（2026-11-23 现场）。
+    上游中途拒绝 tools 时，provider 把 native 版整段换成围栏版再重发并
+    发 notice（openai_http），不在这里预留条件句。
     """
     if not canvas_id:
         return context            # 非画布会话不该被工具协议污染
-    if "【画布工具协议】" in context or "【工具调用规则】" in context:
+    if "【画布工具】" in context or "【画布工具协议】" in context \
+            or "【工具调用规则】" in context:
         return context            # 前端自己塞过就不再叠加，省 token
-    cli_only = bool(agent) and providers.kind_of(agent) == "cli_agent"
-    doc = proto.protocol_doc(agent_store.TOOL_GROUPS, dual=not cli_only)
+    native = bool(agent) and providers.kind_of(agent) == "openai_http" \
+        and agent.get("native_tools") is not False
+    doc = proto.protocol_doc(agent_store.TOOL_GROUPS, native=native)
     return (context + "\n\n" + doc).strip() if context else doc
-
 
 def _with_pipelines(context: str) -> str:
     """把「这台机器上定了哪几步、每步用哪家厂商」拼进上下文。
@@ -707,57 +793,9 @@ async def _event_stream(agent: dict[str, Any], message: str, history: list,
 
 @router.get("/api/agents/syscheck")
 def syscheck(limit: int = Query(default=3, ge=1, le=10)):
-    """agent 自诊断（学 dsh 的 deploy_check 思路）：只读体检，facts + 有序问题清单。
-
-    以前生成失败时助手只能说「失败了」，用户还得自己去任务中心翻原因。
-    这里把执行端状态、队列积压、最近失败任务聚成一份只读快照，每条问题都带
-    一句「怎么修」（复用 error_hints 的模式库），助手调 sys.check 就能按单处理，
-    不用再猜。
-    """
-    problems: list[dict[str, Any]] = []
-    facts: dict[str, Any] = {}
-
-    # 1) 执行端在线与队列：拿不到快照就是执行端无响应，这是第一优先级问题。
-    try:
-        snapshot = comfy.queue_snapshot()
-        running = len(snapshot.get("queue_running") or [])
-        pending = len(snapshot.get("queue_pending") or [])
-        facts["comfy"] = {"online": True, "running": running, "pending": pending}
-        if pending >= 3:
-            problems.append({
-                "level": "warn",
-                "problem": f"执行端队列积压 {pending} 个任务",
-                "fix": "等队列消化后再提新任务；不需要的到任务中心取消",
-            })
-    except Exception as exc:  # noqa: BLE001 - 体检不能 500，探测失败本身就是结论
-        diag.note("agent.syscheck.queue", exc)
-        facts["comfy"] = {"online": False}
-        problems.append({
-            "level": "error",
-            "problem": "ComfyUI 执行端无响应",
-            "fix": "到系统面板确认执行端已启动且地址可达，再重试生成",
-        })
-
-    # 2) 最近失败的任务：带原文报错 + error_hints 的修法，助手照单处理。
-    try:
-        data = task_store.search(status="failed", limit=limit)
-        rows = data.get("items") or []
-        facts["recent_failed"] = [
-            {"task_id": str(row.get("task_id") or ""), "name": str(row.get("name") or ""),
-             "error": str(row.get("error") or "")[:200]} for row in rows]
-        for row in rows:
-            err = str(row.get("error") or "")
-            problems.append({
-                "level": "warn",
-                "problem": "任务「%s」失败：%s" % (str(row.get("name") or row.get("task_id") or ""),
-                                                 err[:120] or "(无报错原文)"),
-                "fix": error_hints.hint_for(err) or "到任务中心看详情，确认入参后重试",
-            })
-    except Exception as exc:  # noqa: BLE001 - 任务账读不到不拦体检
-        diag.note("agent.syscheck.tasks", exc)
-
-    # 3) 显存余量探测失败不拦：free_memory 那套已有自己的守卫。
-    return {"ok": True, "facts": facts, "problems": problems}
+    """agent 自诊断：只读体检，facts + 有序问题清单（具体逻辑在 agent_syscheck）。"""
+    from . import agent_syscheck
+    return agent_syscheck.run(limit)
 
 
 @router.post("/api/agents/prewarm")
@@ -815,11 +853,19 @@ async def chat(payload: dict = Body(default={})):
                             agent_mentions.digest(mentions), sight["image_note"],
                             sight["plan"],
                             skill_packs.skill_digest(payload.get("skills")))
-    ctx = _with_tool_protocol(str(payload.get("context") or ""), canvas_id, agent)
-    # 流程配置要读盘：放线程池，别在 async 里做同步 IO（R7）。
-    ctx = await asyncio.to_thread(_with_pipelines, ctx)
-    # 技能包索引也要读盘（列已装的包），同样放线程池。
-    ctx = await asyncio.to_thread(_with_skill_packs, ctx)
+    # 只读问答（宠物助理等）显式 tools:false：不注入工具协议/流程/技能包，
+    # 也不下发 native tools。否则模型只发 step 工具调用不发正文，
+    # 不执行工具的前端只能看到空回复（宠物「一问三不知」现场）。
+    no_tools = payload.get("tools") is False or bool(payload.get("no_tools"))
+    if no_tools:
+        agent = {**agent, "native_tools": False}
+        ctx = str(payload.get("context") or "")
+    else:
+        ctx = _with_tool_protocol(str(payload.get("context") or ""), canvas_id, agent)
+        # 流程配置要读盘：放线程池，别在 async 里做同步 IO（R7）。
+        ctx = await asyncio.to_thread(_with_pipelines, ctx)
+        # 技能包索引也要读盘（列已装的包），同样放线程池。
+        ctx = await asyncio.to_thread(_with_skill_packs, ctx)
     ctx = agent_conduct.apply_conduct(ctx)
     stream = _event_stream(agent, text, history, sight["model"],
                            ctx, canvas_id, permission, sight["images"], sight["audios"])

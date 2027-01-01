@@ -64,6 +64,50 @@ def _size(value: Any) -> int:
     return int(text) if text.isdigit() else 0
 
 
+def _edition_of_name(name: str) -> str:
+    low = name.lower()
+    for kind in ("internal", "cloud", "open"):
+        if kind in low:
+            return kind
+    return ""
+
+
+def _github_assets(payload: dict) -> list[dict]:
+    """GitHub Release assets[] → files[]：digest 是 `sha256:<hex>`，直链可代下。"""
+    out = []
+    for item in payload.get("assets") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        url = str(item.get("browser_download_url") or "").strip()
+        if not name or not url.lower().startswith(("http://", "https://")):
+            continue
+        digest = str(item.get("digest") or "").strip().lower()
+        out.append({"name": name, "size": _size(item.get("size")),
+                    "sha256": sha256(digest.removeprefix("sha256:")),
+                    "edition": _edition_of_name(name),
+                    "urls": [{"kind": "direct", "url": url}]})
+    return out
+
+
+def plugins_of(payload: dict) -> list[dict]:
+    """清单 plugins[]：插件小版（0.3.x）独立于主干 patch 发布时的声明。"""
+    out = []
+    for item in (payload.get("plugins") if isinstance(payload, dict) else None) or []:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or "").strip()
+        ver = str(item.get("version") or item.get("release_version") or "").strip()
+        if not pid or not ver:
+            continue
+        url = str(item.get("url") or "").strip()
+        out.append({"id": pid, "name": str(item.get("name") or pid).strip(),
+                    "version": ver,
+                    "url": url if url.lower().startswith(("http://", "https://")) else "",
+                    "sha256": sha256(item.get("sha256"))})
+    return out
+
+
 def files_of(payload: dict) -> list[dict]:
     """把「包在哪」归一成 `files[]`，老形状当作唯一一条。
 
@@ -90,7 +134,13 @@ def files_of(payload: dict) -> list[dict]:
             "edition": str(item.get("edition") or "").strip().lower(),
             "urls": urls,
         })
-    if files or not isinstance(payload, dict):
+    if files:
+        return files
+    if isinstance(payload, dict):
+        assets = _github_assets(payload)
+        if assets:
+            return assets
+    if not isinstance(payload, dict):
         return files
     legacy = _urls(payload.get("urls"))
     if not legacy and payload.get("url"):
@@ -144,5 +194,8 @@ def order_by_edition(files: list[dict]) -> list[dict]:
     if not kind:
         return rows
     mine = [f for f in rows if str(f.get("edition") or "") == kind]
-    others = [f for f in rows if f not in mine]
-    return mine + others
+    generic = [f for f in rows if not str(f.get("edition") or "")]
+    # 他版包直接滤掉：开源版不该能下载内部包，云端版不装本地包（只提示镜像更新）
+    if kind == "cloud":
+        return []
+    return mine + generic

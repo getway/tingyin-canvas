@@ -166,8 +166,11 @@
     var height = panel.offsetHeight || 360;
     var width = panel.offsetWidth || 390;
     panel.style.top = Math.max(8, Math.min(box.bottom + 8, window.innerHeight - height - 8)) + 'px';
-    panel.style.right = Math.max(8, window.innerWidth - box.right) + 'px';
-    if (width > window.innerWidth - 16) panel.style.right = '8px';
+    /* 面板比铃铛右缘还宽时（移动端铃铛在顶栏左侧），只按铃铛右对齐会把
+       面板大半推到屏外左侧；right 必须钳到左缘 >= 8px。 */
+    var right = Math.max(8, window.innerWidth - box.right);
+    right = Math.min(right, Math.max(8, window.innerWidth - width - 8));
+    panel.style.right = right + 'px';
   }
 
   function close() {
@@ -261,7 +264,10 @@
     bind(document.getElementById(PANEL_ID));
     document.addEventListener('msg:changed', loadCount);
     loadCount();
-    setInterval(loadCount, 30000);
+    setInterval(function () { if (!document.hidden) loadCount(); }, 60000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) loadCount();
+    });
   }
 
   if (document.readyState === 'loading') {

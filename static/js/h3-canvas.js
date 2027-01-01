@@ -44,10 +44,28 @@ let MP_OPTIONS = [];           // [{ v: 0.7, t: '640P', d: true }]
 let MP_DEFAULT = 0.7;
 let IMG_OPTIONS = [];          // [{ v: '1024', t: '1K' }]
 let IMG_COUNTS = [1, 2, 4];
-/* 时长口径：标准档 5 / 10 / 15 秒，滑块与数字框覆盖 1–30s 的自定义值。
+/* 时长口径：标准档 5 / 10 / 15 秒，滑块与数字框覆盖 1 秒以上的自定义值。
    canvas_ui.json 的 video.duration 会整份覆盖这里（applyUiSpec），这份只是
-   接口没回来时的兜底，两处口径必须一致。 */
-let DURATION_UI = { min: 1, max: 30, step: 1, default: 5, options: [5, 10, 15], clamp: [1, 30] };
+   接口没回来时的兜底，两处口径必须一致。`max` 只是滑轨默认刻度（不是提交上限），
+   `clamp` 第二项为 null = 不设上限（2026-12-12 用户：「取消时长上限设置，有的
+   需要大于15s」）。 */
+let DURATION_UI = { min: 1, max: 30, step: 1, default: 5, options: [5, 10, 15], clamp: [1, null] };
+/* 记住上一次选的时长：新建视频节点 / 新段直接沿用它，不用每次重填
+   （2026-12-12 用户：「设置了一次以后还要再设置」）。补丁层（dock / 模型菜单）
+   用 window.__h3.lastDuration / rememberDuration 读写同一份。 */
+const LAST_DURATION_KEY = 'h3.lastDuration';
+function rememberedDuration() {
+  try {
+    const v = Number(localStorage.getItem(LAST_DURATION_KEY));
+    if (isFinite(v) && v > 0) return v;
+  } catch (e) { /* 隐私模式：落回默认 */ }
+  return Number(DURATION_UI.default) || 5;
+}
+function rememberDuration(v) {
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) return;
+  try { localStorage.setItem(LAST_DURATION_KEY, String(n)); } catch (e) { /* 同上 */ }
+}
 
 /* 默认工具（视频模板 / 音色模板 / 图片工具）也由接口给：这三处以前各有一份
  * 工作流文件名的副本，换默认模板要改好几个文件。 */
@@ -102,7 +120,8 @@ function needsSourceOf(m) {
   return m.needsSource === undefined ? isEditModel(m) : !!m.needsSource;
 }
 function defaultImageModel() {
-  return IMAGE_MODELS.find(m => m.default)
+  return IMAGE_MODELS.find(m => m.default && !needsSourceOf(m))
+    || IMAGE_MODELS.find(m => m.default)
     || IMAGE_MODELS.find(m => !needsSourceOf(m))
     || IMAGE_MODELS[0] || {};   // hardcode-ok: 清单没声明默认时才取首项，这里不存在「指定了 id 却查不到」
 }
@@ -111,7 +130,23 @@ function defaultImageModel() {
    以前这里写死 'krea2-edit'，Krea2 内置模板退役后新节点一建出来就绑着下架 id。 */
 function defaultEditImageModel() {
   const needs = IMAGE_MODELS.filter(m => m && needsSourceOf(m));
-  return needs.find(m => m.default) || needs[0] || {};
+  return needs.find(m => m.defaultEdit) || needs.find(m => m.default) || needs[0] || {};
+}
+/* 换过一次模型就把该类型（t2i / i2i / 视频 / 音频）的默认跟着改掉：后端已经把槽位默认
+   落进注册表，这里只同步手里的清单标记，下一个新建节点立刻用新默认，不用等刷新画布。 */
+function noteDefault(slot, catalogId, workflow) {
+  const id = String(catalogId || '');
+  if (!id && !workflow) return;
+  if (slot === 't2i' || slot === 'i2i') {
+    IMAGE_MODELS.forEach(m => {
+      const hit = !!id && String(m.catalogId || '') === id;
+      if (slot === 't2i') m.default = hit;
+      else m.defaultEdit = hit;
+    });
+    return;
+  }
+  if (slot === 'omniVideo' && workflow) VIDEO_TPL = String(workflow);
+  if (slot === 'audio' && workflow) VOICE_TPL = String(workflow);
 }
 /* 节点此刻的资源状态（模式 / 工具 / 冲突）由服务端算一份：/api/canvas/resources/resolve，
  * 补丁层 canvas-node-standard.js 把它存在 __nodeStd 里。卡片上的字必须跟着它说 ——
@@ -157,7 +192,7 @@ function applyImageTools(rows) {
       modes, needsSource: !!r.needs_source,
       // 契约声明了 batch_size → 张数一次进工作流；没声明 → 仍按老口径循环出图
       batchSupported: !!r.batch_supported,
-      catalogId: r.id, default: !!r.default, fromCatalog: true,
+      catalogId: r.id, default: !!r.default, defaultEdit: !!r.edit_default, fromCatalog: true,
       // 4K 等档位是否超出模型声明能力（WxH → over_cap）：与应用页同一份数据层口径
       sizeOverCap: r.size_over_cap || {},
       // 能不能挂基座 / LoRA 由目录的 request.base_lora 决定，前端不再按短名分支
@@ -634,12 +669,13 @@ function segOf(n, create) {
   if (!n) return null;
   if (!Array.isArray(n.segments) || !n.segments.length) {
     if (!create) return null;
+    const defDur = Number(n.duration) > 0 ? Number(n.duration) : rememberedDuration();
     n.segments = [{
       id: 'seg_' + (n.id || uid('n')).slice(-8), start: 0,
-      duration: Number(n.duration || 5) || 5,
+      duration: defDur,
       prompt: '', aspectRatio: n.aspectRatio || '16:9',
       megapixels: Number(n.megapixels || MP_DEFAULT) || MP_DEFAULT,
-      refs: [], result: null, results: [], trimIn: 0, trimOut: Number(n.duration || 5) || 5
+      refs: [], result: null, results: [], trimIn: 0, trimOut: defDur
     }];
     n.selectedSegmentId = n.segments[0].id;
   }
@@ -782,11 +818,15 @@ function thumbTierFor(px) {
   }
   return THUMB_TIERS[THUMB_TIERS.length - 1];
 }
-/* 卡片档位：cssW 是卡片 CSS 宽，s 是画布缩放（不传则取当前视图）。
+/* 卡片档位：cssW / cssH 是卡片 CSS 宽高（cssH 可省，按方卡算），s 是画布缩放。
+   w 档位限的是缩略图**长边**（app/media.py preview_width → PIL thumbnail），
+   不是宽度：竖卡 9:16 若按宽要档，96 档只拿到 54×96 的位图铺 91px 宽就糊。
+   所以按卡片屏上的较长边 × 缩放要长边像素；横卡 max=宽，与旧口径一致。
    远景 96 / 近景 800 是这条公式的自然结果，不是特例分支。 */
-function thumbTierForCard(cssW, s) {
+function thumbTierForCard(cssW, s, cssH) {
   const z = s == null ? ((state.view && state.view.s) || 1) : s;
-  return thumbTierFor(cssW * z);
+  const long = Math.max(Number(cssW) || 0, Number(cssH) || 0);
+  return thumbTierFor(long * z);
 }
 /* 唯一的真值出口：canvas-far-media.js 的远景阈值与最省档都从这里读，
    否则会出现「基线按 96 生成、补丁层还按 640 去降」的错位。 */
@@ -1209,12 +1249,15 @@ function cardSize(n) {
   if (kind === 'audio') return sized(n, 332, 168);
   return sized(n, 332, 220);
 }
-/* 手动拖过右下角缩放柄就用节点自己的尺寸（cardW/cardH），否则用默认卡片尺寸 */
+/* 手动拖过右下角缩放柄就用节点自己的尺寸（cardW/cardH），否则用默认卡片尺寸。
+   显式尺寸按实际值走：紧凑档竖卡宽可到 124（220×9/16），若仍按旧下限 160 算，
+   端口点比真实卡边外飘 36px，连线线头脱离卡片（2026-12-23「画布主题断线」）。
+   缺省尺寸的兜底下限只作用于没写 cardW/cardH 的节点。 */
 function sized(n, w, h) {
   const cw = Number(n && n.cardW), ch = Number(n && n.cardH);
   return {
-    w: Math.round(clamp(cw > 0 ? cw : w, 160, 1600)),
-    h: Math.round(clamp(ch > 0 ? ch : h, 100, 1600))
+    w: Math.round(cw > 0 ? clamp(cw, 40, 1600) : clamp(w, 160, 1600)),
+    h: Math.round(ch > 0 ? clamp(ch, 40, 1600) : clamp(h, 100, 1600))
   };
 }
 function cardKind(n) {
@@ -1503,6 +1546,11 @@ function applyView() {
     st.setProperty('--wf-a', (3.5 * k).toFixed(1) + 'px');
     st.setProperty('--wf-b', (24 * k).toFixed(1) + 'px');
     st.setProperty('--wf-off', (27.5 * k).toFixed(1) + 'px');
+    /* 连线命中宽按屏幕像素恒定（约 12px）：基线 CSS 写死 14 逻辑宽，缩到
+       10% 只剩 1.4 屏幕 px 根本点不中。逻辑宽 = clamp(12/缩放, 14, 500)，
+       下限保住常态手感、上限防全景下命中带互相吞没；renderWires 建命中层
+       时以 var(--wf-hit-w) 引用，这里随缩放更新。 */
+    st.setProperty('--wf-hit-w', clamp(12 / Math.max(v.s, 0.01), 14, 500).toFixed(1) + 'px');
   }
 }
 
@@ -1782,6 +1830,11 @@ function renderNodes() {
       nodeLayer.appendChild(el);
     }
     el.style.transform = `translate3d(${Number(n.x || 0)}px,${Number(n.y || 0)}px,0)`;
+    /* 刷新瞬间定宽：节点是 shrink-to-fit，底部提示词条 nowrap 长文本会把卡
+       横向撑成长条，直到 media-fit 扫描（120ms 后）才写回 cardW。
+       渲染当帧就按 cardSize 定宽，首帧即规范尺寸，不闪。 */
+    const wantW = cardSize(n).w + 'px';
+    if (el.style.width !== wantW) el.style.width = wantW;
     const html = nodeHTML(n);
     if (el._html !== html) { el.innerHTML = html; el._html = html; }
     el.classList.toggle('sel', state.selId === n.id);
@@ -1790,6 +1843,7 @@ function renderNodes() {
   [...nodeLayer.children].forEach(el => { if (!keep.has(el.dataset.id)) el.remove(); });
   nudgeVideoFrames();
   stampImageSizes();
+  stampVideoMeta();
 }
 
 /* 只刷新选中态，不重建节点内容（点击/关面板时用） */
@@ -1829,6 +1883,31 @@ function fetchImageSize(url) {
   imageSizePending.set(url, task);
   return task;
 }
+/* 节点框底下一行：比例 · 清晰度档名 · 时长（十六进制/短边/块数都按当前值说人话）。
+   未出片的生成节点也摆上，出片后由媒体适配补丁按视频真实像素改比例那一栏。 */
+function nodeMetaText(n) {
+  if (!n) return '';
+  const kind = cardKind(n);
+  if (kind === 'video') {
+    const isGen = isVideoGen(n);
+    const parts = [aspectOf(n)];
+    if (isGen) {
+      parts.push(h3Pixels(mpOf(n)));
+      parts.push(`${durationOf(n)}s`);
+    }
+    return parts.join(' · ');
+  }
+  if (kind === 'image' && (n.type === 'image')) {
+    const parts = [];
+    const ar = n.aspectRatio || '';
+    if (ar && ar !== '原图') parts.push(ar);
+    const lg = Number(n.imgLong || 0);
+    if (lg > 0) parts.push(IMG_OPTIONS.find(o => Math.abs(Number(o.v) - lg) < 1)?.t || (lg + 'px'));
+    if (Number(n.imgCount) > 1) parts.push(`${Number(n.imgCount)} 张`);
+    return parts.join(' · ');
+  }
+  return '';
+}
 /* 给任意容器里带 data-size-for 的角标填分辨率 */
 function stampSizes(root) {
   const scope = root || document;
@@ -1843,7 +1922,7 @@ function stampSizes(root) {
   });
 }
 
-/* 图片卡片右上角写真实像素 */
+/* 图片与视频卡片右上角写真实像素（视频优先读 /api/media-size，无 ffprobe 时退回 videoWidth） */
 function stampImageSizes() {
   nodeLayer.querySelectorAll('.h3-media img').forEach(img => {
     const tag = img.parentElement.querySelector('[data-size]');
@@ -1857,6 +1936,82 @@ function stampImageSizes() {
       else img.addEventListener('load', done, { once: true });
     }
     if (url) fetchImageSize(url).then(v => { if (v && tag.isConnected) tag.textContent = imageSizeText(v); });
+  });
+  nodeLayer.querySelectorAll('.h3-media video[src]').forEach(vid => {
+    const tag = vid.parentElement && vid.parentElement.querySelector('[data-size]');
+    if (!tag) return;
+    const url = vid.getAttribute('src') || '';
+    const fillMeta = () => {
+      if (vid.videoWidth && vid.videoHeight && tag.isConnected) {
+        const v = { w: vid.videoWidth, h: vid.videoHeight };
+        imageSizeCache.set(url, v);
+        tag.textContent = imageSizeText(v);
+      }
+    };
+    if (vid.videoWidth && vid.videoHeight) fillMeta();
+    else vid.addEventListener('loadedmetadata', fillMeta, { once: true });
+    if (url) fetchImageSize(url).then(v => { if (v && tag.isConnected) tag.textContent = imageSizeText(v); });
+  });
+}
+
+/* 视频素材卡的「比例徽标 + 分辨率」：素材不是生成节点，aspectOf(n) 只会落到默认
+   16:9，852×640 的 4:3 原片也被标成 16:9、右上角只写 "—"（2026-12-16 用户现场）。
+   改读 /api/media-size 的真实像素（视频走 ffprobe）；读不到时退用封面图比例。 */
+const videoMetaCache = new Map();     // url -> {w,h,ar} | null
+const videoMetaPending = new Map();   // url -> Promise
+function fetchVideoMeta(url) {
+  if (!url) return Promise.resolve(null);
+  if (videoMetaCache.has(url)) return Promise.resolve(videoMetaCache.get(url));
+  if (videoMetaPending.has(url)) return videoMetaPending.get(url);
+  const probePoster = () => new Promise(resolve => {
+    const im = new Image();
+    im.onload = () => resolve(im.naturalWidth && im.naturalHeight
+      ? { w: 0, h: 0, ar: im.naturalWidth / im.naturalHeight } : null);
+    im.onerror = () => resolve(null);
+    im.src = thumbUrlFor(url, 200);
+  });
+  const task = fetch('/api/media-size?url=' + encodeURIComponent(url))
+    .then(r => (r.ok ? r.json() : null))
+    .then(d => (d && d.width && d.height ? { w: d.width, h: d.height, ar: d.width / d.height } : null))
+    .catch(() => null)
+    .then(v => v || probePoster())
+    .then(v => { videoMetaCache.set(url, v || null); videoMetaPending.delete(url); return v || null; })
+    .catch(() => { videoMetaPending.delete(url); return null; });
+  videoMetaPending.set(url, task);
+  return task;
+}
+/* 像素宽高 → 习惯比例名；差 2.5% 以内吸附常见档，否则约分成 a:b */
+function ratioLabelOfDims(w, h) {
+  const sw = Number(w), sh = Number(h);
+  if (!sw || !sh) return '';
+  const r = sw / sh;
+  const COMMON = [['16:9', 16 / 9], ['9:16', 9 / 16], ['4:3', 4 / 3], ['3:4', 3 / 4],
+    ['1:1', 1], ['3:2', 1.5], ['2:3', 2 / 3], ['21:9', 21 / 9]];
+  let label = '', best = 0.025;
+  for (const [name, cr] of COMMON) {
+    const d = Math.abs(r - cr) / cr;
+    if (d <= best) { best = d; label = name; }
+  }
+  if (label) return label;
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const z = gcd(Math.round(sw), Math.round(sh)) || 1;
+  return `${Math.round(sw / z)}:${Math.round(sh / z)}`;
+}
+function stampVideoMeta() {
+  nodeLayer.querySelectorAll('[data-vmeta-for]').forEach(tag => {
+    const url = tag.dataset.vmetaFor;
+    if (!url) return;
+    const kind = tag.dataset.vmetaKind;
+    const apply = v => {
+      if (!tag.isConnected) return;
+      if (kind === 'size') { if (v && v.w) tag.textContent = imageSizeText(v); return; }
+      if (!v) { tag.textContent = '—'; return; }
+      if (v.w) tag.textContent = ratioLabelOfDims(v.w, v.h);
+      else if (v.ar) tag.textContent = ratioLabelOfDims(v.ar, 1);
+    };
+    const known = videoMetaCache.get(url);
+    if (known !== undefined) { apply(known); return; }
+    fetchVideoMeta(url).then(apply);
   });
 }
 
@@ -1883,6 +2038,8 @@ function nudgeVideoFrames() {
   });
 }
 
+/* 提示词预览展开态（仅内存，见 nodeHTML text 分支） */
+const promptOpenIds = new Set();
 function nodeHTML(n) {
   const kind = cardKind(n);
   const size = cardSize(n);
@@ -1891,25 +2048,35 @@ function nodeHTML(n) {
 
   let body = '';
   if (kind === 'text') {
-    body = `<div class="h3-card" style="width:${size.w}px"><div class="h3-node-text">${esc(promptOf(n) || '空提示词')}</div></div>`;
+    /* 长提示词默认折叠只显 2 行（CSS line-clamp），展开态记在内存 Set 里：
+       重渲染不丢、不写进画布数据；短提示词不给按钮，卡面与原来一致。 */
+    const ptxt = promptOf(n) || '';
+    const pLong = ptxt.length > 48 || ptxt.split('\n').length > 2;
+    const pOpen = pLong && promptOpenIds.has(n.id);
+    body = `<div class="h3-card" style="width:${size.w}px"><div class="h3-node-text${pOpen ? ' open' : ''}"><span class="h3-node-text-in">${esc(ptxt || '空提示词')}</span></div>`
+      + (pLong ? `<button class="h3-prompt-fold" data-prompt-fold title="${pOpen ? '收起提示词预览' : '展开看完整提示词'}">${pOpen ? '收起 ▴' : `展开全文（${ptxt.length} 字）▾`}</button>` : '')
+      + `</div>`;
   } else if (kind === 'video') {
     const url = media?.url || '';
-    const dims = isVideoGen(n) ? `${h3Pixels(mpOf(n))}` : '';
+    const knownPx = url ? imageSizeCache.get(url) : null;
+    /* 有成片时优先显示真实像素分辨率（与滑动对比一致，派生/放大视频也不再显示「—」）；
+       未出片的生成节点仍显示预设档位（如 480p · 0.4MP）。 */
+    const dims = knownPx ? imageSizeText(knownPx) : (isVideoGen(n) ? `${h3Pixels(mpOf(n))}` : '');
     const verCount = isVideoGen(n) ? segVersions(n).length : 0;
     /* 封面用 webp 预览图（几十 KB），视频本身 preload="none"：
        一张画布动辄上百个镜头节点，全量拉 metadata 时每个 video 都要发一次 range 请求，
        首屏能拖到三四秒；有了封面就不必先把所有视频的头部读一遍。
        档位同卡片图（见 thumbTierForCard）：近景按卡片屏幕像素吸附，远景 96，
        高清值留 data-poster-lg 给放大时恢复。 */
-    const posterLg = url ? thumbUrlFor(url, thumbTierForCard(size.w, 1)) : '';
-    const poster = url ? thumbUrlFor(url, thumbTierForCard(size.w)) : '';
+    const posterLg = url ? thumbUrlFor(url, thumbTierForCard(size.w, 1, size.h)) : '';
+    const poster = url ? thumbUrlFor(url, thumbTierForCard(size.w, null, size.h)) : '';
     body = `<div class="h3-card">
       <div class="h3-media" style="width:${size.w}px;height:${size.h}px">
         ${url ? `<div class="h3-fit-bg" style="background-image:url(&quot;${esc(poster || url)}&quot;)"></div>` : ''}
         ${url ? `<video src="${esc(url)}"${poster && poster !== url ? ` poster="${esc(poster)}"${posterLg !== poster ? ` data-poster-lg="${esc(posterLg)}"` : ''}` : ''} loop playsinline preload="none" data-nudge></video>`
         : `<div class="h3-ph">${ICON.video}<span>待生成视频</span></div>`}
         <span class="h3-tag tl">${esc(aspectOf(n))}</span>
-        <span class="h3-tag tr">${esc(dims || '—')}</span>
+        <span class="h3-tag tr"${url ? ' data-size' : ''}>${esc(dims || '—')}</span>
         ${verCount > 0 ? `<button class="h3-tag br h3-ver-badge${verCount > 1 ? '' : ' single'}" data-hist="${esc(n.id)}" title="${verCount > 1 ? `查看 ${verCount} 个版本` : '当前 1 个版本，再出片会自动保留为新版本'}">${verCount} 版</button>` : ''}
         ${url ? `<div class="h3-playbar">
           <button data-play data-icon="play" title="播放 / 暂停">${ICON.play}</button>
@@ -1922,13 +2089,15 @@ function nodeHTML(n) {
   } else if (kind === 'audio') {
     const url = media?.url || '';
     const voice = isVoiceGen(n);
+    const needRef = voice ? voiceNeedsRef(n) : false;
+    const toolTag = voice ? voiceToolLabel(n) : '音频';
     const verCount = voice && Array.isArray(n.history) ? n.history.length : 0;
     body = `<div class="h3-card">
       <div class="h3-media h3-audio" style="width:${size.w}px;height:${size.h}px">
         ${url
         ? `<div class="h3-audio-ico">${ICON.audio}</div><audio src="${esc(url)}" controls preload="metadata"></audio>`
-        : `<div class="h3-ph">${ICON.audio}<span>${voice ? '待生成语音 · 先接一条参考音色' : '空音频节点'}</span></div>`}
-        <span class="h3-tag tl">${voice ? '音色克隆' : '音频'}</span>
+        : `<div class="h3-ph">${ICON.audio}<span>${voice ? (needRef ? '待生成语音 · 先接一条参考音色' : '待生成音乐 · 写风格描述就能出歌') : '空音频节点'}</span></div>`}
+        <span class="h3-tag tl">${esc(toolTag)}</span>
         ${verCount > 1 ? `<span class="h3-tag br">${verCount} 版</span>` : ''}
       </div></div>`;
   } else {
@@ -1941,8 +2110,8 @@ function nodeHTML(n) {
        已零留白，这层模糊底只兜清单外比例。用同一张缩略图放大模糊铺底，
        主体照旧完整 contain；缩略图 img 已经请求过，背景层零额外请求。
        档位同主图（thumbTierForCard）：远景 96 也够铺这层 blur(20px) 的底。 */
-    const thumbLg = url ? thumbUrlFor(url, thumbTierForCard(size.w, 1)) : '';
-    const thumb = url ? thumbUrlFor(url, thumbTierForCard(size.w)) : '';
+    const thumbLg = url ? thumbUrlFor(url, thumbTierForCard(size.w, 1, size.h)) : '';
+    const thumb = url ? thumbUrlFor(url, thumbTierForCard(size.w, null, size.h)) : '';
     body = `<div class="h3-card">
       <div class="h3-media" style="width:${size.w}px;height:${size.h}px">
         ${url ? `<div class="h3-fit-bg" style="background-image:url(&quot;${esc(thumb)}&quot;)"></div>` : ''}
@@ -1972,6 +2141,7 @@ function nodeHTML(n) {
     </div>
     ${body}
     ${kind === 'text' ? '' : '<span class="h3-resize" data-resize title="拖动调整大小"></span>'}
+    ${(() => { const meta = nodeMetaText(n); return meta ? `<div class="h3-node-meta" title="比例 · 清晰度 · 时长（出片后按真实像素刷新）">${esc(meta)}</div>` : ''; })()}
     <span class="h3-port in" data-port="in"></span>
     <span class="h3-port out" data-port="out"></span>
     ${running ? `<div class="h3-badge-run" style="border-radius:14px"><div class="h3-spin"></div><span>生成中 ${Math.round((Date.now() - running.startedAt) / 1000)}s</span></div>` : ''}`;
@@ -2049,6 +2219,9 @@ function renderWires() {
       line.setAttribute('class', 'h3-wire');
       const hit = document.createElementNS(SVGNS, 'path');
       hit.setAttribute('class', 'h3-wire-hit');
+      /* 命中宽走 applyView 按缩放写的 --wf-hit-w（屏幕恒定约 12px），
+         不再吃基线 CSS 写死的 14 逻辑宽（低缩放点不中） */
+      hit.style.strokeWidth = 'var(--wf-hit-w, 14px)';
       hit.setAttribute('data-wire', c.id);
       hit.addEventListener('mouseenter', () => line.classList.add('hover'));
       hit.addEventListener('mouseleave', () => line.classList.remove('hover'));
@@ -2183,6 +2356,8 @@ function closePanel() {
   state.panelId = '';
   $('#panel').hidden = true;
   $('#popover').hidden = true;
+  const vxPop = document.getElementById('voiceExPop');
+  if (vxPop) vxPop.hidden = true;
   paintSelection();
 }
 
@@ -2212,6 +2387,10 @@ function renderPanel() {
   } else if (isVoiceGen(n)) {
     tools.push(toolBtn('audio', ICON.audio, '上传音色'));
     tools.push(toolBtn('pick', ICON.image, '画布参考'));
+    /* 音色示例（音色设计类工具的 examples.prompts）：点开小菜单，填入或复制。
+       按钮是否出现由菜单渲染时按目录条目动态判断（没有示例的工具点了也白点，
+       干脆不摆）。 */
+    tools.push(toolBtn('voiceex', ICON.sparkle, '音色示例'));
   } else {
     tools.push(toolBtn('template', ICON.text, '六段式'));
   }
@@ -2287,9 +2466,17 @@ function renderPanel() {
     paramPill.textContent = `${aspectOf(n)} · ${h3Pixels(mpOf(n))} · ${durationOf(n)}s`;
     renderRefPill(n, up);
   } else if (isVoiceGen(n)) {
-    modelPill.innerHTML = `<b>${esc(VOICE_TOOL.short || '音色克隆')}</b><span style="opacity:.55">本地 · 参考音色</span>`;
-    modelPill.title = VOICE_TOOL.label || (n.workflow || VOICE_TPL);
-    paramPill.textContent = up.audios.length ? `参考音色 ${up.audios.length} 条` : '未接参考音色';
+    /* 音频节点不止音色克隆：音乐生成（text-to-music）空手就能跑、只有时长/歌词参数。
+       胶囊文案按目录条目与契约 declaration 走，不按工具名写死某一类。 */
+    const row = voiceModelRow(n);
+    const needRef = voiceNeedsRef(n, row);
+    const toolName = voiceToolLabel(n, row);
+    modelPill.innerHTML = `<b>${esc(toolName)}</b><span style="opacity:.55">本地 · ${needRef ? '参考音色' : '音乐生成'}</span>`;
+    modelPill.title = (row && row.label) || VOICE_TOOL.label || (n.workflow || VOICE_TPL);
+    const durSecs = voiceDurationOf(n, row);
+    paramPill.textContent = needRef
+      ? (up.audios.length ? `参考音色 ${up.audios.length} 条` : '未接参考音色')
+      : (durSecs ? `时长 ${durSecs}s` : '音乐生成');
     renderRefPill(n, up);
   } else if (kind === 'image') {
     const im = imageModelOf(n);
@@ -2335,7 +2522,7 @@ function renderPanel() {
       refPill.style.display = 'none';
     }
   }
-  $('#runBtn').disabled = kind === 'text' || (isVoiceGen(n) && !up.audios.length);
+  $('#runBtn').disabled = kind === 'text' || (isVoiceGen(n) && voiceNeedsRef(n) && !up.audios.length);
   $('#runBtn').classList.toggle('busy', !!(state.running[n.id]));
   paintPanelRun(n.id);
   panelH = 0;
@@ -2366,6 +2553,13 @@ function renderRefPill(n, up) {
     return;
   }
   if (isVoiceGen(n)) {
+    /* 音乐生成（audio.ttm）不吃参考素材：参考计数整颗收起来，不把「缺失」挂成红灯 */
+    if (!voiceNeedsRef(n)) {
+      pill.style.color = '';
+      pill.title = '';
+      pill.style.display = 'none';
+      return;
+    }
     const ok = up.audios.length > 0;
     pill.style.color = ok ? '' : 'var(--h3-warn)';
     pill.title = '音色克隆需要一条参考音频（3-15 秒；本节点只用第一条）';
@@ -2421,14 +2615,14 @@ function renderHistory(n, kind) {
     const cur = (nodeImages(n)[0] || {}).url || '';
     box.hidden = false;
     box.innerHTML = `
-      <div class="h3-hist-head"><b>生成历史</b><em>${list.length} 条语音 · 选中一条设为当前</em></div>
+      <div class="h3-hist-head"><b>生成历史</b><em>${list.length} 条音频 · 选中一条设为当前</em></div>
       <div class="h3-voice-list">
         ${list.slice().reverse().map(h => `<div class="h3-voice-item${h.url === cur ? ' on' : ''}">
-          <div class="h3-voice-top"><b>${esc(h.name || '语音')}</b><span>${h.ts ? new Date(h.ts).toLocaleString('zh-CN', { hour12: false }) : ''}</span></div>
+          <div class="h3-voice-top"><b>${esc(h.name || '音频')}</b><span>${h.ts ? new Date(h.ts).toLocaleString('zh-CN', { hour12: false }) : ''}</span></div>
           <audio src="${esc(h.url)}" controls preload="none"></audio>
           <div class="h3-voice-foot">
             <em title="${esc(h.prompt || '')}">${esc(String(h.prompt || '').slice(0, 70))}</em>
-            <button data-voice-rerun="${esc(h.url)}" title="用这条的台词再生成一版">重新生成</button>
+            <button data-voice-rerun="${esc(h.url)}" title="用这条的提示词/台词再生成一版">重新生成</button>
             <button data-voice-use="${esc(h.url)}"${h.url === cur ? ' disabled' : ''}>${h.url === cur ? '当前' : '设为当前'}</button>
           </div>
         </div>`).join('')}
@@ -3788,6 +3982,125 @@ function scheduleFrame(o) {
   });
 }
 
+/* 节点拖动阈值（屏幕 px）：阈值内算点击，手抖 1px 也能打开面板（平移早有
+   3px 阈值，节点拖动以前 mousemove 一动就 moved=true）。 */
+const DRAG_THRESHOLD_PX = 4;
+/* 拖动吸附：离其他节点边/中心线 6 屏幕 px 内吸住并画参考线，Alt 临时禁用。
+   世界坐标容差按缩放反补、封顶 24：全景下节点只有几 px，容差不封顶会
+   把节点吸到几百 px 外的线上去。 */
+const SNAP_SCREEN_PX = 6;
+let snapGuideEls = null;
+function hideSnapGuides() {
+  if (!snapGuideEls) return;
+  snapGuideEls.v.style.display = 'none';
+  snapGuideEls.h.style.display = 'none';
+}
+function paintSnapGuides(gx, gy) {
+  if (!snapGuideEls) {
+    const mk = () => {
+      const d = document.createElement('div');
+      d.style.cssText = 'position:absolute;pointer-events:none;z-index:6;'
+        + 'background:rgba(110,168,255,.85);display:none';
+      $('#board').appendChild(d);
+      return d;
+    };
+    snapGuideEls = { v: mk(), h: mk() };
+  }
+  const s = state.view.s || 1;
+  const v = snapGuideEls.v, h = snapGuideEls.h;
+  if (gx != null) {
+    v.style.display = 'block';
+    v.style.left = (state.view.x + gx * s) + 'px';
+    v.style.top = '0'; v.style.width = '1px'; v.style.height = '100%';
+  } else v.style.display = 'none';
+  if (gy != null) {
+    h.style.display = 'block';
+    h.style.top = (state.view.y + gy * s) + 'px';
+    h.style.left = '0'; h.style.height = '1px'; h.style.width = '100%';
+  } else h.style.display = 'none';
+}
+/* 吸附候选线在按下时算好（拖动中其他节点不动）：每节点的左/中/右、上/中/下 */
+function snapLinesFor(id) {
+  const xs = [], ys = [];
+  state.nodes.forEach(o => {
+    if (o.id === id) return;
+    const r = rectOf(o);
+    xs.push(r.x, r.x + r.w / 2, r.x + r.w);
+    ys.push(r.y, r.y + r.h / 2, r.y + r.h);
+  });
+  return { xs, ys };
+}
+function snapDragPos(d, n, nx, ny) {
+  const r = rectOf(n);
+  const tol = Math.min(24, SNAP_SCREEN_PX / Math.max(state.view.s || 1, 0.01));
+  let bx = null, by = null;
+  for (const line of d.snapXs || []) {
+    for (const off of [0, r.w / 2, r.w]) {
+      const delta = line - (nx + off);
+      if (Math.abs(delta) <= tol && (!bx || Math.abs(delta) < Math.abs(bx.delta))) bx = { delta, line };
+    }
+  }
+  for (const line of d.snapYs || []) {
+    for (const off of [0, r.h / 2, r.h]) {
+      const delta = line - (ny + off);
+      if (Math.abs(delta) <= tol && (!by || Math.abs(delta) < Math.abs(by.delta))) by = { delta, line };
+    }
+  }
+  return {
+    x: Math.round(nx + (bx ? bx.delta : 0)),
+    y: Math.round(ny + (by ? by.delta : 0)),
+    gx: bx ? bx.line : null,
+    gy: by ? by.line : null
+  };
+}
+
+/* 拖线悬停提示：目标端口高亮（.h3-port.hot）+ 可连接性（兼容绿框 /
+   不兼容红框 + 原因跟随光标）。以前悬停任何节点都只亮 drop-target，
+   重复边/成环要松手才知道连不上。 */
+let wireHintEl = null;
+function clearWireHover() {
+  document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+  document.querySelectorAll('.h3-port.hot').forEach(el => el.classList.remove('hot'));
+  document.querySelectorAll('.h3-node[data-wire-bad]').forEach(el => {
+    el.style.outline = '';
+    delete el.dataset.wireBad;
+  });
+  if (wireHintEl) wireHintEl.hidden = true;
+}
+function paintWireHover(hoverId, from, to, reverse, cx, cy) {
+  clearWireHover();
+  if (!wireHintEl) {
+    wireHintEl = document.createElement('div');
+    wireHintEl.style.cssText = 'position:fixed;z-index:90;pointer-events:none;'
+      + 'background:rgba(28,28,33,.94);border:1px solid rgba(255,255,255,.22);'
+      + 'color:#fff;font-size:12px;padding:4px 9px;border-radius:7px;white-space:nowrap';
+    document.body.appendChild(wireHintEl);
+  }
+  let text = '松手在空白处新建并连接';
+  let bad = false;
+  if (hoverId) {
+    const reason = connectReason(from, to);
+    const el = document.getElementById('n_' + hoverId);
+    if (reason) {
+      bad = true;
+      text = reason + '，松手不会连接';
+      if (el) { el.dataset.wireBad = '1'; el.style.outline = '2px solid rgba(255,92,92,.85)'; }
+    } else {
+      text = '松手完成连线';
+      if (el) {
+        el.classList.add('h3-drop-target');
+        const port = el.querySelector(reverse ? '.h3-port.out' : '.h3-port.in');
+        if (port) port.classList.add('hot');
+      }
+    }
+  }
+  wireHintEl.textContent = text;
+  wireHintEl.style.borderColor = bad ? 'rgba(255,92,92,.65)' : 'rgba(255,255,255,.22)';
+  wireHintEl.style.left = (cx + 14) + 'px';
+  wireHintEl.style.top = (cy + 16) + 'px';
+  wireHintEl.hidden = false;
+}
+
 function bindBoard() {
   const board = $('#board');
 
@@ -3801,9 +4114,10 @@ function bindBoard() {
     const wasMoved = !!(drag && drag.moved);
     if (dragWire) {
       dragWire = null;
-      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      clearWireHover();
       renderWires();
     }
+    hideSnapGuides();
     cardResize = null;
     drag = null;
     board.classList.remove('panning');
@@ -3842,7 +4156,17 @@ function bindBoard() {
       const n = nodeById(nodeEl.dataset.id);
       if (!n) return;
       const p0 = screenToWorld(e.clientX, e.clientY);
-      drag = { id: n.id, dx: p0.x - n.x, dy: p0.y - n.y, moved: false, isBtn: !!e.target.closest('button') };
+      /* 多选批量拖动（多选补丁层）时被抓节点归这里、其余归补丁层
+         按同一位移走：吸附只挪被抓的那个会把整组相对位置扯歪，故多选不吸附 */
+      const msel = window.__msel && window.__msel.selection ? window.__msel.selection() : [];
+      const multi = msel.length > 1 && msel.indexOf(n.id) >= 0;
+      const lines = multi ? { xs: [], ys: [] } : snapLinesFor(n.id);
+      drag = {
+        id: n.id, dx: p0.x - n.x, dy: p0.y - n.y, moved: false,
+        sx: e.clientX, sy: e.clientY, multi,
+        snapXs: lines.xs, snapYs: lines.ys,
+        isBtn: !!e.target.closest('button')
+      };
       return;
     }
     if (e.target.closest('.h3-fab') || e.target.closest('.h3-empty-in')) return;
@@ -3863,11 +4187,16 @@ function bindBoard() {
       const w = lastWorld;
       dragWire.d = dragWire.reverse ? wirePathD(w, anchor) : wirePathD(anchor, w);
       const hoverEl = e.target.closest('.h3-node');
-      const hoverId = hoverEl && hoverEl.dataset.id !== dragWire.from ? hoverEl.dataset.id : '';
+      /* 源节点自身也算悬停：connectReason 给「不能连到自己」，比误报空白新建准 */
+      const hoverId = hoverEl ? hoverEl.dataset.id : '';
       if (hoverId !== (dragWire.hover || '')) {
-        document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
-        if (hoverId) { const el = document.getElementById('n_' + hoverId); if (el) el.classList.add('h3-drop-target'); }
         dragWire.hover = hoverId;
+        const from = dragWire.reverse ? hoverId : dragWire.from;
+        const to = dragWire.reverse ? dragWire.from : hoverId;
+        paintWireHover(hoverId, from, to, dragWire.reverse, e.clientX, e.clientY);
+      } else if (wireHintEl && !wireHintEl.hidden) {
+        wireHintEl.style.left = (e.clientX + 14) + 'px';
+        wireHintEl.style.top = (e.clientY + 16) + 'px';
       }
       scheduleFrame({ wires: true });
       return;
@@ -3898,10 +4227,22 @@ function bindBoard() {
     }
     const n = nodeById(drag.id);
     if (!n) return;
+    if (!drag.moved) {
+      if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < DRAG_THRESHOLD_PX) return;
+      drag.moved = true;
+    }
     const p = screenToWorld(e.clientX, e.clientY);
-    n.x = Math.round(p.x - drag.dx);
-    n.y = Math.round(p.y - drag.dy);
-    drag.moved = true;
+    let nx = Math.round(p.x - drag.dx);
+    let ny = Math.round(p.y - drag.dy);
+    if (e.altKey || drag.multi) {
+      hideSnapGuides();
+    } else {
+      const snapped = snapDragPos(drag, n, nx, ny);
+      nx = snapped.x; ny = snapped.y;
+      paintSnapGuides(snapped.gx, snapped.gy);
+    }
+    n.x = nx;
+    n.y = ny;
     const el = document.getElementById('n_' + n.id);
     if (el) el.style.transform = `translate3d(${n.x}px,${n.y}px,0)`;
     scheduleFrame({ wires: true, panel: true });
@@ -3924,7 +4265,7 @@ function bindBoard() {
     if (dragWire) {
       const wire = dragWire;
       dragWire = null;
-      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      clearWireHover();
       renderWires();
       const tgt = e.target.closest('.h3-node');
       if (tgt) {
@@ -3945,6 +4286,7 @@ function bindBoard() {
     const isBtn = !!drag.isBtn;
     const id = drag.id;
     drag = null;
+    hideSnapGuides();
     $('#board').classList.remove('panning');
     if (wasPan) {
       if (!moved) { closePanel(); state.selId = ''; paintSelection(); }
@@ -3988,6 +4330,11 @@ function bindBoard() {
     const n = nodeById(el.dataset.id); if (!n) return;
     e.stopPropagation();
     if (e.target.closest('[data-resize]')) return;
+    if (e.target.closest('[data-prompt-fold]')) {
+      if (promptOpenIds.has(n.id)) promptOpenIds.delete(n.id); else promptOpenIds.add(n.id);
+      renderNodes();
+      return;
+    }
     if (e.target.closest('[data-del]')) { deleteNode(n.id); return; }
     if (e.target.closest('[data-fit]')) { state.selId = n.id; renderNodes(); fitTo(n); return; }
     if (e.target.closest('[data-expand]')) { const m = videoResultOf(n); if (m) openLightbox(m.url, 'video'); return; }
@@ -4102,17 +4449,74 @@ function fitTo(n) {
   applyView(); placePanel();
 }
 
+/* 连线校验口径（与补丁层 canvas-asset-bridge.js::linkReason 同一套理由文案）：
+   返回 '' 表示可以连。基线以前只防重复边、允许成环——执行图成环会让上游
+   参考素材自引用，资产桥早就拦了，拖线这条路却能绕过去。 */
+function connectReason(from, to) {
+  if (!from || !to) return '连线端点无效';
+  if (from === to) return '不能连到自己';
+  if (state.connections.some(c => c.from === from && c.to === to)) return '这条连线已存在';
+  const adj = new Map();
+  state.connections.forEach(c => {
+    if (!adj.has(c.from)) adj.set(c.from, []);
+    adj.get(c.from).push(c.to);
+  });
+  const seen = new Set([to]);
+  const stack = [to];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (cur === from) return '这条连线会造成循环';
+    (adj.get(cur) || []).forEach(nx => { if (!seen.has(nx)) { seen.add(nx); stack.push(nx); } });
+  }
+  return '';
+}
 function connect(from, to) {
-  if (!from || !to || from === to) return;
-  if (state.connections.some(c => c.from === from && c.to === to)) { toast('这条连线已存在'); return; }
+  const reason = connectReason(from, to);
+  if (reason) { toast(reason, reason !== '这条连线已存在'); return false; }
   state.connections.push({ id: uid('conn'), from, to });
   render(); scheduleSave();
   toast('已连接');
+  return true;
 }
+/* 带「撤销」按钮的 toast：#toast 本体 pointer-events:none，按钮自己开回来。
+   普通 toast() 写 textContent 会把按钮一并清掉，不会残留。 */
+function toastUndo(msg, onUndo) {
+  const t = $('#toast');
+  t.textContent = msg;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = '撤销';
+  b.style.cssText = 'pointer-events:auto;margin-left:10px;padding:2px 10px;'
+    + 'border-radius:6px;border:1px solid rgba(255,255,255,.4);'
+    + 'background:transparent;color:#fff;cursor:pointer;font:inherit';
+  b.onclick = () => {
+    clearTimeout(toast._t);
+    t.classList.remove('show');
+    onUndo();
+  };
+  t.appendChild(b);
+  t.classList.remove('err');
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), 6000);
+}
+/* 删连线（双击 / 右键菜单 / 选中后 Delete 都走这里）：删完给 6 秒撤销窗口，
+   恢复的是原连线对象（id 与位置不变）；Ctrl+Z 撤销栈照旧可用。
+   以前双击直接删、无任何提示，第一步操作时撤销栈还没有前态，等于不可恢复。 */
 function removeConnection(id) {
-  state.connections = state.connections.filter(c => c.id !== id);
+  const idx = state.connections.findIndex(c => c.id === id);
+  if (idx < 0) return;
+  const conn = state.connections[idx];
+  state.connections.splice(idx, 1);
   state.wireSel = '';
   render(); scheduleSave();
+  toastUndo('已删除连线', () => {
+    if (state.connections.some(c => c.id === conn.id
+      || (c.from === conn.from && c.to === conn.to))) return;
+    state.connections.splice(Math.min(idx, state.connections.length), 0, conn);
+    render(); scheduleSave();
+    toast('已恢复连线');
+  });
 }
 function deleteNode(id) {
   const n = nodeById(id);
@@ -4326,16 +4730,27 @@ async function composeUpscaleBody(url, scale, n, kind) {
   return plan;
 }
 
+function upscaleBindingLabel(isVideo, factor) {
+  const slotId = isVideo ? 'video.upscale' : 'image.upscale';
+  const links = window.__toolLinks;
+  const binding = links && typeof links.sync === 'function' ? links.sync(slotId) : null;
+  const raw = String((binding && binding.app && (binding.app.label || binding.app.name)) || '').trim();
+  if (!raw) return `放大 ×${factor}`;
+  return /×\d|\b\d+x\b/i.test(raw) ? raw : `${raw} ×${factor}`;
+}
+
 async function submitVosr2(nodeId, scale, url) {
   const n = nodeById(nodeId);
   if (!n || !url) throw new Error('这个节点还没有可放大的素材');
   const kind = guessKind(url);
   if (kind === 'audio') throw new Error('音频不支持分辨率放大');
+  const isVideo = kind === 'video';
   // 放大只认 ×2 / ×3：菜单与 agent 同口径，越界落 2
   const factor = Number(scale) === 3 ? 3 : 2;
+  const label = upscaleBindingLabel(isVideo, factor);
   /* 先落占位卡，再去上传底图 + 组装请求（这两步本身就要几秒）：
-     用户点下放大就该在画布上看到「放大 ×2 · 生成中」，而不是盯着不动的画布。 */
-  const out = addUpscalePlaceholder(n, factor, false);
+     只在新生成的占位卡上显示「生成中」，绝不把原节点也标成生成中。 */
+  const out = addUpscalePlaceholder(n, factor, isVideo, label);
   setRunning(out.id, true);
   render();
   scheduleSave();
@@ -4348,10 +4763,10 @@ async function submitVosr2(nodeId, scale, url) {
     });
     addVosr2Pending({
       taskId: task.task_id, nodeId: n.id, outId: out.id, scale: factor,
-      kind: kind, startedAt: Date.now()
+      kind: kind, label: label, startedAt: Date.now()
     });
     return { taskId: task.task_id, nodeId: n.id, outId: out.id, scale: factor,
-             kind: kind, done: !!task.done };
+             kind: kind, label: label, done: !!task.done };
   } catch (err) {
     /* 提交都没成，占位卡不能留在画布上冒充「在跑」 */
     dropUpscalePlaceholder(out.id);
@@ -4366,8 +4781,10 @@ async function finishVosr2(taskId, onDone) {
   const factor = info ? info.scale : 2;
   const isVideo = info ? (info.kind === 'video') : false;
   const outId = info && info.outId ? info.outId : '';
+  const label = (info && info.label) || upscaleBindingLabel(isVideo, factor);
   const n = info ? nodeById(info.nodeId) : null;
-  const showRun = n && isVideoGen(n);
+  /* 有新占位卡时只在新卡上显示生成中，不再把原节点也标成生成中 */
+  const showRun = !outId && n && isVideoGen(n);
   if (showRun) setRunning(n.id, true);
   if (outId) setRunning(outId, true);
   try {
@@ -4375,9 +4792,9 @@ async function finishVosr2(taskId, onDone) {
     if (st.status === 'failed') throw new Error(st.error || '放大失败');
     const result = st.status === 'succeeded' ? (st.result || {}) : await waitTask(taskId, runProgressHook(outId));
     if (!n) throw new Error('放大任务的原节点已经不在画布上');
-    placeVosr2Result(n, result, factor, isVideo, outId);
+    placeVosr2Result(n, result, factor, isVideo, outId, label);
     if (typeof onDone === 'function') { try { onDone(n.id); } catch (e) { } }
-    toast(`放大完成（×${factor}）`);
+    toast(`${label} 完成`);
   } catch (err) {
     dropUpscalePlaceholder(outId);
     throw err;
@@ -4397,27 +4814,25 @@ async function runVosr2(nodeId, scale, url) {
   if (kind === 'audio') return toast('音频不支持分辨率放大', true);
   const factor = Number(scale) === 3 ? 3 : 2;
   const isVideo = kind === 'video';
-  toast(`${isVideo ? '视频' : '图片'}放大 ×${factor}（用「画布工具」里绑的应用）…`);
-  const showRun = isVideoGen(n);
+  const label = upscaleBindingLabel(isVideo, factor);
+  toast(`${label}（已创建新节点）…`);
   let taskId = '';
   let outId = '';
-  if (showRun) setRunning(n.id, true);
   try {
     const submitted = await submitVosr2(nodeId, scale, url);
     taskId = submitted.taskId;
     outId = submitted.outId || '';
     const result = await waitTask(taskId, runProgressHook(outId));
-    placeVosr2Result(n, result, factor, isVideo, outId);
+    placeVosr2Result(n, result, factor, isVideo, outId, submitted.label || label);
     clearVosr2Pending(taskId);
     render();
     scheduleSave();
-    toast(`放大完成（×${factor}）`);
+    toast(`${submitted.label || label} 完成`);
   } catch (err) {
     if (taskId) clearVosr2Pending(taskId);
     dropUpscalePlaceholder(outId);
     toast('放大失败：' + err.message, true);
   } finally {
-    if (showRun) setRunning(n.id, false);
     if (outId) setRunning(outId, false);
   }
 }
@@ -4517,6 +4932,14 @@ function wireContextMenu(id, cx, cy) {
 
 function openWireDropMenu(cx, cy, wire) {
   const p = screenToWorld(cx, cy);
+  /* 松手在空白 = 就地新建并自动连上：每一项都必须真连上。旧版反向「新建视频
+     片段」与正向「新建提示词节点」只建不连，用户拖了线却得到一个孤节点。 */
+  const spawn = (make) => () => {
+    const n = make(p.x, p.y);
+    if (!n) return;
+    if (wire.reverse) connect(n.id, wire.from);
+    else connect(wire.from, n.id);
+  };
   openContextMenu(cx, cy, wire.reverse
     ? [
       {
@@ -4526,16 +4949,13 @@ function openWireDropMenu(cx, cy, wire) {
           $('#fileImage').click();
         }
       },
-      { label: '新建视频片段', onClick: () => addVideoNodeAt(p.x, p.y) }
+      { label: '新建提示词节点并连接', onClick: spawn(addPromptNodeAt) },
+      { label: '新建视频片段并连接', onClick: spawn(addVideoNodeAt) }
     ]
     : [
-      {
-        label: '新建视频片段并连接', onClick: () => {
-          const n = addVideoNodeAt(p.x, p.y);
-          if (n) connect(wire.from, n.id);
-        }
-      },
-      { label: '新建提示词节点', onClick: () => addPromptNodeAt(p.x, p.y) }
+      { label: '新建视频片段并连接', onClick: spawn(addVideoNodeAt) },
+      { label: '新建图片生成并连接', onClick: spawn((x, y) => addImageGenNodeAt(x, y)) },
+      { label: '新建提示词节点并连接', onClick: spawn(addPromptNodeAt) }
     ]);
 }
 
@@ -4545,16 +4965,24 @@ let nodeClipAt = 0;       // 内存副本的时间戳，用来和 localStorage /
 let serverClip = null;    // 最近一次从服务端读到的剪贴板（右键菜单可用性用）
 
 /* ------------------------------ 撤销 / 重做 ------------------------------ */
-/* 内存快照版：节点 + 连线的深拷贝，右键菜单 / Ctrl+Z / Shift+Ctrl+Z 触发。
+/* 内存快照版：节点 + 连线 + 分组的深拷贝，右键菜单 / Ctrl+Z / Shift+Ctrl+Z 触发。
    覆盖建删节点、连线、拖动、改提示词等一切 state 变化；不入 _versions（那是
    手动永久留档），也不依赖 _backups（那是保存前自动留的服务端备份）。
-   上限 40 步，够覆盖一次排版/整理的全部中间态。 */
+   上限 40 步，够覆盖一次排版/整理的全部中间态。
+   分组（settings.canvasGroups，补丁层 canvas-groups.js 的唯一真源）必须一起进
+   快照：删掉组内节点后分组补丁会把成员摘掉、空组整组消失，只恢复 nodes 的话
+   节点回来了却不在组里（2026-12-18 审查）。groups 为 null 表示当时还没有
+   canvasGroups 这个键，恢复时要把键删掉，而不是留一份后来的分组。 */
 const undoStack = [];
 const redoStack = [];
 const UNDO_LIMIT = 40;
 
+function snapGroups() {
+  const set = state.canvas && state.canvas.settings;
+  return set && Array.isArray(set.canvasGroups) ? set.canvasGroups : null;
+}
 function snapState() {
-  return JSON.stringify({ nodes: state.nodes, connections: state.connections });
+  return JSON.stringify({ nodes: state.nodes, connections: state.connections, groups: snapGroups() });
 }
 function undoPush() {
   const snap = snapState();
@@ -4567,6 +4995,11 @@ function undoApply(snap) {
   const data = JSON.parse(snap);
   state.nodes = data.nodes;
   state.connections = data.connections;
+  if ('groups' in data && state.canvas) {
+    if (!state.canvas.settings || typeof state.canvas.settings !== 'object') state.canvas.settings = {};
+    if (Array.isArray(data.groups)) state.canvas.settings.canvasGroups = data.groups;
+    else delete state.canvas.settings.canvasGroups;
+  }
   if (state.panelId && !nodeById(state.panelId)) { state.panelId = ''; $('#panel').hidden = true; }
   if (state.selId && !nodeById(state.selId)) state.selId = '';
   render(); scheduleSave();
@@ -4604,8 +5037,8 @@ function genParamsOf(n, media) {
   } else if (isVoiceGen(n)) {
     const last = (Array.isArray(n.history) ? n.history[n.history.length - 1] : null) || {};
     Object.assign(gen, {
-      model: last.model || voiceToolName(),
-      workflow: n.workflow || VOICE_TPL,
+      model: last.model || voiceToolLabel(n),
+      workflow: (n.customModel && n.customModel.id) || n.workflow || VOICE_TPL,
       seed: last.seed != null ? last.seed : seed
     });
   } else {
@@ -4698,7 +5131,9 @@ function clipGraph(id) {
    _pending / running / 进度这类运行期字段不带，粘过来是干净的待生成节点。 */
 function clipboardPayload(n) {
   const copy = JSON.parse(JSON.stringify(n));
-  ['_pending', 'running', 'error', 'progress', 'taskId'].forEach(k => { delete copy[k]; });
+  /* _clipTask：补丁层复制运行中节点时附带的「任务认领」（见 canvas-clip-deps.js），
+     粘出来的新节点必须干净，不带任何运行期痕迹。 */
+  ['_pending', 'running', 'error', 'progress', 'taskId', '_clipTask'].forEach(k => { delete copy[k]; });
   return copy;
 }
 
@@ -4755,6 +5190,11 @@ async function readClipBox() {
 }
 
 function copyNode(id) {
+  /* 补丁层接管复制（canvas-clip-deps.js，基线偏移 AGENTS §7.1 第 16 处）：
+     复制前让用户选「仅选中节点 / 连同全部上游依赖」，并把进行中的任务抄进剪贴板。
+     补丁缺席（老页面）时照旧走下面这份「单节点 + 一级上游素材」。 */
+  if (window.__clipDeps && typeof window.__clipDeps.copy === 'function'
+    && window.__clipDeps.copy([id])) return;
   const box = clipGraph(id);
   if (!box) return;
   nodeClipboard = box.nodes[0];   // localStorage 写失败时的兜底
@@ -4814,10 +5254,15 @@ async function pasteNodeAt(p) {
     map.set(src.id, n.id);
     added.push(n);
   });
-  // 整组一起避开已有节点：反复粘贴同一份不会叠在原来的位置
-  for (let i = 0; i < 50 && added.some(n => state.nodes.some(o =>
-    Math.abs(Number(o.x || 0) - n.x) < 8 && Math.abs(Number(o.y || 0) - n.y) < 8)); i++) {
-    added.forEach(n => { n.x += 34; n.y += 34; });
+  /* 整组一起避开已有节点（内部相对布局不动）：按整组包围盒找最近空位，
+     反复粘贴同一份不会叠在原来的位置、也不会压住邻居半张卡。 */
+  if (added.length) {
+    const bx = Math.min(...added.map(n => n.x));
+    const by = Math.min(...added.map(n => n.y));
+    const bw = Math.max(...added.map(n => n.x + (Number(n.w) || 332))) - bx;
+    const bh = Math.max(...added.map(n => n.y + (Number(n.h) || 244))) - by;
+    const spot = freeSpotAt(bx, by, bw, bh);
+    added.forEach(n => { n.x += spot.x - bx; n.y += spot.y - by; });
   }
   state.nodes.push(...added);
   (box.connections || []).forEach(c => {
@@ -4825,8 +5270,20 @@ async function pasteNodeAt(p) {
     if (!from || !to) return;
     state.connections.push({ ...c, id: uid('c'), from, to });
   });
+  /* 补丁层：副本带着复制时仍在跑的任务（_clipTask）就接回同一条任务，
+     进度与产物继续长在新节点上（canvas-clip-deps.js；§7.1 第 16 处）。 */
+  try {
+    if (window.__clipDeps && typeof window.__clipDeps.afterPaste === 'function') {
+      window.__clipDeps.afterPaste(added, map, box);
+    }
+  } catch (e) { /* 补丁层出错不影响粘贴本身 */ }
   const rootNew = map.get(anchorId) || added[0].id;
   state.selId = rootNew;
+  /* 多选集跟随新节点（2026-12-18 QA）：不跟的话粘贴完按 Delete/拖动
+     还作用在旧选中集上。补丁层 __msel.set 只收活节点，基线偏移见 AGENTS §7.1。 */
+  try {
+    if (window.__msel && window.__msel.set) window.__msel.set(added.map(n => n.id));
+  } catch (e) { /* 多选补丁没加载时单选照旧 */ }
   render(); scheduleSave(); openPanel(rootNew);
   const refs = added.length - 1;
   toast('已粘贴' + (KIND_LABEL[cardKind(nodeById(rootNew))] || '节点')
@@ -4849,7 +5306,7 @@ window.addEventListener('keydown', e => {
     if (ctxEl && !ctxEl.hidden) { closeContextMenu(); return; }
     if (dragWire) {
       dragWire = null;
-      document.querySelectorAll('.h3-node.h3-drop-target').forEach(el => el.classList.remove('h3-drop-target'));
+      clearWireHover();
       renderWires();
       return;
     }
@@ -5007,6 +5464,7 @@ function bindPanel() {
     if (act === 'expand') { runPromptTask(n, 'expand'); return; }
     if (act === 'adapt') { runPromptTask(n, 'adapt'); return; }
     if (act === 'pick') openPicker(n);
+    if (act === 'voiceex') { toggleVoiceExMenu(); return; }
     if (act === 'camera') insertText(n, '镜头运动：缓慢推近（dolly in），35mm 手持轻微呼吸感，浅景深，人物锁定在画面中央偏左。');
     if (act === 'style') {
       /* 有风格组件就开选择器（项目/单节点两档），没有就退回旧行为：
@@ -5220,6 +5678,22 @@ function bindPanel() {
   bindPanelDrag();
   bindPanelResize();
 
+  /* 音色示例菜单：行内委托（填入/复制），点外关闭 */
+  const vxPop = document.getElementById('voiceExPop');
+  if (vxPop) {
+    vxPop.addEventListener('click', e => {
+      const cp = e.target.closest('[data-vx-copy]');
+      if (cp) { e.stopPropagation(); copyVoiceExample(parseInt(cp.dataset.vxCopy, 10)); return; }
+      const fill = e.target.closest('[data-vx-fill]');
+      if (fill) { e.stopPropagation(); fillVoiceExample(parseInt(fill.dataset.vxFill, 10)); }
+    });
+    document.addEventListener('click', e => {
+      if (vxPop.hidden) return;
+      if (e.target.closest('#voiceExPop') || e.target.closest('[data-tool="voiceex"]')) return;
+      vxPop.hidden = true;
+    });
+  }
+
   $('#fileImage').addEventListener('change', e => onFilesPicked(e, 'image'));
   $('#fileAudio').addEventListener('change', e => onFilesPicked(e, 'audio'));
 }
@@ -5234,6 +5708,82 @@ function insertText(n, text) {
   box.focus();
   scheduleSave();
 }
+
+/* ============ 音色示例（音色设计类工具的 examples.prompts） ============
+   菜单挂在「音色示例」工具按钮下：每条示例一行，点行填入提示词、点「复制」只复制。
+   示例清单只读目录条目（voiceModelRow），没有示例的工具打开菜单直接提示没有。 */
+function voiceExamplesOf(n) {
+  const row = voiceModelRow(n);
+  const prompts = (row && row.examples && Array.isArray(row.examples.prompts))
+    ? row.examples.prompts : [];
+  return prompts.filter(it => it && String(it.prompt || '').trim());
+}
+
+function closeVoiceExMenu() {
+  const pop = $('#voiceExPop');
+  if (pop) pop.hidden = true;
+}
+
+function toggleVoiceExMenu() {
+  const pop = $('#voiceExPop');
+  if (!pop) return;
+  if (!pop.hidden) { pop.hidden = true; return; }
+  const n = nodeById(state.panelId);
+  if (!n) return;
+  const list = voiceExamplesOf(n);
+  if (!list.length) {
+    toast('当前音频工具没有示例提示词');
+    return;
+  }
+  pop.innerHTML = '<div class="vx-head"><b>音色示例</b><span>点一条填入提示词 · 点「复制」只复制文本</span></div>'
+    + list.map((it, i) => '<div class="vx-row">'
+      + '<button type="button" class="vx-item" data-vx-fill="' + i + '" title="' + esc(String(it.prompt)) + '">'
+      + '<b>' + esc(String(it.title || ('示例 ' + (i + 1)))) + '</b>'
+      + '<span>' + esc(String(it.prompt).slice(0, 88)) + '</span></button>'
+      + '<button type="button" class="vx-copy" data-vx-copy="' + i + '">复制</button>'
+      + '</div>').join('');
+  pop.hidden = false;
+  /* 定位到「音色示例」按钮下方，右缘不出屏 */
+  const btn = document.querySelector('#panelTools [data-tool="voiceex"]');
+  if (btn) {
+    const r = btn.getBoundingClientRect();
+    const pw = pop.offsetWidth || 320;
+    let left = clamp(r.left, 16, innerWidth - pw - 16);
+    let top = r.bottom + 8;
+    if (top + pop.offsetHeight > innerHeight - 16) top = Math.max(64, r.top - pop.offsetHeight - 8);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  }
+}
+
+async function copyVoiceExample(index) {
+  const n = nodeById(state.panelId);
+  if (!n) return;
+  const item = voiceExamplesOf(n)[index];
+  if (!item) return;
+  const text = String(item.prompt || '');
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('音色描述已复制');
+  } catch (e) {
+    toast('复制失败，请手动选中文本', true);
+  }
+}
+
+function fillVoiceExample(index) {
+  const n = nodeById(state.panelId);
+  if (!n) return;
+  const item = voiceExamplesOf(n)[index];
+  if (!item) return;
+  closeVoiceExMenu();
+  setPromptText(n, String(item.prompt || ''));
+  setPromptOf(n, String(item.prompt || ''));
+  updatePromptFoot();
+  $('#promptBox').focus();
+  scheduleSave();
+  toast('已填入「' + String(item.title || '示例') + '」');
+}
+
 async function insertTemplate(n) {
   const box = $('#promptBox');
   if (promptTextOf(box).trim()) {
@@ -5450,13 +6000,23 @@ function togglePopover() {
 }
 
 /* 标准时长档（5 / 10 / 15 秒，来自 canvas_ui.json 的 video.duration.options）。
-   面板上只摆真能选到的档：声明值越界就过滤掉，滑块负责 1–30s 的自定义值。 */
+   面板上只摆真能选到的档：声明值越界就过滤掉，滑块与数字框负责自定义值。
+   时长不设上限（2026-12-12 用户：「取消时长上限设置，有的需要大于15s」），
+   这里的 max 只是滑轨的默认刻度。 */
 function durPresets() {
   const rows = Array.isArray(DURATION_UI.options) && DURATION_UI.options.length
     ? DURATION_UI.options : [5, 10, 15];
   const lo = Number(DURATION_UI.min) || 1;
-  const hi = Number(DURATION_UI.max) || 30;
+  const hiRaw = DURATION_UI.max;
+  const hi = (hiRaw === null || hiRaw === undefined || !isFinite(Number(hiRaw)))
+    ? Infinity : Number(hiRaw);
   return rows.map(Number).filter(v => Number.isFinite(v) && v >= lo && v <= hi);
+}
+/* 滑轨刻度上限：至少是配置值，当前值超过它时跟着抬高（不再有硬上限） */
+function durSliderMax(dur) {
+  const base = Number(DURATION_UI.max) || 30;
+  const cur = Number(dur) || 0;
+  return Math.max(base, Math.ceil(cur / 10) * 10);
 }
 
 function renderPopover(n) {
@@ -5497,6 +6057,7 @@ function renderPopover(n) {
   }
   if (kind === 'video') {
     const mp = mpOf(n), dur = durationOf(n), ar = aspectOf(n);
+    const sliderMax = durSliderMax(dur);
     pop.innerHTML = `
       <div class="h3-pop-sec"><label>比例</label>
         <div class="h3-pop-grid" style="grid-template-columns:repeat(4,1fr)">
@@ -5516,8 +6077,8 @@ function renderPopover(n) {
         <div class="h3-pop-grid" style="grid-template-columns:repeat(3,1fr)">
           ${durPresets().map(v => `<button class="h3-opt${Math.abs(v - dur) < 0.001 ? ' on' : ''}" data-dur-preset="${v}">${v}s</button>`).join('')}
         </div>
-        <input class="h3-slider" type="range" min="${DURATION_UI.min}" max="${DURATION_UI.max}" step="${DURATION_UI.step || 1}" value="${dur}" data-dur>
-        <div class="h3-slider-row"><span>${DURATION_UI.min}s</span><b>${dur}s</b><span>${DURATION_UI.max}s</span></div>
+        <input class="h3-slider" type="range" min="${DURATION_UI.min}" max="${sliderMax}" step="${DURATION_UI.step || 1}" value="${dur}" data-dur>
+        <div class="h3-slider-row"><span>${DURATION_UI.min}s</span><b>${dur}s</b><span>${sliderMax}s</span></div>
         <div class="h3-frame-note" data-frame-note>H3 实际 ${h3FramePlan(dur).frames} 帧 · ${h3FramePlan(dur).seconds}s（17k+5 网格）</div>
       </div>
       <div class="h3-pop-sec"><label>声音</label>
@@ -5597,6 +6158,7 @@ function renderPopover(n) {
       if (Number.isFinite(v)) {
         const s = segOf(n, true);
         s.duration = v; s.trimOut = v; n.duration = v;
+        rememberDuration(v);
       }
     }
     if (btn.dataset.ar) {
@@ -5650,6 +6212,7 @@ function renderPopover(n) {
     const v = Number(slider.value);
     const s = segOf(n, true);
     s.duration = v; s.trimOut = v; n.duration = v;
+    rememberDuration(v);
     slider.nextElementSibling.querySelector('b').textContent = v + 's';
     const note = pop.querySelector('[data-frame-note]');
     if (note) {
@@ -6010,9 +6573,12 @@ async function uploadFiles(files, kind) {
       const name = data.files?.[0]?.comfy_name;
       if (!name) throw new Error('上传失败');
       const url = `/api/view?filename=${encodeURIComponent(name)}&type=input`;
+      /* 落点避让：基准位压住已有节点时挪到最近空位（逐个 push，后面的
+         自动避开前面的）；基准位本身空着时原样落，不漂移 */
+      const spot = freeSpotAt(baseX + i * 340, baseY, 332, 244);
       const node = {
         id: uid(fk === 'audio' ? 'aud' : fk === 'video' ? 'vid' : 'img'),
-        type: 'image', x: baseX + i * 340, y: baseY,
+        type: 'image', x: spot.x, y: spot.y,
         w: 332, h: 244,
         nodeKind: 'asset',   // 上传的就是素材，不是生成节点（用户口径 2026-11-08）
         images: [{ url, kind: fk, name: f.name, origin: 'upload' }],
@@ -6036,6 +6602,25 @@ async function uploadFiles(files, kind) {
 }
 
 /* ------------------------------- 生成链路 -------------------------------- */
+/* 种子：>0 = 固定（复用同一颗）；0 / 空 / 负数 = 随机（与 app/h3_engine/seed.py 同一约定）。
+ * 固定种子落点：视频节点优先当前段 seg.seed（没建段时读节点 n.seed），
+ * 图片 / 语音节点写 n.seed。0 不当固定值用 —— 后端 resolve 会把 0 重抽成随机，
+ * 记录下来的种子就和实际跑的对不上。 */
+function fixedSeedOf(n, seg) {
+  const raw = seg && seg.seed != null && seg.seed !== '' ? seg.seed
+    : (n && n.seed != null && n.seed !== '' ? n.seed : 0);
+  const v = Number(raw);
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+}
+/* 一次提交用的种子：固定 → 复用（offset 给一次循环出多张用，第 2 张起 +1，
+ * 免得固定种子时循环出同一张）；随机 → 抽 1..max（不抽 0，见上）。 */
+function pickSeed(n, seg, max, offset) {
+  const cap = Number(max) > 1 ? Math.floor(Number(max)) : 4294967295;
+  const fixed = fixedSeedOf(n, seg);
+  if (fixed > 0) return ((fixed - 1 + (Number(offset) || 0)) % cap) + 1;
+  return Math.floor(Math.random() * (cap - 1)) + 1;
+}
+
 async function runCurrent() {
   const n = nodeById(state.panelId);
   if (!n) return;
@@ -6056,7 +6641,7 @@ async function runCurrent() {
  *   ① n.runError = 原因 → 面板 panelError 与 dock 的 .nd-error 行照常显示
  *     （这两处本来就渲染 runError，只是「提交前就 return 的拦截」没写它）；
  *   ② __cgp.error 把失败钉在卡上（已有产物 = 右上角角标；空卡 = 红条），
- *     与 canvas-model-menu watchPoll、__mt.markFailed 同一个落点。
+ *     与 canvas-model-menu watchPoll、媒体工具层的 markFailed 同一个落点。
  * 调用方负责先写 n.runError 再喊这个，还是直接把这个当唯一出口都行。 */
 function markRunFailed(n, message, opts) {
   const msg = String(message == null ? '' : message).replace(/\s+/g, ' ').trim() || '生成失败';
@@ -6226,28 +6811,79 @@ function voiceToolName() {
   return VOICE_TOOL.short || VOICE_TOOL.label || '音色克隆';
 }
 
-/* 语音结果落节点：当前版本 + 历史列表 + 运行日志（首次生成与刷新恢复共用） */
+/* 音频节点当前要跑的工具行（目录条目）：customModel（菜单里选过）优先，
+   其次 n.workflow，没写过走默认音频模板 VOICE_TPL。目录还没回来时返回 null。 */
+function voiceModelRow(n) {
+  if (!n) return null;
+  const cm = (n.customModel && n.customModel.id) ? n.customModel : null;
+  const key = cm ? cm.id : (n.workflow || VOICE_TPL);
+  if (!key || !window.__cmm || typeof window.__cmm.spec !== 'function') return null;
+  try { return window.__cmm.spec(key) || null; } catch (err) { return null; }
+}
+
+/* 目录没加载到就补拉一次（对齐 dock 参数条的 reload 口径），再取不到按老口径兜底。 */
+async function voiceRowOf(n) {
+  let row = voiceModelRow(n);
+  if (!row && window.__cmm && typeof window.__cmm.reload === 'function') {
+    try { await window.__cmm.reload(); } catch (err) { /* 目录读不到按老口径 */ }
+    row = voiceModelRow(n);
+  }
+  return row;
+}
+
+/* 这条音频工具要不要参考音色：契约 request 带素材落点（source 或 refs）才要。
+   音乐生成（audio.ttm）的 request 只有 params、没有素材槽，空手就能跑；
+   目录查不到时按老的音色克隆口径兜底（不能把缺参考误判成能跑）。 */
+function voiceNeedsRef(n, row) {
+  const r = row !== undefined ? row : voiceModelRow(n);
+  if (!r) return true;
+  const req = r.request || {};
+  return !!(req.refs || (req.params && req.params.source));
+}
+
+/* 音频工具在界面 / 历史里的名字：目录 short → label，目录没有才退回默认模板名。 */
+function voiceToolLabel(n, row) {
+  const r = row !== undefined ? row : voiceModelRow(n);
+  if (r && (r.short || r.label || r.id)) return String(r.short || r.label || r.id);
+  return voiceToolName();
+}
+
+/* 音乐工具的时长：画布没有时长胶囊，值存在 customParams；没改过吃目录默认 / 模板预填。 */
+function voiceDurationOf(n, row) {
+  const r = row !== undefined ? row : voiceModelRow(n);
+  const d = (r && r.params && r.params.duration_seconds) || {};
+  const c = (n && n.customParams) ? n.customParams.duration_seconds : undefined;
+  const raw = (c !== undefined && c !== null && c !== '') ? c
+    : (d.default !== undefined && d.default !== null ? d.default : d.template);
+  const v = Number(raw);
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+/* 音频结果落节点：当前版本 + 历史列表 + 运行日志（首次生成与刷新恢复共用） */
 function applyVoiceResult(n, result, started, seed, prompt, refUrl) {
   const outs = pickOutputs(result, 'audio');
   if (!outs.length) throw new Error('工作流没有返回音频');
   const url = outs[0];
   const runMs = Math.max(0, Date.now() - (started || Date.now()));
   const secs = Math.round(runMs / 1000);
+  const toolName = voiceToolLabel(n);
   const ref = refUrl || (upstreamMedia(n.id).audios[0] || {}).url || '';
-  n.images = [{ url, kind: 'audio', name: `音色克隆 · ${secs}s` }];
+  const prev = Array.isArray(n.history) ? n.history.length : 0;
+  n.images = [{ url, kind: 'audio', name: `${toolName} · ${secs}s` }];
   n.history = Array.isArray(n.history) ? n.history : [];
   n.history.push({
     url, prompt: prompt || '', seed, ts: Date.now(),
-    name: `语音 v${n.history.length + 1}`,
-    model: voiceToolName(), ref, runMs
+    name: `${toolName} v${prev + 1}`,
+    model: toolName, ref, runMs
   });
   n.runStatus = 'succeeded';
   n.lastRunSecs = secs;
+  if (Number.isFinite(seed)) n.lastSeed = seed;   // 上一版种子：随机模式下也能一键复用
 
   if (!Array.isArray(state.canvas.logs)) state.canvas.logs = [];
   state.canvas.logs.unshift({
     status: 'success', createdAt: Date.now(), prompt: prompt || '',
-    model: voiceToolName(), seed, outputs: [url],
+    model: toolName, seed, outputs: [url],
     refs: ref ? [ref] : [], runMs,
     nodeType: 'voice', unit: nodeTitle(n)
   });
@@ -6256,12 +6892,16 @@ function applyVoiceResult(n, result, started, seed, prompt, refUrl) {
 }
 
 async function runVoice(n) {
-  if (state.running[n.id]) return toast('这条语音正在生成中');
+  if (state.running[n.id]) return toast('这条音频正在生成中');
+  const row = await voiceRowOf(n);
+  const needsRef = voiceNeedsRef(n, row);
   const prompt = String(promptOf(n) || '').trim();
-  if (!prompt) return toast('先写要念的台词', true);
+  if (!prompt) {
+    return toast(needsRef ? '先写要念的台词' : '先写音乐描述（曲风 / 乐器 / 情绪）', true);
+  }
   const up = upstreamMedia(n.id);
   const ref = up.audios[0];
-  if (!ref) {
+  if (needsRef && !ref) {
     markRunFailed(n, '先把一条参考音色（3-15 秒）连到这个节点');
     return toast('先把一条参考音色（3-15 秒）连到这个节点', true);
   }
@@ -6271,24 +6911,33 @@ async function runVoice(n) {
   setRunning(n.id, true);
   const startedAt = Date.now();
   try {
-    const comfyName = await uploadToComfy(ref.url, n);
-    const dur = await audioDurationOf(ref.url);
-    const end = dur > 0.5 ? fmtClock(Math.min(6, Math.max(1, Math.round(dur)))) : '0:06';
+    /* 参考音色只有声明了素材槽的工具才传（音色克隆）；音乐生成只递文本、种子与时长 */
+    let comfyName = '';
+    let end = '0:06';
+    if (needsRef) {
+      comfyName = await uploadToComfy(ref.url, n);
+      const dur = await audioDurationOf(ref.url);
+      end = dur > 0.5 ? fmtClock(Math.min(6, Math.max(1, Math.round(dur)))) : '0:06';
+    }
     // seed 上限跟着工具走（音色克隆是 int32，超了 ComfyUI 直接 400）
-    const seed = Math.floor(Math.random() * (VOICE_SEED_MAX || 2147483647));
-    /* 节点号与固定参数都在目录的 request 里（1.audio / 2.end_time / 4.seed …），
-       前端只递「参考音色的文件名 + 要念的台词 + 种子 + 裁剪终点」。
-       裁剪长度用契约声明的参数名递（c_ref_seconds → 2.end_time）；
-       不递裸 end_time，那个名字没有落点，算出来也会被静默丢掉。 */
+    const seed = pickSeed(n, null, VOICE_SEED_MAX || 2147483647);
+    /* 节点号与固定参数都在目录的 request 里（1.audio / 2.end_time / 94.tags …），
+       前端只递值。工具用节点上实际选中的那条（customModel 优先，其次 workflow）：
+       音乐模板只有 params 没有 source，缺省值/自定义值走 build_request 的声明兜底。 */
+    const tool = (n.customModel && n.customModel.id) || n.workflow || VOICE_TPL;
+    const values = { prompt: promptForEngine(prompt, n), seed };
+    if (needsRef) { values.source = comfyName; values.c_ref_seconds = end; }
+    const dur = voiceDurationOf(n, row);
+    if (dur > 0) values.duration = dur;
     const plan = await jsonFetch('/api/canvas/resources/compose', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        class: 'audio', tool: n.workflow || VOICE_TPL, node: n,
+        class: 'audio', tool, node: n,
         /* ref_convert：H3 转换开关（工具栏）。开着服务端把 {{Mixed 1}} 写成 <Picture 1>，关着原文不动。
            值这里先自己改一遍：服务端不认节点上的来源素材表，{{Mixed 5}} 指向音频时
            它只会写成 <Picture 5>（见 promptForEngine 的口径），落进工作流的就错了。 */
         ref_convert: refConvertOn(),
-        values: { source: comfyName, c_ref_seconds: end, prompt: promptForEngine(prompt, n), seed }
+        values
       })
     });
     const res = plan || {};
@@ -6313,13 +6962,13 @@ async function runVoice(n) {
       const st = state.running[n.id];
       if (st) { st.progress = p; paintPanelRun(n.id); updateRunBadge(n.id); }
     });
-    const { secs } = applyVoiceResult(n, result, startedAt, seed, prompt, ref.url);
+    const { secs } = applyVoiceResult(n, result, startedAt, seed, prompt, needsRef && ref ? ref.url : '');
     clearRunFailed(n);   // 成了就收掉上一轮的失败角标/红条
-    toast(`语音生成完成 · ${secs}s`);
+    toast(`${voiceToolLabel(n)}完成 · ${secs}s`);
   } catch (err) {
     n.runStatus = 'failed';
     markRunFailed(n, err.message);
-    toast('语音生成失败：' + err.message, true);
+    toast(`${voiceToolLabel(n)}失败：${err.message}`, true);
   } finally {
     clearPending(n.id);
     setRunning(n.id, false);
@@ -6351,15 +7000,18 @@ async function runVideo(n) {
 
   const wf = n.workflow || VIDEO_TPL;
   const aspect = ASPECT_LABEL[aspectOf(n)] || ASPECT_LABEL[ASPECTS[0]] || '';
-  const bounds = Array.isArray(DURATION_UI.clamp) ? DURATION_UI.clamp : [1, 60];
-  const duration = clamp(Number(seg.duration || n.duration || DURATION_UI.default || 5), bounds[0], bounds[1]);
+  const bounds = Array.isArray(DURATION_UI.clamp) ? DURATION_UI.clamp : [1, null];
+  const minDur = Number(bounds[0]) || 1;
+  const rawDur = Number(seg.duration || n.duration || DURATION_UI.default || 5);
+  /* 只保下限，不设上限（clamp 第二项为 null）；非法值落回下限，绝不悄悄截短。 */
+  const duration = Number.isFinite(rawDur) && rawDur > 0 ? Math.max(minDur, rawDur) : minDur;
   const megapixels = Number(seg.megapixels || n.megapixels || MP_DEFAULT) || MP_DEFAULT;
 
   n.runError = '';
   setRunning(n.id, true);
   const started = Date.now();
   try {
-    const seed = Math.floor(Math.random() * (VIDEO_SEED_MAX || 4294967295));
+    const seed = pickSeed(n, seg, VIDEO_SEED_MAX || 4294967295);
     /* 参考素材先传进 ComfyUI 换成文件名，再交给服务端按目录声明组装：
      * 哪张图进 136 的哪个槽、第一条音频是不是当 drive_audio、拆帧节点用几号，
      * 全在 gen_catalog 的 request 里。这里不再出现 136 / 9000 / 9040 这些节点号。 */
@@ -6451,8 +7103,11 @@ function loadPending() {
 function addPending(nodeId, taskId, meta) {
   const p = loadPending();
   // 记下提交时的提示词/种子：刷新后接回结果时也能把这一版的提示词写进历史
+  /* 复制粘贴接续（2026-12-28，§7.1 第 16 处）：meta 带原任务的 startedAt 时保留它，
+     副本的「已用 Ns」与接回后的历史耗时才对得上原任务。 */
+  const startedAt = Number(meta && meta.startedAt) > 0 ? Number(meta.startedAt) : Date.now();
   const row = {
-    taskId, startedAt: Date.now(),
+    taskId, startedAt,
     prompt: (meta && typeof meta.prompt === 'string') ? meta.prompt : '',
     seed: meta && Number.isFinite(meta.seed) ? meta.seed : undefined
   };
@@ -6514,8 +7169,11 @@ function applyVideoResult(n, result, started, seed, prompt) {
   if (state.panelId === n.id) renderPanel();
 }
 
-async function resumePendingTasks() {
-  const entries = Object.entries(loadPending());
+/* onlyId：只接回指定节点的任务（补丁层粘贴/复制副本时用，§7.1 第 16 处）；
+   不传 = 启动时把待接清单全部接回来。 */
+async function resumePendingTasks(onlyId) {
+  const all = loadPending();
+  const entries = Object.entries(all).filter(([id]) => !onlyId || id === String(onlyId));
   for (const [nodeId, info] of entries) {
     const n = nodeById(nodeId);
     if (!n || !info || !info.taskId) { clearPending(nodeId); continue; }
@@ -6523,6 +7181,10 @@ async function resumePendingTasks() {
     const isImage = info.kind === 'image'
       || (!isVoiceGen(n) && !isVideoGen(n) && cardKind(n) === 'image');
     setRunning(nodeId, true);
+    /* 副本跟着原任务的时钟走：「已用 Ns」从原任务提交那一刻算起 */
+    if (Number(info.startedAt) > 0 && state.running[nodeId]) {
+      state.running[nodeId].startedAt = Number(info.startedAt);
+    }
     try {
       const st = await jsonFetch('/api/canvas-comfy-tasks/' + encodeURIComponent(info.taskId));
       if (st.status === 'failed') throw new Error(st.error || '生成失败');
@@ -6583,7 +7245,8 @@ function clearVosr2Pending(taskId) {
    用户以为没点到、只看到一条线连出去（2026-12-08 用户口径
    「点击放大其实可以立刻生成一个子节点，然后给进度就好」）。
    结果回来由 placeVosr2Result 往这张卡里填图，节点位置因此不会在完成时跳一下。 */
-function addUpscalePlaceholder(n, factor, isVideo) {
+function addUpscalePlaceholder(n, factor, isVideo, label) {
+  const text = String(label || '').trim() || `放大 ×${factor}`;
   const out = {
     id: uid(isVideo ? 'vid' : 'img'),
     type: 'image',
@@ -6591,9 +7254,10 @@ function addUpscalePlaceholder(n, factor, isVideo) {
     y: Number(n.y || 0),
     w: isVideo ? 430 : 332,
     h: isVideo ? 242 : 220,
-    title: `放大 ×${factor}`,
+    title: text.slice(0, 24),
     images: [],
-    name: `VOSR2 ×${factor}`
+    name: text,
+    promptless: true
   };
   state.nodes.push(out);
   state.connections.push({ id: uid('conn'), from: n.id, to: out.id });
@@ -6619,15 +7283,18 @@ function runProgressHook(id) {
   };
 }
 
-function placeVosr2Result(n, result, factor, isVideo, outId) {
+function placeVosr2Result(n, result, factor, isVideo, outId, label) {
   const outUrl = pickOutputs(result, isVideo ? 'video' : 'image')[0];
   if (!outUrl) throw new Error('工作流没有返回结果');
+  const text = String(label || '').trim() || upscaleBindingLabel(isVideo, factor);
   /* 优先填回提交时那张占位卡：节点已经在画布上等着，填图即可。
      outId 缺失（老 pending 记录）才补建一张，兼容刷新前提交的任务。 */
-  const out = (outId && nodeById(outId)) || addUpscalePlaceholder(n, factor, isVideo);
-  out.images = [{ url: outUrl, kind: isVideo ? 'video' : 'image', name: `VOSR2 ×${factor}` }];
-  out.name = `VOSR2 ×${factor}`;
-  delete out.title;                    // 占位期的「放大 ×2」撤掉，标题回落到素材名
+  const out = (outId && nodeById(outId)) || addUpscalePlaceholder(n, factor, isVideo, text);
+  out.images = [{ url: outUrl, kind: isVideo ? 'video' : 'image', name: text }];
+  out.name = text;
+  out.promptless = true;
+  if (text.length > 24) out.title = text.slice(0, 24);
+  else delete out.title;
   state.selId = out.id;
   return out;
 }
@@ -6639,21 +7306,23 @@ async function resumeVosr2Pending() {
     if (!n) { clearVosr2Pending(info.taskId); continue; }
     const isVideo = info.kind === 'video';
     const outId = info.outId && nodeById(info.outId) ? info.outId : '';
-    if (isVideoGen(n)) setRunning(n.id, true);
+    const label = info.label || upscaleBindingLabel(isVideo, info.scale);
+    const showRun = !outId && isVideoGen(n);
+    if (showRun) setRunning(n.id, true);
     if (outId) setRunning(outId, true);
     try {
       const st = await jsonFetch('/api/canvas-comfy-tasks/' + encodeURIComponent(info.taskId));
       if (st.status === 'failed') throw new Error(st.error || '放大失败');
       const result = st.status === 'succeeded' ? (st.result || {}) : await waitTask(info.taskId, runProgressHook(outId));
-      placeVosr2Result(n, result, info.scale, isVideo, outId);
-      toast(`放大完成（×${info.scale}）`);
+      placeVosr2Result(n, result, info.scale, isVideo, outId, label);
+      toast(`${label} 完成`);
     } catch (err) {
       const gone = /不存在|404/.test(err.message || '');
       if (!gone) toast('恢复放大任务失败：' + err.message, true);
       dropUpscalePlaceholder(outId);
     } finally {
       clearVosr2Pending(info.taskId);
-      if (isVideoGen(n)) setRunning(n.id, false);
+      if (showRun) setRunning(n.id, false);
       if (outId) setRunning(outId, false);
       render();
       scheduleSave();
@@ -6787,6 +7456,7 @@ function applyImageResult(n, imgs, meta) {
      2026-12-10 用户：采纳过某一版之后，后续生成的新版必须自动上卡，不能一直停在旧版。 */
   n.finalUrl = fresh[fresh.length - 1];
   n.finalPicked = false;
+  if (seeds[0] != null && seeds[0] !== '') n.lastSeed = seeds[0];   // 上一版种子（见 fixedSeedOf）
   state.imgIndex[n.id] = n.images.length - 1;
   // 同步写画布操作日志，让「操作日志」也能按图 + 提示词 review
   if (!Array.isArray(state.canvas.logs)) state.canvas.logs = [];
@@ -6883,7 +7553,7 @@ async function runImage(n) {
        * 带给补丁层（接了「接入模型」时据此改写成 /api/gen/tasks）。此前它写在
        * 内层 `{}` 里，snapshot 引用时抛 ReferenceError「seed is not defined」，
        * 画布上所有图片节点一点生成就失败。 */
-      const seed = Math.floor(Math.random() * (VIDEO_SEED_MAX || 4294967295));
+      const seed = pickSeed(n, null, VIDEO_SEED_MAX || 4294967295, i);
       seeds.push(seed);
       const body = await buildImageBody(n, model,
         { prompt: withStyle(n, prompt), seed, d, editSource, refPics,
@@ -6949,6 +7619,33 @@ async function runImage(n) {
 }
 
 /* -------------------------------- 新建节点 ------------------------------- */
+/* 落点避让：想要的位置（左上角 x/y、尺寸 w/h）若压住已有节点，在附近找最近的
+   空位；不重叠就原样返回（双击哪建哪、拖线松手哪建哪，不无故漂移）。
+   候选点取已有节点四边的外侧（贴边 + GAP），按离目标的距离排序逐个验；
+   只拿目标附近的节点生成候选，500 节点画布也不会在点击时卡一帧。
+   补丁层经 __h3.freeSpotAt 复用同一份（拖入文件落点，canvas-node-ux.js）。 */
+function freeSpotAt(x, y, w, h) {
+  const GAP = 24;
+  const rects = state.nodes.map(rectOf);
+  const hit = (px, py) => rects.some(r =>
+    px < r.x + r.w + GAP && px + w + GAP > r.x && py < r.y + r.h + GAP && py + h + GAP > r.y);
+  if (!hit(x, y)) return { x, y };
+  const near = rects.filter(r =>
+    Math.abs(r.x + r.w / 2 - (x + w / 2)) < 2600 && Math.abs(r.y + r.h / 2 - (y + h / 2)) < 2600);
+  const xs = [...new Set([x, ...near.flatMap(r => [r.x + r.w + GAP, r.x - w - GAP])])]
+    .sort((a, b) => Math.abs(a - x) - Math.abs(b - x)).slice(0, 48);
+  const ys = [...new Set([y, ...near.flatMap(r => [r.y + r.h + GAP, r.y - h - GAP])])]
+    .sort((a, b) => Math.abs(a - y) - Math.abs(b - y)).slice(0, 48);
+  const cand = [];
+  xs.forEach(px => ys.forEach(py => cand.push([px, py])));
+  cand.sort((a, b) => ((a[0] - x) ** 2 + (a[1] - y) ** 2) - ((b[0] - x) ** 2 + (b[1] - y) ** 2));
+  for (const [px, py] of cand) if (!hit(px, py)) return { x: Math.round(px), y: Math.round(py) };
+  /* 附近全满（极端密集）：往右一格格挪，总能找到 */
+  let px = x;
+  for (let i = 0; i < 64 && hit(px, y); i++) px += w + GAP;
+  return { x: Math.round(px), y };
+}
+
 function boardCenter() {
   const b = boardRect();
   return screenToWorld(b.left + b.width / 2, b.top + b.height / 2);
@@ -7010,21 +7707,24 @@ function addLongformNode() {
 
 function addVideoNodeAt(wx, wy) {
   const ep = currentEpisode();
+  const spot = freeSpotAt(Math.round(wx - 215), Math.round(wy - 133), 430, 266);
+  /* 新节点沿用上一次选的时长（没选过才落默认 5s）：不再每次新建都从 5s 重来。 */
+  const dur = rememberedDuration();
   const n = {
     id: nextVideoId(), type: 'minimax',
-    x: Math.round(wx - 215), y: Math.round(wy - 133),
+    x: spot.x, y: spot.y,
     w: 430, h: 266,
     nodeKind: 'gen',   // 由提示词驱动的生成节点
     minimaxEngine: 'comfyui',
     workflow: VIDEO_TPL,
-    duration: 5, aspectRatio: '16:9', megapixels: 0.7,
+    duration: dur, aspectRatio: '16:9', megapixels: 0.7,
     selectedSegmentId: '', playhead: 0,
     segments: [], materials: [], inputs: [], running: false,
     ...(ep > 0 ? { episode: ep } : {})
   };
   n.segments = [{
-    id: uid('seg'), start: 0, duration: 5, prompt: '', aspectRatio: '16:9', megapixels: 0.7,
-    refs: [], result: null, results: [], trimIn: 0, trimOut: 5
+    id: uid('seg'), start: 0, duration: dur, prompt: '', aspectRatio: '16:9', megapixels: 0.7,
+    refs: [], result: null, results: [], trimIn: 0, trimOut: dur
   }];
   n.selectedSegmentId = n.segments[0].id;
   state.nodes.push(n);
@@ -7040,9 +7740,10 @@ function addAudioNode() { $('#fileAudio').click(); }
  * 卡片形态走基线 video 卡（有成片时直接播），运行进度由补丁层叠加。 */
 function addLongformNodeAt(wx, wy) {
   const ep = currentEpisode();
+  const spot = freeSpotAt(Math.round(wx - 215), Math.round(wy - 133), 430, 266);
   const n = {
     id: uid('lf'), type: 'longform',
-    x: Math.round(wx - 215), y: Math.round(wy - 133),
+    x: spot.x, y: spot.y,
     w: 430, h: 266,
     nodeKind: 'gen',
     prompt: '', name: '',
@@ -7062,10 +7763,11 @@ function addLongformNodeAt(wx, wy) {
 function addImageGenNodeAt(wx, wy, modelKey) {
   /* 传了 id 就按它建（目录里没有也照原样存，卡片会照实报缺），不传才用默认 */
   const model = pickImageModel(modelKey);
+  const spot = freeSpotAt(Math.round(wx - 166), Math.round(wy - 122), 332, 244);
   const n = {
     id: uid(isEditModel(model) ? 'edit' : 'img'),
     type: 'image',
-    x: Math.round(wx - 166), y: Math.round(wy - 122),
+    x: spot.x, y: spot.y,
     w: 332, h: 244,
     nodeKind: 'gen',
     images: [], prompt: '',
@@ -7099,10 +7801,11 @@ function addVoiceNode() {
   return addVoiceNodeAt(c.x, c.y);
 }
 function addVoiceNodeAt(wx, wy) {
+  const spot = freeSpotAt(Math.round(wx - 166), Math.round(wy - 122), 332, 192);
   const node = {
     id: nextVoiceId(),
     type: 'voice',
-    x: Math.round(wx - 166), y: Math.round(wy - 122),
+    x: spot.x, y: spot.y,
     w: 332, h: 168,
     nodeKind: 'gen',
     prompt: '',
@@ -7123,7 +7826,8 @@ function addPromptNode() {
 }
 
 function addPromptNodeAt(wx, wy) {
-  const n = { id: uid('prompt'), type: 'prompt', x: Math.round(wx - 150), y: Math.round(wy - 60), text: '', nodeKind: 'gen' };
+  const spot = freeSpotAt(Math.round(wx - 150), Math.round(wy - 60), 300, 134);
+  const n = { id: uid('prompt'), type: 'prompt', x: spot.x, y: spot.y, text: '', nodeKind: 'gen' };
   state.nodes.push(n);
   state.selId = n.id;
   render(); scheduleSave(); openPanel(n.id);
@@ -7721,6 +8425,12 @@ async function boot() {
       if (migrateSegmentResults(n)) migrated++;
     });
     if (migrated) scheduleSave();   // 升级结果落盘，避免每次打开都重算
+    /* 撤销栈种一份载入态基线：快照平时只在 scheduleSave 防抖后记「变更后」，
+       不种基线的话打开画布后的第一个动作（删节点/删连线）没有前态可退，
+       Ctrl+Z 只会说「已经退到最早一步」。 */
+    undoStack.length = 0;
+    redoStack.length = 0;
+    undoPush();
     state.title = c.title || '未命名画布';
     state.baseUpdatedAt = Number(c.updated_at || 0);
     // 从旧版链接打开的画布，自动归入 分镜台（独立画布列表）
@@ -7799,6 +8509,8 @@ window.addEventListener('beforeunload', () => { if (state.dirty) saveNow(); });
 /* 排障 / 自动化测试钩子 */
 window.__h3 = {
   state, nodeById, promptOf, promptTextOf, setPromptText, setPromptOf,
+  /* 时长记忆（唯一一份键在 00-core）：补丁层 / 模型菜单读写同一份 */
+  lastDuration: rememberedDuration, rememberDuration,
   /* 渠道口径只此一份：canvas-exec-source 的 fetch 注入要用同一个函数，
      否则「节点 any + 画布选了渠道」在生成链和工具链会各走各的 */
   channelOf,
@@ -7831,6 +8543,8 @@ window.__h3 = {
      验收要断言「建出来的节点落在目录默认上」，而不是按 key 建一个再回头查。
      （2026-12-01：这两条路以前写死 krea2，测试只覆盖了带 key 的 addImageGenNodeAt） */
   addImageGenNode, addImageEditNode,
+  // 新节点落点避让（唯一一份）：补丁层自己建节点（拖入文件）也走它，别再抄碰撞逻辑
+  freeSpotAt,
   // 图片工具：清单以目录为准（imageModels 就是被替换过的那一份），
   // 执行靠服务端 compose 组装 —— 补丁层/测试要能直接看当前清单。
   // pickImageModel 也导出去：排障时要能直接验证「未知 id 返回 missing 而不是换一个」
@@ -7842,6 +8556,7 @@ window.__h3 = {
   // 面板形态数据与默认工具：dock / 资产桥 / 补丁层都读这一份，不再各存一份模板名
   uiSpec: () => UI_SPEC, loadUiSpec, applyUiSpec,
   defaults: () => ({ video: VIDEO_TPL, audio: VOICE_TPL }),
+  noteDefault,
   limits: () => ({ fps: H3_FPS, duration: DURATION_UI,
                    refs: { images: MAX_REF_IMAGE, videos: MAX_REF_VIDEO, audios: MAX_REF_AUDIO },
                    seedMax: { video: VIDEO_SEED_MAX, audio: VOICE_SEED_MAX } }),
@@ -7854,6 +8569,8 @@ window.__h3 = {
   // 拿上游素材、传 ComfyUI、等任务、取产物、写运行态，都只有一份实现
   waitTask, pickOutputs, uploadToComfy, setRunning, upstreamMedia, nodeTitle,
   openPanel, closePanel, renderPanel,
+  /* 生成入口：补丁层「用这一版的种子重跑」把 panelId 指到节点后调它 */
+  runCurrent,
   // 引用计数：dock 的字数后面要跟着「· 引用 N 处」，别再各写一份正则
   refCount: mixedRefCount,
   // dock 的提示词是 textarea（塞不进 chip）：它要自己画「引用预览条」，
@@ -7869,7 +8586,14 @@ window.__h3 = {
   pendingTaskOf: (nodeId) => {
     const p = loadPending();
     return String((p && p[String(nodeId)] && p[String(nodeId)].taskId) || '');
-  }
+  },
+  /* 复制粘贴接续运行中任务（canvas-clip-deps.js；AGENTS §7.1 第 16 处）：
+     读原节点的待接记录 / 把任务号写到副本名下 / 只接回指定的那一条。 */
+  pendingOf: (nodeId) => {
+    const p = loadPending();
+    return (p && p[String(nodeId)]) || null;
+  },
+  addPending, clearPending, resumePendingTasks
 };
 
 /* 清单在 boot() 里加载（首帧之前），这里不再抢跑一份：两处并发拉同一份清单

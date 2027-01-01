@@ -23,14 +23,22 @@
   'use strict';
 
   var VERSION = '2026.12.13.3';
-  var REFRESH_MS = 5000;
-  var CHANNEL_MS = 60000;         // 渠道清单不常变，一分钟一次就够
+  var REFRESH_MS = 5000;          // 浮层开着 / 生成中：趋势与显存要及时
+  var IDLE_MS = 15000;            // 空闲只更新顶栏小条，15s 一次（原 5s=12 请求/分）
+  var CHANNEL_MS = 120000;        // 渠道清单不常变（exec-source 那边也在刷），两分钟一次
+  var lastStatsAt = 0;
+  function generating() {
+    try {
+      var nodes = (window.__h3 && window.__h3.state && window.__h3.state.nodes) || [];
+      return nodes.some(function (n) { return n && n.runStatus === 'running'; });
+    } catch (e) { return false; }
+  }
 
   var helpSlot = null, helpBtn = null, sysBar = null, sysBtn = null, freeBtn = null;
   var status = null, stats = null, openPop = null, openTrigger = null;
   /* 渠道清单（多来源）：ComfyUI 那几台 + 外部 API + 本机浏览器，一并列在浮层里 */
   var channels = null;
-  var timer = null, chanTimer = null, toastEl = null, toastTimer = null, tries = 0;
+  var timer = null, chanTimer = null, tries = 0;
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return window.TingyinDOM.esc(s); }
@@ -40,24 +48,19 @@
 
   function api(url, opts) { return window.TingyinAPI.softRaw(url, opts); }
 
-  function toast(msg, bad) {
-    try {
-      if (!toastEl) {
-        toastEl = document.createElement('div');
-        toastEl.className = 'h3-hub-toast';
-        document.body.appendChild(toastEl);
-      }
-      toastEl.textContent = msg;
-      toastEl.classList.toggle('is-err', !!bad);
-      if (toastTimer) clearTimeout(toastTimer);
-      toastTimer = setTimeout(function () { if (toastEl) toastEl.remove(); toastEl = null; }, 4200);
-    } catch (e) { /* 提示失败不影响主流程 */ }
-  }
+  /* 轻提示只有一份实现（lib/dom.js 队列叠加 + aria-live），一行转发 */
+  function toast(msg, bad) { return window.TingyinDOM.toast(msg, bad); }
 
-  function closePop() {
+  function closePop(refocus) {
+    var trigger = openTrigger;
     if (openPop && openPop.parentNode) openPop.parentNode.removeChild(openPop);
     openPop = null;
     openTrigger = null;
+    if (trigger && trigger.setAttribute) trigger.setAttribute('aria-expanded', 'false');
+    /* Esc 关闭时焦点还给触发按钮，键盘用户不丢位置 */
+    if (refocus && trigger && trigger.focus) {
+      try { trigger.focus(); } catch (e) { /* 已不在 */ }
+    }
   }
 
   /* 浮层 body-fixed，按触发元素矩形定位并夹在视口内；align='side' 向上，其余向下 */
@@ -87,10 +90,12 @@
     closePop();
     var pop = document.createElement('div');
     pop.className = 'h3-hub-pop';
+    pop.setAttribute('role', 'dialog');
     pop.innerHTML = html;
     document.body.appendChild(pop);
     openPop = pop;
     openTrigger = trigger;
+    if (trigger && trigger.setAttribute) trigger.setAttribute('aria-expanded', 'true');
     placePop(pop, trigger, align);
     bindPop(pop);
   }
@@ -282,6 +287,9 @@
     helpBtn.id = 'hubHelpBtn';
     helpBtn.innerHTML = ICON.help + '<span class="h3-hub-help-text">帮助联系</span>';
     helpBtn.title = '使用说明 / 赞赏 / GitHub';
+    helpBtn.setAttribute('aria-label', '帮助联系');
+    helpBtn.setAttribute('aria-haspopup', 'dialog');
+    helpBtn.setAttribute('aria-expanded', 'false');
     helpSlot.appendChild(helpBtn);
     helpBtn.addEventListener('click', function (e) { e.stopPropagation(); togglePop(helpBtn, rewardHtml(), 'top'); });
     right.insertBefore(helpSlot, right.firstChild);
@@ -306,6 +314,9 @@
     sysBtn.className = 'h3-sys-dot-btn h3-sys-dot-vram';
     sysBtn.id = 'hubSysBtn';
     sysBtn.title = '系统状态：显存 / 内存 / 渠道（悬停看趋势）';
+    sysBtn.setAttribute('aria-label', '系统状态');
+    sysBtn.setAttribute('aria-haspopup', 'dialog');
+    sysBtn.setAttribute('aria-expanded', 'false');
     sysBtn.innerHTML = ICON.gauge + '<i class="h3-sys-bar"><i></i></i><i class="h3-sys-dot-live"></i>';
     /* hover 就出详情（用户口径）；click 只是「确保它在」，不再当开关 ——
        鼠标点按钮时 pointerenter 已经先把浮层打开了，click 再 toggle 一次就是
@@ -452,7 +463,11 @@
       void loadChannels();
       if (timer) clearInterval(timer);
       timer = setInterval(function () {
-        if (document.visibilityState !== 'hidden') void refresh();
+        if (document.visibilityState === 'hidden') return;
+        var urgent = (openPop && openPop.dataset.sys === '1') || generating();
+        if (!urgent && Date.now() - lastStatsAt < IDLE_MS) return;
+        lastStatsAt = Date.now();
+        void refresh();
       }, REFRESH_MS);
       if (chanTimer) clearInterval(chanTimer);
       chanTimer = setInterval(function () {
@@ -477,6 +492,10 @@
       if (openTrigger && (openTrigger === e.target || openTrigger.contains(e.target))) return;
       closePop();
     }, true);
+    /* Esc 关浮层并把焦点还给触发按钮（键盘路径与点外面等价） */
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && openPop) closePop(true);
+    });
   }
 
   boot();

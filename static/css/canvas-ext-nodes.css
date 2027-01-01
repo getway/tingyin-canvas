@@ -7,6 +7,24 @@
 /* 条目变多了，菜单给个最高高度自己滚，别顶出屏幕 */
 .h3-createmenu.en-cm-host{max-height:calc(100vh - 20px);overflow-y:auto;overscroll-behavior:contain}
 
+/* 顶部标题行「添加节点」右侧放一颗轻量关闭按钮（压过基线与触屏端的 button min-height/width） */
+.h3-createmenu .h3-cm-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+body .h3-createmenu .h3-cm-head .en-cm-close{
+  flex:none;display:inline-flex;align-items:center;justify-content:center;
+  width:20px;height:20px;min-height:20px;margin:0;padding:0;border:0;border-radius:6px;
+  background:transparent;color:var(--h3-text-3);font:400 15px/1 system-ui,sans-serif;
+  cursor:pointer;opacity:.75;transition:opacity .12s ease,background .12s ease,color .12s ease;
+}
+body .h3-createmenu .h3-cm-head .en-cm-close:hover,
+body .h3-createmenu .h3-cm-head .en-cm-close:focus-visible{
+  opacity:1;background:rgba(127,127,140,.16);color:var(--h3-text);
+}
+@media (max-width: 820px), (pointer: coarse){
+  body .h3-createmenu .h3-cm-head .en-cm-close{
+    width:28px;height:28px;min-height:28px;font-size:18px;border-radius:8px;
+  }
+}
+
 .en-cm{margin-top:4px;padding-top:4px;border-top:1px solid var(--h3-line)}
 .en-cm .en-cm-hint{color:var(--h3-text-3)}
 .en-cm .en-cm-item svg{width:14px;height:14px;opacity:.72}
@@ -82,7 +100,8 @@
 .en-md-tag{font-variant-numeric:tabular-nums;letter-spacing:.06em;opacity:.9}
 
 .en-md{
-  padding:12px 14px 14px;text-align:left;
+  /* 顶部留出 MD 角标的高度（.h3-tag.tl 在 8,8 起约 24px 宽），否则首行开头会被角标压住 */
+  padding:28px 14px 14px;text-align:left;
   font:400 12.5px/1.7 "Inter","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
   color:var(--h3-text-2);word-break:break-word;
 }

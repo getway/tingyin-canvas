@@ -101,14 +101,60 @@ def tiers_of(slot_row: dict, params: dict) -> tuple[str, str, list, dict]:
     return (_one(decls[0], params)[0] if decls else "long_side"), "", [], {}
 
 
-def _candidate(row: dict, slot_row: dict, bound_id: str) -> dict:
-    """一个应用在这条入口下的「可跑配方」：素材槽、档位、一句说明。"""
-    from . import tool_links
+def _tier_range(params: dict, param: str) -> dict | None:
+    """连续数值型档位参数（如 c_long_side 1024-8192 step 64）的范围声明，供前端开放自定义输入。"""
+    if not param or not isinstance(params, dict):
+        return None
+    spec = params.get(param)
+    if not isinstance(spec, dict) or spec.get("type") != "number":
+        return None
+    lo, hi = spec.get("min"), spec.get("max")
+    if lo is None or hi is None:
+        return None
+    return {
+        "min": float(lo),
+        "max": float(hi),
+        "step": float(spec.get("step") or 1),
+        "default": float(spec.get("default") if spec.get("default") is not None else lo),
+    }
 
+
+def _extra_knobs(params: dict, tier_param: str) -> list[dict]:
+    """除主档位/提示词/随机种子外的可调数值旋钮（如 Kandinsky 的创意强度 c_creativity）。"""
+    if not isinstance(params, dict):
+        return []
+    skip = {"prompt", "negative_prompt", "seed", "batch_size", str(tier_param or "")}
+    knobs: list[dict] = []
+    for key, spec in params.items():
+        if key in skip or not isinstance(spec, dict):
+            continue
+        if spec.get("type") != "number":
+            continue
+        lo, hi = spec.get("min"), spec.get("max")
+        if lo is None or hi is None:
+            continue
+        knobs.append({
+            "key": key,
+            "label": str(spec.get("label") or key),
+            "min": float(lo),
+            "max": float(hi),
+            "step": float(spec.get("step") or 1),
+            "default": float(spec.get("default") if spec.get("default") is not None else lo),
+        })
+    return knobs[:4]
+
+
+def _candidate(row: dict, slot_row: dict, bound_id: str, links: dict) -> dict:
+    """一个应用在这条入口下的「可跑配方」：素材槽、档位、范围与额外旋钮、一句说明。
+
+    `links` 是 tool_links 注入的三个判据（accepts / ref_slot / app_row）：
+    这里反向 import 会把两个模块连成逻辑环（import_lint）。
+    """
     accept = "video" if slot_row.get("accept") == "video" else "image"
     params = row.get("params") if isinstance(row.get("params"), dict) else {}
     kind, param, values, labels = tiers_of(slot_row, params)
     app_id = str(row.get("id") or "")
+    trange = _tier_range(params, param)
     return {
         "id": app_id,
         "label": str(row.get("label") or app_id),
@@ -118,16 +164,18 @@ def _candidate(row: dict, slot_row: dict, bound_id: str) -> dict:
         "kind": str(row.get("kind") or ""),
         # 这条工作流吃不吃提示词：超分这类纯图像处理不吃，节点上就不该出提示词框
         "needs_prompt": "prompt" in params,
-        "ref_slot": tool_links._ref_slot(row, accept),
+        "ref_slot": links["ref_slot"](row, accept),
         "tiers": values,
         "tiers_kind": kind if values else "",
         "tiers_param": param,
         "tier_labels": labels if values else {},
+        "tier_range": trange,
+        "knobs": _extra_knobs(params, param),
         "bound": app_id == bound_id,
     }
 
 
-def candidates(slot_row: dict, bound_id: str) -> list[dict]:
+def candidates(slot_row: dict, bound_id: str, links: dict) -> list[dict]:
     """这条入口**现在能用**的全部工作流：目录里干得了这活、且用户已启用的，加上绑着的那条。
 
     为什么菜单不能只按槽位列（2026-12-13 用户：「放大还有一个怎么没放进来」）：
@@ -135,7 +183,7 @@ def candidates(slot_row: dict, bound_id: str) -> list[dict]:
     消失 —— 它在目录里明明还在、也还能跑，只是没有入口指它了。菜单该按**工作流**摊开，
     绑定只决定「哪条排最前、哪条标默认」。
     """
-    from . import gen_catalog, tool_links
+    from . import gen_catalog
 
     out: list[dict] = []
     seen: set = set()
@@ -146,15 +194,15 @@ def candidates(slot_row: dict, bound_id: str) -> list[dict]:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        ok, _why = tool_links._accepts(row, slot_row)
+        ok, _why = links["accepts"](row, slot_row)
         app_id = str(row.get("id") or "")
         if ok and app_id and app_id not in seen:
             seen.add(app_id)
-            out.append(_candidate(row, slot_row, bound_id))
+            out.append(_candidate(row, slot_row, bound_id, links))
     # 绑着的那条即使没进「已启用目录」（出厂默认常常就是一个本地工作流）也要在列，
     # 否则菜单里连「默认那条」都看不见。
     if bound_id and bound_id not in seen:
-        row = tool_links._app_row(bound_id)
+        row = links["app_row"](bound_id)
         if isinstance(row, dict):
-            out.insert(0, _candidate(row, slot_row, bound_id))
+            out.insert(0, _candidate(row, slot_row, bound_id, links))
     return out

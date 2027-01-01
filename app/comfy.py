@@ -19,8 +19,8 @@ from typing import Any, Optional
 
 import httpx
 
-from . import (channel_plugins, comfy_result, comfy_shell, config, media, node_meta,
-               workflow_probe, workflow_slots)
+from . import (channel_plugins, comfy_result, comfy_shell, config, http_pool, media,
+               node_meta, proxy_env, workflow_probe, workflow_slots)
 
 log = logging.getLogger("storyboard.comfy")
 
@@ -36,6 +36,12 @@ _INFO_TTL = 60.0
 # 本质是重启后缓存为空，不是 TTL 太短。
 _INFO_DISK_MAX_AGE = 7 * 24 * 3600.0
 _INFO_REFRESHING: set[str] = set()
+# 节点表拉取失败短缓存：ComfyUI 正在重启/没开时，一次提交前的三步校验
+# （模型名、节点、必填默认值）会各自走一次 object_info，各等满 30 秒才超时，
+# 任务在「排队中」白挂 90 秒。失败记 3 秒，后续调用立刻按「查不到」跳过，
+# 由真正提交那一步报出明确的连不上。
+_INFO_FAIL: dict[str, tuple[float, str]] = {}
+_INFO_FAIL_TTL = 3.0
 
 # 单节点声明缓存：只关心一两个节点的场景（可选值校验、参数面板）不必拉全量。
 # 键带上 base，多端点池下 A 机有的节点 B 机不一定有。
@@ -281,6 +287,7 @@ def clear_info_cache(disk: bool = True) -> None:
     with _INFO_LOCK:
         bases = list(_INFO_CACHE)
         _INFO_CACHE.clear()
+        _INFO_FAIL.clear()
         _CLASS_CACHE.clear()
     if disk:
         try:
@@ -303,22 +310,13 @@ def _info_snapshot_path(base: str) -> Path:
 
 
 def _read_info_snapshot(base: str) -> Optional[tuple[dict, float]]:
-    """读磁盘快照。读不到 / 版本不对 / 太旧都返回 None，交给调用方走网络。"""
+    """读磁盘快照；损坏或过期返回 None。"""
     try:
-        with open(_info_snapshot_path(base), "r", encoding="utf-8") as fh:
-            raw = json.load(fh)
-    except Exception:  # noqa: BLE001 - 快照损坏等价于没有快照
+        raw = json.loads(_info_snapshot_path(base).read_text(encoding="utf-8"))
+        data, ts = raw.get("data"), float(raw.get("ts") or 0)
+    except Exception:  # noqa: BLE001
         return None
-    if not isinstance(raw, dict):
-        return None
-    data, ts = raw.get("data"), raw.get("ts")
-    if not isinstance(data, dict) or not data:
-        return None
-    try:
-        ts = float(ts or 0)
-    except (TypeError, ValueError):
-        return None
-    if time.time() - ts > _INFO_DISK_MAX_AGE:
+    if not isinstance(data, dict) or not data or time.time() - ts > _INFO_DISK_MAX_AGE:
         return None
     return data, ts
 
@@ -328,19 +326,17 @@ def _write_info_snapshot(base: str, data: dict, ts: float) -> None:
     tmp = path.with_suffix(".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"ts": ts, "base": base, "data": data}, fh)
+        tmp.write_text(json.dumps({"ts": ts, "base": base, "data": data}), encoding="utf-8")
         os.replace(tmp, path)
-    except Exception:  # noqa: BLE001 - 快照写不下去只影响下次重启，不影响本次返回
-        try:
-            tmp.unlink(missing_ok=True)
-        except Exception:
-            pass
+    except Exception:  # noqa: BLE001
+        tmp.unlink(missing_ok=True)
 
 
 def _fetch_info(base: str) -> dict:
     try:
-        with _client(30) as client:
+        # 连不上要快失败（3 秒），别让一次任务提交卡在 connect 上 30 秒；
+        # 读大表本身给足时间（4000+ 节点约 5 秒）。
+        with _client(httpx.Timeout(30.0, connect=3.0)) as client:
             response = client.get("/object_info")
             response.raise_for_status()
             data = response.json()
@@ -418,8 +414,9 @@ def _refresh_info_async(base: str, target: Optional[dict]) -> None:
 
 
 def _client(timeout: Optional[float] = None, channel: str = "",
-            target: Optional[dict] = None) -> httpx.Client:
-    # trust_env=False：系统里的 HTTP_PROXY 会把 127.0.0.1 也走代理（实测 WinError 10061）。
+            target: Optional[dict] = None) -> http_pool.ClientHandle:
+    # 代理口径（app/proxy_env.py）：回环直连（HTTP_PROXY 会把 127.0.0.1 也送去
+    # 代理，实测 WinError 10061），远端渠道尊重系统代理（代理网下直连全挂）。
     # 优先级：显式 target > 线程绑定（任务选中了端点）> 渠道注册表默认执行端。
     bound = target if isinstance(target, dict) and target.get("base") else current_target()
     if bound:
@@ -434,9 +431,12 @@ def _client(timeout: Optional[float] = None, channel: str = "",
     # 请求体 —— 上传"成功"了但图没落盘，任务运行时才报 Invalid image file。
     # 远程反代（http→https、补尾斜杠）很爱回 3xx，所以由 `_upload_once` 自己识别
     # 并给出「把执行端地址配成最终地址」的明确报错，而不是让跳转悄悄吃掉 body。
-    return httpx.Client(base_url=base, timeout=timeout or default_timeout,
-                        trust_env=False, headers=headers or None,
-                        follow_redirects=False)
+    # 走共享连接池：轮询复用 keep-alive，避免每条 800ms 进度查询都留一格 TIME_WAIT
+    # 把 Windows 的 16384 个动态端口打光（WinError 10048，见 app/http_pool.py）。
+    return http_pool.shared(base, timeout=timeout or default_timeout,
+                            headers=headers or None,
+                            proxy_kwargs=proxy_env.httpx_kwargs(base),
+                            follow_redirects=False)
 
 
 def online() -> bool:
@@ -705,6 +705,7 @@ def object_info(force: bool = False) -> dict:
     now = time.time()
     with _INFO_LOCK:
         hit = _INFO_CACHE.get(base)
+        fail = _INFO_FAIL.get(base)
     if not force and hit:
         if now - float(hit["ts"] or 0) < _INFO_TTL:
             return _announce(hit["data"])
@@ -720,7 +721,17 @@ def object_info(force: bool = False) -> dict:
             return _announce(hit["data"])
         _refresh_info_async(base, target)
         return _announce(hit["data"])
-    data = _fetch_info(base)
+    # 无缓存且无快照：ComfyUI 不在线时短缓存失败，避免提交前几次校验各等满超时。
+    if not force and fail and now - float(fail[0] or 0) < _INFO_FAIL_TTL:
+        raise ComfyError(fail[1])
+    try:
+        data = _fetch_info(base)
+    except ComfyError as exc:
+        with _INFO_LOCK:
+            _INFO_FAIL[base] = (time.time(), str(exc))
+        raise
+    with _INFO_LOCK:
+        _INFO_FAIL.pop(base, None)
     _store_info(base, data)
     return _announce(data)
 
@@ -1127,43 +1138,164 @@ def fill_required_defaults(workflow: dict, info: Optional[dict] = None) -> list[
     return filled
 
 
+# 提交超时下限：容器网关偶发把 POST /prompt 挂住（请求到了、响应不回），
+# request 档默认 30s 在远端渠道上太紧；提交单独放宽到至少 60s，
+# 用户在执行契约里配了更大的 request 档就按配的来。
+SUBMIT_TIMEOUT_FLOOR = 60.0
+# 对账标记放 extra_data：ComfyUI 会把它原样存进 /queue 与 /history 的
+# prompt 元组，超时后靠它认领「其实已经入队的那一条」，防重复入队。
+# client_id 不能改（进度 WS 靠固定 clientId 收事件），所以另带标记。
+SUBMIT_MARKER = "tingyin_submit_id"
+
+
+def _submit_once(payload: dict) -> dict:
+    """POST /prompt 一次。超时/传输错误原样抛给调用方做对账重试；
+    校验类拒绝翻成 ComfyValidation/ComfyError（重试没用）。"""
+    timeout = max(_bound_timeout("request", 30), SUBMIT_TIMEOUT_FLOOR)
+    with _client(timeout) as client:
+        response = client.post("/prompt", json=payload)
+    if response.status_code != 200:
+        body = _json_or_empty(response)
+        # 带着候选清单来的（Value not in list）交给调用方自动修一次；
+        # 别的 4xx/5xx 就是 ComfyError，重试改名没用。
+        if value_repairs(body):
+            raise ComfyValidation(_error_text(response), body)
+        raise ComfyError(_error_text(response))
+    return response.json()
+
+
+def _marker_of(item: Any) -> str:
+    """queue/history 的 prompt 元组里取对账标记（形状不对就当没有）。"""
+    if isinstance(item, (list, tuple)) and len(item) > 3 \
+            and isinstance(item[3], dict):
+        return str(item[3].get(SUBMIT_MARKER) or "")
+    return ""
+
+
+def _find_submitted(marker: str) -> tuple[str, bool]:
+    """超时后对账：这条提交到底入队没有。
+
+    返回 ``(prompt_id, 查清了没有)``。/queue 与 /history 都查过才算查清；
+    任一查不到（网关还挂着）就回 ``("", False)``——没查清绝不重试，
+    宁可报错让用户看队列，也不能把同一条工作流入队两遍烧两份 GPU。
+    """
+    timeout = min(_bound_timeout("request", 10), 10.0)
+    try:
+        with _client(timeout) as client:
+            queue = client.get("/queue")
+            if queue.status_code != 200:
+                return "", False
+            data = queue.json() or {}
+            for key in ("queue_running", "queue_pending"):
+                for item in data.get(key) or []:
+                    if _marker_of(item) == marker and len(item) > 1:
+                        return str(item[1]), True
+            history_res = client.get("/history")
+            if history_res.status_code != 200:
+                return "", False
+            for prompt_id, entry in (history_res.json() or {}).items():
+                if _marker_of((entry or {}).get("prompt")) == marker:
+                    return str(prompt_id), True
+    except Exception:  # noqa: BLE001 - 对账失败 = 没查清，调用方不重试
+        return "", False
+    return "", True
+
+
+def _connect_phase(exc: BaseException) -> bool:
+    """异常发生在建立连接这一步：请求字节一个都没发出去，肯定没入队。
+
+    ``httpx.ConnectError`` / ``ConnectTimeout`` 覆盖连接被拒、本机端口耗尽
+    （WinError 10048）、建连超时；读到 / 写到一半才出的错不算。
+    """
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, (httpx.ConnectError, httpx.ConnectTimeout)):
+            return True
+        for nxt in (cur.__cause__, cur.__context__):
+            if nxt is not None:
+                stack.append(nxt)
+    return False
+
+
+def _winerror_of(exc: BaseException) -> int:
+    """异常链上的 Windows 错误码；链断了就从消息里捞 ``WinError NNNNN``。"""
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        code = getattr(cur, "winerror", None)
+        if isinstance(code, int) and code:
+            return code
+        for nxt in (cur.__cause__, cur.__context__):
+            if nxt is not None:
+                stack.append(nxt)
+    hit = re.search(r"WinError\s+(\d+)", str(exc))
+    return int(hit.group(1)) if hit else 0
+
+
 def submit(workflow: dict, client_id: str = "libtvs") -> str:
-    payload = {"prompt": workflow, "client_id": client_id}
+    marker = uuid.uuid4().hex
+    payload = {"prompt": workflow, "client_id": client_id,
+               "extra_data": {SUBMIT_MARKER: marker}}
     # 只在认得出落盘节点时才指定：认不出（用户导入的模板用了没登记的保存节点）
     # 就退回 ComfyUI 自己的判定，行为与以前一致，不会比现在更糟。
     targets = save_nodes(workflow)
     if targets:
         payload["partial_execution_targets"] = targets
-    try:
-        with _client(_bound_timeout("request", 30)) as client:
-            response = client.post("/prompt", json=payload)
-            if response.status_code != 200:
-                body = _json_or_empty(response)
-                # 带着候选清单来的（Value not in list）交给调用方自动修一次；
-                # 别的 4xx/5xx 就是 ComfyError，重试改名没用。
-                if value_repairs(body):
-                    raise ComfyValidation(_error_text(response), body)
-                raise ComfyError(_error_text(response))
-            data = response.json()
-    except ComfyError:
-        raise
-    except Exception as exc:
-        raise ComfyError(f"提交 ComfyUI 任务失败：{exc}") from exc
+    data = None
+    for attempt in (1, 2):
+        try:
+            data = _submit_once(payload)
+            break
+        except ComfyError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 超时/传输层，见下
+            # 连接阶段就失败（端口耗尽 10048 / 连接被拒）：请求根本没发出去，
+            # 确定没入队，不用对账（端口耗尽时对账也连不上，只会误报「没查清」）。
+            if _connect_phase(exc):
+                if attempt == 1:
+                    time.sleep(0.2)
+                    continue
+                why = ("本机本地端口可能刚被占满（WinError 10048），稍候片刻或重启服务再试"
+                       if _winerror_of(exc) == 10048 else "稍后重试")
+                raise ComfyError(
+                    f"提交 ComfyUI 任务失败：{exc}"
+                    f"（连接未建立，请求没有发出，任务未提交也未入队；{why}）"
+                ) from exc
+            # 网关挂起时请求可能已经入队、只是响应没回来。先对账：
+            # 认领到了就直接用那条；查清没入队才重试一次；
+            # 没查清不重试（防重复入队），把不确定性说清。
+            found, checked = _find_submitted(marker)
+            if found:
+                return found
+            if attempt == 2 or not checked:
+                raise ComfyError(
+                    f"提交 ComfyUI 任务失败：{exc}"
+                    + ("" if checked else
+                       "（且没能查清是否已入队，请到 ComfyUI 队列确认后再重试）")
+                ) from exc
     # ComfyUI 有「部分节点校验失败也回 200」的行为：此时 prompt 照样入队，只是坏掉的
     # 那一支不执行 —— 我们这边只会看到「没有可交付的文件输出」，真因（哪个节点、哪个
     # 输入）全被吞掉。2026-11-21 真机就是这么被坑了一轮：LoadImage 的 image 被写成
     # 连线，校验报 'NoneType' has no attribute 'endswith'，界面上却是「没有文件输出」。
-    errors = data.get("node_errors") or {}
+    errors = (data or {}).get("node_errors") or {}
     bad = _node_error_text(errors)
     if bad:
         if value_repairs({"node_errors": errors}):
             raise ComfyValidation(bad, {"node_errors": errors})
         raise ComfyError(bad)
-    prompt_id = str(data.get("prompt_id") or "")
+    prompt_id = str((data or {}).get("prompt_id") or "")
     if not prompt_id:
         raise ComfyError(f"ComfyUI 未返回 prompt_id：{data}")
     return prompt_id
-
 
 def history(prompt_id: str) -> Optional[dict]:
     with _prompt_scope(prompt_id):
@@ -1308,9 +1440,11 @@ _PROMPT_STARTED: dict[str, float] = {}
 def mark_submitted(prompt_id: str, target: Optional[dict] = None) -> None:
     _PROMPT_STARTED[prompt_id] = time.time()
     bound = target if isinstance(target, dict) and target.get("base") else current_target()
-    if bound:
-        with _PROMPT_TARGET_LOCK:
+    with _PROMPT_TARGET_LOCK:
+        if bound:
             _PROMPT_TARGETS[prompt_id] = dict(bound)
+        else:
+            _PROMPT_TARGETS.pop(prompt_id, None)
     if len(_PROMPT_STARTED) > 500:
         for key in list(_PROMPT_STARTED)[:-200]:
             _PROMPT_STARTED.pop(key, None)
@@ -1406,6 +1540,9 @@ def download(item: dict, prefix: str = "comfy_") -> Optional[tuple[str, str]]:
     target = media.media_path_for_save(local_name, "output")
     with open(target, "wb") as handle:
         handle.write(content)
+    if ext in media.VIDEO_EXTS:
+        # 视频产物落盘即预热（尺寸/首帧/各档缩略图），画布打开时全部命中缓存
+        media.schedule_warm_video(target)
     return local_name, media.output_url(local_name, "output")
 
 
@@ -1490,6 +1627,8 @@ channel_plugins.bind_info_cache_clear(lambda: clear_info_cache())
 node_meta.bind_info_source(lambda: cached_info())
 workflow_slots.bind_object_info(lambda: object_info())
 comfy_shell.bind({
-    "current_target": lambda: current_target(), "options_in": lambda *a: options_in(*a),
+    "current_target": lambda: current_target(),
+    "target_scope": lambda t: target_scope(t),
+    "options_in": lambda *a: options_in(*a),
     "file_options": lambda: file_options(), "object_info": lambda: object_info(),
     "cached_info": lambda: cached_info(), "model_exts": lambda: MODEL_EXTS, "comfy_error": lambda: ComfyError})

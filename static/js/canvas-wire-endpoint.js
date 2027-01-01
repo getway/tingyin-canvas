@@ -100,6 +100,7 @@
     var connMap = null;
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
+      if (line.getAttribute('data-lf-wire-hidden') === '1' || (line.style && line.style.display === 'none')) continue;
       if (!connMap) {
         connMap = new Map();
         for (var j = 0; j < conns.length; j++) connMap.set(conns[j].id, conns[j]);
@@ -144,7 +145,7 @@
     mo = new MutationObserver(schedule);
     /* class：选中变化（lit/dim）；d：拖节点时只有关联线的 d 被重写（1~6 条/帧）；
        style：缩放时上游写 --wf-* CSS 变量（|Δs|>0.002 一次）→ 重算圈半径。 */
-    mo.observe(layer, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'd', 'style'] });
+    mo.observe(layer, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'd', 'style', 'data-lf-wire-hidden'] });
     schedule();
     return true;
   }

@@ -1,0 +1,2310 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0a0e13" />
+<title>听音 Canvas</title>
+<style>
+  :root{color-scheme:dark;--bg:#0a0e13;--panel:rgba(255,255,255,.045);--panel2:rgba(255,255,255,.07);
+    --line:rgba(255,255,255,.09);--fg:#f4f6f8;--dim:#9aa7b4;--faint:#687684;
+    --teal:#2dd4bf;--bad:#fda4af;--radius:22px}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html{background:var(--bg)}
+  body{margin:0;min-height:100vh;color:var(--fg);
+    font-family:-apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    background:
+      radial-gradient(560px 380px at 85% -8%,rgba(45,212,191,.20),transparent 62%),
+      radial-gradient(520px 420px at -18% 22%,rgba(99,102,241,.16),transparent 60%),
+      linear-gradient(180deg,#0d1219 0%,var(--bg) 46%);
+    padding:calc(18px + env(safe-area-inset-top)) 20px calc(104px + env(safe-area-inset-bottom))}
+  .wrap{max-width:520px;margin:0 auto}
+  .top{display:flex;align-items:center;gap:12px}
+  .logo{width:44px;height:44px;border-radius:14px;flex:none;display:flex;align-items:center;justify-content:center;gap:3.5px;
+    background:linear-gradient(140deg,#134e4a,#0f766e 55%,#2dd4bf);
+    box-shadow:0 10px 26px rgba(20,184,166,.32),inset 0 1px 0 rgba(255,255,255,.25)}
+  .logo i{display:block;width:3.5px;border-radius:99px;background:#ecfdf5}
+  .logo i:nth-child(1){height:12px;opacity:.75}.logo i:nth-child(2){height:20px}
+  .logo i:nth-child(3){height:15px;opacity:.9}.logo i:nth-child(4){height:8px;opacity:.65}
+  .brand{font-size:17px;font-weight:650;letter-spacing:.01em;line-height:1.25}
+  .brand small{display:block;font-size:12px;font-weight:400;color:var(--dim);margin-top:1px}
+  .badge{margin-left:auto;font-size:11px;color:#99f6e4;border:1px solid rgba(45,212,191,.35);
+    background:rgba(45,212,191,.10);padding:5px 10px;border-radius:99px;white-space:nowrap}
+  .hero{margin:26px 2px 18px}
+  .hero h1{margin:0;font-size:28px;line-height:1.3;font-weight:700;letter-spacing:-.01em}
+  .hero h1 em{font-style:normal;background:linear-gradient(90deg,#5eead4,#a5b4fc);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero p{margin:9px 0 0;color:var(--dim);font-size:14px;line-height:1.7}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:20px 18px;backdrop-filter:blur(14px);box-shadow:0 24px 60px rgba(0,0,0,.35);margin-top:16px}
+  .card:first-of-type{margin-top:0}
+  /* 状态卡 */
+  .status{display:flex;align-items:center;gap:14px}
+  .dot{width:14px;height:14px;border-radius:50%;flex:none;background:#5b6b7a;box-shadow:0 0 0 6px rgba(255,255,255,.05)}
+  .dot.on{background:var(--teal);box-shadow:0 0 0 6px rgba(45,212,191,.16),0 0 18px rgba(45,212,191,.7)}
+  .dot.busy{background:#fbbf24;box-shadow:0 0 0 6px rgba(251,191,36,.15)}
+  .status .grow{flex:1;min-width:0}
+  .status .t{font-size:18px;font-weight:680}
+  .status .d{font-size:12.5px;color:var(--dim);margin-top:3px;line-height:1.6}
+  .bal{text-align:right;flex:none}
+  .bal .v{font-size:16px;font-weight:650;font-variant-numeric:tabular-nums}
+  .bal button{min-height:30px;padding:3px 8px;border:none;background:transparent;color:var(--dim);font-size:12px}
+  .steps{display:flex;align-items:center;gap:0;margin:2px 2px 18px}
+  .step{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--dim);white-space:nowrap}
+  .step b{width:21px;height:21px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;
+    font-size:11px;font-weight:650;color:#04211d;background:linear-gradient(140deg,#5eead4,#2dd4bf)}
+  .step.dim b{color:var(--dim);background:rgba(255,255,255,.09)}
+  .steps .bar{flex:1;height:1px;background:linear-gradient(90deg,rgba(45,212,191,.5),rgba(255,255,255,.10));margin:0 9px}
+  .duo{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  button{font:inherit;color:var(--fg);cursor:pointer;border:1px solid var(--line);
+    background:var(--panel2);border-radius:15px;min-height:50px;padding:12px 14px;font-size:15px;
+    transition:transform .12s ease,background .15s ease,border-color .15s ease}
+  button:active{transform:scale(.985)}
+  button:disabled{opacity:.5}
+  button .t{display:block;font-weight:600}
+  button .d{display:block;font-size:11.5px;color:var(--dim);margin-top:2px;font-weight:400}
+  button.primary{width:100%;min-height:58px;border:none;border-radius:17px;font-size:17px;font-weight:680;color:#03211c;
+    background:linear-gradient(120deg,#5eead4,#2dd4bf 52%,#14b8a6);
+    box-shadow:0 14px 34px rgba(20,184,166,.34),inset 0 1px 0 rgba(255,255,255,.45)}
+  .field{margin-top:18px}
+  label{display:block;font-size:12.5px;color:var(--dim);margin:0 2px 8px;letter-spacing:.02em}
+  input,select,textarea{width:100%;font:inherit;font-size:16px;color:var(--fg);outline:none;
+    background:rgba(0,0,0,.28);border:1px solid var(--line);border-radius:15px;padding:14px 15px;
+    transition:border-color .15s ease,box-shadow .15s ease;appearance:none}
+  textarea{resize:none;line-height:1.65;min-height:96px}
+  input::placeholder,textarea::placeholder{color:var(--faint)}
+  input:focus,select:focus,textarea:focus{border-color:rgba(45,212,191,.65);box-shadow:0 0 0 4px rgba(45,212,191,.14)}
+  select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%239aa7b4' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");
+    background-repeat:no-repeat;background-position:right 16px center;padding-right:40px}
+  select option{background:#12181f;color:var(--fg)}
+  .hint{font-size:12px;color:var(--faint);line-height:1.7;margin-top:9px;padding:0 2px}
+  .err{color:var(--bad);font-size:13px;line-height:1.65;margin-top:12px;padding:0 2px}
+  .err:empty{display:none}
+  .err.ok{color:#5eead4}
+  .cta{margin-top:20px}
+  .minor{display:flex;justify-content:center;gap:6px;margin-top:10px;flex-wrap:wrap}
+  .minor button{min-height:42px;padding:8px 13px;border:none;background:transparent;color:var(--dim);font-size:13.5px;border-radius:11px}
+  .minor button:active{background:rgba(255,255,255,.06)}
+  .minor button.danger{color:#fda4af}
+  .log{font-size:12.5px;line-height:1.8;color:var(--dim);margin-top:14px;padding:13px 15px;
+    background:rgba(0,0,0,.26);border:1px solid rgba(255,255,255,.06);border-radius:15px;
+    white-space:pre-wrap;word-break:break-word}
+  .log:empty{display:none}
+  details{margin-top:16px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+  summary{list-style:none;cursor:pointer;padding:17px 18px;font-size:14.5px;font-weight:600;
+    display:flex;align-items:center;justify-content:space-between}
+  summary::-webkit-details-marker{display:none}
+  summary span{color:var(--faint);font-size:12px;font-weight:400}
+  summary::after{content:"";width:8px;height:8px;border-right:1.8px solid var(--dim);
+    border-bottom:1.8px solid var(--dim);transform:rotate(45deg);margin-left:10px;transition:transform .18s ease}
+  details[open] summary::after{transform:rotate(225deg)}
+  .adv{padding:2px 18px 18px}
+  .adv .field{margin-top:14px}
+  .rowbtns{display:grid;grid-template-columns:1fr 1.35fr;gap:10px;margin-top:16px}
+  .rowbtns button{min-height:50px}
+  .rowbtns .primary{width:auto}
+  #list{margin-top:16px;display:grid;gap:10px}
+  #list:empty{display:none}
+  .srv{display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);
+    border-radius:18px;padding:14px 16px}
+  .srv .grow{flex:1;min-width:0}
+  .srv .name{font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .srv .meta{color:var(--faint);font-size:12px;margin-top:3px}
+  .srv .go{min-height:42px;padding:9px 18px;border:none;font-weight:650;color:#03211c;border-radius:13px;
+    background:linear-gradient(120deg,#5eead4,#2dd4bf)}
+  .srv .ops{display:flex;gap:2px}
+  .srv .ops button{min-height:42px;padding:9px 9px;border:none;background:transparent;color:var(--dim);font-size:13px}
+  .foot{text-align:center;color:var(--faint);font-size:11.5px;line-height:1.8;margin:22px 0 0}
+  /* 画布页 */
+  .seg{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:rgba(0,0,0,.30);
+    border:1px solid var(--line);border-radius:16px;padding:6px}
+  .seg button{min-height:50px;border:none;background:transparent;border-radius:12px;font-size:16px;font-weight:600;color:var(--dim)}
+  .seg button.on{background:linear-gradient(120deg,#5eead4,#2dd4bf);color:#03211c}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+  .chips button{min-height:42px;padding:8px 16px;border-radius:99px;font-size:14px;color:var(--dim)}
+  .chips button.on{border-color:rgba(45,212,191,.7);color:#5eead4;background:rgba(45,212,191,.12);font-weight:650}
+  .secttl{display:flex;align-items:center;justify-content:space-between;margin:26px 2px 12px}
+  .secttl h2{margin:0;font-size:16px;font-weight:680}
+  .secttl button{min-height:38px;padding:6px 14px;border-radius:99px;font-size:13px;color:#5eead4;
+    border-color:rgba(45,212,191,.4);background:rgba(45,212,191,.08)}
+  .empty{text-align:center;padding:34px 22px}
+  .empty .big{font-size:17px;font-weight:650;margin-bottom:8px}
+  .empty p{color:var(--dim);font-size:13.5px;line-height:1.75;margin:0 0 18px}
+  .res{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    overflow:hidden;margin-top:14px}
+  .res img,.res video{display:block;width:100%;max-height:62vh;object-fit:contain;background:#05080b}
+  .res .body{padding:14px 16px 16px}
+  .res .prompt{font-size:14px;line-height:1.65;word-break:break-word}
+  .res .meta{font-size:12px;color:var(--faint);margin-top:6px}
+  .res .acts{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+  .res .acts button{min-height:42px;padding:8px 15px;border-radius:12px;font-size:13.5px}
+  .barwrap{height:6px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:12px}
+  .barwrap i{display:block;height:100%;width:8%;border-radius:99px;
+    background:linear-gradient(90deg,#5eead4,#2dd4bf);transition:width .6s ease}
+  .cvrow{display:flex;align-items:center;gap:12px;width:100%;text-align:left;margin-top:10px;
+    background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:15px 16px;min-height:60px}
+  .cvrow .grow{flex:1;min-width:0}
+  .cvrow .name{font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cvrow .meta{color:var(--faint);font-size:12px;margin-top:3px}
+  .cvrow .arr{color:var(--faint);font-size:18px}
+  /* 底部双入口 */
+  .tabbar{position:fixed;left:0;right:0;bottom:0;z-index:20;
+    padding:10px 22px calc(10px + env(safe-area-inset-bottom));
+    background:rgba(10,14,19,.86);backdrop-filter:blur(18px);border-top:1px solid var(--line)}
+  .tabbar .in{max-width:520px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .tabbar button{min-height:60px;border-radius:18px;border:1px solid transparent;background:transparent;
+    color:var(--dim);font-size:15px;font-weight:650;display:flex;align-items:center;justify-content:center;gap:9px}
+  .tabbar button svg{width:22px;height:22px;flex:none}
+  .tabbar button.on{color:#03211c;background:linear-gradient(120deg,#5eead4,#2dd4bf);
+    box-shadow:0 10px 26px rgba(20,184,166,.30)}
+  [hidden]{display:none !important}
+  @media (max-width:360px){.hero h1{font-size:25px}.steps .step{font-size:11.5px}}
+
+  /* ===== 一屏版：不下拉、不用下拉框、大触控 ===== */
+  html,body{height:100dvh;overflow:hidden}
+  body{padding:calc(10px + env(safe-area-inset-top)) 16px calc(86px + env(safe-area-inset-bottom))}
+  .wrap{height:100%;display:flex;flex-direction:column}
+  .top{gap:10px;flex:none}.logo{width:38px;height:38px;border-radius:12px}
+  .brand{font-size:16px}.brand small{display:none}.badge{display:none}
+  .hero,.foot{display:none}
+  #pageXgy,#pageCanvas{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;margin-top:12px}
+  #pageXgy[hidden],#pageCanvas[hidden]{display:none}
+  .card{margin-top:0;padding:16px;border-radius:20px}
+  .status .t{font-size:19px}.status .d{font-size:13px}
+  .bal button{min-height:44px;font-size:13px;padding:6px 10px}
+  .field{margin-top:12px}label{font-size:13px;margin-bottom:6px}
+  .hint{display:none}
+  button.primary{min-height:62px;font-size:18px;border-radius:18px}
+  .cta{margin-top:14px}
+  .minor{margin-top:8px;gap:8px}
+  .minor button{min-height:48px;font-size:14.5px;padding:10px 16px;background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:14px}
+  .log{flex:1;min-height:0;overflow-y:auto;margin-top:12px;font-size:13px}
+  /* GPU/模型：等分网格换行全显，不横滑截断 */
+  .pickrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px;padding:2px}
+  .pickrow button{min-width:0;min-height:52px;padding:8px 8px;border-radius:16px;font-size:14px;line-height:1.35;color:var(--dim);text-align:center;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
+  #modelChips{max-height:118px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
+  .pickrow button small{display:block;font-size:11.5px;color:var(--faint);margin-top:1px}
+  .pickrow button.on{border-color:rgba(45,212,191,.75);color:#5eead4;background:rgba(45,212,191,.13);font-weight:650}
+  .pickrow button.on small{color:#99f6e4}
+  select.sr{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
+  /* 令牌/高级：底部 sheet，不占一屏 */
+  .sheetbtns{display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:none}
+  .sheetbtns #openGrab{grid-column:1/-1;border-color:rgba(45,212,191,.45);color:#99f6e4}
+  .sheetbtns button{min-height:54px;font-size:15.5px;font-weight:600;border-radius:16px}
+  .sheetbtns button span{color:var(--faint);font-size:12px;font-weight:400}
+  details.sheet{margin-top:0;border:none;background:transparent;overflow:visible}
+  details.sheet>summary{display:none}
+  details.sheet[open]{position:fixed;inset:auto 0 0 0;z-index:40;background:#10161f;border-top:1px solid var(--line);
+    border-radius:24px 24px 0 0;padding:8px 18px calc(18px + env(safe-area-inset-bottom));
+    max-height:82dvh;overflow-y:auto;box-shadow:0 -24px 60px rgba(0,0,0,.55)}
+  details.sheet[open] .adv{padding:6px 0 4px}
+  details.sheet[open] .hint{display:block}
+  .sheetttl{display:flex;align-items:center;justify-content:space-between;font-size:17px;font-weight:680;padding:10px 2px 4px}
+  .sheetttl button{min-height:44px;min-width:64px;border-radius:12px;font-size:14px}
+  #list{display:grid;grid-template-columns:1fr;gap:10px;margin-top:0;flex:none;max-height:148px;overflow-y:auto;overflow-x:hidden}
+  .srv{min-width:0;flex-wrap:wrap}
+  .srv .name,.cvrow .name{white-space:normal;overflow:visible;text-overflow:clip;word-break:break-word;line-height:1.4}
+  /* 画布页一屏 */
+  .seg button{min-height:46px;font-size:16px}
+  textarea{min-height:56px;font-size:16px}
+  .chips{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px;padding:2px}
+  #cvDurations{grid-template-columns:repeat(3,1fr)}
+  .chips button{min-width:0;min-height:44px;padding:10px 4px;font-size:14px;white-space:normal;word-break:break-word;line-height:1.3}
+  #cvResults{flex:0 1 auto;min-height:0;max-height:38dvh;overflow-y:auto;overflow-x:hidden}
+  .res{margin-top:0}.res img,.res video{max-height:34dvh}
+  .res .acts button{min-height:48px}
+  .secttl{margin:2px 2px 8px;flex:none}.secttl button{min-height:44px}
+  #cvList{display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:0 1 auto;min-height:0;padding-bottom:2px;overflow-y:auto;overflow-x:hidden;scroll-snap-type:y proximity}
+  .cvrow{width:auto;min-width:0;margin-top:0;min-height:58px;padding:10px 12px;gap:6px;scroll-snap-align:start}
+  .cvrow .meta{line-height:1.45;word-break:break-word}
+  .empty{padding:26px 20px}
+  .tabbar{padding:8px 16px calc(8px + env(safe-area-inset-bottom))}
+  .tabbar button{min-height:58px;font-size:16px}
+  .steps{flex-wrap:wrap;gap:6px}.steps .bar{min-width:14px}
+  .sheetbtns button{white-space:normal;line-height:1.4;word-break:break-word}
+  .status .t,.status .d{word-break:break-word}
+  @media (max-width:360px){.chips button{font-size:13px}.pickrow{grid-template-columns:repeat(auto-fit,minmax(86px,1fr))}}
+  #cvCreate .field>label{display:none}
+  #pageCanvas.video-mode #cvList{max-height:66px}
+  #cvCreate .cta{margin-top:10px}#cvCreate .minor button{min-height:40px}
+  #modelChips button{min-height:44px}
+  @media (max-height:700px){textarea{min-height:58px}.res img,.res video{max-height:26dvh}}
+  /* ===== 抢卡设置单独页 ===== */
+  #pageGrab{flex:1;min-height:0;display:flex;flex-direction:column;margin-top:12px}
+  #pageGrab[hidden]{display:none}
+  .grabhead{display:flex;align-items:center;gap:10px;flex:none}
+  .grabhead button{min-height:48px;min-width:76px;border-radius:14px;font-size:15px}
+  .grabhead h1{margin:0;font-size:21px;font-weight:700}
+  .grabbody{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:8px}
+  .setsec{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:16px;margin-top:12px}
+  .setsec h2{margin:0 0 4px;font-size:16px;font-weight:680}
+  .setsec .sub{color:var(--dim);font-size:12.5px;line-height:1.6;margin:0 0 6px}
+  .setchips{display:grid;grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:8px;margin-top:10px}
+  .setchips button{min-height:50px;padding:8px 6px;border-radius:15px;font-size:14.5px;color:var(--dim);
+    white-space:normal;word-break:break-word;line-height:1.35}
+  .setchips button.on{border-color:rgba(45,212,191,.75);color:#5eead4;background:rgba(45,212,191,.13);font-weight:650}
+  .setrow{display:flex;align-items:center;gap:12px;min-height:58px;padding:8px 0;border-top:1px solid rgba(255,255,255,.06)}
+  .setrow:first-of-type{border-top:none}
+  .setrow .grow{flex:1;min-width:0}
+  .setrow .t{font-size:15px;font-weight:600;line-height:1.4;word-break:break-word}
+  .setrow .d{font-size:12px;color:var(--dim);line-height:1.55;margin-top:2px}
+  .setrow input[type=number]{width:104px;flex:none;text-align:center;padding:12px 8px;border-radius:13px}
+  .tgl{flex:none;width:58px;min-height:36px;height:36px;border-radius:99px;padding:3px;position:relative;
+    background:rgba(255,255,255,.10);border:1px solid var(--line)}
+  .tgl i{display:block;width:28px;height:28px;border-radius:50%;background:#8b98a5;transition:transform .16s ease,background .16s ease}
+  .tgl.on{background:rgba(45,212,191,.28);border-color:rgba(45,212,191,.6)}
+  .tgl.on i{transform:translateX(22px);background:#2dd4bf}
+  .gpuorder{display:grid;gap:8px;margin-top:10px}
+  .gpuorder .row{display:flex;align-items:center;gap:10px;min-height:60px;padding:8px 10px;
+    border:1px solid var(--line);border-radius:16px;background:rgba(0,0,0,.22)}
+  .gpuorder .row.off{opacity:.45}
+  .gpuorder .rank{flex:none;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    font-size:12px;font-weight:650;color:#04211d;background:linear-gradient(140deg,#5eead4,#2dd4bf)}
+  .gpuorder .grow{flex:1;min-width:0}
+  .gpuorder .t{font-size:14.5px;font-weight:600;line-height:1.4;word-break:break-word}
+  .gpuorder .d{font-size:12px;color:var(--dim);margin-top:1px}
+  .gpuorder .mv{flex:none;display:flex;gap:6px}
+  .gpuorder .mv button{min-height:46px;min-width:46px;padding:6px;border-radius:13px;font-size:16px}
+  .gpuorder .mv button:disabled{opacity:.35}
+  /* 导入导出 */
+  .secttl .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .secttl .acts button{min-height:44px;padding:8px 12px;border-radius:13px;font-size:14px;white-space:nowrap}
+  #cvTransfer{flex:none;margin-top:10px;padding:14px;border-radius:18px;background:var(--panel);border:1px solid var(--line)}
+  #cvTransfer .t{font-size:15px;font-weight:650;line-height:1.45;word-break:break-word}
+  #cvTransfer .d{font-size:12.5px;color:var(--dim);line-height:1.6;margin-top:3px;word-break:break-word}
+  #cvTransfer .bar{height:8px;border-radius:99px;background:rgba(255,255,255,.09);overflow:hidden;margin-top:10px}
+  #cvTransfer .bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#5eead4,#2dd4bf);transition:width .25s}
+  #cvTransfer .row{display:flex;gap:10px;margin-top:12px}
+  #cvTransfer .row button{flex:1;min-height:52px;border-radius:15px;font-size:15px;font-weight:650}
+  .cvrow{display:flex;align-items:stretch}
+  .cvrow .open{flex:1;min-width:0;text-align:left;background:none;border:none;padding:0;color:inherit;display:flex;align-items:center;gap:6px}
+  .cvrow .exp{flex:none;align-self:center;min-height:44px;padding:8px 10px;border-radius:12px;font-size:13px}
+
+  /* ===== 0.3.9 UI专家评估 P0/P1 修复 ===== */
+  :root{--faint:#8b9bab} /* 对比度:原 #687684 在卡片上 3.76:1,提亮到 >=4.5:1 */
+  .sheetbtns #openGrab{border-color:var(--line);color:var(--fg)} /* 抢卡设置去青绿描边,不抢主CTA */
+  /* P0-1 画布页:创作卡可折叠,结果+画布列表进单一可滚区,结果卡完整露出 */
+  #cvCreate{flex:none}
+  .cv-create-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+  .cv-create-head .ttl{font-size:15px;font-weight:680;flex:none}
+  #cvCreateSummary{flex:1;min-width:0;color:var(--dim);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #cvCollapseBtn{flex:none;min-height:44px;padding:8px 16px;border-radius:13px;font-size:14px;
+    color:#5eead4;border-color:rgba(45,212,191,.4);background:rgba(45,212,191,.08)}
+  #cvCreate.collapsed{padding:12px 16px}
+  #cvCreate.collapsed .cv-create-head{margin-bottom:0}
+  #cvCreate.collapsed>*:not(.cv-create-head){display:none}
+  #cvScroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:28px;scrollbar-width:thin;
+    -webkit-mask-image:linear-gradient(180deg,#000 calc(100% - 22px),transparent);
+    mask-image:linear-gradient(180deg,#000 calc(100% - 22px),transparent)}
+  #cvResults{max-height:none;overflow:visible;display:grid;gap:14px}
+  #cvResults:empty{display:none}
+  .res img,.res video{max-height:44dvh}
+  #cvList{grid-template-columns:1fr;overflow:visible}
+  #pageCanvas.video-mode #cvList{max-height:none}
+  @media (max-height:700px){.res img,.res video{max-height:38dvh}}
+  /* P0-2 导入导出改底部 sheet:不顶飞列表,关闭钮常驻可达,遮罩变暗 */
+  #cvTransfer{position:fixed;left:0;right:0;bottom:0;z-index:60;margin:0;border:none;
+    border-top:1px solid var(--line);border-radius:24px 24px 0 0;background:#10161f;
+    padding:14px 18px calc(16px + env(safe-area-inset-bottom));max-height:72dvh;overflow-y:auto;
+    box-shadow:0 -24px 60px rgba(0,0,0,.55),0 0 0 100vmax rgba(0,0,0,.45)}
+  #cvTransfer::before{content:"";display:block;width:44px;height:5px;border-radius:99px;
+    background:rgba(255,255,255,.22);margin:0 auto 12px}
+  #cvTransfer .t{font-size:16px}
+  #cvTransferCloseRow{position:sticky;bottom:0;background:#10161f;padding-top:10px}
+  /* P1 开关热区 36->48px 高(视觉轨道保持 36) */
+  .tgl{width:62px;height:48px;min-height:48px;padding:0;background:transparent;border:none;position:relative}
+  .tgl::before{content:"";position:absolute;left:2px;right:2px;top:6px;height:36px;border-radius:99px;
+    background:rgba(255,255,255,.10);border:1px solid var(--line);box-sizing:border-box}
+  .tgl.on{background:transparent;border:none}
+  .tgl.on::before{background:rgba(45,212,191,.28);border-color:rgba(45,212,191,.6)}
+  .tgl i{position:relative;margin:10px 0 0 7px}
+  .tgl.on i{transform:translateX(24px)}
+
+  /* ===== 0.3.10 高级选项被底栏挡修复 =====
+     根因:状态卡不是 flex 容器,日志按内容撑高整卡,把底部三钮顶出
+     一屏区(短屏/大字体时高级选项被固定底栏盖住)。
+     修:状态卡占满剩余高度,日志在卡内滚动收缩;底部三钮 flex:none
+     永远完整露出在底栏上方;关闭的 sheet/空列表不占 flex 间距。 */
+  #pageXgy>main.card{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+  #pageXgy>main.card>*{flex:none}
+  #pageXgy>main.card>.log{flex:1 1 auto;min-height:0;overflow-y:auto}
+  #pageXgy .sheetbtns{flex:none}
+  #pageXgy details.sheet:not([open]),#pageXgy #list:empty{display:none}
+  /* 再省一点纵向空间,给日志留可读高度 */
+  #pageXgy .card{padding:14px 16px}
+  #pageXgy .field{margin-top:10px}
+  #pageXgy .cta{margin-top:12px}
+  #pageXgy button.primary{min-height:58px}
+  #pageXgy .minor button{min-height:44px}
+  .sheetbtns button{min-height:52px}
+
+  /* ===== 0.3.11 有机器时核心显示实例,隐藏抢卡/GPU点选 ===== */
+  #instPanel{margin-top:14px;padding:14px;border-radius:18px;
+    background:linear-gradient(150deg,rgba(45,212,191,.13),rgba(255,255,255,.035) 58%);
+    border:1px solid rgba(45,212,191,.32)}
+  .inst-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+  #instBadge{flex:none;font-size:12px;font-weight:700;color:#03211c;border-radius:99px;
+    padding:5px 11px;background:linear-gradient(120deg,#5eead4,#2dd4bf)}
+  #instBadge.busy{color:#3a2703;background:linear-gradient(120deg,#fde68a,#fbbf24)}
+  #instId{flex:1;min-width:0;color:var(--dim);font-size:12px;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .instgrid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+  .instcell{min-width:0;padding:11px 12px;border-radius:14px;
+    background:rgba(0,0,0,.24);border:1px solid rgba(255,255,255,.07)}
+  .instcell .k{font-size:11.5px;color:var(--dim);margin-bottom:4px}
+  .instcell .v{font-size:16.5px;font-weight:680;line-height:1.35;word-break:break-word;
+    font-variant-numeric:tabular-nums}
+  .instcell .v small{display:block;font-size:11.5px;font-weight:400;color:var(--dim);margin-top:2px}
+  #instNote{margin-top:10px;color:var(--dim);font-size:12.5px;line-height:1.6;word-break:break-word}
+  #instNote:empty{display:none}
+  .pickrow button:disabled{opacity:.45}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="brand">听音 Canvas<small>手机简化版 · 两个入口就够</small></div>
+    <span class="badge">新版 UI</span>
+  </header>
+
+  <!-- ============ 仙宫云页 ============ -->
+  <section id="pageXgy">
+    <div class="hero">
+      <h1>仙宫云<em>算力</em></h1>
+      <p>抢卡、看实例和余额、销毁停计费，都在这一页。</p>
+    </div>
+
+    <main class="card">
+      <div class="status">
+        <div class="dot" id="stDot"></div>
+        <div class="grow">
+          <div class="t" id="stTitle">还没开机</div>
+          <div class="d" id="stSub">填好令牌，点下面一键抢卡</div>
+        </div>
+        <div class="bal">
+          <div class="v" id="stBalance">¥ ••••</div>
+          <button id="stEye" type="button">查看余额</button>
+        </div>
+      </div>
+
+      <div id="instPanel" hidden>
+        <div class="inst-head"><span id="instBadge">计费中</span><span id="instId"></span></div>
+        <div class="instgrid">
+          <div class="instcell"><div class="k">GPU</div><div class="v" id="instGpu">—</div></div>
+          <div class="instcell"><div class="k">已运行时长</div><div class="v" id="instUptime">—</div></div>
+          <div class="instcell"><div class="k">费用估算</div><div class="v" id="instCost">—</div></div>
+          <div class="instcell"><div class="k">画布状态</div><div class="v" id="instCanvas">—</div></div>
+        </div>
+        <div id="instNote"></div>
+      </div>
+
+      <div class="field" id="gpuField">
+        <label>云端算力（点选）</label>
+        <div class="pickrow" id="gpuChips" role="radiogroup" aria-label="云端算力"></div>
+        <select id="xGpu" class="sr" aria-hidden="true" tabindex="-1">
+          <option value="NVIDIA GeForce RTX 4090 D">RTX 4090 D 24G · ¥1.99/时</option>
+          <option value="NVIDIA GeForce RTX 4090">RTX 4090 24G · ¥2.59/时</option>
+          <option value="NVIDIA GeForce RTX 4090 D 48G">RTX 4090 D 48G · ¥3.29/时</option>
+        </select>
+        <div class="hint">参考价以平台为准；暂时无卡会自动换档继续抢。</div>
+      </div>
+
+      <div class="err" id="xErr" role="alert"></div>
+      <div class="cta"><button id="xGo" class="primary">先填访问令牌</button></div>
+      <div class="minor">
+        <button id="xCheck" type="button">刷新状态</button>
+        <button id="xCancel" type="button" hidden>停止等待</button>
+        <button id="xConsole" type="button" hidden>去仙宫云操作</button>
+        <button id="xDestroy" type="button" class="danger" hidden>销毁实例停计费</button>
+      </div>
+      <div class="log" id="xLog"></div>
+    </main>
+
+    <div class="sheetbtns">
+      <button id="openGrab" type="button">抢卡设置 <span id="grabSummary">策略 · GPU · 预算</span></button>
+      <button id="openToken" type="button">访问令牌 <span id="tokenState2">还没填</span></button>
+      <button id="openAdv" type="button">高级选项 <span>镜像 · 手动</span></button>
+    </div>
+    <details id="tokenDetails" class="sheet">
+      <summary>访问令牌 <span id="tokenState">还没填</span></summary><div class="sheetttl">访问令牌<button type="button" data-close-sheet>完成</button></div>
+      <div class="adv">
+        <div class="steps" id="xGuide" aria-label="三步开始">
+          <div class="step"><b>1</b>注册账号</div><div class="bar"></div>
+          <div class="step"><b>2</b>获取令牌</div><div class="bar"></div>
+          <div class="step dim"><b>3</b>抢卡开机</div>
+        </div>
+        <div class="duo">
+          <button id="xRegister" type="button"><span class="t">注册账号</span><span class="d">没有账号从这里开始</span></button>
+          <button id="xTokenPage" type="button"><span class="t">获取令牌</span><span class="d">已有账号直接创建</span></button>
+        </div>
+        <div class="field">
+          <label for="xToken">访问令牌</label>
+          <input id="xToken" type="password" placeholder="粘贴访问令牌" autocomplete="off"
+                 autocapitalize="off" spellcheck="false" />
+          <div class="hint" id="xTokenHint">在上方页面创建后，复制令牌粘贴到这里。令牌只加密保存在本机。</div>
+        </div>
+        <div class="err" id="xTokenStatus" role="status"></div>
+        <div class="cta"><button id="xSaveToken" class="primary" type="button">保存并验证</button></div>
+        <div class="minor"><button id="xClearToken" type="button">清除本机令牌</button></div>
+      </div>
+    </details>
+
+    <div id="list"></div>
+
+    <details id="advDetails" class="sheet">
+      <summary>高级选项 <span>镜像 · 手动连接</span></summary>
+      <div class="sheetttl"><span id="advSheetTitle">高级选项</span><button type="button" data-close-sheet>完成</button></div>
+      <div class="adv">
+        <div class="field">
+          <label for="xImage">云端版镜像</label>
+          <input id="xImage" placeholder="留空自动查找" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </div>
+        <div class="field">
+          <label for="fName">服务器名称（可选）</label>
+          <input id="fName" placeholder="例如：家里电脑" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="fUrl">服务器地址</label>
+          <input id="fUrl" placeholder="粘贴服务器地址" autocomplete="off" autocapitalize="off"
+                 spellcheck="false" inputmode="url" />
+          <div class="hint">连自己的电脑时填写，连上后直接用「画布」页生成；公网使用请开启访问鉴权。</div>
+        </div>
+        <div class="err" id="err" role="alert"></div>
+        <div class="rowbtns">
+          <button id="btnTest" type="button">测试连接</button>
+          <button id="btnSave" type="button" class="primary">保存并连接</button>
+        </div>
+        <div class="minor" id="editActions" hidden>
+          <button id="btnCancelEdit" type="button">取消编辑</button>
+        </div>
+        <div class="hint" id="formTitle" hidden>添加服务器</div>
+      </div>
+    </details>
+    <p class="foot">生成在云端运行，手机只负责看和操作<br>令牌仅存本机 · 无豆包</p>
+  </section>
+
+  <!-- ============ 抢卡设置单独页 ============ -->
+  <section id="pageGrab" hidden>
+    <div class="grabhead">
+      <button id="grabBack" type="button">‹ 返回</button>
+      <h1>抢卡设置</h1>
+    </div>
+    <div class="grabbody">
+      <div class="setsec">
+        <h2>抢卡策略</h2>
+        <p class="sub">没卡时按间隔重试；限流自动放慢。改动立即保存，下次抢卡生效。</p>
+        <label>抢卡间隔</label>
+        <div class="setchips" id="gsInterval"></div>
+        <label style="margin-top:14px">最长等待</label>
+        <div class="setchips" id="gsMaxWait"></div>
+        <div class="setrow"><div class="grow"><div class="t">无卡自动换档</div>
+          <div class="d">关掉只抢 GPU 优先级第一档</div></div>
+          <button class="tgl" id="gsAutoSwitch" type="button" aria-label="无卡自动换档"><i></i></button></div>
+      </div>
+      <div class="setsec">
+        <h2>GPU 优先级</h2>
+        <p class="sub">排在前面的先抢；关掉的型号不抢。参考价以平台为准。</p>
+        <div class="gpuorder" id="gsGpuOrder"></div>
+      </div>
+      <div class="setsec">
+        <h2>预算</h2>
+        <p class="sub">0 = 不设。抢卡前余额低于预算或提醒线会先提醒确认。</p>
+        <div class="setrow"><div class="grow"><div class="t">预算上限（元）</div>
+          <div class="d">余额低于这个数先确认再抢</div></div>
+          <input type="number" id="gsBudget" min="0" step="1" inputmode="decimal"></div>
+        <div class="setrow"><div class="grow"><div class="t">余额提醒线（元）</div>
+          <div class="d">低于这条线提醒充值</div></div>
+          <input type="number" id="gsBalanceWarn" min="0" step="1" inputmode="decimal"></div>
+      </div>
+      <div class="setsec">
+        <h2>定时销毁</h2>
+        <p class="sub">开机后到点自动销毁停计费（App 打开或下次打开时执行）；产物记得先存回。</p>
+        <label>部署后自动销毁</label>
+        <div class="setchips" id="gsAutoDestroy"></div>
+        <label style="margin-top:14px">销毁前提醒</label>
+        <div class="setchips" id="gsRemind"></div>
+        <p class="sub" id="gsDestroyState" style="margin-top:10px"></p>
+      </div>
+      <div class="setsec">
+        <h2>通知</h2>
+        <p class="sub">本机提醒（弹窗+日志）；邮件/飞书等渠道在 Web 端「仙宫云」页配。</p>
+        <div id="gsNotify"></div>
+      </div>
+      <div class="cta"><button class="primary" id="grabDone" type="button">完成</button></div>
+    </div>
+  </section>
+
+  <!-- ============ 画布页 ============ -->
+  <section id="pageCanvas" hidden>
+    <div class="hero">
+      <h1>画布<em>创作</em></h1>
+      <p>一句话生成图片或视频，结果直接在这里看。</p>
+    </div>
+
+    <div class="card empty" id="cvEmpty">
+      <div class="big" id="cvEmptyTitle">云端还没开机</div>
+      <p id="cvEmptyText">先去「仙宫云」页一键抢卡开机，开好回来这里就能生成。</p>
+      <button class="primary" id="cvGoXgy" type="button">去仙宫云开机</button>
+      <div class="minor"><button id="cvOpenWeb" type="button" hidden>打开完整版登录一次</button></div>
+    </div>
+
+    <main class="card" id="cvCreate" hidden>
+      <div class="cv-create-head"><span class="ttl">创作</span>
+        <span id="cvCreateSummary"></span>
+        <button id="cvCollapseBtn" type="button">收起</button></div>
+      <div class="seg" role="tablist" aria-label="生成类型">
+        <button id="cvKindImage" class="on" type="button">生图</button>
+        <button id="cvKindVideo" type="button">生视频</button>
+      </div>
+      <div class="field">
+        <label for="cvPrompt">想生成什么</label>
+        <textarea id="cvPrompt" placeholder="例如：一只白猫坐在窗边，电影感光影"></textarea>
+      </div>
+      <div class="chips" id="cvRatios" aria-label="比例">
+        <button type="button" data-ratio="9:16" class="on">竖屏 9:16</button>
+        <button type="button" data-ratio="3:4">3:4</button>
+        <button type="button" data-ratio="1:1">方形 1:1</button>
+        <button type="button" data-ratio="16:9">横屏 16:9</button>
+      </div>
+      <div class="chips" id="cvDurations" aria-label="时长" hidden>
+        <button type="button" data-dur="5" class="on">5 秒</button>
+        <button type="button" data-dur="10">10 秒</button>
+        <button type="button" data-dur="15">15 秒</button>
+      </div>
+      <div class="field">
+        <label>模型（自动选好，点选可换）</label>
+        <div class="pickrow" id="modelChips" aria-label="模型"></div>
+        <select id="cvModel" class="sr" aria-hidden="true" tabindex="-1"><option value="">加载中…</option></select>
+      </div>
+      <div class="err" id="cvErr" role="alert"></div>
+      <div class="cta"><button id="cvGen" class="primary" type="button">开始生成</button></div>
+      <div class="minor">
+        <button id="cvRefresh" type="button">刷新结果</button>
+        <button id="cvWeb" type="button">完整版 Web</button>
+      </div>
+    </main>
+
+    <div id="cvScroll">
+    <div id="cvResults"></div>
+
+    <div class="secttl" id="cvListHead" hidden>
+      <h2>我的画布</h2>
+      <div class="acts">
+        <button id="cvImport" type="button">导入画布包</button>
+        <button id="cvExportAll" type="button">导出全部</button>
+        <button id="cvNew" type="button">＋ 新建</button>
+      </div>
+    </div>
+    <div id="cvList"></div>
+    </div>
+    <div id="cvTransfer" hidden>
+      <div class="t" id="cvTransferTitle">导入导出</div>
+      <div class="d" id="cvTransferText"></div>
+      <div class="bar" id="cvTransferBarWrap"><i id="cvTransferBar"></i></div>
+      <div class="row" id="cvTransferActions" hidden>
+        <button id="cvTransferSave" type="button">保存到手机</button>
+        <button id="cvTransferShare" class="primary" type="button">分享画布包</button>
+      </div>
+      <div class="row" id="cvTransferCloseRow"><button id="cvTransferClose" type="button">关闭</button></div>
+    </div>
+
+    <p class="foot">导入 .zip 画布包、导出分享都在上面；复杂排版去完整版 Web</p>
+  </section>
+</div>
+
+<nav class="tabbar" aria-label="主入口">
+  <div class="in">
+    <button id="tabXgy" class="on" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19a4.5 4.5 0 0 0 .4-8.98A6.5 6.5 0 0 0 5.2 12 3.8 3.8 0 0 0 6.5 19Z"/></svg>
+      仙宫云
+    </button>
+    <button id="tabCanvas" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m5 19 5-5 3 3 3-3 3 3"/></svg>
+      画布
+    </button>
+  </div>
+</nav>
+
+<script>
+(function () {
+  'use strict';
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c];
+    });
+  }
+  function sleep(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
+
+  /* ---------- 双入口切换 ---------- */
+  var canvasInited = false;
+  function switchTab(which) {
+    var xgy = which === 'xgy', grab = which === 'grab';
+    $('pageXgy').hidden = !xgy;
+    $('pageCanvas').hidden = which !== 'canvas';
+    $('pageGrab').hidden = !grab;
+    $('tabXgy').className = (xgy || grab) ? 'on' : '';
+    $('tabCanvas').className = which === 'canvas' ? 'on' : '';
+    window.scrollTo(0, 0);
+    if (which === 'canvas') initCanvas(false);
+    if (grab && window.__renderGrab) window.__renderGrab();
+  }
+  window.__switchTab = switchTab;
+  $('tabXgy').addEventListener('click', function () { switchTab('xgy'); });
+  $('tabCanvas').addEventListener('click', function () { switchTab('canvas'); });
+  $('cvGoXgy').addEventListener('click', function () { switchTab('xgy'); });
+
+  /* ---------- 原生桥接 HTTP（仙宫云/画布 API 无 CORS，必须走原生） ---------- */
+  var cbSeq = 0, cbs = {};
+  window.__tingyinCb = function (id, json) {
+    var cb = cbs[id]; delete cbs[id];
+    if (cb) { try { cb(JSON.parse(json)); } catch (e) { cb({ status: 0, error: 'parse' }); } }
+  };
+  function nativeHttp(method, url, authHeader, body) {
+    return new Promise(function (resolve) {
+      var id = 'r' + (++cbSeq);
+      cbs[id] = resolve;
+      if (window.TingyinNative.httpAuth) {
+        window.TingyinNative.httpAuth(id, method, url, authHeader || '',
+          body ? JSON.stringify(body) : '');
+      } else {
+        // 旧壳只有 Bearer 形式
+        var bearer = /^Bearer\s+(.*)$/.exec(authHeader || '');
+        window.TingyinNative.http(id, method, url, bearer ? bearer[1] : '',
+          body ? JSON.stringify(body) : '');
+      }
+      setTimeout(function () {
+        if (cbs[id]) { delete cbs[id]; resolve({ status: 0, error: 'timeout' }); }
+      }, 60000);
+    });
+  }
+  function http(method, url, authHeader, body) {
+    if (window.TingyinNative && (window.TingyinNative.httpAuth || window.TingyinNative.http)) {
+      return nativeHttp(method, url, authHeader, body);
+    }
+    return fetch(url, {
+      method: method,
+      headers: Object.assign({ 'Content-Type': 'application/json' },
+        authHeader ? { Authorization: authHeader } : {}),
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      return r.text().then(function (t) { return { status: r.status, body: t }; });
+    }).catch(function (e) { return { status: 0, error: String(e && e.name || e) }; });
+  }
+
+  /* ================= 仙宫云 ================= */
+  var API = 'https://api.xiangongyun.com';
+  var DEFAULT_IMAGE_ID = 'bde10520-b973-44de-bdad-e49d3581f662'; // 听音画布集成版(v2)
+  var GPUS = [
+    { id: 'NVIDIA GeForce RTX 4090 D', label: 'RTX 4090 D 24G', price: 1.99 },
+    { id: 'NVIDIA GeForce RTX 4090', label: 'RTX 4090 24G', price: 2.59 },
+    { id: 'NVIDIA GeForce RTX 4090 D 48G', label: 'RTX 4090 D 48G', price: 3.29 }
+  ];
+  var STATE_KEY = 'tingyin.xgy.v1';
+  var REGISTER_URL = 'https://www.xiangongyun.com/register/F5ITKQ'; // 用户邀请码
+  var TOKEN_URL = 'https://www.xiangongyun.com/console/user/accesstoken?invite=F5ITKQ';
+  var CONSOLE_URL = 'https://www.xiangongyun.com/console/instance?r=F5ITKQ';
+  var cancelled = false, busy = false, savedToken = '';
+  var xgyRunning = false, lastBalance = null, balTimer = null;
+  var xgyMode = 'off', canvasReady = false, instMeta = null; // off|grabbing|deploying|running
+
+  /* ---------- 抢卡设置（单独页，本机保存，抢卡真生效） ---------- */
+  var GS_KEY = 'tingyin.grab.v1';
+  function grabCfg() {
+    var d = { interval: 15, maxWaitMin: 30, autoSwitch: true,
+      gpuOrder: GPUS.map(function (g) { return g.id; }), gpuOff: [],
+      budget: 0, balanceWarn: 0, autoDestroyH: 0, remindMin: 10,
+      notify: { grabbed: true, ready: true, destroy: true, balance: true } };
+    try {
+      var raw = JSON.parse(localStorage.getItem(GS_KEY) || '{}');
+      for (var k in d) if (raw[k] !== undefined) d[k] = raw[k];
+      d.notify = Object.assign({}, { grabbed: true, ready: true, destroy: true, balance: true }, raw.notify || {});
+      d.gpuOrder = d.gpuOrder.filter(function (id) {
+        return GPUS.some(function (g) { return g.id === id; }); });
+      GPUS.forEach(function (g) { if (d.gpuOrder.indexOf(g.id) < 0) d.gpuOrder.push(g.id); });
+    } catch (e) { /* 坏数据用默认 */ }
+    return d;
+  }
+  function saveGrab(patch) {
+    var c = grabCfg();
+    for (var k in patch) c[k] = patch[k];
+    localStorage.setItem(GS_KEY, JSON.stringify(c));
+    paintGrabSummary(c);
+    return c;
+  }
+  function paintGrabSummary(c) {
+    c = c || grabCfg();
+    var first = GPUS.filter(function (g) { return g.id === c.gpuOrder.filter(function (id) {
+      return c.gpuOff.indexOf(id) < 0; })[0]; })[0];
+    $('grabSummary').textContent = (first ? first.label + ' 优先' : '未选 GPU') +
+      ' · ' + c.interval + '秒重试' +
+      (c.autoDestroyH ? ' · ' + c.autoDestroyH + '小时销毁' : '');
+  }
+  function notifyLocal(kind, msg, popup) {
+    var c = grabCfg();
+    if (!c.notify[kind]) return;
+    log('提醒：' + msg);
+    if (popup) alert(msg);
+  }
+  function chipRow(elId, options, value, onPick) {
+    var el = $(elId); el.innerHTML = '';
+    options.forEach(function (o) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.textContent = o.label;
+      b.className = String(o.value) === String(value) ? 'on' : '';
+      b.addEventListener('click', function () { onPick(o.value); renderGrab(); });
+      el.appendChild(b);
+    });
+  }
+  function renderGrab() {
+    var c = grabCfg();
+    chipRow('gsInterval', [10, 15, 30, 60, 300].map(function (v) {
+      return { value: v, label: v >= 60 ? (v / 60) + ' 分钟' : v + ' 秒' }; }),
+      c.interval, function (v) { saveGrab({ interval: v }); });
+    chipRow('gsMaxWait', [{ value: 15, label: '15 分钟' }, { value: 30, label: '30 分钟' },
+      { value: 60, label: '1 小时' }, { value: 120, label: '2 小时' }, { value: 0, label: '不限' }],
+      c.maxWaitMin, function (v) { saveGrab({ maxWaitMin: v }); });
+    $('gsAutoSwitch').className = 'tgl' + (c.autoSwitch ? ' on' : '');
+    var box = $('gsGpuOrder'); box.innerHTML = '';
+    c.gpuOrder.forEach(function (id, idx) {
+      var g = GPUS.filter(function (x) { return x.id === id; })[0];
+      var off = c.gpuOff.indexOf(id) >= 0;
+      var row = document.createElement('div');
+      row.className = 'row' + (off ? ' off' : '');
+      row.innerHTML = '<span class="rank">' + (idx + 1) + '</span>' +
+        '<div class="grow"><div class="t">' + esc(g.label) + '</div>' +
+        '<div class="d">参考 ¥' + g.price + '/时' + (off ? ' · 不抢' : '') + '</div></div>' +
+        '<div class="mv"><button type="button" data-mv="-1" aria-label="上移">↑</button>' +
+        '<button type="button" data-mv="1" aria-label="下移">↓</button></div>' +
+        '<button type="button" class="tgl' + (off ? '' : ' on') + '" aria-label="启用该型号"><i></i></button>';
+      var mv = row.querySelectorAll('[data-mv]');
+      mv[0].disabled = idx === 0; mv[1].disabled = idx === c.gpuOrder.length - 1;
+      mv.forEach(function (b) { b.addEventListener('click', function () {
+        var order = grabCfg().gpuOrder.slice();
+        var j = idx + Number(b.dataset.mv);
+        var t = order[idx]; order[idx] = order[j]; order[j] = t;
+        saveGrab({ gpuOrder: order }); renderGrab();
+      }); });
+      row.querySelector('.tgl').addEventListener('click', function () {
+        var cur = grabCfg(), offs = cur.gpuOff.slice();
+        if (off) offs = offs.filter(function (x) { return x !== id; });
+        else {
+          if (cur.gpuOrder.length - offs.length <= 1) { alert('至少保留一档 GPU'); return; }
+          offs.push(id);
+        }
+        saveGrab({ gpuOff: offs }); renderGrab();
+      });
+      box.appendChild(row);
+    });
+    $('gsBudget').value = c.budget || 0;
+    $('gsBalanceWarn').value = c.balanceWarn || 0;
+    chipRow('gsAutoDestroy', [{ value: 0, label: '不定时' }, { value: 1, label: '1 小时' },
+      { value: 2, label: '2 小时' }, { value: 4, label: '4 小时' }, { value: 8, label: '8 小时' }],
+      c.autoDestroyH, function (v) { saveGrab({ autoDestroyH: v }); armDestroyTimer(); });
+    chipRow('gsRemind', [{ value: 0, label: '不提醒' }, { value: 5, label: '提前 5 分' },
+      { value: 10, label: '提前 10 分' }, { value: 30, label: '提前 30 分' }],
+      c.remindMin, function (v) { saveGrab({ remindMin: v }); });
+    var st = state();
+    $('gsDestroyState').textContent = st.destroyAt && st.instanceId
+      ? '当前实例将于 ' + new Date(st.destroyAt).toLocaleString() + ' 自动销毁'
+      : '当前没有已排定的自动销毁';
+    var nb = $('gsNotify'); nb.innerHTML = '';
+    [['grabbed', '抢到卡', '部署开始计费时提醒'], ['ready', '画布就绪', '开机完成可生成时提醒'],
+     ['destroy', '定时销毁', '销毁前与销毁后提醒'], ['balance', '余额不足', '低于预算/提醒线时提醒']
+    ].forEach(function (it) {
+      var row = document.createElement('div'); row.className = 'setrow';
+      row.innerHTML = '<div class="grow"><div class="t">' + it[1] + '</div>' +
+        '<div class="d">' + it[2] + '</div></div>' +
+        '<button type="button" class="tgl' + (c.notify[it[0]] ? ' on' : '') +
+        '" aria-label="' + it[1] + '通知"><i></i></button>';
+      row.querySelector('.tgl').addEventListener('click', function () {
+        var n = Object.assign({}, grabCfg().notify);
+        n[it[0]] = !n[it[0]]; saveGrab({ notify: n }); renderGrab();
+      });
+      nb.appendChild(row);
+    });
+    paintGrabSummary(c);
+  }
+  window.__renderGrab = renderGrab;
+  $('openGrab').addEventListener('click', function () { switchTab('grab'); });
+  $('grabBack').addEventListener('click', function () { switchTab('xgy'); });
+  $('grabDone').addEventListener('click', function () { switchTab('xgy'); });
+  $('gsAutoSwitch').addEventListener('click', function () {
+    saveGrab({ autoSwitch: !grabCfg().autoSwitch }); renderGrab();
+  });
+  [['gsBudget', 'budget'], ['gsBalanceWarn', 'balanceWarn']].forEach(function (pair) {
+    $(pair[0]).addEventListener('change', function () {
+      var v = Math.max(0, parseFloat($(pair[0]).value) || 0), p = {};
+      p[pair[1]] = v; saveGrab(p);
+    });
+  });
+  /* 定时销毁：开机时排定，App 打开期间每分钟检查；关掉 App 下次打开补执行 */
+  function armDestroyTimer() {
+    var c = grabCfg(), st = state();
+    if (c.autoDestroyH > 0 && st.instanceId && !st.destroyAt)
+      saveState({ destroyAt: Date.now() + c.autoDestroyH * 3600000, destroyReminded: 0 });
+    if (!c.autoDestroyH && st.destroyAt) saveState({ destroyAt: 0, destroyReminded: 0 });
+  }
+  function checkDestroyTimer() {
+    var st = state(), c = grabCfg();
+    if (!st.destroyAt || !st.instanceId) return;
+    var left = st.destroyAt - Date.now();
+    if (left > 0) {
+      if (c.remindMin > 0 && left <= c.remindMin * 60000 && !st.destroyReminded) {
+        saveState({ destroyReminded: 1 });
+        notifyLocal('destroy', '云端实例将在约 ' + Math.max(1, Math.round(left / 60000)) +
+          ' 分钟后自动销毁停计费，产物记得先存回', true);
+      }
+      return;
+    }
+    var token = savedToken;
+    if (!token) { log('定时销毁到点，但本机无令牌，请手动销毁'); return; }
+    saveState({ destroyAt: 0, destroyReminded: 0 });
+    api('POST', '/open/instance/shutdown_destroy', token, { id: st.instanceId })
+      .catch(function () { return api('POST', '/open/instance/destroy', token, { id: st.instanceId }); })
+      .then(function () {
+        saveState({ instanceId: '' }); clearInstMeta(); canvasInited = false;
+        setStatus('off', '还没开机', '定时销毁完成，停止计费');
+        notifyLocal('destroy', '定时销毁完成，已停止计费', true);
+      })
+      .catch(function (e) { log('定时销毁失败：' + e.message + '，请手动销毁'); });
+  }
+  setInterval(checkDestroyTimer, 60000);
+
+  function openInApp(url, title) {
+    if (window.TingyinNative && window.TingyinNative.openInApp) {
+      window.TingyinNative.openInApp(url, title || '');
+    } else if (window.TingyinNative && window.TingyinNative.openUrl) {
+      window.TingyinNative.openUrl(url);
+    } else {
+      window.open(url, '_blank');
+    }
+  }
+  function state() { try { return JSON.parse(localStorage.getItem(STATE_KEY) || '{}'); } catch (e) { return {}; } }
+  function saveState(patch) {
+    var s = state(); for (var k in patch) s[k] = patch[k];
+    localStorage.setItem(STATE_KEY, JSON.stringify(s)); return s;
+  }
+  function log(msg) {
+    var el = $('xLog');
+    el.textContent += (el.textContent ? '\n' : '') + '· ' + msg;
+  }
+  function setErr(msg, ok) {
+    var el = $('xErr'); el.textContent = msg || '';
+    el.className = 'err' + (ok ? ' ok' : '');
+  }
+  function checkCancel() { if (cancelled) throw new Error('已停止（未销毁已有实例，如在计费请手动销毁）'); }
+
+  function setStatus(kind, title, sub, mode) {
+    $('stDot').className = 'dot' + (kind === 'on' ? ' on' : kind === 'busy' ? ' busy' : '');
+    $('stTitle').textContent = title;
+    $('stSub').textContent = sub;
+    xgyRunning = kind === 'on';
+    if (mode) xgyMode = mode;
+    else if (kind === 'on') xgyMode = 'running';
+    else if (kind === 'off') { xgyMode = 'off'; canvasReady = false; }
+    paintInstance();
+    paintXGo();
+    refreshDestroy();
+  }
+  /* ---- 实例信息:有机器时页面核心,抢卡/GPU点选隐藏 ---- */
+  function gpuInfo(raw) {
+    var t = String(raw || '');
+    var hit = GPUS.filter(function (g) { return g.id === t || g.label === t; })[0];
+    if (hit) return hit;
+    if (/48\s*G/i.test(t)) return GPUS[2];
+    if (/4090\s*D/i.test(t)) return GPUS[0];
+    if (/4090/.test(t)) return GPUS[1];
+    return null;
+  }
+  function instPrice(inst, info) {
+    var keys = ['price', 'hourly_price', 'gpu_price', 'price_per_hour', 'unit_price', 'cost_per_hour'];
+    for (var i = 0; i < keys.length; i++) {
+      var v = parseFloat(inst && inst[keys[i]]);
+      if (v > 0 && v < 1000) return v;
+    }
+    return info ? info.price : null;
+  }
+  function instStart(inst) {
+    var keys = ['created_at', 'create_time', 'start_time', 'started_at', 'boot_time',
+      'deployed_at', 'launch_time', 'createTime', 'startTime'];
+    for (var i = 0; i < keys.length; i++) {
+      var raw = inst && inst[keys[i]];
+      if (raw == null || raw === '') continue;
+      var n = Number(raw);
+      if (!isNaN(n) && n > 0) return n < 1e12 ? n * 1000 : n;
+      var t = Date.parse(String(raw).replace(' ', 'T'));
+      if (!isNaN(t)) return t;
+    }
+    return 0;
+  }
+  function fmtDur(ms) {
+    var m = Math.max(0, Math.floor(ms / 60000));
+    if (m < 1) return '刚开机';
+    if (m < 60) return m + ' 分钟';
+    var h = Math.floor(m / 60);
+    return h + ' 小时' + (m % 60 ? ' ' + (m % 60) + ' 分' : '');
+  }
+  function saveInstMeta(patch) {
+    instMeta = Object.assign({}, instMeta || {}, patch || {});
+    saveState({ instMeta: instMeta });
+    paintInstance();
+    return instMeta;
+  }
+  function clearInstMeta() {
+    instMeta = null;
+    saveState({ instMeta: null });
+  }
+  function paintInstance() {
+    var hasMachine = (xgyMode === 'running' || xgyMode === 'deploying') && !!instMeta;
+    var panel = $('instPanel');
+    if (!panel) return;
+    panel.hidden = !hasMachine;
+    // 有机器:隐藏 GPU 点选 + 抢卡设置 + 重复的已保存服务器卡
+    $('gpuField').hidden = hasMachine;
+    $('openGrab').hidden = hasMachine || xgyMode === 'grabbing';
+    $('list').hidden = hasMachine;
+    if (window.__paintGpu) window.__paintGpu();
+    if (!hasMachine) return;
+    var m = instMeta;
+    var badge = $('instBadge');
+    badge.textContent = xgyMode === 'deploying' ? '开机中 · 计费中' : '运行中 · 计费中';
+    badge.className = xgyMode === 'deploying' ? 'busy' : '';
+    badge.id = 'instBadge';
+    $('instId').textContent = m.iid ? '实例 ' + m.iid : '';
+    $('instGpu').innerHTML = esc(m.gpuLabel || '—') +
+      (m.price ? '<small>参考 ¥' + m.price + '/时</small>' : '');
+    var started = m.startedAt || 0;
+    $('instUptime').innerHTML = started ? esc(fmtDur(Date.now() - started)) +
+      '<small>' + esc(new Date(started).toLocaleString([], { month: 'numeric', day: 'numeric',
+        hour: '2-digit', minute: '2-digit' })) + ' 开机</small>' : '—';
+    $('instCost').innerHTML = (started && m.price)
+      ? '约 ¥' + (Math.max(0, Date.now() - started) / 3600000 * m.price).toFixed(2) +
+        '<small>按参考价估算,以平台账单为准</small>'
+      : '—<small>以平台账单为准</small>';
+    $('instCanvas').innerHTML = esc(m.canvasText || (xgyMode === 'deploying' ? '启动中…' : '—')) +
+      (m.version ? '<small>版本 ' + esc(m.version) + '</small>' : '');
+    var st = state(), notes = [];
+    if (m.imageName) notes.push('镜像:' + m.imageName);
+    if (st.destroyAt && st.instanceId === m.iid)
+      notes.push(new Date(st.destroyAt).toLocaleString([], { month: 'numeric', day: 'numeric',
+        hour: '2-digit', minute: '2-digit' }) + ' 自动销毁停计费');
+    $('instNote').textContent = notes.join(' · ');
+  }
+  setInterval(function () { if (instMeta) paintInstance(); }, 30000);
+  function showBalance(reveal) {
+    $('stBalance').textContent = (reveal && lastBalance !== null)
+      ? '¥' + lastBalance.toFixed(2) : '¥ ••••';
+    $('stEye').textContent = reveal ? '隐藏余额' : '查看余额';
+  }
+  $('stEye').addEventListener('click', function () {
+    if (lastBalance === null) { setErr('先点「刷新状态」查一次余额'); return; }
+    var reveal = $('stBalance').textContent.indexOf('•') >= 0;
+    showBalance(reveal);
+    clearTimeout(balTimer);
+    if (reveal) balTimer = setTimeout(function () { showBalance(false); }, 5000);
+  });
+
+  function api(method, path, token, body) {
+    return http(method, API + path, token ? 'Bearer ' + token : '', body).then(function (r) {
+      if (!r || r.status === 0) throw new Error('连不上仙宫云，检查手机网络后重试');
+      var j = null;
+      try { j = JSON.parse(r.body || 'null'); } catch (e) { /* 非 JSON */ }
+      if (j && (j.success === true || j.code === 200)) return j.data;
+      var msg = (j && (j.msg || j.message)) || ('HTTP ' + r.status);
+      var err = new Error(classify(msg, r.status));
+      err.raw = msg; err.status = r.status;
+      throw err;
+    });
+  }
+  function classify(msg, status) {
+    var low = String(msg).toLowerCase().replace(/\s/g, '');
+    if (low.indexOf('可用gpu不足') >= 0 || low.indexOf('gpu不足') >= 0) return 'no_gpu';
+    if (status === 429 || msg.indexOf('限流') >= 0 || msg.indexOf('频繁') >= 0) return 'rate_limit';
+    if (status === 401 || status === 403 || msg.indexOf('令牌') >= 0 || low.indexOf('token') >= 0)
+      return '令牌无效或已过期：展开「访问令牌」点「获取令牌」重新创建后粘贴（没账号先注册）';
+    if (msg.indexOf('余额') >= 0) return '仙宫云余额不足：' + msg;
+    if (msg.indexOf('扩容') >= 0) return 'disk_expand';
+    return '仙宫云报错：' + msg;
+  }
+  function rows(data) {
+    if (Array.isArray(data)) return data;
+    if (data && typeof data === 'object') {
+      var keys = ['list', 'items', 'instances', 'images', 'data'];
+      for (var i = 0; i < keys.length; i++)
+        if (Array.isArray(data[keys[i]])) return data[keys[i]];
+    }
+    return [];
+  }
+  function balanceOf(data) {
+    if (typeof data === 'number') return data;
+    if (data && typeof data === 'object') {
+      var keys = ['balance', 'available_balance', 'amount', 'money', 'available', 'cash', 'credit'];
+      for (var i = 0; i < keys.length; i++) {
+        var v = parseFloat(data[keys[i]]);
+        if (!isNaN(v)) return v;
+      }
+    }
+    return null;
+  }
+  function instId(inst) { return String((inst && (inst.id || inst.instance_id)) || ''); }
+  function instStatus(inst) {
+    return ['status', 'state', 'instance_status', 'status_text']
+      .map(function (k) { return String((inst && inst[k]) || ''); }).join(' ').toLowerCase();
+  }
+  function instGpu(inst) {
+    return String((inst && (inst.gpu_model || inst.gpu || inst.gpu_name)) || '');
+  }
+  function isRunning(inst) { return /running|booted|运行|已开机/.test(instStatus(inst)); }
+  function isDeploying(inst) {
+    return /deploying|starting|booting|pending|creating|部署|开机中|创建/.test(instStatus(inst));
+  }
+  function canvasUrl(iid) { return 'https://' + iid + '-3200.container.x-gpu.com'; }
+
+  function pickImage(images) {
+    var best = null, bestScore = -1;
+    images.forEach(function (im) {
+      var name = String(im.name || im.title || im.image_name || '');
+      var low = name.toLowerCase();
+      var score = -1;
+      if (name.indexOf('听音') >= 0) score = 10;
+      else if (low.indexOf('tingyin') >= 0) score = 8;
+      else if (low.indexOf('canvas') >= 0) score = 4;
+      if (score < 0) return;
+      if (/v2|集成|云端/.test(name)) score += 3;
+      if (score > bestScore) { bestScore = score; best = im; }
+    });
+    if (!best) return null;
+    var type = String(best.image_type || best.type || '').toLowerCase();
+    return {
+      id: String(best.id || best.image_id || ''),
+      name: String(best.name || best.title || '听音云端版'),
+      type: (type.indexOf('public') >= 0 || type.indexOf('公开') >= 0 || best.is_public)
+        ? 'public' : 'private',
+      dc: best.data_center_id || 1
+    };
+  }
+
+  function probeCanvas(iid) {
+    return http('GET', canvasUrl(iid) + '/api/status', '', null).then(function (r) {
+      if (r.status === 200) {
+        var v = '';
+        try { v = JSON.parse(r.body).version || ''; } catch (e) { /* ignore */ }
+        return { ok: true, version: v };
+      }
+      if (r.status === 401 || r.status === 403) return { ok: true, version: '', auth: true };
+      return { ok: false };
+    });
+  }
+
+  function rememberCanvas(iid, version, auth, gpuLabel, inst) {
+    saveState({ instanceId: iid });
+    var info = gpuInfo(gpuLabel || instGpu(inst));
+    var prev = (instMeta && instMeta.iid === iid) ? instMeta : {};
+    canvasReady = true;
+    saveInstMeta({
+      iid: iid,
+      gpuLabel: info ? info.label : (gpuLabel || instGpu(inst) || prev.gpuLabel || '—'),
+      price: instPrice(inst, info) || prev.price || null,
+      startedAt: instStart(inst) || prev.startedAt || Date.now(),
+      canvasText: auth ? '已就绪 · 需登录一次' : '已就绪',
+      version: version || prev.version || '',
+      imageName: String((inst && (inst.image_name || inst.imageName)) || prev.imageName || '')
+    });
+    try { localStorage.removeItem('tingyin.canvasBase'); } catch (e) { /* ignore */ }
+    try {
+      var list = JSON.parse(localStorage.getItem('tingyin.servers.v1') || '[]');
+      list = list.filter(function (s) { return s.url !== canvasUrl(iid); });
+      list.push({ id: 'xgy-' + iid, name: '仙宫云云端版', url: canvasUrl(iid),
+                  lastUsed: Date.now(), version: version || '' });
+      localStorage.setItem('tingyin.servers.v1', JSON.stringify(list));
+    } catch (e) { /* 保存失败不挡 */ }
+    setStatus('on', '云端运行中',
+      auth ? '画布已就绪,生成前先登录一次' : '画布已就绪,可以开始创作');
+    canvasInited = false;
+    armDestroyTimer(); checkDestroyTimer();
+    notifyLocal('ready', '云端画布已就绪，去「画布」页就能生成', false);
+  }
+
+  function waitInstance(token, iid) {
+    var deadline = Date.now() + 30 * 60 * 1000;
+    function step() {
+      checkCancel();
+      if (Date.now() > deadline)
+        throw new Error('实例开机超时（30 分钟），可能仍在计费，请到仙宫云控制台确认');
+      return api('GET', '/open/instance/' + encodeURIComponent(iid), token).then(function (inst) {
+        if (!inst) throw new Error('实例已不存在，可能被外部销毁');
+        if (isRunning(inst)) return inst;
+        if (instMeta && instMeta.iid === iid && instStart(inst))
+          saveInstMeta({ startedAt: instStart(inst), canvasText: '启动中…' });
+        setStatus('busy', '开机中…', '实例部署中，好了会自动进画布', 'deploying');
+        log('实例状态：' + (instStatus(inst) || '部署中') + '，等待开机…');
+        return sleep(10000).then(step);
+      }, function (e) {
+        if (/令牌/.test(e.message)) throw e;
+        log('查实例状态失败（' + e.message + '），稍后重试');
+        return sleep(10000).then(step);
+      });
+    }
+    return step();
+  }
+  function waitCanvas(iid) {
+    var deadline = Date.now() + 10 * 60 * 1000;
+    function step() {
+      checkCancel();
+      if (Date.now() > deadline)
+        throw new Error('已开机但画布 10 分钟未响应，实例仍在计费，可稍后刷新状态再连或销毁');
+      return probeCanvas(iid).then(function (h) {
+        if (h.ok) return h;
+        log('等画布服务启动…');
+        return sleep(8000).then(step);
+      });
+    }
+    return step();
+  }
+
+  function deployGrab(token, image, gpuId) {
+    var cfg = grabCfg();
+    var enabled = cfg.gpuOrder.filter(function (id) { return cfg.gpuOff.indexOf(id) < 0; });
+    var order = [gpuId].concat(enabled.filter(function (id) { return id !== gpuId; }));
+    if (!cfg.autoSwitch) order = order.slice(0, 1);
+    var deadline = cfg.maxWaitMin > 0 ? Date.now() + cfg.maxWaitMin * 60000 : Infinity, round = 0;
+    function attempt(idx) {
+      checkCancel();
+      if (Date.now() > deadline) throw new Error('抢卡 ' + cfg.maxWaitMin + ' 分钟未抢到，已停止（未产生费用）');
+      var model = order[idx % order.length];
+      var label = GPUS.filter(function (g) { return g.id === model; })[0].label;
+      setStatus('busy', '抢卡中…', '正在抢 ' + label + '，抢不到自动换档', 'grabbing');
+      var body = {
+        gpu_model: model, gpu_count: 1, data_center_id: image.dc || 1,
+        image: image.id, image_type: image.type, storage: true,
+        system_disk_expand: false, name: 'tingyin-canvas-mobile'
+      };
+      return api('POST', '/open/instance/deploy', token, body).then(function (data) {
+        var iid = typeof data === 'string' ? data
+          : String((data && (data.id || data.instance_id)) || '');
+        if (!iid) throw new Error('部署已受理但没返回实例 ID，请到仙宫云控制台核对');
+        log('抢到 ' + label + '，部署中（开始计费）');
+        notifyLocal('grabbed', '抢到 ' + label + '，部署中，已开始计费', false);
+        saveState({ instanceId: iid, gpu: model });
+        var info = gpuInfo(model);
+        canvasReady = false;
+        saveInstMeta({ iid: iid, gpuLabel: info ? info.label : label,
+          price: info ? info.price : null, startedAt: Date.now(),
+          canvasText: '启动中…', version: '', imageName: image.name || '' });
+        setStatus('busy', '开机中…', '已抢到 ' + label + '，实例部署中', 'deploying');
+        refreshDestroy();
+        return { iid: iid, label: label };
+      }, function (e) {
+        if (e.message === 'no_gpu') {
+          if (idx % order.length === order.length - 1) {
+            round++;
+            log('暂时无卡，' + cfg.interval + ' 秒后继续抢（第 ' + round + ' 轮）…');
+            return sleep(cfg.interval * 1000).then(function () { return attempt(idx + 1); });
+          }
+          return attempt(idx + 1);
+        }
+        if (e.message === 'rate_limit') {
+          log('接口限流，放慢 60 秒…');
+          return sleep(60000).then(function () { return attempt(idx); });
+        }
+        if (e.message === 'disk_expand') return attempt(idx);
+        throw e;
+      });
+    }
+    return attempt(0);
+  }
+
+  function currentToken() {
+    var typed = $('xToken').value.trim();
+    if (typed) {
+      if (window.TingyinNative && window.TingyinNative.saveToken)
+        window.TingyinNative.saveToken(typed);
+      savedToken = typed;
+      $('xToken').value = '';
+      showSavedHint();
+      $('tokenDetails').open = false;
+      return typed;
+    }
+    return savedToken;
+  }
+  function paintXGo() {
+    // P1:无令牌时主 CTA 先引导填令牌,不全亮装作能直接抢卡
+    var has = savedToken || $('xToken').value.trim();
+    $('xGo').textContent = xgyMode === 'deploying' ? '开机中，请稍候…'
+      : xgyMode === 'grabbing' ? '抢卡中…'
+      : xgyRunning && canvasReady ? '进入画布创作'
+      : xgyRunning ? '刷新实例状态'
+      : (has ? '一键抢卡开机' : '先填访问令牌');
+    $('xGo').disabled = busy || xgyMode === 'deploying';
+  }
+  function showSavedHint() {
+    // 只更新状态回显,不擅自关 sheet(保存验证后要留在 sheet 里看结果)
+    if (savedToken) {
+      $('xToken').placeholder = '已保存令牌（末四位 ' + savedToken.slice(-4) + '），留空直接用';
+      $('xTokenHint').textContent = '令牌已加密存本机，不上传。换令牌直接粘贴新的覆盖。';
+      $('tokenState').textContent = '已保存 ··' + savedToken.slice(-4); $('tokenState2').textContent='已保存 ··'+savedToken.slice(-4);
+    } else {
+      $('tokenState').textContent = '还没填'; $('tokenState2').textContent='还没填';
+    }
+    $('xClearToken').hidden = !savedToken;
+    paintXGo();
+  }
+  function setTokenStatus(msg, ok) {
+    var el = $('xTokenStatus'); el.textContent = msg || '';
+    el.className = 'err' + (ok ? ' ok' : '');
+  }
+  function refreshDestroy() { var has=!!state().instanceId; $('xDestroy').hidden=!has; $('xConsole').hidden=!has; }
+
+  function run(onlyCheck) {
+    if (busy) return;
+    if (!onlyCheck && xgyRunning && canvasReady) { switchTab('canvas'); return; }
+    if (!onlyCheck && xgyMode === 'deploying') return;
+    var token = currentToken();
+    if (!token) {
+      setErr('先拿到令牌：展开「访问令牌」，没账号点「注册账号」，有账号点「获取令牌」');
+      $('tokenDetails').open = true;
+      return;
+    }
+    busy = true; cancelled = false;
+    $('xGo').disabled = true; $('xCheck').disabled = true;
+    if (window.__paintGpu) window.__paintGpu();
+    $('xCancel').hidden = false;
+    $('xLog').textContent = ''; setErr('');
+    var gpuId = $('xGpu').value;
+    saveState({ gpu: gpuId }); if(window.__paintGpu)window.__paintGpu();
+
+    api('GET', '/open/balance', token).then(function (data) {
+      lastBalance = balanceOf(data);
+      showBalance(false);
+      log('令牌有效，余额已更新（点「查看余额」显示）');
+      return api('GET', '/open/instances', token);
+    }).then(function (data) {
+      var list = rows(data);
+      var saved = state().instanceId;
+      var active = list.filter(function (i) { return isRunning(i) || isDeploying(i); });
+      active.sort(function (a, b) { return (instId(b) === saved) - (instId(a) === saved); });
+      log('账号实例 ' + list.length + ' 个，运行/部署中 ' + active.length + ' 个');
+      if (!active.length) { clearInstMeta(); saveState({ instanceId: '' }); setStatus('off', '还没开机', '点「一键抢卡开机」，开好自动进画布'); }
+      return api('GET', '/open/images', token).then(function (imgData) {
+        var manual = $('xImage').value.trim();
+        var image = manual
+          ? { id: manual, name: '手动镜像', type: 'private', dc: 1 }
+          : pickImage(rows(imgData));
+        if (!image) {
+          image = { id: DEFAULT_IMAGE_ID, name: '听音画布集成版(v2) 内置', type: 'private', dc: 1 };
+          log('镜像列表没找到听音云端版，用内置云端版镜像尝试');
+        } else {
+          log('云端版镜像：' + image.name);
+        }
+        saveState({ imageId: image.id });
+        return { active: active, image: image };
+      });
+    }).then(function (ctx) {
+      var chain = Promise.resolve(null);
+      ctx.active.forEach(function (inst) {
+        chain = chain.then(function (found) {
+          if (found) return found;
+          var iid = instId(inst);
+          if (!iid) return null;
+          if (isDeploying(inst)) {
+            canvasReady = false; saveInstMeta({ iid: iid, gpuLabel: (gpuInfo(instGpu(inst)) || {}).label || instGpu(inst) || '—', price: instPrice(inst, gpuInfo(instGpu(inst))), startedAt: instStart(inst) || (instMeta && instMeta.iid === iid ? instMeta.startedAt : Date.now()), canvasText: '启动中…' }); setStatus('busy', '开机中…', '已有实例部署中，等它开机', 'deploying');
+            return waitInstance(token, iid)
+              .then(function () { return waitCanvas(iid); })
+              .then(function (h) { return { iid: iid, h: h, gpu: instGpu(inst), inst: inst }; });
+          }
+          return probeCanvas(iid).then(function (h) {
+            if (h.ok) return { iid: iid, h: h, gpu: instGpu(inst), inst: inst };
+            log('有一台实例在运行但不是听音画布，跳过');
+            return null;
+          });
+        });
+      });
+      return chain.then(function (found) {
+        if (found) {
+          rememberCanvas(found.iid, found.h.version, found.h.auth, found.gpu, found.inst);
+          log('已有云端画布在运行，不重复开卡');
+          if (!onlyCheck) switchTab('canvas');
+          return;
+        }
+        if (ctx.active.length) {
+          // 有机器但不是可直连画布:核心显示实例,不重复开卡计费
+          var inst0 = ctx.active[0], iid0 = instId(inst0), info0 = gpuInfo(instGpu(inst0));
+          canvasReady = false;
+          saveState({ instanceId: iid0 });
+          saveInstMeta({ iid: iid0, gpuLabel: info0 ? info0.label : (instGpu(inst0) || '—'),
+            price: instPrice(inst0, info0),
+            startedAt: instStart(inst0) || (instMeta && instMeta.iid === iid0 ? instMeta.startedAt : Date.now()),
+            canvasText: '未检测到画布', version: '' });
+          setStatus('on', '已有实例运行中', '这台不是可直连的听音画布,未重复开卡;不用了可销毁停计费');
+          log('已有实例在运行但画布未响应/不是听音画布,未重复开卡');
+          return;
+        }
+        if (onlyCheck) {
+          setStatus('off', '还没开机', '点「一键抢卡开机」，开好自动进画布');
+          log('状态查完：没有可直连的云端画布');
+          return;
+        }
+        var gpu = GPUS.filter(function (g) { return g.id === gpuId; })[0];
+        var gcfg = grabCfg(), budgetNote = '';
+        if (lastBalance !== null && ((gcfg.budget > 0 && lastBalance < gcfg.budget) ||
+            (gcfg.balanceWarn > 0 && lastBalance < gcfg.balanceWarn))) {
+          budgetNote = '\n⚠ 当前余额低于' + (gcfg.budget > 0 && lastBalance < gcfg.budget
+            ? '预算上限' : '余额提醒线') + '，注意充值。';
+          notifyLocal('balance', '当前余额低于预算/提醒线，抢卡前注意充值', false);
+        }
+        if (gcfg.autoDestroyH) budgetNote += '\n开机后 ' + gcfg.autoDestroyH + ' 小时自动销毁停计费。';
+        var ok = confirm('没有运行中的云端画布，将抢卡部署新实例：\n' +
+          '镜像：' + ctx.image.name + '\nGPU：' + gpu.label + ' 参考 ¥' + gpu.price +
+          '/时（' + (gcfg.autoSwitch ? '抢不到自动换档' : '只抢这一档') +
+          '，价格以平台为准）\n开机后开始计费，用完在本页点「销毁实例停计费」。' + budgetNote + '\n继续？');
+        if (!ok) { log('已取消，未产生费用'); return; }
+        return deployGrab(token, ctx.image, gpuId).then(function (r) {
+          return waitInstance(token, r.iid)
+            .then(function () { return waitCanvas(r.iid); })
+            .then(function (h) {
+              rememberCanvas(r.iid, h.version, h.auth, r.label);
+              switchTab('canvas');
+            });
+        });
+      });
+    }).catch(function (e) {
+      setErr(e.message || String(e));
+      if (!xgyRunning && xgyMode !== 'deploying')
+        setStatus('off', '还没开机', '处理好上面的问题再试');
+      else paintInstance();
+    }).then(function () {
+      busy = false;
+      $('xCheck').disabled = false;
+      paintInstance(); paintXGo();
+      $('xCancel').hidden = true;
+      refreshDestroy();
+    });
+  }
+
+  $('xRegister').addEventListener('click', function () { openInApp(REGISTER_URL, '注册账号'); });
+  $('xTokenPage').addEventListener('click', function () { openInApp(TOKEN_URL, '获取令牌'); });
+  $('xGo').addEventListener('click', function () { run(false); });
+  $('xCheck').addEventListener('click', function () { run(true); });
+  $('xCancel').addEventListener('click', function () { cancelled = true; log('正在停止…'); });
+  $('xToken').addEventListener('input', function () {
+    setTokenStatus($('xToken').value.trim()
+      ? '有未保存的令牌，点「保存并验证」存到本机' : '');
+    paintXGo();
+  });
+  $('xSaveToken').addEventListener('click', function () {
+    var typed = $('xToken').value.trim();
+    var token = typed || savedToken;
+    if (!token) {
+      setTokenStatus('先粘贴访问令牌，再保存验证');
+      $('xToken').focus();
+      return;
+    }
+    if (typed) {
+      if (window.TingyinNative && window.TingyinNative.saveToken)
+        window.TingyinNative.saveToken(typed);
+      savedToken = typed;
+      $('xToken').value = '';
+    }
+    showSavedHint();
+    var tail = savedToken.slice(-4);
+    var btn = $('xSaveToken');
+    btn.disabled = true; btn.textContent = '验证中…';
+    setTokenStatus('已保存（末四位 ' + tail + '），正在验证…', true);
+    api('GET', '/open/balance', token).then(function (data) {
+      lastBalance = balanceOf(data);
+      showBalance(false);
+      setTokenStatus('✓ 已保存并验证 · 末四位 ' + tail + ' · 余额已更新，点「完成」关闭', true);
+      log('令牌已保存并验证（末四位 ' + tail + '）');
+    }).catch(function (e) {
+      setTokenStatus('已保存（末四位 ' + tail + '），但验证没通过：' + e.message +
+        '。检查后可粘贴新令牌覆盖。');
+    }).then(function () {
+      btn.disabled = false; btn.textContent = '保存并验证';
+    });
+  });
+  $('xClearToken').addEventListener('click', function () {
+    if (window.TingyinNative && window.TingyinNative.clearToken)
+      window.TingyinNative.clearToken();
+    savedToken = ''; $('xToken').value = '';
+    $('xToken').placeholder = '粘贴访问令牌';
+    $('xTokenHint').textContent = '本机令牌已清除。';
+    showSavedHint();
+    setTokenStatus('本机令牌已清除', true);
+    setErr('已清除本机令牌', true);
+  });
+  $('xConsole').addEventListener('click', function () { openInApp(CONSOLE_URL, '仙宫云控制台'); });
+  $('xDestroy').addEventListener('click', function () {
+    var iid = state().instanceId;
+    var token = currentToken();
+    if (!iid) return;
+    if (!token) { setErr('先填令牌才能销毁'); $('tokenDetails').open = true; return; }
+    if (!confirm('销毁实例并停止计费？云端数据盘外的数据会丢失。')) return;
+    api('POST', '/open/instance/shutdown_destroy', token, { id: iid })
+      .catch(function () { return api('POST', '/open/instance/destroy', token, { id: iid }); })
+      .then(function () {
+        saveState({ instanceId: '', destroyAt: 0, destroyReminded: 0 }); clearInstMeta();
+        canvasInited = false;
+        setStatus('off', '还没开机', '实例已销毁，停止计费');
+        setErr('实例已销毁，停止计费', true);
+      })
+      .catch(function (e) { setErr('销毁失败：' + e.message + '，请到仙宫云控制台手动销毁'); });
+  });
+
+
+  /* 一屏版：GPU chips / sheet / 模型 chips */
+  (function(){
+    var gc=$('gpuChips');
+    GPUS.forEach(function(g){
+      var b=document.createElement('button');b.type='button';b.dataset.gpu=g.id;
+      b.innerHTML=esc(g.label)+'<small>¥'+g.price+'/时</small>';
+      b.addEventListener('click',function(){ if(busy||xgyMode!=='off')return; $('xGpu').value=g.id; paintGpu(); });
+      gc.appendChild(b);
+    });
+    function paintGpu(){ Array.prototype.forEach.call(gc.children,function(b){
+      b.className=b.dataset.gpu===$('xGpu').value?'on':'';
+      b.disabled=busy||xgyMode!=='off'; }); }
+    window.__paintGpu=paintGpu; paintGpu(); paintGrabSummary();
+    $('openToken').addEventListener('click',function(){ $('tokenDetails').open=true; });
+    $('openAdv').addEventListener('click',function(){ $('advSheetTitle').textContent = editingId ? '编辑服务器' : '高级选项'; $('advDetails').open=true; });
+    document.addEventListener('click',function(ev){
+      var c=ev.target.closest('[data-close-sheet]');
+      if(c){ var d=c.closest('details');
+        if(d.id==='tokenDetails' && $('xToken').value.trim() &&
+           !confirm('令牌还没保存，关掉 App 就会丢。确定不保存就关闭？')) return;
+        d.open=false; return; }
+      var open=document.querySelector('details.sheet[open]');
+      if(open && !open.contains(ev.target) && !ev.target.closest('.sheetbtns')) open.open=false;
+    });
+  })();
+
+  /* ================= 手动服务器（高级） ================= */
+  var SKEY = 'tingyin.servers.v1';
+  var editingId = null;
+  function loadServers() {
+    try { return JSON.parse(localStorage.getItem(SKEY) || '[]'); } catch (e) { return []; }
+  }
+  function saveServers(list) { localStorage.setItem(SKEY, JSON.stringify(list)); }
+  function normalize(raw) {
+    var s = String(raw || '').trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+    try { return new URL(s).origin; } catch (e) { return ''; }
+  }
+  function setSrvErr(msg, ok) {
+    var el = $('err'); el.textContent = msg || '';
+    el.className = 'err' + (ok ? ' ok' : '');
+  }
+  function health(origin) {
+    return http('GET', origin + '/api/status', basicAuthHeader(origin), null).then(function (r) {
+      if (r.status === 401 || r.status === 403) return { ok: true, version: '', auth: true };
+      if (r.status !== 200) throw new Error('连不上：确认服务已启动、地址端口正确（局域网要同一 Wi-Fi）');
+      var v = '';
+      try { v = JSON.parse(r.body).version || ''; } catch (e) { /* ignore */ }
+      return { ok: true, version: v };
+    });
+  }
+  function renderServers() {
+    var list = loadServers().slice()
+      .sort(function (a, b) { return (b.lastUsed || 0) - (a.lastUsed || 0); });
+    var box = $('list');
+    if (!list.length) { box.innerHTML = ''; return; }
+    box.innerHTML = list.map(function (s) {
+      var meta = s.lastUsed ? '上次连接 ' + new Date(s.lastUsed).toLocaleString() : '尚未连接';
+      if (s.version) meta += ' · 版本 ' + esc(s.version);
+      return '<div class="srv"><div class="grow">' +
+        '<div class="name">' + esc(s.name || '已保存服务器') + '</div>' +
+        '<div class="meta">' + meta + '</div></div>' +
+        '<div class="ops">' +
+        '<button data-act="edit" data-id="' + s.id + '">编辑</button>' +
+        '<button data-act="del" data-id="' + s.id + '">删除</button></div>' +
+        '<button class="go" data-act="go" data-id="' + s.id + '">连接</button></div>';
+    }).join('');
+  }
+  function connectServer(server) {
+    setSrvErr('正在连接…', true);
+    return health(server.url).then(function (h) {
+      var list = loadServers();
+      list.forEach(function (s) {
+        if (s.id === server.id) { s.lastUsed = Date.now(); if (h.version) s.version = h.version; }
+      });
+      saveServers(list);
+      localStorage.setItem('tingyin.canvasBase', server.url);
+      canvasInited = false;
+      switchTab('canvas');
+    }).catch(function (e) { setSrvErr(e.message); renderServers(); });
+  }
+  $('list').addEventListener('click', function (ev) {
+    var btn = ev.target.closest('button[data-act]');
+    if (!btn) return;
+    var id = btn.getAttribute('data-id');
+    var list = loadServers();
+    var server = list.filter(function (s) { return s.id === id; })[0];
+    if (!server) return;
+    var act = btn.getAttribute('data-act');
+    if (act === 'go') { btn.disabled = true; connectServer(server); }
+    if (act === 'del' && confirm('删除这个已保存服务器？')) {
+      saveServers(list.filter(function (s) { return s.id !== id; })); renderServers();
+    }
+    if (act === 'edit') {
+      ev.stopPropagation(); // 否则冒泡到 document 会把刚打开的 sheet 立刻关掉
+      editingId = id;
+      $('fName').value = server.name || '';
+      $('fUrl').value = server.url;
+      $('formTitle').textContent = '编辑服务器';
+      $('editActions').hidden = false;
+      $('advSheetTitle').textContent = '编辑服务器';
+      $('advDetails').open = true;
+      setTimeout(function () {
+        $('fName').scrollIntoView({ block: 'center' });
+        $('fUrl').focus();
+      }, 60);
+    }
+  });
+  function formServer() {
+    var url = normalize($('fUrl').value);
+    if (!url) { setSrvErr('地址格式不对，请检查后重试'); return null; }
+    return { id: editingId || ('s' + Date.now().toString(36)),
+             name: $('fName').value.trim(), url: url };
+  }
+  $('btnTest').addEventListener('click', function () {
+    var s = formServer(); if (!s) return;
+    setSrvErr('正在测试连接…', true);
+    health(s.url).then(function (h) {
+      setSrvErr(h.auth ? '地址可达（需登录，进入画布时会弹窗）'
+        : '连接正常' + (h.version ? '，版本 ' + h.version : ''), true);
+    }).catch(function (e) { setSrvErr(e.message); });
+  });
+  $('btnSave').addEventListener('click', function () {
+    var s = formServer(); if (!s) return;
+    var list = loadServers().filter(function (x) { return x.id !== s.id && x.url !== s.url; });
+    list.push(s); saveServers(list);
+    editingId = null; $('advSheetTitle').textContent = '高级选项';
+    $('advDetails').open = false;
+    renderServers(); connectServer(s);
+  });
+  $('btnCancelEdit').addEventListener('click', function () {
+    editingId = null;
+    $('fName').value = ''; $('fUrl').value = '';
+    $('formTitle').textContent = '添加服务器';
+    $('advSheetTitle').textContent = '高级选项';
+    $('editActions').hidden = true;
+    setSrvErr('');
+  });
+
+  /* ================= 画布简化页 ================= */
+  var cvKind = 'image', cvRatio = '9:16', cvDur = 5;
+  var cvModels = [], cvBusy = false, cvTaskId = '';
+
+  function canvasBase() {
+    var manual = '';
+    try { manual = localStorage.getItem('tingyin.canvasBase') || ''; } catch (e) { /* ignore */ }
+    if (manual) return manual;
+    var iid = state().instanceId;
+    if (iid) return canvasUrl(iid);
+    var servers = loadServers();
+    return servers.length ? servers[0].url : '';
+  }
+  function basicAuthHeader(base) {
+    try {
+      if (!window.TingyinNative || !window.TingyinNative.basicAuthFor) return '';
+      var host = new URL(base).host;
+      var cred = window.TingyinNative.basicAuthFor(host) || '';
+      var i = cred.indexOf('\n');
+      if (i < 0) return '';
+      var raw = cred.substring(0, i) + ':' + cred.substring(i + 1);
+      return 'Basic ' + btoa(unescape(encodeURIComponent(raw)));
+    } catch (e) { return ''; }
+  }
+  function canvasApi(method, path, body) {
+    var base = canvasBase();
+    if (!base) return Promise.reject(new Error('云端还没开机'));
+    return http(method, base + path, basicAuthHeader(base), body).then(function (r) {
+      if (!r || r.status === 0) throw new Error('连不上画布服务，检查云端是否还在运行');
+      var j = null;
+      try { j = JSON.parse(r.body || 'null'); } catch (e) { /* ignore */ }
+      if (r.status === 401 || r.status === 403) {
+        var e1 = new Error('画布需要登录'); e1.auth = true; throw e1;
+      }
+      if (r.status >= 400) {
+        throw new Error((j && (j.detail || j.message || j.error)) || ('画布服务报错 HTTP ' + r.status));
+      }
+      return j;
+    });
+  }
+  function absUrl(u) {
+    u = String(u || '');
+    if (/^(https?:|data:|blob:)/i.test(u)) return u;
+    return canvasBase() + (u.charAt(0) === '/' ? u : '/' + u);
+  }
+  function cvSetErr(msg, ok) {
+    var el = $('cvErr'); el.textContent = msg || '';
+    el.className = 'err' + (ok ? ' ok' : '');
+  }
+  function showCanvasEmpty(title, text, showWeb) {
+    $('cvScroll').hidden = true;
+    $('cvEmpty').hidden = false;
+    $('cvCreate').hidden = true;
+    $('cvListHead').hidden = true;
+    $('cvEmptyTitle').textContent = title;
+    $('cvEmptyText').textContent = text;
+    $('cvOpenWeb').hidden = !showWeb;
+  }
+
+  function initCanvas(force) {
+    if (canvasInited && !force) return;
+    var base = canvasBase();
+    if (!base) {
+      showCanvasEmpty('云端还没开机',
+        '先去「仙宫云」页一键抢卡开机，开好回来这里就能生成。', false);
+      return;
+    }
+    canvasInited = true;
+    showCanvasEmpty('正在连接云端画布…', '马上就好', false);
+    canvasApi('GET', '/api/status').then(function () {
+      $('cvEmpty').hidden = true;
+      $('cvScroll').hidden = false;
+      $('cvCreate').hidden = false;
+      $('cvListHead').hidden = false;
+      loadModels();
+      loadRecent();
+      loadCanvases();
+    }).catch(function (e) {
+      canvasInited = false;
+      if (e.auth) {
+        showCanvasEmpty('画布需要先登录一次',
+          '这台云端画布开启了访问鉴权。点下面打开完整版，输入画布账号密码（记住），返回后这里就能直接生成。', true);
+      } else {
+        showCanvasEmpty('连不上云端画布',
+          e.message + '。去「仙宫云」页刷新状态，实例不在就重新抢卡。', false);
+      }
+    });
+  }
+  $('cvOpenWeb').addEventListener('click', function () {
+    var base = canvasBase();
+    if (base) location.href = base + '/';
+  });
+  $('cvWeb').addEventListener('click', function () {
+    var base = canvasBase();
+    if (base) location.href = base + '/';
+  });
+  $('cvRefresh').addEventListener('click', function () {
+    canvasInited = false; initCanvas(true);
+  });
+
+  function modelsFor(kind) {
+    return cvModels.filter(function (m) {
+      return m && m.enabled !== false && m.capability === kind &&
+        m.kind !== 'upscale' && !m.needs_source;
+    });
+  }
+  function modelName(m) { return String(m.short || m.label || m.name || m.id || ''); }
+  function renderModelOptions() {
+    var list = modelsFor(cvKind);
+    var sel = $('cvModel');
+    if (!list.length) {
+      sel.innerHTML = '<option value="">暂无可用' + (cvKind === 'image' ? '生图' : '生视频') + '模型</option>';
+      $('modelChips').innerHTML = '<button type="button" disabled>暂无可用模型</button>';
+      return;
+    }
+    var def = list.filter(function (m) { return m.default === true; })[0] || list[0];
+    sel.innerHTML = list.map(function (m) {
+      return '<option value="' + esc(m.id) + '"' + (m.id === def.id ? ' selected' : '') + '>' +
+        esc(modelName(m)) + '</option>';
+    }).join('');
+    $('modelChips').innerHTML = list.map(function (m) {
+      return '<button type="button" data-model="' + esc(m.id) + '"' +
+        (m.id === def.id ? ' class="on"' : '') + '>' + esc(modelName(m)) + '</button>';
+    }).join('');
+  }
+  function loadModels() {
+    canvasApi('GET', '/api/gen/models').then(function (j) {
+      cvModels = (j && j.models) || [];
+      renderModelOptions();
+    }).catch(function (e) { cvSetErr('模型列表没加载到：' + e.message); });
+  }
+  function currentModel() {
+    var id = $('cvModel').value;
+    return modelsFor(cvKind).filter(function (m) { return m.id === id; })[0] || null;
+  }
+
+  function setKind(kind) {
+    cvKind = kind;
+    $('cvKindImage').className = kind === 'image' ? 'on' : '';
+    $('cvKindVideo').className = kind === 'video' ? 'on' : '';
+    $('cvDurations').hidden = kind !== 'video';
+    $('pageCanvas').classList.toggle('video-mode', kind === 'video');
+    paintCreateSummary();
+    $('cvPrompt').placeholder = kind === 'image'
+      ? '例如：一只白猫坐在窗边，电影感光影'
+      : '例如：白猫转头看镜头，窗外雪花飘落，固定机位';
+    renderModelOptions();
+  }
+  $('modelChips').addEventListener('click', function (ev) {
+    var b = ev.target.closest('button[data-model]'); if (!b) return;
+    $('cvModel').value = b.getAttribute('data-model');
+    Array.prototype.forEach.call($('modelChips').children, function (x) {
+      x.className = x === b ? 'on' : ''; });
+  });
+  $('cvKindImage').addEventListener('click', function () { setKind('image'); });
+  $('cvKindVideo').addEventListener('click', function () { setKind('video'); });
+  $('cvRatios').addEventListener('click', function (ev) {
+    var b = ev.target.closest('button[data-ratio]');
+    if (!b) return;
+    cvRatio = b.getAttribute('data-ratio');
+    Array.prototype.forEach.call($('cvRatios').children, function (x) {
+      x.className = x === b ? 'on' : '';
+    });
+    paintCreateSummary();
+  });
+  $('cvDurations').addEventListener('click', function (ev) {
+    var b = ev.target.closest('button[data-dur]');
+    if (!b) return;
+    cvDur = Number(b.getAttribute('data-dur')) || 5;
+    Array.prototype.forEach.call($('cvDurations').children, function (x) {
+      x.className = x === b ? 'on' : '';
+    });
+  });
+
+  function paintCreateSummary() {
+    var p = $('cvPrompt').value.trim();
+    $('cvCreateSummary').textContent = (cvKind === 'video' ? '生视频' : '生图') +
+      ' · ' + cvRatio + (p ? ' · ' + p : '');
+    $('cvCollapseBtn').textContent =
+      $('cvCreate').classList.contains('collapsed') ? '展开' : '收起';
+  }
+  function setCreateCollapsed(v) {
+    $('cvCreate').classList.toggle('collapsed', !!v);
+    paintCreateSummary();
+  }
+  $('cvCollapseBtn').addEventListener('click', function () {
+    setCreateCollapsed(!$('cvCreate').classList.contains('collapsed'));
+  });
+  $('cvPrompt').addEventListener('input', paintCreateSummary);
+  paintCreateSummary();
+
+  function ratioNum(r) {
+    var p = String(r).split(':');
+    return (Number(p[0]) || 1) / (Number(p[1]) || 1);
+  }
+  function buildParams(model) {
+    var params = {};
+    var decls = (model && model.params) || {};
+    var want = ratioNum(cvRatio);
+    // 比例枚举：精确命中才发，不乱猜
+    var asp = decls.aspect_ratio;
+    if (asp && Array.isArray(asp.options)) {
+      var hit = asp.options.filter(function (o) {
+        var v = typeof o === 'string' ? o : (o && o.value);
+        return String(v) === cvRatio;
+      })[0];
+      if (hit) params.aspect_ratio = typeof hit === 'string' ? hit : hit.value;
+    }
+    // 分辨率档位：选比例最接近、约 1MP 的一档
+    ['resolution', 'size'].forEach(function (key) {
+      var d = decls[key];
+      if (!d || !Array.isArray(d.options) || params[key]) return;
+      var best = null, bestScore = 1e9;
+      d.options.forEach(function (o) {
+        var v = String(typeof o === 'string' ? o : (o && o.value) || '');
+        var m = /(\d{3,5})\s*[x×]\s*(\d{3,5})/.exec(v);
+        if (!m) return;
+        var w = Number(m[1]), h = Number(m[2]);
+        var score = Math.abs(Math.log((w / h) / want)) * 3 +
+          Math.abs(Math.log((w * h) / 1048576));
+        if (score < bestScore) { bestScore = score; best = v; }
+      });
+      if (best) params[key] = best;
+    });
+    if (decls.width && decls.height && !params.resolution && !params.size) {
+      var longEdge = 1024;
+      if (want >= 1) { params.width = longEdge; params.height = Math.round(longEdge / want / 8) * 8; }
+      else { params.height = longEdge; params.width = Math.round(longEdge * want / 8) * 8; }
+    }
+    if (cvKind === 'video') {
+      ['duration_seconds', 'duration'].forEach(function (key) {
+        var d = decls[key];
+        if (!d || params[key] != null) return;
+        var v = cvDur;
+        if (Array.isArray(d.options) && d.options.length) {
+          var nums = d.options.map(function (o) {
+            return Number(typeof o === 'string' ? o : (o && o.value));
+          }).filter(function (n) { return !isNaN(n); });
+          if (nums.length) {
+            v = nums.reduce(function (a, b) {
+              return Math.abs(b - cvDur) < Math.abs(a - cvDur) ? b : a;
+            });
+          }
+        }
+        if (d.min != null) v = Math.max(Number(d.min), v);
+        if (d.max != null) v = Math.min(Number(d.max), v);
+        params[key] = v;
+      });
+    }
+    return params;
+  }
+
+  function extractItems(result, fallbackKind) {
+    var out = [];
+    if (!result || typeof result !== 'object') return out;
+    function push(url, kind) {
+      if (!url || out.some(function (x) { return x.url === url; })) return;
+      out.push({ url: String(url), kind: kind || fallbackKind });
+    }
+    function scan(arr, kind) {
+      (arr || []).forEach(function (it) {
+        if (typeof it === 'string') push(it, kind);
+        else if (it && (it.url || it.path)) push(it.url || it.path, it.kind || kind);
+      });
+    }
+    scan(result.images, 'image');
+    scan(result.videos, 'video');
+    scan(result.items, fallbackKind);
+    if (result.url) push(result.url, fallbackKind);
+    if (result.video_url) push(result.video_url, 'video');
+    return out;
+  }
+
+  function resultCard(o) {
+    // o: {id, kind, prompt, meta, status, pct, items, error}
+    var media = '';
+    (o.items || []).forEach(function (it) {
+      media += it.kind === 'video'
+        ? '<video src="' + esc(absUrl(it.url)) + '" controls playsinline preload="metadata"></video>'
+        : '<img src="' + esc(absUrl(it.url)) + '" alt="生成结果" loading="lazy" />';
+    });
+    var acts = '';
+    if (o.status === 'run') {
+      acts = '<div class="acts"><button data-act="cancel">取消生成</button></div>' +
+        '<div class="barwrap"><i style="width:' + Math.max(8, Math.min(96, o.pct || 12)) + '%"></i></div>';
+    } else if (o.status === 'ok' && o.items && o.items.length) {
+      acts = '<div class="acts">' +
+        '<button data-act="save">存入新画布</button>' +
+        '<button data-act="again">再来一张</button></div>';
+    } else if (o.status === 'err') {
+      acts = '<div class="acts"><button data-act="again">重试</button></div>';
+    }
+    return '<div class="res" data-rid="' + esc(o.id) + '">' + media +
+      '<div class="body"><div class="prompt">' + esc(o.prompt || '') + '</div>' +
+      '<div class="meta">' + esc(o.meta || '') +
+      (o.error ? ' · ' + esc(o.error) : '') + '</div>' + acts + '</div></div>';
+  }
+  function upsertCard(o) {
+    var box = $('cvResults');
+    var old = box.querySelector('[data-rid="' + o.id + '"]');
+    var html = resultCard(o);
+    if (old) {
+      var tmp = document.createElement('div');
+      tmp.innerHTML = html;
+      old.replaceWith(tmp.firstChild);
+    } else {
+      box.insertAdjacentHTML('afterbegin', html);
+    }
+    var card = box.querySelector('[data-rid="' + o.id + '"]');
+    if (card) {
+      card._data = o;
+      card.addEventListener('click', function (ev) {
+        var b = ev.target.closest('button[data-act]');
+        if (!b) return;
+        var act = b.getAttribute('data-act');
+        if (act === 'cancel' && cvTaskId) {
+          canvasApi('POST', '/api/gen/tasks/' + encodeURIComponent(cvTaskId) + '/cancel', {})
+            .catch(function () { /* 取消失败靠轮询状态说话 */ });
+          b.disabled = true; b.textContent = '取消中…';
+        }
+        if (act === 'again') {
+          $('cvPrompt').value = o.prompt || '';
+          setKind(o.kind || 'image');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          generate();
+        }
+        if (act === 'save') saveToCanvas(o, b);
+      });
+    }
+  }
+
+  function saveToCanvas(o, btn) {
+    btn.disabled = true; btn.textContent = '保存中…';
+    var title = String(o.prompt || '手机创作').slice(0, 24);
+    canvasApi('POST', '/api/canvases', { title: title, kind: 'h3', icon: '🎬' })
+      .then(function (created) {
+        var cid = created && created.canvas && created.canvas.id;
+        if (!cid) throw new Error('画布创建失败');
+        var first = o.items[0];
+        var node = first.kind === 'video'
+          ? { id: 'vid_1', type: 'video', x: 160, y: 140, w: 380, h: 260, nodeKind: 'gen',
+              prompt: o.prompt || '',
+              segments: [{ id: 'seg_1', prompt: o.prompt || '',
+                result: { url: first.url, kind: 'video' },
+                results: o.items.map(function (it) { return { url: it.url, kind: 'video' }; }) }] }
+          : { id: 'img_1', type: 'image', x: 160, y: 140, w: 360, h: 270, nodeKind: 'gen',
+              prompt: o.prompt || '',
+              images: o.items.map(function (it) { return { url: it.url, kind: 'image', name: title }; }) };
+        return canvasApi('PUT', '/api/canvases/' + encodeURIComponent(cid),
+          { nodes: [node], connections: [] });
+      })
+      .then(function () {
+        btn.textContent = '已存入画布';
+        loadCanvases();
+      })
+      .catch(function (e) {
+        btn.disabled = false; btn.textContent = '存入新画布';
+        cvSetErr('保存失败：' + e.message);
+      });
+  }
+
+  function generate() {
+    if (cvBusy) return;
+    var prompt = $('cvPrompt').value.trim();
+    if (!prompt) { cvSetErr('先写一句想生成什么'); $('cvPrompt').focus(); return; }
+    var model = currentModel();
+    if (!model) { cvSetErr('暂无可用模型，先刷新或去完整版接入模型'); return; }
+    cvBusy = true;
+    $('cvGen').disabled = true;
+    $('cvGen').textContent = '生成中…';
+    cvSetErr('');
+    var rid = 'r' + Date.now().toString(36);
+    var kind = cvKind;
+    var started = Date.now();
+    upsertCard({ id: rid, kind: kind, prompt: prompt, status: 'run', pct: 12,
+      meta: '提交中 · ' + modelName(model) });
+    setCreateCollapsed(true);
+    $('cvScroll').scrollTop = 0;
+    canvasApi('POST', '/api/gen/tasks', {
+      model_id: model.id, prompt: prompt,
+      params: buildParams(model),
+      snapshot: { label: '手机简化版' }
+    }).then(function (task) {
+      cvTaskId = (task && task.task_id) || '';
+      if (!cvTaskId) throw new Error('服务未返回任务号');
+      return pollTask(rid, kind, prompt, model, started);
+    }).catch(function (e) {
+      upsertCard({ id: rid, kind: kind, prompt: prompt, status: 'err',
+        meta: '没启动起来', error: e.message });
+    }).then(function () {
+      cvBusy = false; cvTaskId = '';
+      $('cvGen').disabled = false;
+      $('cvGen').textContent = '开始生成';
+    });
+  }
+  function pollTask(rid, kind, prompt, model, started) {
+    var deadline = Date.now() + 20 * 60 * 1000;
+    function step() {
+      if (Date.now() > deadline) {
+        upsertCard({ id: rid, kind: kind, prompt: prompt, status: 'err',
+          meta: '等太久了', error: '20 分钟未完成，可点「刷新结果」看最近任务' });
+        return Promise.resolve();
+      }
+      return sleep(2500).then(function () {
+        return canvasApi('GET', '/api/gen/tasks/' + encodeURIComponent(cvTaskId));
+      }).then(function (cur) {
+        var sec = Math.max(1, Math.round((Date.now() - started) / 1000));
+        if (cur.cancelled) {
+          upsertCard({ id: rid, kind: kind, prompt: prompt, status: 'err',
+            meta: '已取消 · ' + sec + 's' });
+          return;
+        }
+        if (cur.status === 'succeeded') {
+          upsertCard({ id: rid, kind: kind, prompt: prompt, status: 'ok',
+            items: extractItems(cur.result, kind),
+            meta: '完成 · ' + modelName(model) + ' · ' + sec + 's' });
+          return;
+        }
+        if (cur.status === 'failed' || cur.status === 'error') {
+          upsertCard({ id: rid, kind: kind, prompt: prompt, status: 'err',
+            meta: '生成失败 · ' + sec + 's',
+            error: cur.error || cur.detail || '执行端返回失败' });
+          return;
+        }
+        var p = Number(cur.progress) || 0;
+        var pct = p > 0 ? Math.round(p <= 1 ? p * 100 : p) : 28;
+        upsertCard({ id: rid, kind: kind, prompt: prompt, status: 'run', pct: pct,
+          meta: (cur.status === 'running' ? '生成中' : '排队中') + ' · ' + sec + 's' });
+        return step();
+      });
+    }
+    return step();
+  }
+  $('cvGen').addEventListener('click', generate);
+
+  function loadRecent() {
+    canvasApi('GET', '/api/gen/tasks?limit=12').then(function (j) {
+      var tasks = (j && j.tasks) || [];
+      var shown = 0;
+      tasks.forEach(function (t) {
+        if (shown >= 6 || t.status !== 'succeeded') return;
+        var pv = t.result_preview || {};
+        var items = [];
+        (pv.images || []).forEach(function (u) { items.push({ url: u, kind: 'image' }); });
+        (pv.videos || []).forEach(function (u) { items.push({ url: u, kind: 'video' }); });
+        if (!items.length) return;
+        shown++;
+        var when = t.created_at
+          ? new Date(t.created_at * 1000).toLocaleString() : '';
+        // 历史结果插在末尾，不顶掉刚生成的大卡
+        var box = $('cvResults');
+        var o = { id: 'h' + (t.task_id || t.id || shown),
+          kind: items[0].kind, prompt: t.prompt || '', status: 'ok',
+          items: items, meta: '最近生成' + (when ? ' · ' + when : '') };
+        if (!box.querySelector('[data-rid="' + o.id + '"]')) {
+          box.insertAdjacentHTML('beforeend', resultCard(o));
+          var card = box.querySelector('[data-rid="' + o.id + '"]');
+          if (card) card._data = o;
+        }
+      });
+      if (shown) setCreateCollapsed(true);
+      // 历史卡按钮（事件委托一次）
+      if (!$('cvResults')._histBound) {
+        $('cvResults')._histBound = true;
+        $('cvResults').addEventListener('click', function (ev) {
+          var card = ev.target.closest('.res');
+          var b = ev.target.closest('button[data-act]');
+          if (!card || !b || !card._data) return;
+          if (String(card._data.id).charAt(0) !== 'h') return; // 新卡自带监听
+          if (b.getAttribute('data-act') === 'again') {
+            $('cvPrompt').value = card._data.prompt || '';
+            setKind(card._data.kind || 'image');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            generate();
+          }
+          if (b.getAttribute('data-act') === 'save') saveToCanvas(card._data, b);
+        });
+      }
+    }).catch(function () { /* 最近任务拿不到不挡生成 */ });
+  }
+
+  function loadCanvases() {
+    canvasApi('GET', '/api/canvases').then(function (j) {
+      var list = ((j && j.canvases) || []).slice(0, 6);
+      $('cvList').innerHTML = list.map(function (c) {
+        var n = c.node_count != null ? c.node_count
+          : (Array.isArray(c.nodes) ? c.nodes.length : null);
+        return '<div class="cvrow"><button class="open" data-cid="' + esc(c.id) + '">' +
+          '<span class="grow"><span class="name">' + esc(c.title || c.name || '画布') + '</span>' +
+          '<span class="meta" style="display:block">' +
+          (n != null ? n + ' 个节点 · ' : '') + '点开完整版编辑</span></span>' +
+          '<span class="arr">›</span></button>' +
+          '<button class="exp" data-export-cid="' + esc(c.id) + '" data-title="' +
+          esc(c.title || c.name || '画布') + '" type="button">导出</button></div>';
+      }).join('') || '<div class="hint">还没有画布，点「新建画布」或先生成一张存进来。</div>';
+    }).catch(function () { /* 列表拿不到不挡生成 */ });
+  }
+  $('cvList').addEventListener('click', function (ev) {
+    var ex = ev.target.closest('button[data-export-cid]');
+    if (ex) {
+      startExport([ex.getAttribute('data-export-cid')],
+        ex.getAttribute('data-title') || '画布');
+      return;
+    }
+    var b = ev.target.closest('button[data-cid]');
+    if (!b) return;
+    location.href = canvasBase() + '/h3/' + encodeURIComponent(b.getAttribute('data-cid'));
+  });
+  $('cvNew').addEventListener('click', function () {
+    var btn = $('cvNew');
+    btn.disabled = true; btn.textContent = '新建中…';
+    var now = new Date();
+    var title = '手机画布 ' + (now.getMonth() + 1) + '-' + now.getDate() + ' ' +
+      String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+    canvasApi('POST', '/api/canvases', { title: title, kind: 'h3', icon: '🎬' })
+      .then(function () {
+        cvSetErr('已新建「' + title + '」，在下面列表里', true);
+        loadCanvases();
+      })
+      .catch(function (e) { cvSetErr('新建失败：' + e.message); })
+      .then(function () { btn.disabled = false; btn.textContent = '＋ 新建画布'; });
+  });
+
+
+  /* ================= 移动端导入导出 ================= */
+  var transferHandlers = {}, transferSeq = 0, exportReady = null;
+  window.__tingyinTransfer = function (id, json) {
+    var h = transferHandlers[id];
+    if (!h) return;
+    var o = null;
+    try { o = JSON.parse(json); } catch (e) { /* ignore */ }
+    if (o) h(o);
+  };
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KB';
+    return n + ' B';
+  }
+  function transferShow(title, text, pct) {
+    $('cvTransfer').hidden = false;
+    $('cvTransferTitle').textContent = title;
+    $('cvTransferText').textContent = text || '';
+    $('cvTransferBarWrap').hidden = pct == null;
+    if (pct != null) $('cvTransferBar').style.width =
+      Math.max(0, Math.min(100, pct)) + '%';
+  }
+  $('cvTransferClose').addEventListener('click', function () {
+    $('cvTransfer').hidden = true;
+    $('cvTransferActions').hidden = true;
+  });
+  function pollJob(path, title, onDone) {
+    var tries = 0;
+    function step() {
+      canvasApi('GET', path).then(function (j) {
+        var job = (j && j.job) || {};
+        var st = job.status || '';
+        if (st === 'succeeded' || st === 'partial' || st === 'done' || st === 'completed') {
+          onDone(job); return;
+        }
+        if (st === 'failed' || st === 'cancelled' || st === 'canceled') {
+          transferShow(title + '失败', job.error || '任务失败，可在完整版 Web 的导入导出记录里重试', null);
+          return;
+        }
+        var pct = job.total_bytes > 0
+          ? Math.round(100 * (job.done_bytes || 0) / job.total_bytes)
+          : (job.total > 0 ? Math.round(100 * (job.processed || 0) / job.total) : null);
+        transferShow(title + '中…',
+          (job.current || job.stage || '处理中') +
+          (job.total_bytes ? ' · ' + fmtBytes(job.done_bytes) + ' / ' + fmtBytes(job.total_bytes) : ''),
+          pct);
+        if (++tries < 900) setTimeout(step, 1500);
+        else transferShow(title + '还在跑', '时间有点长，可稍后在完整版 Web 的导入导出记录里看结果', null);
+      }).catch(function (e) {
+        if (++tries < 900) setTimeout(step, 2500);
+        else transferShow(title + '状态拿不到', e.message, null);
+      });
+    }
+    step();
+  }
+
+  $('cvImport').addEventListener('click', function () {
+    var base = canvasBase();
+    if (!base) { cvSetErr('云端还没开机，先去仙宫云页开机'); return; }
+    exportReady = null; $('cvTransferActions').hidden = true;
+    if (window.TingyinNative && window.TingyinNative.pickAndImport) {
+      var id = 'imp' + (++transferSeq);
+      transferShow('选择画布包', '选 .zip 全量包（画布+素材）或 .json 画布', null);
+      transferHandlers[id] = function (o) {
+        if (o.status === -2) { transferShow('已取消导入', '', null); delete transferHandlers[id]; return; }
+        if (o.status === -1) {
+          transferShow('正在上传画布包',
+            (o.message || '') + (o.total ? ' · ' + fmtBytes(o.done) + ' / ' + fmtBytes(o.total) : ''),
+            o.total > 0 ? Math.round(100 * o.done / o.total) : null);
+          return;
+        }
+        delete transferHandlers[id];
+        var j = null;
+        try { j = JSON.parse(o.body || 'null'); } catch (e) { /* ignore */ }
+        if (o.status >= 400 || !j || !j.job) {
+          transferShow('导入失败',
+            (j && (j.detail || j.message)) || o.message || ('HTTP ' + o.status), null);
+          return;
+        }
+        pollJob('/api/imports/' + encodeURIComponent(j.job.id), '导入', function (job) {
+          var extra = [];
+          if (job.missing) extra.push('缺失素材 ' + job.missing);
+          if (job.failed) extra.push('失败 ' + job.failed);
+          transferShow('导入完成',
+            '画布 ' + (job.imported || 0) + ' 个 · 素材 ' + (job.assets || 0) + ' 个' +
+            (extra.length ? ' · ' + extra.join(' · ') + '（明细在完整版记录里）' : ''), 100);
+          loadCanvases();
+        });
+      };
+      window.TingyinNative.pickAndImport(id, base + '/api/imports', basicAuthHeader(base));
+    } else {
+      // 浏览器预览兜底：普通文件选择 + FormData
+      var input = document.createElement('input');
+      input.type = 'file'; input.accept = '.zip,.json,application/zip,application/json';
+      input.addEventListener('change', function () {
+        var file = input.files && input.files[0];
+        if (!file) return;
+        var form = new FormData(); form.append('files', file, file.name);
+        transferShow('正在上传画布包', file.name + ' · ' + fmtBytes(file.size), null);
+        fetch(base + '/api/imports', { method: 'POST', body: form,
+          headers: basicAuthHeader(base) ? { Authorization: basicAuthHeader(base) } : {} })
+          .then(function (r) { return r.json().then(function (j) {
+            if (!r.ok || !j.job) throw new Error(j.detail || ('HTTP ' + r.status));
+            pollJob('/api/imports/' + encodeURIComponent(j.job.id), '导入', function (job) {
+              transferShow('导入完成', '画布 ' + (job.imported || 0) + ' 个 · 素材 ' +
+                (job.assets || 0) + ' 个', 100);
+              loadCanvases();
+            });
+          }); })
+          .catch(function (e) { transferShow('导入失败', e.message, null); });
+      });
+      input.click();
+    }
+  });
+
+  function startExport(canvasIds, label) {
+    var base = canvasBase();
+    if (!base) { cvSetErr('云端还没开机，先去仙宫云页开机'); return; }
+    exportReady = null; $('cvTransferActions').hidden = true;
+    transferShow('正在打包导出', label + ' · 服务端打包画布和素材，稍等', null);
+    canvasApi('POST', '/api/exports',
+      canvasIds && canvasIds.length ? { kind: 'h3', canvas_ids: canvasIds } : { kind: 'h3' })
+      .then(function (j) {
+        if (!j || !j.job) throw new Error('导出任务没建起来');
+        pollJob('/api/exports/' + encodeURIComponent(j.job.id), '导出', function (job) {
+          var name = job.filename || ('tingyin-' + label + '.zip');
+          exportReady = { url: base + '/api/exports/' + encodeURIComponent(job.id) + '/download',
+            name: name };
+          var extra = job.missing ? ' · 缺失素材 ' + job.missing + '（源文件不在服务器）' : '';
+          transferShow('导出包打好了',
+            '画布 ' + (job.canvases || 0) + ' 个 · 素材 ' + (job.assets || 0) + ' 个 · ' +
+            fmtBytes(job.bytes) + extra + '。保存到手机或直接分享。', 100);
+          $('cvTransferActions').hidden = false;
+        });
+      })
+      .catch(function (e) { transferShow('导出失败', e.message, null); });
+  }
+  $('cvExportAll').addEventListener('click', function () { startExport(null, '全部画布'); });
+
+  function downloadExport(mode) {
+    if (!exportReady) return;
+    var base = canvasBase();
+    var fn = mode === 'share' ? 'downloadAndShare' : 'downloadAndSave';
+    if (window.TingyinNative && window.TingyinNative[fn]) {
+      var id = 'dl' + (++transferSeq);
+      transferHandlers[id] = function (o) {
+        if (o.status === -1) {
+          transferShow('正在下载导出包',
+            (o.message || '') + (o.total ? ' · ' + fmtBytes(o.done) + ' / ' + fmtBytes(o.total) : ''),
+            o.total > 0 ? Math.round(100 * o.done / o.total) : null);
+          return;
+        }
+        delete transferHandlers[id];
+        transferShow(o.status === 200 ? '完成' : '下载失败', o.message || '', o.status === 200 ? 100 : null);
+        if (o.status === 200) $('cvTransferActions').hidden = true;
+      };
+      window.TingyinNative[fn](id, exportReady.url, basicAuthHeader(base), exportReady.name);
+    } else {
+      // 浏览器兜底：直链下载 / 系统分享
+      if (mode === 'share' && navigator.share) {
+        navigator.share({ title: exportReady.name, url: exportReady.url }).catch(function () {});
+      } else {
+        location.href = exportReady.url;
+      }
+    }
+  }
+  $('cvTransferSave').addEventListener('click', function () { downloadExport('save'); });
+  $('cvTransferShare').addEventListener('click', function () { downloadExport('share'); });
+
+  /* ================= 初始化 ================= */
+  if (window.TingyinNative && window.TingyinNative.loadToken) {
+    try { savedToken = window.TingyinNative.loadToken() || ''; } catch (e) { savedToken = ''; }
+  }
+  showSavedHint();
+  var st = state();
+  if (st.gpu) $('xGpu').value = st.gpu;
+  if (st.imageId && st.imageId !== DEFAULT_IMAGE_ID) $('xImage').value = st.imageId;
+  if (st.instanceId) {
+    instMeta = st.instMeta || { iid: st.instanceId, gpuLabel: (gpuInfo(st.gpu) || {}).label || '—',
+      price: (gpuInfo(st.gpu) || {}).price || null, startedAt: 0, canvasText: '确认中…' };
+    setStatus('busy', '正在确认实例', '正在确认云端状态…', 'deploying');
+  }
+  refreshDestroy();
+  renderServers();
+  if (savedToken) run(true); // 有令牌自动刷新状态/余额，不部署
+})();
+</script>
+</body>
+</html>

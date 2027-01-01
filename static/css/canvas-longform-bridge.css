@@ -1,0 +1,43 @@
+/* 长视频分段补镜，仅在原生对话框内生效。 */
+#lfdBridge{
+  width:min(940px,94vw);max-height:90vh;overflow:auto;box-sizing:border-box;
+  border:1px solid #45464b;border-radius:16px;background:#191a1e;color:#efefef;
+  font:14px/1.6 system-ui,sans-serif;padding:20px;box-shadow:0 24px 90px #0008;color-scheme:dark;
+}
+#lfdBridge::backdrop{background:#07090cb8}
+#lfdBridge header,#lfdBridge footer{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:8px 0}
+#lfdBridge header{justify-content:space-between;font-size:18px;margin-top:0}
+#lfdBridge .lfb-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px}
+#lfdBridge section{padding:12px;border:1px solid #393b41;background:#222329;border-radius:12px;min-width:0}
+#lfdBridge section:nth-child(2){border-color:#ad8654;color:#ffd591}
+#lfdBridge :is(textarea,input[type=text],button,select){
+  background:#101115;color:#efefef;border:1px solid #45474e;border-radius:7px;
+  padding:7px 9px;font:inherit;max-width:100%;box-sizing:border-box;
+}
+#lfdBridge :is(textarea,input[type=text]){display:block;margin:6px 0;width:100%}
+#lfdBridge textarea{height:110px;resize:vertical}
+#lfdBridge textarea[data-b=full]{height:180px}
+#lfdBridge button,#lfdBridge select,#lfdBridge summary{cursor:pointer}
+#lfdBridge select{margin-right:5px}
+#lfdBridge button{background:#292b32}
+#lfdBridge button[data-b=apply],#lfdBridge button[data-b=run]{color:#251909;background:#f0be77;font-weight:600}
+#lfdBridge button:hover{border-color:#e9b263}
+#lfdBridge :disabled{opacity:.45;cursor:default}
+#lfdBridge input[type=checkbox]{accent-color:#e9b263;vertical-align:middle}
+#lfdBridge canvas{width:100%;margin-top:8px;max-height:36vh;object-fit:contain}
+#lfdBridge [hidden]{display:none!important}
+#lfdBridge small,#lfdBridge p{color:#bdbec7;font-size:13px}
+#lfdBridge small{display:block;overflow-wrap:anywhere}
+#lfdBridge label{display:block;margin:4px 0}
+#lfdBridge [role=status]{color:#ffd591;overflow-wrap:anywhere}
+@media(max-width:760px){#lfdBridge .lfb-row{grid-template-columns:1fr}#lfdBridge{padding:12px}}
+
+#lfdBridge .lfb-cands { display: flex; gap: 6px; flex-wrap: wrap; }
+#lfdBridge .lfb-cand-btn.on { border-color: #2dd4bf; background: rgba(20, 184, 166, .2); color: #99f6e4; }
+#lfdBridge .lfb-cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#lfdBridge .lfb-cmp-col { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+#lfdBridge .lfb-sec-merge { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 12px; }
+#lfdBridge .lfb-checks { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+#lfdBridge .lfb-chk-err { color: #fca5a5; }
+#lfdBridge .lfb-chk-rev { color: #fde68a; }
+@media (max-width: 760px) { #lfdBridge .lfb-cmp { grid-template-columns: 1fr; } }

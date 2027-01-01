@@ -1,0 +1,153 @@
+{
+  "1": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": "example_source_video.mp4"
+    },
+    "_meta": {
+      "title": "输入视频"
+    }
+  },
+  "2": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "1",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "拆出帧、音频与帧率"
+    }
+  },
+  "3": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "model-relayvsr-x4-unet.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "RelayVSR 4x 主模型"
+    }
+  },
+  "4": {
+    "class_type": "RelayVSRConditioning",
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "images": [
+        "2",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "RelayVSR 条件与空 latent"
+    }
+  },
+  "5": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "seed": 42,
+      "steps": 1,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "positive": [
+        "4",
+        0
+      ],
+      "negative": [
+        "4",
+        0
+      ],
+      "latent_image": [
+        "4",
+        1
+      ],
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "一步采样"
+    }
+  },
+  "6": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "model-relayvsr-x4-vae.safetensors"
+    },
+    "_meta": {
+      "title": "RelayVSR 4x Flash VAE"
+    }
+  },
+  "7": {
+    "class_type": "VSRDecode",
+    "inputs": {
+      "vae": [
+        "6",
+        0
+      ],
+      "samples": [
+        "5",
+        0
+      ],
+      "images": [
+        "2",
+        0
+      ],
+      "detail": 1.0
+    },
+    "_meta": {
+      "title": "VSR 解码（还原全部帧）"
+    }
+  },
+  "8": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "images": [
+        "7",
+        0
+      ],
+      "fps": [
+        "2",
+        2
+      ],
+      "audio": [
+        "2",
+        1
+      ],
+      "bit_depth": [
+        "2",
+        3
+      ],
+      "color_space": [
+        "2",
+        4
+      ],
+      "codec": "h264"
+    },
+    "_meta": {
+      "title": "合成输出"
+    }
+  },
+  "9": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": [
+        "8",
+        0
+      ],
+      "filename_prefix": "upscale/relayvsr-x4",
+      "format": "mp4",
+      "codec": "auto"
+    },
+    "_meta": {
+      "title": "保存视频"
+    }
+  }
+}

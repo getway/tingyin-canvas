@@ -178,9 +178,36 @@
     return hit;
   }
 
+  /* 尾巴悬着左括号的存量标题（旧版 shortLabel 截断正好停在括号上：「…RelayVSR 2x（」）：
+     纯本地修复，不查账本，每轮 tick 都先跑一遍 —— 已标过 promptless 的老节点不会进
+     targets，等 apply() 就永远等不到。判据只有两个：
+       · 标题尾巴是未闭合的左括号；
+       · 标题就是 n.name 的前缀（机器截断的产物）—— 用户自己改过的标题不是前缀，不碰。
+     用同一个 shortLabel 重算，只有确实变了才写（幂等，不会每 1.5 秒反复存盘）。 */
+  function healTitles(s) {
+    var m = window.__mt;
+    if (!m || typeof m.shortLabel !== 'function') return [];
+    var hit = [];
+    (s.nodes || []).forEach(function (n) {
+      if (!n || !n.id || !n.title || !n.name) return;
+      if (!/[（(]\s*$/.test(n.title)) return;
+      if (String(n.name).indexOf(n.title) !== 0) return;
+      var fixed = m.shortLabel(n.name);
+      if (fixed && fixed !== n.title) { n.title = fixed; hit.push(n.id); }
+    });
+    if (hit.length) {
+      state.healed = state.healed.concat(hit);
+      var h = h3();
+      try { if (h && typeof h.scheduleSave === 'function') h.scheduleSave(); } catch (e) { }
+      repaint(hit);
+    }
+    return hit;
+  }
+
   function tick() {
     var s = canvasReady();
     if (!s) return;
+    healTitles(s);
     var want = targets(s);
     if (!want.length) return;
     if (state.scanning) return;
@@ -231,6 +258,7 @@
   /* 测试钩子：`apply` 用假 ids / map 直接验判定；`state` 读补写结果 */
   window.__toolFlags = {
     apply: apply,
+    healTitles: healTitles,
     tick: tick,
     scan: scan,
     state: state,

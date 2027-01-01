@@ -1,0 +1,454 @@
+{
+  "format": "storyboard-channel-plugin",
+  "version": 2,
+  "id": "official.vendor-minimax",
+  "appid": "official.vendor-minimax",
+  "name": "MiniMax 海螺视频",
+  "vendor": "official",
+  "description": "MiniMax 海螺 Hailuo 生视频：v1（Hailuo-2.3 / Hailuo-02，提交+轮询+retrieve 取下载链接）与 v2（MiniMax-H3，content 数组）。预置按公开契约，未用真实 Key 实测。",
+  "profile": "vendor",
+  "profile_version": 1,
+  "protocol": "rest",
+  "capabilities": [
+    "video"
+  ],
+  "entry": "ui/index.html",
+  "permissions": [
+    "config.read",
+    "gen.models.read"
+  ],
+  "registration": {
+    "key_env": ""
+  },
+  "paths": {
+    "data": "data",
+    "config": "user-config"
+  },
+  "settings": [
+    {
+      "key": "base",
+      "label": "接口地址",
+      "type": "url",
+      "required": true,
+      "default": "https://api.minimaxi.com",
+      "hint": "只填域名根（国内 api.minimaxi.com / 全球 api.minimax.io），不要加 /v1；双站 Key 不互通，选站要与 Key 同站"
+    },
+    {
+      "key": "token_env",
+      "label": "Key 环境变量名",
+      "type": "text",
+      "hint": "只写变量名（如 MINIMAX_API_KEY），密钥值写在 .env；包内不含任何 Key"
+    },
+    {
+      "key": "timeout",
+      "label": "超时（秒）",
+      "type": "number",
+      "default": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "只读目录探测",
+      "protocol": "rest",
+      "endpoint": "/v1/models"
+    }
+  ],
+  "defaults": {
+    "base": "https://api.minimaxi.com"
+  },
+  "inject": {
+    "models": false,
+    "workflows": false,
+    "group": "外部 API"
+  },
+  "vendor_preset": {
+    "id": "hailuo",
+    "label": "MiniMax 海螺（视频）",
+    "abbr": "海螺",
+    "tone": "violet",
+    "desc": "海螺 Hailuo / H3 生视频，国内站与全球站双站，Key 不互通。",
+    "policy_id": "media-async",
+    "protocols": {
+      "video": "minimax-hailuo-v1"
+    },
+    "probe": {
+      "path": "/v1/models"
+    },
+    "domains": [
+      "video"
+    ],
+    "auth": {
+      "mode": "header",
+      "header": "Authorization",
+      "prefix": "Bearer "
+    },
+    "console": "https://platform.minimaxi.com",
+    "signup": "https://platform.minimaxi.com",
+    "docs": "https://platform.minimaxi.com/docs",
+    "note": "双站 Key 不互通：国内站 api.minimaxi.com 用国内账号 Key，全球站 api.minimax.io 用全球账号 Key，选错站会鉴权失败。地址只填域名根、不要加 /v1（契约自带路径）。这条是视频专用连接，与内置 MiniMax 对话连接（api.minimax.cn/v1）分开建、互不覆盖。预设型号是静态候选、未验证权限；「测试连接」只打只读 /v1/models 验 Key 与站点，那份目录不是视频型号表，别把里面的对话型号当视频采纳。",
+    "sites": [
+      {
+        "id": "cn",
+        "label": "国内站",
+        "base": "https://api.minimaxi.com"
+      },
+      {
+        "id": "intl",
+        "label": "全球站",
+        "base": "https://api.minimax.io"
+      }
+    ],
+    "models": [
+      {
+        "name": "MiniMax-Hailuo-2.3",
+        "label": "MiniMax-Hailuo-2.3",
+        "capability": "video",
+        "protocol": "minimax-hailuo-v1"
+      },
+      {
+        "name": "MiniMax-Hailuo-02",
+        "label": "MiniMax-Hailuo-02",
+        "capability": "video",
+        "protocol": "minimax-hailuo-v1"
+      },
+      {
+        "name": "MiniMax-H3",
+        "label": "MiniMax-H3",
+        "capability": "video",
+        "protocol": "minimax-h3-v2"
+      }
+    ]
+  },
+  "contracts": {
+    "minimax-hailuo-v1": {
+      "label": "海螺 Hailuo 生视频（v1 提交+轮询+retrieve）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v1/video_generation",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "refsMode": "base64",
+          "body": {
+            "model": "{{params.model}}",
+            "prompt": "{{prompt}}",
+            "first_frame_image": "{{refs.images.0}}",
+            "last_frame_image": "{{refs.images.1}}",
+            "duration": "{{params.duration}}",
+            "resolution": "{{params.hailuo_resolution}}",
+            "prompt_optimizer": "{{params.prompt_optimizer}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "task_id",
+          "urls": "",
+          "fileId": "file_id",
+          "error": "base_resp.status_msg",
+          "status": {
+            "path": "status",
+            "success": [
+              "Success"
+            ],
+            "pending": [
+              "Preparing",
+              "Queueing",
+              "Processing"
+            ],
+            "failed": [
+              "Fail",
+              "Failed"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6,
+          "path": "/v1/query/video_generation?task_id={{task_id}}"
+        },
+        "download": {
+          "method": "GET",
+          "path": "/v1/files/retrieve?file_id={{file_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "mode": "json-url",
+          "urls": "file.download_url"
+        }
+      },
+      "params": {
+        "duration": {
+          "type": "int",
+          "default": 6,
+          "min": 6,
+          "max": 10,
+          "hint": "海螺 v1 只支持 6 / 10 秒，填其它值上游会拒"
+        },
+        "hailuo_resolution": {
+          "label": "海螺分辨率",
+          "type": "select",
+          "default": "768P",
+          "options": [
+            {
+              "value": "768P",
+              "label": "768P"
+            },
+            {
+              "value": "1080P",
+              "label": "1080P"
+            }
+          ],
+          "hint": "上游原样值（大写 P）；1080P 的时长限制以厂商文档为准"
+        },
+        "prompt_optimizer": {
+          "label": "提示词优化",
+          "type": "bool",
+          "default": true,
+          "hint": "prompt_optimizer：让上游自动优化提示词"
+        }
+      }
+    },
+    "minimax-h3-v2": {
+      "label": "MiniMax H3 生视频（v2 content 数组）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/v2/video_generation",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "refsMode": "base64",
+          "body": {
+            "model": "{{params.model}}",
+            "content": [
+              {
+                "type": "text",
+                "text": "{{prompt}}"
+              },
+              {
+                "$each": "refs.images",
+                "$limit": 1,
+                "$as": {
+                  "type": "image_url",
+                  "image_url": {
+                    "url": "{{item}}"
+                  },
+                  "role": "first_frame"
+                }
+              }
+            ],
+            "resolution": "{{params.h3_resolution}}",
+            "duration": "{{params.duration}}",
+            "ratio": "{{params.aspect_ratio}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "task_id",
+          "urls": "content.url",
+          "error": "base_resp.status_msg",
+          "status": {
+            "path": "status",
+            "success": [
+              "Success",
+              "Succeeded",
+              "Completed"
+            ],
+            "pending": [
+              "Preparing",
+              "Queueing",
+              "Queued",
+              "Processing",
+              "Pending",
+              "Running"
+            ],
+            "failed": [
+              "Fail",
+              "Failed",
+              "Error",
+              "Canceled",
+              "Cancelled"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6,
+          "path": "/v2/query/video_generation/{{task_id}}"
+        }
+      },
+      "params": {
+        "aspect_ratio": {
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9"
+            },
+            {
+              "value": "9:16"
+            },
+            {
+              "value": "1:1"
+            },
+            {
+              "value": "4:3"
+            },
+            {
+              "value": "3:4"
+            },
+            {
+              "value": "21:9"
+            }
+          ],
+          "hint": "ratio 原样值；挂首帧时以厂商文档的画幅口径为准"
+        },
+        "duration": {
+          "type": "int",
+          "default": 5,
+          "min": 4,
+          "max": 15,
+          "hint": "H3 支持 4–15 秒"
+        },
+        "h3_resolution": {
+          "label": "H3 分辨率",
+          "type": "select",
+          "default": "768P",
+          "options": [
+            {
+              "value": "768P",
+              "label": "768P"
+            },
+            {
+              "value": "2K",
+              "label": "2K"
+            }
+          ],
+          "hint": "上游原样值（768P / 2K）"
+        }
+      }
+    }
+  },
+  "models": [
+    {
+      "id": "hailuo/minimax-hailuo-2.3",
+      "label": "MiniMax-Hailuo-2.3",
+      "description": "海螺 Hailuo 2.3 生视频（v1）：文生 / 首帧 / 首尾帧，6/10 秒，768P/1080P",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v",
+          "video.i2v",
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {},
+      "contract": "minimax-hailuo-v1",
+      "billing": "credits",
+      "tier": "flagship",
+      "family": "hailuo",
+      "vendor": "hailuo",
+      "vendor_label": "MiniMax 海螺"
+    },
+    {
+      "id": "hailuo/minimax-hailuo-02",
+      "label": "MiniMax-Hailuo-02",
+      "description": "海螺 Hailuo 02 生视频（v1）：文生 / 首帧 / 首尾帧，6/10 秒，768P/1080P",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v",
+          "video.i2v",
+          "video.flf2v"
+        ],
+        "maxImageReferences": 2
+      },
+      "inputs": {
+        "images": {
+          "max": 2
+        }
+      },
+      "params": {},
+      "contract": "minimax-hailuo-v1",
+      "billing": "credits",
+      "tier": "standard",
+      "family": "hailuo",
+      "vendor": "hailuo",
+      "vendor_label": "MiniMax 海螺"
+    },
+    {
+      "id": "hailuo/minimax-h3",
+      "label": "MiniMax-H3",
+      "description": "MiniMax H3 生视频（v2）：文生 / 首帧，4–15 秒，768P/2K，可选画幅",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "video"
+      ],
+      "outputs": [
+        "video"
+      ],
+      "capabilities": {
+        "ops": [
+          "video.t2v",
+          "video.i2v"
+        ],
+        "maxImageReferences": 1
+      },
+      "inputs": {
+        "images": {
+          "max": 1
+        }
+      },
+      "params": {},
+      "contract": "minimax-h3-v2",
+      "billing": "credits",
+      "tier": "flagship",
+      "family": "hailuo-h3",
+      "vendor": "hailuo",
+      "vendor_label": "MiniMax 海螺"
+    }
+  ],
+  "release_version": "0.3.0"
+}

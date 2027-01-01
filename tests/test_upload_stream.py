@@ -110,8 +110,9 @@ class UploadStreamTests(unittest.TestCase):
         self.assertEqual(job["done_bytes"], job["total_bytes"])
         self.assertEqual(job["bytes"], job["total_bytes"])
         self.assertGreater(job["total"], 0)
-        # 收件目录不留残包（worker 收尾时删）
-        self.assertEqual(list(config.IMPORT_UPLOAD_DIR.glob("*.zip")), [])
+        # 收件目录只留导入记录的重试包（retry-*.zip，一天清理），原包不残留
+        left = [x.name for x in config.IMPORT_UPLOAD_DIR.glob("*.zip")]
+        self.assertTrue(all(name.startswith("retry-") for name in left), left)
 
     def test_upload_over_cap_is_413_and_leaves_nothing(self):
         package = _package(asset_bytes=8192)

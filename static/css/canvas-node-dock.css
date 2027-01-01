@@ -4,9 +4,33 @@
  * 全走上游 CSS 变量，挂 body 的 fixed 浮层。
  */
 
+/* 视频卡片播放条。紧凑竖卡优先保留四个操作和可拖动的进度条。 */
+.h3-playbar {
+  container: video-bar / inline-size;
+  gap: clamp(3px, 2.4%, 8px);
+}
+.h3-playbar:focus-within { opacity: 1; }
+.h3-node.playing .h3-playbar [data-play][data-icon="play"] svg { display: none; }
+.h3-node.playing .h3-playbar [data-play][data-icon="play"]::before {
+  content: "";
+  width: 3px;
+  height: 8px;
+  border-inline: 2px solid currentColor;
+}
+.h3-playbar [data-preview-sound] { color: white; padding: 0; }
+.h3-playbar [data-preview-sound] svg { width: 14px; height: 14px; pointer-events: none; }
+.h3-playbar [data-preview-sound]:not(.is-muted) .nd-cross,
+.h3-playbar [data-preview-sound].is-muted .nd-waves { display: none; }
+.h3-playbar [data-preview-sound]:hover { background: rgba(0, 0, 0, .55); }
+.h3-playbar [data-preview-sound]:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+@container video-bar (max-width: 149px) {
+  .h3-playbar [data-time] { display: none; }
+  .h3-playbar button { width: 18px; height: 18px; }
+}
+
 .nd-dock {
   position: fixed;
-  z-index: 117;                        /* 工具条 118 之下、合成面板 110 之上 */
+  z-index: 64;                         /* 侧栏 66 / 顶栏 75 / 新建菜单 95 之下，弹窗 .nd-pop 仍 125+ */
   width: 640px;                        /* 固定宽度，不随节点/内容变 */
   max-width: calc(100vw - 16px);
   display: flex;
@@ -69,7 +93,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--h3-text-2, #6a6a72);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   transition: background .12s, color .12s, border-color .12s;
   white-space: nowrap;
@@ -150,26 +174,63 @@
   line-height: 1.5;
   border-radius: 0 4px 0 0;
 }
-/* 音频/视频的时长角标（右上角，与左下角编号对角）：
-   参考槽的角标写成「♪ 音频4 · 7.2s」，时长一眼可见——
-   dock 之前只有 A1/V1 编号，连了驱动音频不知道它多长。 */
+/* 音频/视频的时长角标（左上角，避开右上 × 与右下 ⇄ 操作钮） */
 .nd-ref .nd-ref-dur {
   position: absolute;
-  right: 0;
-  bottom: 0;
-  max-width: 100%;
+  left: 0;
+  top: 0;
+  max-width: calc(100% - 17px);
   padding: 0 3px;
-  background: rgba(15, 15, 20, .62);
+  background: rgba(15, 15, 20, .68);
   color: #fff;
-  font-size: 8.5px;
+  font-size: 8px;
   font-style: normal;
   font-weight: normal;
-  line-height: 1.5;
-  border-radius: 4px 0 0 0;
+  line-height: 1.45;
+  border-radius: 0 0 4px 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 参考条单卡角标按钮：右上 ×（删除/断线）+ 右下 ⇄（原地替换） */
+.nd-ref-act {
+  position: absolute;
+  right: 2px;
+  z-index: 2;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 50%;
+  background: rgba(14, 15, 20, .78);
+  color: #e6e8f0;
+  font-size: 10px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: .84;
+  transition: opacity .12s, background .12s, border-color .12s, transform .12s;
+}
+.nd-ref:hover .nd-ref-act,
+.nd-ref-act:focus-visible { opacity: 1; }
+.nd-ref-del { top: 2px; font-size: 11px; }
+.nd-ref-rep { bottom: 2px; font-size: 9.5px; }
+.nd-ref-del:hover {
+  background: rgba(210, 58, 66, .92);
+  border-color: rgba(255, 160, 166, .6);
+  color: #fff;
+  transform: scale(1.06);
+}
+.nd-ref-rep:hover {
+  background: var(--h3-accent, #3d6ce0);
+  border-color: rgba(170, 200, 255, .7);
+  color: #fff;
+  transform: scale(1.06);
+}
+.nd-dock.nd-large .nd-ref-act { width: 18px; height: 18px; font-size: 11px; right: 3px; }
+.nd-dock.nd-large .nd-ref-del { top: 3px; font-size: 12px; }
+.nd-dock.nd-large .nd-ref-rep { bottom: 3px; font-size: 10.5px; }
 /* 音频 chip 的 ♪ 底色带一点音色语义（与图片/视频区分开） */
 .nd-ref-audio { background: color-mix(in srgb, #7aa2ff 14%, transparent); }
 .nd-ref-audio .nd-ref-ico { color: #9cb8ff; }
@@ -184,7 +245,7 @@
   border-radius: 10px;
   background: color-mix(in srgb, var(--h3-text, #000) 3%, transparent);
   color: var(--h3-text, #3a3a40);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.6;
   font-family: inherit;
   outline: none;
@@ -193,6 +254,29 @@
   user-select: text;
 }
 .nd-prompt:focus { border-color: var(--h3-accent, #3d6ce0); }
+
+/* 长提示词默认折叠（2026-12-25 用户：生成节点框里提示词文字太多占满）：
+   未聚焦/未点展开时只显 2 行；聚焦编辑或点「展开提示词」恢复 120px，
+   失焦自动收回（显式展开过的不收）。大版（nd-large）永不折叠。
+   颜色走语义变量，九主题跟随 --h3-* 映射。 */
+.nd-dock.nd-prompt-folded:not(.nd-large) .nd-prompt {
+  height: 56px;
+  min-height: 56px;
+  max-height: 56px;
+}
+.nd-prompt-fold {
+  display: block;
+  margin-top: 4px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--h3-accent, #3d6ce0);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.nd-prompt-fold:hover { text-decoration: underline; }
+.nd-prompt-fold[hidden] { display: none !important; }
 
 /* 引用胶囊覆盖层：盖在 textarea 上，把 {{Mixed 3}} 那串字盖成「缩略图 + P3」。
    pointer-events:none —— 点击、选中、输入全部落到下面的 textarea，编辑手感不变。 */
@@ -257,7 +341,7 @@
   position: absolute;
   right: 9px;
   bottom: 7px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--h3-text-2, #9a9aa2);
   background: color-mix(in srgb, var(--h3-panel, #fff) 82%, transparent);
   padding: 0 5px;
@@ -283,7 +367,7 @@
 }
 .nd-refbar[hidden] { display: none; }
 .nd-rb-label {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--h3-text-2, #9a9aa2);
   margin-right: 1px;
 }
@@ -291,12 +375,12 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 18px;
-  padding: 0 5px 0 2px;
-  border-radius: 9px;
+  height: 20px;
+  padding: 0 6px 0 3px;
+  border-radius: 10px;
   border: 1px solid var(--h3-line, rgba(120, 120, 130, .3));
   background: color-mix(in srgb, var(--h3-text, #000) 6%, transparent);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1;
   color: var(--h3-text, #3a3a40);
   cursor: pointer;
@@ -332,7 +416,7 @@
   background: color-mix(in srgb, var(--h3-warn, #d99a2b) 22%, transparent);
   color: var(--h3-warn, #d99a2b);
 }
-.nd-rb-warn { font-size: 10px; color: var(--h3-warn, #d99a2b); }
+.nd-rb-warn { font-size: 11px; color: var(--h3-warn, #d99a2b); }
 .nd-rb-conv {
   margin-left: auto;
   height: 18px;
@@ -360,15 +444,81 @@
   z-index: 130;                        /* 高于 dock(117) 与工具条(118) */
   display: flex;
   flex-direction: column;
-  max-height: 272px;
+  max-height: 372px;
   border: 1px solid var(--h3-line, rgba(120, 120, 130, .28));
   border-radius: 12px;
   background: var(--h3-panel, #fff);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, .28);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .34);
   overflow: hidden;
   user-select: none;
 }
 .nd-mention[hidden] { display: none !important; }
+.nd-ms {
+  position: relative;
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--h3-line, rgba(120, 120, 130, .16));
+}
+.nd-ms-ico {
+  position: absolute;
+  left: 17px;
+  top: 50%;
+  width: 13px;
+  height: 13px;
+  transform: translateY(-50%);
+  color: var(--h3-text-2, #8a8a92);
+  pointer-events: none;
+}
+.nd-ms-in {
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 10px 0 28px;
+  border: 1px solid var(--h3-line, rgba(120, 120, 130, .26));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--h3-text, #000) 5%, transparent);
+  color: var(--h3-text, #3a3a40);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+}
+.nd-ms-in:focus { border-color: var(--h3-accent, #3d6ce0); }
+.nd-mb {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.nd-mgrp {
+  padding: 6px 8px 3px;
+  font-size: 10.5px;
+  color: var(--h3-text-2, #8a8a92);
+}
+.nd-msep {
+  height: 1px;
+  margin: 5px 6px;
+  background: var(--h3-line, rgba(120, 120, 130, .18));
+}
+.nd-msub-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--h3-line, rgba(120, 120, 130, .14));
+  font-size: 11.5px;
+  color: var(--h3-text, #3a3a40);
+}
+.nd-msub-head b { font-weight: 600; flex: 1 1 auto; }
+.nd-msub-head span { font-size: 10.5px; color: var(--h3-text-2, #8a8a92); }
+.nd-mback {
+  padding: 2px 7px;
+  border: 1px solid var(--h3-line, rgba(120, 120, 130, .28));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--h3-text-2, #8a8a92);
+  font-size: 11px;
+  cursor: pointer;
+}
+.nd-mback:hover { color: var(--h3-text, #fff); border-color: var(--h3-accent, #3d6ce0); }
 .nd-mh {
   display: flex;
   align-items: center;
@@ -380,23 +530,47 @@
   border-bottom: 1px solid var(--h3-line, rgba(120, 120, 130, .18));
 }
 .nd-mh span { flex: none; opacity: .8; }
-.nd-ml { overflow-y: auto; padding: 4px; }
+.nd-ml { padding: 4px; }
 .nd-me {
-  padding: 11px 11px 13px;
+  padding: 12px 11px 14px;
   font-size: 11px;
-  line-height: 1.7;
+  line-height: 1.65;
   color: var(--h3-text-2, #8a8a92);
 }
+.nd-me.nd-me-sm { padding: 6px 10px; }
 .nd-mi {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 4px 6px;
+  gap: 8px;
+  padding: 5px 7px;
   border-radius: 8px;
   cursor: pointer;
 }
-.nd-mi.sel { background: var(--h3-accent-soft, rgba(90, 130, 255, .14)); }
-.nd-mi:hover { background: var(--h3-accent-soft, rgba(90, 130, 255, .1)); }
+.nd-mi.sel { background: var(--h3-accent-soft, rgba(90, 130, 255, .16)); }
+.nd-mi:hover { background: var(--h3-accent-soft, rgba(90, 130, 255, .11)); }
+.nd-mi-cat { padding: 7px 8px; }
+.nd-mi-cat-ico {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  color: var(--h3-text-2, #8a8a92);
+}
+.nd-mi-cat-ico svg { width: 15px; height: 15px; }
+.nd-mi-cnt {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--h3-text-2, #8a8a92);
+  opacity: .8;
+}
+.nd-mi-arr {
+  flex: none;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--h3-text-2, #8a8a92);
+  opacity: .75;
+}
 .nd-mi-th {
   flex: none;
   width: 26px;
@@ -411,21 +585,42 @@
 .nd-mi-ico { font-size: 11px; color: var(--h3-text-2, #8a8a92); }
 .nd-mi.is-v .nd-mi-ico { color: #c98a2b; }
 .nd-mi.is-a .nd-mi-ico { color: #4a86c8; }
+.nd-mi.is-t .nd-mi-ico { color: #56b881; font-weight: 700; }
 .nd-mi-code {
   flex: none;
-  width: 20px;
+  min-width: 20px;
   font-size: 10.5px;
   font-weight: 600;
   color: var(--h3-accent, #3d6ce0);
 }
-.nd-mi-name {
+.nd-mi-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--h3-text, #000) 8%, transparent);
+  color: var(--h3-text-2, #8a8a92);
+  font-size: 10px;
+}
+.nd-mi-main {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.nd-mi-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--h3-text, #3a3a40);
+}
+.nd-mi-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--h3-text-2, #8a8a92);
 }
 .nd-mi-tok {
   flex: none;
@@ -434,6 +629,211 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   opacity: .85;
 }
+.nd-mi-act {
+  flex: none;
+  font-size: 10px;
+  color: var(--h3-text-2, #8a8a92);
+  white-space: nowrap;
+}
+.nd-mi-act.is-link {
+  color: var(--h3-accent, #4e82ff);
+}
+
+/* ---------------------- 参考条「替换 ⇄」浮层 ---------------------- */
+.nd-refrep {
+  position: fixed;
+  z-index: 132;
+  display: flex;
+  flex-direction: column;
+  max-height: min(460px, 78vh);
+  border: 1px solid var(--h3-line, rgba(120, 120, 130, .32));
+  border-radius: 13px;
+  background: var(--h3-panel, #1b1c22);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, .42);
+  overflow: hidden;
+  user-select: none;
+}
+.nd-refrep[hidden] { display: none !important; }
+.nd-rr-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 11px 9px;
+  border-bottom: 1px solid var(--h3-line, rgba(120, 120, 130, .18));
+}
+.nd-rr-cur {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--h3-line, rgba(120, 120, 130, .3));
+  background: rgba(120, 120, 130, .14);
+  display: grid;
+  place-items: center;
+}
+.nd-rr-cur img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.nd-rr-cur em {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  padding: 0 4px;
+  background: rgba(12, 12, 18, .72);
+  color: #fff;
+  font-size: 9px;
+  font-style: normal;
+  line-height: 1.45;
+  border-radius: 0 4px 0 0;
+}
+.nd-rr-hinfo { flex: 1 1 auto; min-width: 0; }
+.nd-rr-hinfo b { display: block; font-size: 13px; color: var(--h3-text, #f0f0f5); line-height: 1.3; }
+.nd-rr-hinfo p {
+  margin: 3px 0 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--h3-text-2, #8e909b);
+}
+.nd-rr-x {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--h3-text-2, #8e909b);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.nd-rr-x:hover { background: color-mix(in srgb, var(--h3-text, #fff) 10%, transparent); color: var(--h3-text, #fff); }
+.nd-rr-search {
+  padding: 8px 10px 6px;
+}
+.nd-rr-q {
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--h3-line, rgba(120, 120, 130, .28));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--h3-text, #000) 5%, transparent);
+  color: var(--h3-text, #e8e8ee);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+}
+.nd-rr-q:focus { border-color: var(--h3-accent, #3d6ce0); }
+.nd-rr-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.nd-rr-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--h3-text-2, #8a8a92);
+}
+.nd-rr-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  border: 1px solid var(--h3-line, rgba(120, 120, 130, .18));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--h3-text, #000) 3%, transparent);
+}
+.nd-rr-item:hover { border-color: color-mix(in srgb, var(--h3-accent, #3d6ce0) 55%, transparent); }
+.nd-rr-item.is-dim { opacity: .62; }
+.nd-rr-th {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: rgba(120, 120, 130, .14);
+  display: grid;
+  place-items: center;
+}
+.nd-rr-th img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.nd-rr-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nd-rr-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--h3-text, #eaeaf0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nd-rr-id {
+  font-size: 10px;
+  color: var(--h3-text-2, #8a8a92);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nd-rr-go {
+  flex: none;
+  padding: 4px 9px;
+  border: 1px solid color-mix(in srgb, var(--h3-accent, #3d6ce0) 65%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--h3-accent, #3d6ce0) 16%, transparent);
+  color: var(--h3-accent, #6ea0ff);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.nd-rr-go:hover {
+  background: var(--h3-accent, #3d6ce0);
+  color: #fff;
+}
+.nd-rr-badge {
+  flex: none;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--h3-text, #000) 8%, transparent);
+  color: var(--h3-text-2, #8a8a92);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.nd-rr-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--h3-line, rgba(120, 120, 130, .18));
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--h3-text-2, #8a8a92);
+}
+.nd-rr-foot span { flex: 1 1 auto; }
+.nd-rr-up {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid var(--h3-line, rgba(120, 120, 130, .3));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--h3-text, #d8d8e0);
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.nd-rr-up:hover { border-color: var(--h3-accent, #3d6ce0); color: var(--h3-accent, #6ea0ff); }
 .nd-mf {
   display: flex;
   align-items: center;
@@ -551,6 +951,40 @@
   border-radius: 50%;
   background: #4fc39b;
 }
+/* 种子 pill：固定态描主色（随机态保持灰），一眼看出「这次会不会复用同一颗种子」 */
+.nd-nd.nd-seed.on {
+  border-color: color-mix(in srgb, var(--h3-accent, #3d6ce0) 45%, transparent);
+  color: var(--h3-accent, #3d6ce0);
+  background: color-mix(in srgb, var(--h3-accent, #3d6ce0) 10%, transparent);
+}
+/* 种子弹卡：随机 / 固定两选一 + 数字输入 + 骰子 + 上一版种子 */
+.nd-seed-mode { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.nd-seed-row { display: flex; gap: 6px; margin-top: 8px; }
+.nd-seed-in {
+  flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--h3-text, #000) 16%, transparent);
+  border-radius: 8px; background: transparent; color: var(--h3-text, #3a3a40);
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.nd-seed-in:focus { outline: none; border-color: var(--h3-accent, #3d6ce0); }
+.nd-seed-in::-webkit-outer-spin-button,
+.nd-seed-in::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.nd-seed-dice {
+  flex: 0 0 34px; width: 34px; height: 30px; border-radius: 8px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--h3-text, #000) 16%, transparent);
+  background: transparent; color: var(--h3-text-2, #6a6a72); font-size: 13px;
+}
+.nd-seed-dice:hover { border-color: var(--h3-accent, #3d6ce0); color: var(--h3-accent, #3d6ce0); }
+.nd-seed-last {
+  display: flex; align-items: center; gap: 6px; margin-top: 8px;
+  font-size: 11px; color: var(--h3-text-3, #9a9aa2);
+}
+.nd-seed-last b { color: var(--h3-text, #3a3a40); font-weight: 500; font-variant-numeric: tabular-nums; }
+.nd-seed-last button {
+  margin-left: auto; padding: 2px 8px; border-radius: 6px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--h3-accent, #3d6ce0) 40%, transparent);
+  background: transparent; color: var(--h3-accent, #3d6ce0); font-size: 10.5px;
+}
 
 /* ---------------------- 参数弹层（pill 点开） ---------------------- */
 .nd-param-pop {
@@ -566,7 +1000,7 @@
   background: var(--h3-panel, #fff);
   box-shadow: 0 14px 40px rgba(0, 0, 0, .28);
 }
-.nd-param-pop[hidden] { display: none; }
+.nd-param-pop[hidden] { display: none !important; }
 .ndpp-sec > label {
   display: block;
   font-size: 10.5px;
@@ -596,6 +1030,49 @@
 .ndpp-opt:hover { background: var(--h3-accent-soft, rgba(90, 130, 255, .14)); color: var(--h3-accent, #3d6ce0); }
 .ndpp-opt.on { background: var(--h3-accent, #3d6ce0); color: #fff; }
 .ndpp-opt i { display: block; border: 1.2px solid currentColor; border-radius: 2px; opacity: .8; }
+/* 连体分段（2026-12-28 参考图「清晰度 480P | 768P | 1080P」，默认参数形态）：
+   同组选项装进一个圆角槽，段间只有 2px 细缝、没有各自的外框；选中段填主色。
+   放不下（比例 9 档带图标）就在同一槽里自动换行，仍是连体，不退回散颗按钮。 */
+.ndpp-seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--h3-text, #000) 12%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--h3-text, #000) 6%, transparent);
+}
+.ndpp-seg-i {
+  /* 六档清晰度（480P…1088P）要一条排得下：等分槽宽、不留左右大内边距，放不下再换行 */
+  flex: 1 1 auto;
+  min-width: max-content;
+  height: 32px;
+  padding: 0 7px;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--h3-text-2, #6a6a72);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.ndpp-seg-i:hover { background: color-mix(in srgb, var(--h3-text, #000) 8%, transparent); color: var(--h3-text, #3a3a40); }
+.ndpp-seg-i.on {
+  background: var(--h3-accent, #3d6ce0);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
+}
+.ndpp-seg-i.on:hover { background: var(--h3-accent, #3d6ce0); color: #fff; }
+.ndpp-seg-i i { display: block; border: 1.2px solid currentColor; border-radius: 2px; opacity: .85; flex: 0 0 auto; }
+.ndpp-seg-i.is-overcap { position: relative; }
 .ndpp-item {
   display: block;
   width: 100%;
@@ -705,6 +1182,8 @@
    高度必须比通用参数弹层（56vh/420）高：四行卡片 + 头部 + 脚下注 ≈ 500，
    沿用 420 会把最后一行和「展开剩下 N 个」一起裁在 overflow:hidden 里。 */
 .nd-param-pop[data-act="channel"] {
+  display: flex;
+  flex-direction: column;
   padding: 8px;
   width: 452px;
   max-width: min(92vw, 452px);
@@ -713,17 +1192,20 @@
 }
 /* 第一层：执行厂商。上面一条定「跑 ComfyUI 还是外部 API」，下面是它的第二层
    （ComfyUI 的两档策略 + 执行端，或外部 API 的哪一家）。 */
-.ndch { display: flex; flex-direction: column; gap: 7px; }
-/* 三档共用的一栏：搜索 / 胶囊 / 卡片 / 脚下注。整段限高，卡片网格自己再滚，
-   「展开」不会把弹层顶出视口（弹层定位只夹 top，不会重排）。 */
+.ndch { display: flex; flex-direction: column; gap: 7px; flex: 1 1 auto; min-height: 0; }
+/* 三档共用的一栏：搜索 / 胶囊 / 卡片 / 脚下注。随外层弹层剩余高度弹性收缩，
+   卡片网格自己滚，脚下注与「收起 ▴」始终留在可视区内，不裁也不盖底栏。 */
 .ndch-one .ndch-mix {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  flex: 1 1 auto;
   min-height: 0;
-  max-height: min(82vh, 730px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .ndch-vendor {
+  flex: none;
   display: flex;
   gap: 4px;
   padding: 0 0 7px;
@@ -857,6 +1339,8 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 6px;
+  flex: 1 0 auto;
+  min-height: 0;
   /* 默认全摊：上限抬到能装下 12 张视频卡（6 行），超出才滚（2026-12-11 用户
      「默认不要收缩，要显示所有」）。折叠档仍按量出来的行数收，不靠这个上限。 */
   max-height: min(70vh, 640px);
@@ -993,11 +1477,15 @@
 /* 脚下那行注 + 展开：注说「这家有几个能用 / 另有几个不能用」，
    展开只切可见性（DOM 全在，点开不用重画） */
 .ndch-cards-foot {
+  position: sticky;
+  bottom: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex: none;
+  padding-top: 4px;
+  background: var(--h3-panel, #fff);
 }
 .ndch-cards-foot > span { font-size: 9.5px; color: var(--h3-text-3, #9a9aa2); }
 .ndch-more {
@@ -1247,31 +1735,46 @@
 .ndpp-opt.wide.is-arm:hover,
 .ndpp-hbtn.wide.is-arm:hover { background: rgba(255, 92, 92, .2) !important; }
 
-/* 失败原因一行（原来只在完整面板里；合并后放在提示词框下面） */
+/* 失败原因一行（原来只在完整面板里；合并后放在提示词框下面）
+   颜色走语义变量 --h3-danger 与 --h3-text 混色，深浅主题都保证清晰可读。 */
 .nd-error {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   margin: 6px 2px 0;
-  padding: 5px 8px;
+  padding: 6px 9px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 92, 92, .35);
-  background: rgba(255, 92, 92, .08);
-  color: #ffb8b8;
-  font-size: 11px;
+  border: 1px solid color-mix(in srgb, var(--h3-danger, #dc2626) 42%, transparent);
+  background: color-mix(in srgb, var(--h3-danger, #dc2626) 10%, transparent);
+  color: color-mix(in srgb, var(--h3-danger, #dc2626) 80%, var(--h3-text, #1a1a1f));
+  font-size: 11.5px;
+  line-height: 1.45;
   cursor: pointer;
 }
-.nd-error-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nd-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .nd-error button {
   flex: none;
-  height: 20px;
-  padding: 0 7px;
-  border: 1px solid rgba(255, 92, 92, .4);
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--h3-danger, #dc2626) 46%, transparent);
   border-radius: 5px;
-  background: transparent;
-  color: #ffd0d0;
-  font-size: 10px;
+  background: color-mix(in srgb, var(--h3-danger, #dc2626) 8%, transparent);
+  color: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
   cursor: pointer;
+}
+.nd-error button:hover {
+  background: color-mix(in srgb, var(--h3-danger, #dc2626) 18%, transparent);
 }
 .nd-error[hidden] { display: none !important; }
 
@@ -1350,8 +1853,60 @@
   letter-spacing: .01em;
 }
 .nd-nd.nd-main:hover { color: var(--h3-accent, #3d6ce0); }
-/* 三颗参数 pill 之间用间距分界，不再靠 · 分隔（2026-12-10 拆成独立下拉） */
-.nd-params .nd-main + .nd-main { margin-left: 2px; }
+/* 参数 pill（比例 / 清晰度·分辨率 / 时长 / 参数(N)）拼成一条连体分段
+   （2026-12-28 用户「底下三个分段要合起来好看还是一起」）：同一个外槽、段间 1px 细缝，
+   选中/激活那颗填主色。每条参数仍是独立点击目标（data-ndgrp），合并的是外观不是交互。 */
+.nd-params {
+  gap: 0;
+  background: color-mix(in srgb, var(--h3-text, #000) 5%, transparent);
+  border: 1px solid var(--h3-line, rgba(120, 120, 130, .22));
+  border-radius: 8px;
+  padding: 1px;
+}
+.nd-params .nd-main,
+.nd-params .nd-nd {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  height: 20px;
+  line-height: 20px;
+}
+.nd-params .nd-main + .nd-main { margin-left: 0; }
+/* 段落之间的分隔竖线：用 border-left 不占内容宽（::before 做 inline 项会被 flex
+   的 gap 顶出间距，四段拼起来不齐）。只在未激活的段左侧画。 */
+.nd-params .nd-main + .nd-main,
+.nd-params .nd-nd + .nd-nd {
+  border-left: 1px solid color-mix(in srgb, var(--h3-text, #000) 18%, transparent);
+  border-radius: 0 8px 8px 0;
+}
+/* 首段左圆角、末段右圆角（外槽已带圆角，内部再贴一层免得激活色块露尖） */
+.nd-params .nd-main:first-child,
+.nd-params .nd-nd:first-child { border-radius: 8px 0 0 8px; }
+.nd-params .nd-main:last-child,
+.nd-params .nd-nd:last-child { border-radius: 0 8px 8px 0; }
+.nd-params .nd-nd:hover { background: color-mix(in srgb, var(--h3-text, #000) 9%, transparent); }
+/* 合并形态点任意一颗 pill 摊开的都是整张卡：这颗 pill 标成「激活」（.nd-nd.act），
+   再点一下收起；关卡由 closeParamPop 统一清掉。 */
+.nd-nd.act,
+.nd-nd.act:hover {
+  background: var(--h3-accent, #3d6ce0);
+  border-color: var(--h3-accent, #3d6ce0);
+  color: #fff;
+}
+.nd-nd.act::after {
+  content: "▴";
+  margin-left: 2px;
+  font-size: 8px;
+  opacity: .8;
+}
+/* 激活那颗：左右相邻段的分隔线收掉（选中块本身就是边界） */
+.nd-params .nd-main.act,
+.nd-params .nd-main.act:hover {
+  border-left: 0;
+  border-radius: 6px;
+}
+.nd-params .nd-main.act + .nd-main,
+.nd-params .nd-main.act + .nd-nd { border-left: 0; }
 
 .nd-param-pop.nd-pop-all {
   width: 300px;
@@ -1363,8 +1918,32 @@
 /* 参数段（.ndpp-cp）：整块表单由 canvas-model-menu 生成（与右侧面板同一份 HTML、
    同一套 .cmm-params 样式），这里只做窄卡适配 —— 面板里那份外框/最大高挂在
    #cmmParams 上，卡里不要那层框，否则成了「卡中卡」。 */
+.nd-param-pop[data-grp="params"] .ndpp-all { gap: 0; }
 .nd-param-pop .ndpp-cp { min-width: 0; }
-.nd-param-pop .ndpp-cp .cp-head { padding-bottom: 6px; }
+.nd-param-pop .ndpp-cp .cp-head {
+  align-items: center;
+  flex-wrap: nowrap;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+}
+.nd-param-pop .ndpp-cp .cp-head > b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 底栏窄卡只留要调的参数，去掉冗余的说明长句（右侧完整面板 #cmmParams 仍保留完整说明） */
+.nd-param-pop .ndpp-cp .cp-head > span,
+.nd-param-pop .ndpp-cp .cp-map,
+.nd-param-pop .ndpp-cp [data-builtin-block] .h3-lora-note { display: none; }
+/* 底栏已有独立「🎲 随机 / 🎯 固定」种子 pill，参数卡里不再重复摆一遍随机种子 */
+.nd-param-pop .ndpp-cp[data-has-seed-pill] .cp-field[data-field="seed"],
+.nd-param-pop .ndpp-cp[data-has-seed-pill] .cp-sec:not(.cp-lora):not(:has(.cp-field:not([data-field="seed"]))) {
+  display: none;
+}
+.nd-param-pop .ndpp-cp[data-has-seed-pill] .cp-sec:not(.cp-lora):not(:has(.cp-field:not([data-field="seed"]))) + .cp-sec {
+  margin-top: 0;
+}
 .nd-param-pop .ndpp-cp .cp-sec h5 { margin: 6px 0 5px; }
 /* 内容宽 276：四列会把「1024×576 · 0.7MP」这类主文挤到换行，收到三列；
    整句式选项仍走一列（is-prose 那条规则） */
@@ -1394,6 +1973,11 @@
 .ndpp-grid.g2 { grid-template-columns: repeat(2, 1fr); }
 .ndpp-grid.g3 { grid-template-columns: repeat(3, 1fr); }
 .ndpp-grid.g4 { grid-template-columns: repeat(4, 1fr); }
+/* 分辨率区（ndpp-opt 带 data-mp）六档：三列两行全部排下，不裁右侧「928P · 1.5MP」 */
+.ndpp-grid.g4 .ndpp-opt[data-mp] { min-width: 0; }
+.ndpp-grid.g4:has(.ndpp-opt[data-mp]) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ndpp-grid.g4:has(.ndpp-opt[data-mp]) .ndpp-opt { padding-left: 2px; padding-right: 2px; }
+.ndpp-grid.g4:has(.ndpp-opt[data-mp]) .ndpp-opt span { font-size: 10px; letter-spacing: -.01em; }
 .ndpp-all .ndpp-opt {
   height: 42px;
   border-radius: 9px;
@@ -1407,6 +1991,8 @@
   font-size: 9px; color: #ffb454;
 }
 .ndpp-all .ndpp-opt { position: relative; }
+/* 比例选项：图标按 20 长边画，格子 42 高要容得下 20×20 + 标签，一点内边距别让图标顶边 */
+.ndpp-all .ndpp-opt[data-aspect] { gap: 4px; padding-top: 5px; padding-bottom: 5px; }
 .ndpp-all .ndpp-opt:hover { background: color-mix(in srgb, var(--h3-text, #000) 9%, transparent); color: var(--h3-text, #3a3a40); }
 /* 选中态照参考图：描边提亮 + 淡底，不用实心块（一排里好几个实心蓝太吵） */
 .ndpp-all .ndpp-opt.on {
@@ -1600,6 +2186,53 @@
 
 .ndpp-all .ndpp-slider { margin: 2px 0 0; }
 .ndpp-all .ndpp-note { margin-top: 7px; }
+/* 时长快捷档位：横排紧致网格（5s / 8s / 10s / 15s），与下方「自定义时长」分区互斥 */
+.ndpp-dd[data-dd="dur"] .ndpp-dd-pop {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
+  gap: 6px;
+}
+.ndpp-dd[data-dd="dur"] .ndpp-dd-pop[hidden] { display: none; }
+.ndpp-dd[data-dd="dur"] .ndpp-dd-item {
+  justify-content: center;
+  padding: 0 6px;
+  height: 32px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.ndpp-dd[data-dd="dur"] .ndpp-dd-item span { flex: 0 1 auto; }
+.ndpp-dd[data-dd="dur"] .ndpp-dd-item em { display: none; }
+.ndpp-dur-custom {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--h3-line, rgba(120, 120, 130, .18));
+}
+.ndpp-dur-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 10.5px;
+  color: var(--h3-text-2, #8a8a92);
+}
+.ndpp-dur-head em {
+  font-style: normal;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--h3-text-3, #9a9aa2);
+  background: color-mix(in srgb, var(--h3-text, #000) 6%, transparent);
+}
+.ndpp-dur-custom.is-custom .ndpp-dur-head em {
+  color: var(--h3-accent, #3d6ce0);
+  background: color-mix(in srgb, var(--h3-accent, #3d6ce0) 14%, transparent);
+}
+.ndpp-dur-custom.is-custom .ndpp-dur-num {
+  border-color: color-mix(in srgb, var(--h3-accent, #3d6ce0) 55%, transparent);
+}
+/* 预留两行稳定高度：跨 15s 出现超限提示时卡片不增高，拖动滑块零位移 */
+.ndpp-dur-custom .ndpp-note { min-height: 30px; }
 
 /* ---------- 一次多张的候选组（豆包固定出 4 张） ----------
    放在提示词框下面：全部摊开，点一张设主图，选完自动收起。

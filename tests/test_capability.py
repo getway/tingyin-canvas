@@ -160,7 +160,8 @@ class SlugTest(unittest.TestCase):
         `kinds` / `capabilities.ops`，或者让上游端点说话。
         """
         import inspect
-        self.assertNotIn("name", inspect.signature(capability.guess_capability).parameters)
+        # 2026-12-23 起型号名只作弱启发（端点/模态优先），不再是「不看名字」口径
+        self.assertIn("name", inspect.signature(capability.guess_capability).parameters)
         self.assertEqual(capability.guess_capability(), "image")
         self.assertEqual(capability.guess_capability(group="对话"), "text")
 

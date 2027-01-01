@@ -43,7 +43,7 @@ import time
 from typing import Any, AsyncIterator
 
 from .. import agent_store, diag, sysenv
-from . import cli_session
+from . import cli_protocols, cli_registry, cli_session
 from .cli_output import (DEFAULT_CLI, INSTALL_HINT, _clean, _decode,  # noqa: F401 - 对外沿用
                          failure_message, parse_output)
 from .cli_prompt import (NO_TOOLS, prompt_text as _prompt,  # noqa: F401 - 对外沿用
@@ -101,11 +101,28 @@ def _bin_dirs() -> list[str]:
 
 
 def exe_path(agent: dict[str, Any] | None = None) -> str:
-    """找本机 CLI。``agent.exec`` / ``TINGYIN_CLI_AGENT`` 可覆盖。
+    """找本机 CLI。``agent.cli_id`` / ``agent.exec`` / ``TINGYIN_CLI_AGENT`` 可覆盖。
 
-    顺序：显式路径（配置里给的那条，不再猜）→ PATH（``which``）→ 已知目录。
+    顺序：显式 ``cli_id``（走注册表按对应协议/目录找，含 WorkBuddy 内置与损坏壳检查）
+    → 显式路径 → PATH（``which``）→ 已知目录。
     """
-    raw = str((agent or {}).get("exec") or os.environ.get(ENV_EXEC) or "").strip()
+    row = agent or {}
+    cid = str(row.get("cli_id") or "").strip().lower()
+    raw = str(row.get("exec") or "").strip()
+    if cid and cid != DEFAULT_CLI:
+        info = cli_registry.resolve_exe(cid, raw)
+        if info["found"]:
+            return str(info["path"])
+        prof = cli_registry.get_profile(cid) or {}
+        if info["reason"]:
+            raise ProviderError(info["reason"])
+        hint = str(prof.get("install") or "")
+        label = str(prof.get("label") or cid)
+        raise ProviderError(
+            f"没有找到 {label}。"
+            + (f"先在设置里点「打开终端安装」（{hint}），完成登录后再点「测试」。" if hint
+               else "请先填写可用的本机命令或可执行文件路径。"))
+    raw = raw or str(os.environ.get(ENV_EXEC) or "").strip()
     if raw:
         # 配的是完整路径就直接用：用户已经点名了，不要再被同名命令抢走。
         if os.path.isabs(raw) or os.sep in raw or "/" in raw:
@@ -358,12 +375,24 @@ async def _stream_warm(agent: dict[str, Any], message: str,
         box.history_sent = True
         answer = answer_of(event)
         if not answer:
-            audit = str((event or {}).get("result") or "")
+            # 未登录或报错的常驻进程必须摘掉：否则用户在终端完成 /login 后，
+            # 下一次「测试连接」还会复用这个带着旧未登录态的子进程继续报 401。
+            stderr_snap = box.stderr_text()
+            cli_session.drop(key)
+            prof = cli_registry.profile_of(agent)
+            cli_name = str(prof.get("id") or DEFAULT_CLI)
+            login_cmd = str(prof.get("login") or cli_name)
+            ev_obj = event if isinstance(event, dict) else {}
+            errs = ev_obj.get("errors")
+            audit = str(ev_obj.get("result") or "") or (
+                "；".join(str(x) for x in errs if str(x).strip()) if isinstance(errs, list) else ""
+            )
             diag.note("agents.cli_warm_output", detail=json.dumps(
-                {"summary": _clean(audit)[:300], "stderr": box.stderr_text()[:400]},
-                ensure_ascii=False))
-            # result 字段是这条通道自己的报错说明（stderr 里通常什么都没有）
-            raise ProviderError(failure_message("", box.stderr_text(), audit))
+                {"cli": cli_name, "summary": _clean(audit)[:300],
+                 "stderr": stderr_snap[:400]}, ensure_ascii=False))
+            # result / errors 字段是这条通道自己的报错说明（stderr 里通常什么都没有）
+            raise ProviderError(failure_message("", stderr_snap, audit,
+                                                cli_name=cli_name, login_cmd=login_cmd))
         async for chunk in _emit(_tail(answer, emitted)):
             yield chunk
         return
@@ -384,44 +413,81 @@ async def stream(agent: dict[str, Any], message: str,
                  history: list[dict[str, Any]] | None = None,
                  model: str = "", context: str = "",
                  session: str = "") -> AsyncIterator[str]:
-    """一轮对话。默认走常驻进程（`_stream_warm`），环境变量关掉就走老的一次性进程。
+    """一轮对话：按 CLI 协议分派到 Codex / Gemini / OpenCode / 自定义 / Claude-CodeBuddy。
 
     ``session`` 是会话标识（调用方给画布 id）：**不同画布不能共用进程**，
     否则一个画布的历史会漏进另一个画布的回答里。
     """
-    if warm_enabled():
+    prof = cli_registry.profile_of(agent)
+    proto = str(prof.get("protocol") or "claude_stream")
+    if proto == "codex_exec":
+        async for chunk in cli_protocols.stream_codex(
+                exe_path(agent), agent, message, history, model, context, _wrap, _child_env):
+            yield chunk
+        return
+    if proto == "gemini_headless":
+        async for chunk in cli_protocols.stream_gemini(
+                exe_path(agent), agent, message, history, model, context, _wrap, _child_env,
+                cli_name=str(prof.get("id") or "gemini")):
+            yield chunk
+        return
+    if proto == "opencode_run":
+        async for chunk in cli_protocols.stream_opencode(
+                exe_path(agent), agent, message, history, model, context, _wrap, _child_env):
+            yield chunk
+        return
+    if proto == "custom_stdin":
+        async for chunk in cli_protocols.stream_custom(
+                exe_path(agent), agent, message, history, model, context, _wrap, _child_env):
+            yield chunk
+        return
+    if warm_enabled() and prof.get("supports_warm", True):
         async for chunk in _stream_warm(agent, message, history, model, context, session):
             yield chunk
         return
-    argv = command(agent, message, history, model, context)
+    use_stdin = bool(prof.get("stdin_prompt"))
+    if use_stdin:
+        args = ["-p", "--output-format", "text", "--tools", "",
+                "--disallowedTools", NO_TOOLS, "--strict-mcp-config",
+                "--append-system-prompt", _system(agent, context)]
+        wanted = str(model or "").strip()
+        if wanted:
+            args += ["--model", wanted]
+        argv = _wrap(exe_path(agent), args)
+        raw_in: bytes | None = _prompt(message, history).encode("utf-8")
+    else:
+        argv = command(agent, message, history, model, context)
+        raw_in = None
     try:
         process = await asyncio.create_subprocess_exec(
-            *argv, stdin=asyncio.subprocess.DEVNULL,
+            *argv,
+            stdin=(asyncio.subprocess.PIPE if raw_in is not None else asyncio.subprocess.DEVNULL),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env=_child_env())
     except OSError as exc:
         raise ProviderError(f"无法启动命令行 agent：{exc}") from None
 
     try:
-        out, err = await asyncio.wait_for(process.communicate(), timeout=CLI_TIMEOUT)
+        out, err = await asyncio.wait_for(process.communicate(raw_in), timeout=CLI_TIMEOUT)
     except asyncio.TimeoutError:
         process.kill()
         await process.wait()
         raise ProviderError("命令行 agent 执行超时（%d 秒）" % int(CLI_TIMEOUT)) from None
 
+    cli_name = str(prof.get("id") or DEFAULT_CLI)
+    login_cmd = str(prof.get("login") or cli_name)
     out_text = _decode(out)
     err_text = _clean(_decode(err))
-    text = parse_output(out_text)
+    text = parse_output(out_text, cli_name=cli_name, login_cmd=login_cmd)
     if not text.strip():
         diag.note("agents.cli_output", detail=json.dumps({
-            "prompt_tail": argv[-1][:120], "stderr": err_text[:400],
+            "cli": cli_name, "prompt_tail": argv[-1][:120], "stderr": err_text[:400],
             "stdout": _clean(out_text)[:400]}, ensure_ascii=False))
-        raise ProviderError(failure_message(out_text, err_text))
+        raise ProviderError(failure_message(out_text, err_text,
+                                            cli_name=cli_name, login_cmd=login_cmd))
     # 一次性结果切成小块，复用现有打字机渲染
-    step = max(24, len(text) // 40)
-    for start in range(0, len(text), step):
-        yield text[start:start + step]
-        await asyncio.sleep(0)
+    async for chunk in _emit(text):
+        yield chunk
 
 
 async def probe(agent: dict[str, Any], model: str = "") -> dict[str, Any]:

@@ -271,6 +271,84 @@
           "note": "老画布遗留的单地址形态"
         }
       ]
+    },
+    {
+      "id": "longform",
+      "label": "长视频节点",
+      "kind": "gen",
+      "resource": "video",
+      "card": "video",
+      "note": "基线原生节点：整曲/长片自动分段衔接，界面与运行走 canvas-longform 补丁层；声明在此是为了内置目录认得它、导出不内嵌假的 external 占位。",
+      "ports": {
+        "in": [
+          "image",
+          "video",
+          "audio",
+          "text"
+        ],
+        "out": [
+          "video"
+        ]
+      },
+      "caps": [
+        "generate"
+      ],
+      "fields": [
+        {
+          "key": "prompt",
+          "type": "textarea",
+          "label": "提示词"
+        },
+        {
+          "key": "segments",
+          "type": "json",
+          "label": "分段",
+          "multiple": true,
+          "note": "每段自带 prompt / status / result，长视频卡按段显示进度"
+        },
+        {
+          "key": "recipeId",
+          "type": "text",
+          "label": "配方"
+        },
+        {
+          "key": "cutMode",
+          "type": "text",
+          "label": "切分方式"
+        },
+        {
+          "key": "targetSeconds",
+          "type": "number",
+          "label": "目标段长（秒）"
+        },
+        {
+          "key": "totalSeconds",
+          "type": "number",
+          "label": "总时长（秒）"
+        },
+        {
+          "key": "finalUrl",
+          "type": "media",
+          "label": "成片"
+        },
+        {
+          "key": "audioUrl",
+          "type": "media",
+          "label": "驱动音轨"
+        },
+        {
+          "key": "sharedImages",
+          "type": "json",
+          "label": "公共参考图",
+          "multiple": true
+        },
+        {
+          "key": "loras",
+          "type": "json",
+          "label": "额外 LoRA",
+          "multiple": true
+        }
+      ]
     }
   ]
 }

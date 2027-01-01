@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>月之暗面 Kimi插件</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <h1>月之暗面 Kimi插件</h1>
+      <p class="sub">Kimi 长上下文对话，OpenAI 兼容。</p>
+    </div>
+    <span class="pill" id="state">等待主程序握手…</span>
+  </header>
+  <section class="card">
+    <h2>这个包装了什么</h2>
+    <table class="tbl"><tbody>
+      <tr><th>厂商</th><td>月之暗面 Kimi（<code>moonshot</code>）</td></tr>
+      <tr><th>站点</th><td><code>https://api.moonshot.cn/v1</code></td></tr>
+      <tr><th>只读探测</th><td><code>GET /models</code></td></tr>
+      <tr><th>text</th><td><code>kimi-k2-0711-preview</code> · moonshot-chat</td></tr><tr><th>text</th><td><code>moonshot-v1-128k</code> · moonshot-chat</td></tr>
+    </tbody></table>
+    <p class="hint">国内站 api.moonshot.cn 与国际站 api.moonshot.ai 的 Key 不互通；Kimi Code 订阅端点与按量 API 分开，配错会额外计费或 404。视觉是看图理解、不是生图，本包只声明对话。</p>
+  </section>
+  <section class="card">
+    <h2>出厂配置（包内只读）</h2>
+    <p class="hint">这里显示 <code>config/defaults.json</code> 的内容。它不含任何 Key。</p>
+    <pre id="factory">读取中…</pre>
+    <div class="row"><button type="button" id="btnRefresh">重新读取</button>
+    <span class="src" id="factorySrc"></span></div>
+  </section>
+  <section class="card">
+    <h2>怎么用起来</h2>
+    <ol class="steps">
+      <li>到「模型接入 → 新建连接」，厂商选 <strong>月之暗面 Kimi</strong>。</li>
+      <li>接口地址已预填；只填你自己的 Key（或填 Key 的环境变量名）。</li>
+      <li>测连接 / 拉目录只打只读端点，不生成、不扣费。</li>
+      <li>勾选预设型号或目录型号保存后，画布与 AI 应用库就会出现。</li>
+    </ol>
+  </section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

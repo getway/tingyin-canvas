@@ -60,7 +60,9 @@ class CliCommandTests(unittest.TestCase):
         能发起 Bash 函数调用，然后停在授权等一个桥接层永远不会回的包——整轮
         卡到 300 秒超时。定义都不给，围栏才是唯一出口。
         """
-        for argv in (self._argv(), cli_agent.warm_command({"id": "a1"}, "")):
+        with patch.object(cli_agent, "exe_path", return_value="/usr/bin/codebuddy"):
+            warm = cli_agent.warm_command({"id": "a1"}, "")
+        for argv in (self._argv(), warm):
             self.assertIn("--tools", argv)
             self.assertEqual(argv[argv.index("--tools") + 1], "")
 

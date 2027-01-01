@@ -116,8 +116,13 @@ def _param_decl(entry: dict) -> Optional[dict]:
     for key in ("default", "min", "max", "step"):
         if defn.get(key) is not None:
             decl[key] = defn[key]
-    if kind == "enum":
+    if defn.get("options"):
         decl["options"] = list(defn.get("options") or [])
+        decl["type"] = "select"
+    if defn.get("group"):
+        decl["group"] = str(defn["group"])
+    if defn.get("widget"):
+        decl["widget"] = str(defn["widget"])
     if defn.get("note"):
         decl["hint"] = defn["note"]
     return decl
@@ -139,6 +144,8 @@ def parameter_decls(contract: dict) -> dict[str, dict]:
     lora_names = {str(item.get("node")): str(item.get("value") or "")
                   for item in contract.get("locked") or []
                   if str(item.get("input") or "") == "lora_name"}
+    field_groups = ui.get("field_groups") or {}
+    widgets = ui.get("widgets") or {}
     rows: list[tuple[str, dict, Any]] = []
     for item in contract.get("standard") or []:
         defn = dict(table.get(item["var"]) or {})
@@ -146,11 +153,19 @@ def parameter_decls(contract: dict) -> dict[str, dict]:
         # 不是变量表里那一份通用默认——两者经常不一样（比如像素 1.0 vs 0.7）。
         if item.get("kind") != "slot" and item.get("default") is not None:
             defn["default"] = item["default"]
+        # 条目覆盖层（导入映射里改的范围/枚举/分组）盖过变量表
+        for key in ("label", "min", "max", "step", "options", "group"):
+            if item.get(key) is not None:
+                defn[key] = item[key]
         fid = f"{item.get('node')}.{item.get('input')}"
         if labels.get(fid):
             defn["label"] = str(labels[fid])[:40]
         if defaults.get(fid) is not None:
             defn["default"] = defaults[fid]
+        if field_groups.get(fid):
+            defn["group"] = str(field_groups[fid])
+        if widgets.get(fid):
+            defn["widget"] = str(widgets[fid])
         rows.append((item["var"], {"name": item["var"], "def": defn}, item.get("node")))
     for item in contract.get("custom") or []:
         fid = f"{item.get('node')}.{item.get('input')}"
@@ -159,6 +174,10 @@ def parameter_decls(contract: dict) -> dict[str, dict]:
             decl_src["label"] = str(labels[fid])[:40]
         if defaults.get(fid) is not None:
             decl_src["default"] = defaults[fid]
+        if field_groups.get(fid):
+            decl_src["group"] = str(field_groups[fid])
+        if widgets.get(fid):
+            decl_src["widget"] = str(widgets[fid])
         rows.append((item["id"], {"name": item["id"], "def": decl_src}, item.get("node")))
     out: dict[str, dict] = {}
     for name, entry, _node in rows:
@@ -758,17 +777,17 @@ def _spec_entries_of(model: dict) -> set:
 
 
 def _set_builtin_cover(wanted: str, payload: dict, rows: list) -> dict:
-    """内置/云端只读模型：只把效果示例写进覆盖层，别的一律拒绝。
+    """内置/云端只读模型：只把效果示例与「是否上画布节点」写进覆盖层，别的一律拒绝。
 
-    随版本分发的清单不能写，所以只往 data/gen_catalog.json 塞一条 {"id, cover}；
+    随版本分发的清单不能写，所以只往 data/gen_catalog.json 塞一条 {"id, cover, on_canvas}；
     gen_catalog 构建目录时按 id 把它盖到只读条目上，其余字段仍来自清单——升级
-    不丢、也不会让人误以为这个模型能改名/停用/改参数。只认 cover，其他键拒绝。
+    不丢、也不会让人误以为这个模型能改名/停用/改参数。只认 cover / on_canvas，其他键拒绝。
     """
-    extra = set(payload or {}) - {"cover"}
+    extra = set(payload or {}) - {"cover", "on_canvas"}
     if extra:
         raise ImportFailure(
             f"{wanted} 是目录里的只读模型（随版本或云端目录下发），"
-            "只能自定义效果示例，不能改名 / 停用 / 改参数；"
+            "只能自定义效果示例或选择是否上画布节点，不能改名 / 停用 / 改参数；"
             f"本次多带了 {', '.join(sorted(extra))}。要定制请复制它的工作流后重新导入成 custom/* 模型")
     cover = _normalize_cover(payload.get("cover"))
     hit = next((row for row in rows if row.get("id") == wanted), None)
@@ -779,11 +798,16 @@ def _set_builtin_cover(wanted: str, payload: dict, rows: list) -> dict:
         hit["cover"] = cover
     else:
         hit.pop("cover", None)
-        if len(hit) == 1:        # id + 空 cover 的覆盖行没意义，删掉恢复清单默认
-            rows.remove(hit)
+    if "on_canvas" in payload:
+        if bool(payload.get("on_canvas")):
+            hit.pop("on_canvas", None)      # true 是缺省值，不留覆盖行
+        else:
+            hit["on_canvas"] = False
+    if len(hit) == 1:       # 只剩 id 的覆盖行没意义，删掉恢复清单默认
+        rows.remove(hit)
     _catalog_write(rows)
     gen_catalog.invalidate()     # 目录缓存按 mtime 失效；显式清一把防同秒写入读到旧值
-    return {"id": wanted, "cover": cover}
+    return {"id": wanted, "cover": cover, "on_canvas": hit.get("on_canvas") is not False}
 
 
 def update_model(model_id: str, payload: dict) -> dict:
@@ -825,6 +849,11 @@ def update_model(model_id: str, payload: dict) -> dict:
             hit["cover"] = cover
         else:
             hit.pop("cover", None)
+    if "on_canvas" in payload:
+        if bool(payload.get("on_canvas")):
+            hit.pop("on_canvas", None)          # true 是缺省值，不写冗余字段
+        else:
+            hit["on_canvas"] = False
 
     defaults = payload.get("defaults")
     if isinstance(defaults, dict) and defaults:
@@ -885,6 +914,115 @@ def remove(model_id: str, purge: bool = False) -> dict:
     return {"removed": wanted, "moved": moved,
             "note": "工作流文件已保留在 workflows/imported/（purge=true 才会挪进 .trash）"
                     if not purge else "文件已挪进 workflows/imported/.trash/"}
+
+
+def duplicate_model(model_id: str, title: str = "") -> dict:
+    """复制一个导入模板：工作流 + 契约各一份新文件，目录多一条登记。
+
+    复制是为了在副本上改参数面/默认值而不动原模板，所以两份文件必须
+    真独立（不是共用同一 workflow 路径）——共用路径的话改副本的契约
+    会把原模板一起改掉。副本默认下线（enabled=false）：复制出来还没
+    验过，不该直接出现在画布菜单里和原模板抢位置。
+    """
+    wanted = str(model_id or "").strip()
+    rows = [row for row in _catalog_read().get("models") or [] if isinstance(row, dict)]
+    hit = next((row for row in rows if row.get("id") == wanted), None)
+    if not hit or str(hit.get("provider") or "") != "comfy-local":
+        raise ImportFailure(f"目录里没有这个导入模型：{wanted}（内置模板请导出后重新导入再复制）")
+    label = str(title or "").strip()[:60] or f"{hit.get('label') or wanted} 副本"
+    base_slug = slug_of(label)
+    slug, suffix = base_slug, 2
+    existing_ids = {row.get("id") for row in rows}
+    while (IMPORT_DIR / f"{slug}.json").is_file() \
+            or (MODEL_PREFIX + ascii_slug(slug)) in existing_ids:
+        slug = f"{base_slug}-{suffix}"
+        suffix += 1
+    new_id = MODEL_PREFIX + ascii_slug(slug)
+    src_wf = config.WORKFLOW_DIR / str(hit.get("workflow") or "")
+    src_cfg = config.WORKFLOW_DIR / str(hit.get("contract") or "")
+    if not src_wf.is_file():
+        raise ImportFailure(f"原模板的工作流文件不存在：{hit.get('workflow')}")
+    try:
+        workflow = json.loads(src_wf.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ImportFailure(f"原模板工作流读不了：{exc}") from exc
+    contract: dict = {}
+    if src_cfg.is_file():
+        try:
+            contract = json.loads(src_cfg.read_text(encoding="utf-8")) or {}
+        except (OSError, json.JSONDecodeError):
+            contract = {}
+    if not contract:
+        contract, _ = build_contract(workflow, slug, label)
+    contract = dict(contract)
+    contract["title"] = label
+    contract["workflow"] = f"imported/{slug}.json"
+    _atomic_write(IMPORT_DIR / f"{slug}.json",
+                  json.dumps(workflow, ensure_ascii=False, indent=1))
+    _atomic_write(IMPORT_DIR / f"{slug}.config.json",
+                  json.dumps(contract, ensure_ascii=False, indent=2))
+    entry = catalog_entry(new_id, slug, label, contract, workflow)
+    for key in ("description", "tags", "cover"):
+        if hit.get(key):
+            entry[key] = hit[key]
+    entry["enabled"] = False
+    rows.append(entry)
+    _catalog_write(rows)
+    return {"model": entry, "workflow": f"imported/{slug}.json",
+            "contract": f"imported/{slug}.config.json",
+            "note": "副本已创建并默认下线，改好参数面后再上线到画布"}
+
+
+def trial_sample(model_id: str, params: Optional[dict] = None,
+                 inventory: Any = None) -> dict:
+    """试运行小样：按小尺寸/低步数组装一遍并体检，不提交生成。
+
+    真跑一次要占执行端几十秒到几分钟，改完参数面只想确认「契约还对得
+    上、模型名认不认」时不该付这个代价。这里走与真提交同一条组装链
+    （``workflows.build_workflow``），只把尺寸/步数/批量压到小样口径，
+    组装成功 + 模型映射结果一起返回；要真出图去模型应用页点运行。
+    """
+    from . import workflow_model_map, workflows
+
+    wanted = str(model_id or "").strip()
+    row = gen_catalog.model(wanted)
+    if not row or not row.get("workflow"):
+        raise ImportFailure(f"目录里没有这个模型：{wanted}")
+    # 小样口径：只覆盖契约里真有的变量，模板没有的就不硬塞（塞了会被
+    # 契约判不支持参数）。用户传的 params 优先于小样默认。
+    try:
+        spec = workflow_spec.load(str(row["workflow"]))
+        entries = set((spec.get("entries") or {}).keys())
+    except Exception:  # noqa: BLE001 - 契约读不了时组装那步会给出正式错误
+        entries = set()
+    small = {"width": 512, "height": 512, "batch_size": 1, "steps": 4,
+             "seed": 42, "duration_seconds": 2}
+    vars_: dict[str, Any] = {key: value for key, value in small.items()
+                             if key in entries}
+    for key, value in (params or {}).items():
+        if str(key) in entries:
+            vars_[str(key)] = value
+    try:
+        workflow, meta = workflows.build_workflow(
+            {"workflow": str(row["workflow"]), "vars": vars_})
+    except Exception as exc:  # noqa: BLE001 - 组装失败就是小样结论，不抛 500
+        detail = getattr(exc, "detail", None) or str(exc)
+        return {"ok": False, "model_id": wanted, "submitted": False,
+                "error": str(detail), "vars": vars_}
+    mapping = workflow_model_map.match(workflow, inventory=inventory)
+    unmatched = [item["value"] for item in mapping["rows"]
+                 if item["status"] == "unmatched"]
+    return {
+        "ok": not unmatched, "model_id": wanted, "submitted": False,
+        "nodes": len(workflow), "node_count": len(workflow), "vars": vars_,
+        "unmatched_models": unmatched,
+        "workflow_name": meta.get("workflow_name") or row["workflow"],
+        "model_map": mapping,
+        "note": ("小样组装成功（未提交生成）；模型名都认得，可去模型应用页真跑"
+                 if not unmatched else
+                 "小样组装成功但有模型名未命中清单：" + "、".join(unmatched)
+                 + "；在导入页「模型映射」里选替代后保存"),
+    }
 
 
 def catalog_unused() -> list[dict]:

@@ -107,15 +107,20 @@
   function render() {
     if (!panel) return;
     /* 用当前实际生效的主题，不用 current()：?ct= 预览态下点别的皮肤也要立刻
-       把勾选挪过去，否则面板会一直高亮 URL 里那套。 */
+       把勾选挪过去，否则面板会一直高亮 URL 里那套。
+       插件主题（内部版）生效时主干皮肤不标勾，勾落在对应的内部主题上。 */
     var cur = active;
     var list = panel.querySelector('#stList');
     if (!list) return;
-    list.innerHTML = THEMES.map(function (t) {
-      return '<button type="button" class="st-item' + (t.key === cur ? ' on' : '') + '" data-theme="' + t.key + '">'
+    var REG = window.__themeRegistry || {};
+    var themes = typeof REG.panelThemes === 'function' ? REG.panelThemes() : THEMES;
+    var pcur = typeof REG.pluginTheme === 'function' ? REG.pluginTheme() : '';
+    list.innerHTML = themes.map(function (t) {
+      var on = t.internal ? (pcur === t.key) : (!pcur && t.key === cur);
+      return '<button type="button" class="st-item' + (on ? ' on' : '') + '" data-theme="' + t.key + '">'
         + '<span class="st-sw" style="background:' + t.bg + ';border-color:' + t.accent + '"></span>'
-        + '<span>' + t.label + '<small>' + t.hint + '</small></span>'
-        + (t.key === cur ? '<i>✓</i>' : '') + '</button>';
+        + '<span>' + t.label + '<small>' + (t.internal ? '内部版 · ' + t.hint : t.hint) + '</small></span>'
+        + (on ? '<i>✓</i>' : '') + '</button>';
     }).join('');
   }
 
@@ -123,7 +128,12 @@
     if (!btn || !panel) return;
     var r = btn.getBoundingClientRect();
     panel.style.top = Math.round(r.bottom + 8) + 'px';
-    panel.style.right = Math.max(8, Math.round(window.innerWidth - r.right)) + 'px';
+    /* 移动端按钮在顶栏左侧、面板 238px 宽：只按按钮右对齐会左溢出屏。
+       place() 在取消 hidden 前调用，offsetWidth 为 0，宽度按 CSS 238 兜底。 */
+    var width = panel.offsetWidth || 238;
+    var right = Math.max(8, Math.round(window.innerWidth - r.right));
+    right = Math.min(right, Math.max(8, window.innerWidth - width - 8));
+    panel.style.right = right + 'px';
   }
 
   function hide() {
@@ -164,7 +174,13 @@
     panel.addEventListener('click', function (e) {
       var el = e.target && e.target.closest ? e.target.closest('[data-theme]') : null;
       if (!el) return;
-      setTheme(el.getAttribute('data-theme'));
+      var key = el.getAttribute('data-theme');
+      var REG = window.__themeRegistry || {};
+      /* 内部主题：交给 UI 主题插件套主题（先落兼容的主干皮肤） */
+      if (typeof REG.pickInternal === 'function' && REG.pickInternal(key, setTheme)) { hide(); return; }
+      setTheme(key);
+      /* 主干皮肤：若当前被插件主题盖着，让插件回 original，主干皮肤才真正生效 */
+      if (typeof REG.yieldToPlugin === 'function') REG.yieldToPlugin();
       hide();
     });
     document.addEventListener('click', function (e) {

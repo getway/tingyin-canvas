@@ -53,7 +53,8 @@ ROLE_RULES = (
     ("post", ("Upscale", "Detailer", "ColorCorrect", "GrowMask")),
 )
 GROUP_FALLBACK = {"text": "文本", "media": "媒体输入", "size": "尺寸", "time": "时长与帧",
-                  "sampling": "采样", "post": "后处理", "other": "其他"}
+                  "sampling": "采样", "post": "后处理", "other": "其他",
+                  "model": "模型与 LoRA", "mode": "生成模式", "output": "输出"}
 # 这几个名字是「入口级」参数，简化面板里固定排在最前
 CORE_ORDER = ("prompt", "negative_prompt", "resolution", "seed", "steps", "cfg")
 
@@ -239,6 +240,8 @@ def catalog(work: dict, meta: Optional[dict] = None, contract: Optional[dict] = 
     labels = ui.get("labels") or {}
     widgets = ui.get("widgets") or {}
     hints = ui.get("hints") or {}
+    field_groups = ui.get("field_groups") or {}
+    ui_defaults = ui.get("defaults") or {}
     derived_ids = [str(item) for item in (ui.get("derived") or [])]
     depth = _depths(work)
     # 建议值只算一次：判定内核与导入分类是同一份（workflow_probe.decide_fields），
@@ -267,8 +270,10 @@ def catalog(work: dict, meta: Optional[dict] = None, contract: Optional[dict] = 
                 "role": role, "wired": wired, "value": _short(value),
                 "raw_value": None if wired else _raw(value),
                 "raw_type": _type_of(value), "type": _type_of(value),
-                "label": labels.get(fid) or str(input_name), "group": "",
+                "label": labels.get(fid) or str(input_name),
+                "group": str(field_groups.get(fid) or ""),
                 "widget": widgets.get(fid) or _widget_of(_type_of(value), str(input_name), []),
+                "default": ui_defaults.get(fid),
                 "min": None, "max": None, "step": None, "options": [],
                 "hint": hints.get(fid) or "", "reason": "", "var": "",
                 "layer": "", "mode": "hidden", "suggest": "hidden", "suggest_var": "",
@@ -288,7 +293,12 @@ def catalog(work: dict, meta: Optional[dict] = None, contract: Optional[dict] = 
                     row.update({"mode": "open", "layer": entry["layer"], "var": entry["name"],
                                 "custom": entry["layer"] == "custom",
                                 "label": labels.get(fid) or str(defn.get("label") or entry["name"]),
-                                "group": str(defn.get("group") or "other"),
+                                "group": str(field_groups.get(fid)
+                                             or defn.get("group") or "other"),
+                                "default": ui_defaults.get(
+                                    fid, entry.get("default", defn.get("default"))),
+                                "widget": widgets.get(fid) or defn.get("widget")
+                                or row["widget"],
                                 "required": bool(entry.get("required")),
                                 "hint": hints.get(fid) or str(defn.get("note") or ""),
                                 "reason": ""})
@@ -361,6 +371,7 @@ def catalog(work: dict, meta: Optional[dict] = None, contract: Optional[dict] = 
         "nodes": nodes, "links": links, "fields": fields,
         "ui": {"groups": ui.get("groups") or [], "order": ui.get("order") or [],
                "labels": labels, "widgets": widgets, "hints": hints,
+               "field_groups": field_groups, "defaults": ui_defaults,
                "derived": [str(item["id"]) for item in fields if item.get("derived")]},
         "virtual": virtual,
         "outputs": workflow_probe.pick_outputs(work),
@@ -429,6 +440,46 @@ def _design_fields(design: dict) -> dict[str, dict]:
     return {}
 
 
+def _options_of(item: dict) -> list[str]:
+    """枚举清单两种给法都认：数组，或一行一个的文本（导入映射的文本域）。"""
+    raw = item.get("options")
+    if isinstance(raw, str):
+        raw = raw.replace(",", "\n").splitlines()
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    for value in raw:
+        text = str(value).strip()
+        if text and text not in out:
+            out.append(text[:120])
+    return out[:200]
+
+
+def _num_of(value: Any) -> Optional[float]:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _range_overrides(item: dict) -> dict:
+    out = {}
+    for key in ("min", "max", "step"):
+        num = _num_of(item.get(key))
+        if num is not None:
+            out[key] = int(num) if float(num).is_integer() and key != "step" else num
+    # min>max 是用户填反了：交换比整条降级固定更符合「我改了范围」的意图，
+    # 但要留痕——调用方把 note 拼进 warnings。
+    if out.get("min") is not None and out.get("max") is not None and out["min"] > out["max"]:
+        out["min"], out["max"] = out["max"], out["min"]
+        out["_swapped"] = True
+    if out.get("step") is not None and out["step"] <= 0:
+        out.pop("step")
+    return out
+
+
 def _custom_id(item: dict, input_name: str, node: str) -> str:
     preset = str(item.get("preset") or "")
     if preset:
@@ -473,6 +524,12 @@ def compile_design(work: dict, meta: dict, design: dict,
     warns: list[str] = []
     quota = int(base.get("custom_quota") or _profile_quota(name)
                 or workflow_custom.DEFAULT_QUOTA)
+    # 设计稿可以显式把配额提到硬上限以内（导入时用户勾了采样器/模型/LoRA/
+    # 参考图四项自定义，默认 2 会把后两项悄悄降级固定）。只认设计稿里
+    # 明写的 custom_quota，不按开放数自动放宽——配额仍是产品约束。
+    wanted_quota = _num_of(design.get("custom_quota"))
+    if wanted_quota is not None:
+        quota = max(quota, int(wanted_quota))
     quota = min(quota, workflow_custom.HARD_CAP)
     extra: set[str] = set(base.get("expose_extra") or [])
     design_fields = _design_fields(design)
@@ -525,6 +582,24 @@ def compile_design(work: dict, meta: dict, design: dict,
         # 明确选了「自定义参数」就不再回填标准变量，否则用户的选择会被静默改掉
         if not var and not item.get("custom"):
             var = workflow_spec.match_var(node_def, input_name) or ""
+        if not var and not item.get("custom"):
+            # 素材加载器：match_var 对 LoadImage.image 在 input_image/mask
+            # 之间消不了歧就返回空，落到 custom 后目录 inputs 里没有这个槽，
+            # 导入完参考图没入口。用户明确勾开放时按加载器语义认标准槽：
+            # 第一张 input_image，后续 ref_image_N（与 probe 的兜底同口径）。
+            klass = str(node_def.get("class_type") or "")
+            widget = str(item.get("widget") or item.get("type") or "")
+            used_vars = {entry["var"] for entry in standard.values()}
+            if input_name == "image" and (widget == "image" or "LoadImage" in klass):
+                var = "input_image" if "input_image" not in used_vars else next(
+                    (f"ref_image_{i}" for i in range(1, 10)
+                     if f"ref_image_{i}" not in used_vars), "")
+            elif input_name in ("audio", "file") and (
+                    widget == "audio" or "LoadAudio" in klass):
+                var = "source_audio" if "source_audio" not in used_vars else ""
+            elif input_name in ("video", "file") and (
+                    widget == "video" or "LoadVideo" in klass):
+                var = "source_video" if "source_video" not in used_vars else ""
         if var and var in table:
             if any(entry["var"] == var for entry in standard.values()):
                 as_fixed(key, current, f"{var} 已由其他节点开放，同名变量只能有一个")
@@ -533,8 +608,29 @@ def compile_design(work: dict, meta: dict, design: dict,
             entry: dict = {"var": var, "node": node, "input": input_name,
                            "scale": (workflow_spec.duration_scale(work, node)
                                      if var == "duration_seconds" else {"kind": "identity"})}
-            if item.get("default") is not None and var != "seed":
-                entry["default"] = item["default"]
+            # 默认值：显式 default 优先，其次设计稿的 value（映射表/设计器里
+            # 用户改的那个数）。seed 例外——不给默认才是每次随机。
+            default = item.get("default", item.get("value"))
+            if str((table.get(var) or {}).get("type") or "") in ("image", "video", "audio"):
+                entry["kind"] = "slot"
+                default = None
+            if default is not None and var != "seed":
+                entry["default"] = default
+            # 用户改名/分组/范围/枚举落到条目覆盖层，workflow_spec 解析时
+            # 盖到变量表声明上，目录与面板读到的才是改后的口径。
+            if str(item.get("label") or "").strip():
+                entry["label"] = str(item["label"]).strip()[:40]
+            if str(item.get("group") or "").strip():
+                entry["group"] = str(item["group"]).strip()[:40]
+            rng = _range_overrides(item)
+            if rng.pop("_swapped", False):
+                warns.append(f"{fid}：范围 min 大于 max，已交换")
+            entry.update(rng)
+            options = _options_of(item)
+            if options:
+                entry["options"] = options
+                if entry.get("default") is not None and str(entry["default"]) not in options:
+                    entry["default"] = options[0]
             standard[key] = entry
             if var not in allowed:
                 extra.add(var)
@@ -549,27 +645,53 @@ def compile_design(work: dict, meta: dict, design: dict,
             hit = workflow_custom.preset_for_input(input_name)
             preset = str((hit or {}).get("id") or "")
         label = str(item.get("label") or "").strip() or str(input_name)
-        value = item.get("value", current)
+        value = item.get("default", item.get("value", current))
+        rng = _range_overrides(item)
+        if rng.pop("_swapped", False):
+            warns.append(f"{fid}：范围 min 大于 max，已交换")
+        options = _options_of(item)
         # 范围没填就按当前值给一个不至于跑飞的上限；cfg=1.0 这类边界值不能把上限压到 1
-        max_value = item.get("max")
+        max_value = rng.get("max")
         if (max_value is None and isinstance(value, (int, float))
                 and not isinstance(value, bool)):
             max_value = round(max(2.0, abs(float(value)) * 2), 0 if isinstance(value, int) else 2)
             if isinstance(value, int):
                 max_value = int(max_value)
-        entry = (workflow_custom.from_preset(preset, node, input_name, value)
-                 if preset else
-                 workflow_custom.from_user(node, input_name, value,
-                                           id=_custom_id(item, input_name, node), label=label,
-                                           group=str(item.get("group") or "other"),
-                                           reason="设计器开放：标准变量表达不了",
-                                           min=item.get("min"), max=max_value,
-                                           step=item.get("step"),
-                                           options=item.get("options") or None))
+        widget = str(item.get("widget") or item.get("type") or "").strip()
+        entry = None
+        if preset:
+            entry = workflow_custom.from_preset(preset, node, input_name, value)
+            # 目录预设的范围/枚举是「同旋钮同口径」的硬约束，validate 会逐项
+            # 核对。用户在映射表里明确改了范围/枚举，就说明这条模板要自己的
+            # 口径：脱离预设转 ad-hoc（id 保留），而不是把改动静默吞掉。
+            differs = (
+                any(entry.get(k) != v for k, v in rng.items())
+                or (options and [str(x) for x in entry.get("options") or []] != options)
+                or (widget in ("switch", "bool") and entry.get("type") != "bool")
+                or (widget in ("image", "video", "audio") and entry.get("type") != widget))
+            if differs:
+                entry = None
+                preset = ""
+        if entry is None:
+            entry = workflow_custom.from_user(
+                node, input_name, value,
+                id=_custom_id(item, input_name, node), label=label,
+                group=str(item.get("group") or "other"),
+                reason="设计器开放：标准变量表达不了",
+                min=rng.get("min"), max=max_value, step=rng.get("step"),
+                options=options or None,
+                type=widget or None, widget=widget or None)
         if item.get("label"):
+            # 预设条目的 label 校验要求以预设名开头（多节点后缀除外）：
+            # 用户改名与预设名冲突时同样脱离预设，改名不能被吞。
+            if entry.get("preset") and not label.startswith(str(entry.get("label") or "")):
+                entry.pop("preset", None)
+                entry["source"] = "user"
             entry["label"] = label[:40]
         if item.get("group"):
-            entry["group"] = str(item["group"])
+            entry["group"] = str(item["group"])[:40]
+        if widget:
+            entry["widget"] = widget
         if item.get("hint"):
             entry["note"] = str(item["hint"])[:160]
         name_id = str(entry.get("id") or "")
@@ -740,16 +862,26 @@ def _ui_block(cfg: dict, design: dict, design_fields: dict[str, dict],
     labels: dict[str, str] = {}
     widgets: dict[str, str] = {}
     hints: dict[str, str] = {}
+    field_groups: dict[str, str] = {}
+    defaults: dict[str, Any] = {}
     hidden: list[str] = []
     derived: list[str] = []
     open_ids: list[str] = []
     for fid, item in design_fields.items():
         if item.get("label"):
             labels[fid] = str(item["label"])[:40]
-        if item.get("widget"):
-            widgets[fid] = str(item["widget"])
+        if item.get("widget") or item.get("type"):
+            widgets[fid] = str(item.get("widget") or item.get("type"))
         if item.get("hint"):
             hints[fid] = str(item["hint"])[:160]
+        if str(item.get("mode") or "") == "open":
+            if str(item.get("group") or "").strip():
+                field_groups[fid] = str(item["group"]).strip()[:40]
+            # 默认值进 ui.defaults：parameter_decls / panel_of 都读它，
+            # 标准变量的条目 default 之外再留一份展示层口径保持一致。
+            default = item.get("default", item.get("value"))
+            if default is not None:
+                defaults[fid] = default
         if str(item.get("mode") or "") == "hidden":
             hidden.append(fid)
         elif item.get("derived"):
@@ -792,6 +924,7 @@ def _ui_block(cfg: dict, design: dict, design_fields: dict[str, dict],
              [{"id": "other", "label": known["other"]}]
     return {"version": UI_VERSION, "groups": groups, "order": seq,
             "labels": labels, "widgets": widgets, "hints": hints,
+            "field_groups": field_groups, "defaults": defaults,
             "hidden": hidden[:400], "derived": derived[:400]}
 
 
@@ -808,6 +941,8 @@ def _decl_type(defn: dict, value: Any) -> str:
         return "switch"
     if kind in ("enum",):
         return "select"
+    if kind in ("image", "video", "audio"):
+        return kind
     return _type_of(value) if kind in ("", "text") else "text"
 
 
@@ -835,11 +970,15 @@ def panel_of(cfg: dict, work: dict) -> dict:
             if isinstance(work.get(entry["node"]), dict) else None
         kind = _decl_type(defn, current)
         label = labels.get(fid) or str(defn.get("label") or name)
-        default = item_default(defn, entry)
+        ui_defaults = ui.get("defaults") or {}
+        default = ui_defaults.get(fid, item_default(defn, entry))
+        if kind in ("image", "video", "audio"):
+            default = ""   # 素材槽不预填模板原作者的文件名
+        field_groups = ui.get("field_groups") or {}
         row = {
             "name": name, "id": fid, "layer": entry["layer"], "label": label,
-            "type": kind, "widget": widgets.get(fid) or kind,
-            "group": str(defn.get("group") or "other"),
+            "type": kind, "widget": widgets.get(fid) or defn.get("widget") or kind,
+            "group": str(field_groups.get(fid) or defn.get("group") or "other"),
             "min": defn.get("min"), "max": defn.get("max"), "step": defn.get("step"),
             "options": [dict(o) if isinstance(o, dict) else {"value": str(o), "label": str(o)}
                         for o in (defn.get("options") or [])],

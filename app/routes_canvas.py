@@ -51,8 +51,10 @@ def empty_trash(kind: str = ""):
 
 @router.post("/api/canvases")
 async def create_canvas(payload: dict = Body(default={})):
+    # title 是本项目字段，name 是外部调用方（脚本/agent）的习惯写法，
+    # 两个都认、title 优先；以前只认 title，传 name 会被静默忽略成「画布」。
     canvas = canvas_store.new_canvas(
-        title=str(payload.get("title") or "画布"),
+        title=str(payload.get("title") or payload.get("name") or "画布"),
         icon=str(payload.get("icon") or "🎬"),
         kind=str(payload.get("kind") or "h3"),
         project=str(payload.get("project") or ""),

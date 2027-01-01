@@ -13,8 +13,10 @@
 (function () {
   'use strict';
 
-  function toast(text, bad) {
-    if (typeof window.toast === 'function') window.toast(text, !!bad);
+  /* 提示统一走画布的 toast（h3-canvas 挂在 __h3.toast 上），补丁层不另抄一份实现 */
+  function toastOf(text, bad) {
+    var h = window.__h3;
+    if (h && typeof h.toast === 'function') h.toast(text, !!bad);
   }
 
   function pickedCanvas(job) {
@@ -29,13 +31,13 @@
     if (job.status === 'cancelled') return;
     var one = pickedCanvas(job);
     if (one && Number(job.imported || 0) === 1) {
-      toast('导入完成，正在打开…');
+      toastOf('导入完成，正在打开…');
       setTimeout(function () {
         location.href = '/h3/' + encodeURIComponent(one);
       }, 600);
       return;
     }
-    toast('导入完成：' + (job.imported || 0) + ' 台画布'
+    toastOf('导入完成：' + (job.imported || 0) + ' 台画布'
       + (job.assets ? '、' + job.assets + ' 个素材' : '') + '，可在「画布管理」查看');
   }
 
@@ -43,7 +45,7 @@
     if (!file) return;
     var dock = window.JobDock;
     if (!dock || typeof dock.submit !== 'function') {
-      toast('进度组件没加载，刷新页面后再试', true);
+      toastOf('进度组件没加载，刷新页面后再试', true);
       return;
     }
     var form = new FormData();

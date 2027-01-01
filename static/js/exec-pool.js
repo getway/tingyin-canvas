@@ -43,6 +43,8 @@
   /* ------------------------------- 地址工具 ------------------------------- */
 
   /* 与后端 plugin_spec.normalize_base 同口径：补协议、去尾斜杠，让用户看到最终地址 */
+  /* 本地 ComfyUI 默认地址：服务端 config.COMFY_URL 经 /api/exec-channels 下发（.env 可改），前端不写死 */
+  var LOCAL_DEFAULT = '';
   function normalizeUrl(value) {
     var s = String(value || '').trim();
     if (!s) return '';
@@ -62,41 +64,60 @@
 
   /* ------------------------------- 表单 ------------------------------- */
 
-  function newRowHtml(r) {
+  function newRowHtml(r, preset) {
+    var showAuth = !!(r.show_auth || r.auth_user || r.token || preset === 'cloud');
+    var ph = preset === 'local' ? (LOCAL_DEFAULT || PH_URL) : PH_URL;
     return '<div class="ch-node-row" data-row>' +
-      '<input class="ch-node-url" placeholder="' + esc(PH_URL) + '" value="' + esc(r.url || '') + '">' +
-      '<input class="ch-node-token" type="password" autocomplete="new-password"' +
-        ' placeholder="Token（可选）" value="' + esc(r.token || '') + '">' +
-      '<button class="btn ghost ch-test" type="button" data-act="test">测试</button>' +
-      '<button class="btn ghost" type="button" data-act="del-row">移除</button>' +
+      '<div class="ch-node-primary">' +
+        '<input class="ch-node-url" placeholder="' + esc(ph) + '" value="' + esc(r.url || '') + '">' +
+        '<button class="btn ghost ch-test" type="button" data-act="test">测试</button>' +
+        '<button class="btn ghost ch-auth-toggle' + (showAuth ? ' on' : '') + '" type="button" data-act="toggle-auth" title="配置 Basic 用户名或 Token 鉴权">鉴权</button>' +
+        '<button class="btn ghost" type="button" data-act="del-row">移除</button>' +
+      '</div>' +
+      '<div class="ch-node-auth"' + (showAuth ? '' : ' hidden') + '>' +
+        '<input class="ch-node-user" placeholder="用户名（Basic 鉴权，可选）" value="' + esc(r.auth_user || '') + '">' +
+        '<input class="ch-node-token" type="password" autocomplete="new-password"' +
+          ' placeholder="Token / Basic 密码（可选）" value="' + esc(r.token || '') + '">' +
+      '</div>' +
       '</div>';
   }
 
   function pinnedRowHtml(r) {
+    var showAuth = !!(r.show_auth || r.auth_user || r.token);
     return '<div class="ch-node-row is-pinned" data-row data-key="' + esc(r.key) +
         '" data-url="' + esc(r.url) + '">' +
-      '<div class="ch-node-main"><b>' + esc(hostOf(r.url)) + '</b>' +
-        '<small>' + esc(r.url) + '</small></div>' +
-      '<input class="ch-node-token" type="password" autocomplete="new-password"' +
-        ' placeholder="Token（留空＝不改）" value="">' +
-      '<button class="btn ghost ch-test" type="button" data-act="test">测试</button>' +
-      '<button class="btn ghost" type="button" data-act="del-row">移除</button>' +
+      '<div class="ch-node-primary">' +
+        '<div class="ch-node-main"><b>' + esc(hostOf(r.url)) + '</b>' +
+          '<small>' + esc(r.url) + '</small></div>' +
+        '<button class="btn ghost ch-test" type="button" data-act="test">测试</button>' +
+        '<button class="btn ghost ch-auth-toggle' + (showAuth ? ' on' : '') + '" type="button" data-act="toggle-auth" title="修改 Basic 用户名或 Token 鉴权">鉴权</button>' +
+        '<button class="btn ghost" type="button" data-act="del-row">移除</button>' +
+      '</div>' +
+      '<div class="ch-node-auth"' + (showAuth ? '' : ' hidden') + '>' +
+        '<input class="ch-node-user" placeholder="用户名（Basic 鉴权，可选）" value="' + esc(r.auth_user || '') + '">' +
+        '<input class="ch-node-token" type="password" autocomplete="new-password"' +
+          ' placeholder="Token / Basic 密码（留空＝不改）" value="">' +
+      '</div>' +
       '</div>';
   }
 
   function comfyFields(d, f) {
     var pinned = f.rows.filter(function (r) { return r.key; });
     var added = f.rows.filter(function (r) { return !r.key; });
-    if (!added.length) added = [{ url: '', token: '' }];
+    if (!added.length) added = [{ url: f.preset === 'local' ? LOCAL_DEFAULT : '', token: '' }];
     var local = (d.nodes || [])[0];
+    var isCloud = f.preset !== 'local';
     return (pinned.length
         ? '<div class="ch-field"><label>这个渠道已挂的节点（移除只解绑，不会删掉机器）</label>' +
           '<div class="ch-pinned">' + pinned.map(pinnedRowHtml).join('') + '</div></div>'
         : '') +
-      '<div class="ch-field"><label>' + (pinned.length ? '再加一台 ComfyUI' : 'ComfyUI 地址') + '</label>' +
-        '<div class="ch-rows">' + added.map(newRowHtml).join('') + '</div>' +
-        '<button class="btn ghost" type="button" data-act="add-row">＋ 再加一台（并发分流）</button></div>' +
-      '<details class="ch-advanced"><summary>高级设置（一般用不到）</summary>' +
+      '<div class="ch-field"><label>' + (pinned.length ? '再加一台 ComfyUI' : (isCloud ? '云端 / 远端 ComfyUI 地址' : '本机 ComfyUI 地址')) + '</label>' +
+        '<div class="ch-rows">' + added.map(function (r) { return newRowHtml(r, f.preset); }).join('') + '</div>' +
+        '<div class="ch-add-row-wrap">' +
+          '<button class="btn ghost" type="button" data-act="add-row">＋ 再加一台（并发分流）</button>' +
+          (isCloud ? '<a class="btn ghost" href="/settings?tab=xiangongyun" target="_top" data-act="open-xgy">没有云端机器？去仙宫云抢卡 →</a>' : '') +
+        '</div></div>' +
+      '<details class="ch-advanced"><summary>高级设置（并发数 / 调度策略 / 超时）</summary>' +
         '<div class="ch-advanced-grid">' +
           '<div class="ch-field"><label>总并发</label><input id="chConcurrency" type="number" min="1" max="32" value="' +
             esc(f.advanced.concurrency || 2) + '"></div>' +
@@ -108,19 +129,23 @@
           '<div class="ch-field"><label>请求超时（秒）</label><input id="chReq" type="number" min="5" max="600" value="' +
             esc((f.advanced.timeouts && f.advanced.timeouts.request) || 30) + '"></div>' +
         '</div></details>' +
-      '<p class="ch-hint">地址由本机后端发起连接，所以要填<b>这台电脑能访问</b>的地址：本机就是 ' +
-        (local ? '<code>' + esc(local.url) + '</code>' : '本机 ComfyUI 地址') +
-        '，云端镜像就粘它给你的完整 URL。' +
-        '填多台就自动分发到最闲的一台；已有应用不用改，跟随全局的会自动用上新默认渠道。</p>';
+      '<p class="ch-hint">' + (isCloud
+        ? '粘贴云端镜像或局域网 ComfyUI 的完整地址（如 <code>https://xxx.example.com</code> 或 <code>http://IP:8188</code>）；需要登录时展开「鉴权」填用户名或 Token。'
+        : '本机地址默认 ' + (local ? '<code>' + esc(local.url) + '</code>' : (LOCAL_DEFAULT ? '<code>' + esc(LOCAL_DEFAULT) + '</code>' : '本机 ComfyUI 地址')) + '；若本机起了多个端口，点「再加一台」可自动并发分流。') + '</p>';
   }
 
   function formHtml(state) {
     var f = state.form;
     var isEdit = f.mode === 'edit';
-    return '<div class="ch-form"><h3>' + (isEdit ? '编辑执行端' : '新建执行端') + '</h3>' +
+    var isLocal = f.preset === 'local';
+    return '<div class="ch-form"><div class="ch-form-head"><h3>' + (isEdit ? '编辑执行端' : '新建 ComfyUI 执行端') + '</h3>' +
+      (!isEdit ? '<div class="ch-preset-tabs" role="tablist" aria-label="连接类型">' +
+        '<button type="button" class="ch-preset-btn' + (isLocal ? ' on' : '') + '" data-act="preset" data-preset="local">本地 ComfyUI</button>' +
+        '<button type="button" class="ch-preset-btn' + (!isLocal ? ' on' : '') + '" data-act="preset" data-preset="cloud">云端 · 远端 ComfyUI</button>' +
+      '</div>' : '') + '</div>' +
       '<div class="ch-field"><label>渠道名称' +
         (!isEdit ? '（可留空）' : '') + '</label>' +
-        '<input id="chName" maxlength="40" placeholder="留空就用地址命名，例如 8.140.1.2:8188' +
+        '<input id="chName" maxlength="40" placeholder="' + (isLocal ? '例如：本机 8189 副卡（留空自动命名）' : '例如：云端 4090 / 工作室算力机（留空用地址命名）') +
         '" value="' + esc(f.name) + '"></div>' +
       comfyFields(state.data, f) +
       (!isEdit ? '<label class="ch-check"><input id="chDefault" type="checkbox"' +
@@ -147,6 +172,10 @@
       (on ? '<button class="btn ghost ch-vram-btn" type="button" data-act="vram" data-node="' +
         esc(n.key) + '">释放显存</button>' +
         '<span class="ch-vram" data-vram="' + esc(n.key) + '"></span>' : '') +
+      /* 删除 = 地址与 Token 一并清掉、释放名额；停用只是不派单。
+         以前没有删除入口，旧云实例累计配满后新地址加不进来且无解。 */
+      '<button class="btn ghost ch-node-del" type="button" data-act="node-del" data-node="' +
+        esc(n.key) + '" data-url="' + esc(n.url || '') + '">删除</button>' +
       '</div>';
   }
 
@@ -172,17 +201,16 @@
             esc(c.id) + '">删除</button>' : '') +
         '</div></div>' +
       (nodes.length ? '<div class="ch-nodes">' + nodes.map(function (n) {
-            /* 紧凑档：主机名与完整地址是同一件事，只留后者（协议 + 端口一屏读完）。
-               Token 徽标放 b 外面，否则 b 变 flex 容器、地址没法做省略号。 */
+            /* 紧凑档：单行横向排布，地址与操作按钮分列左右，不再换行空出半边。 */
             var head = compact
-              ? '<b title="' + esc(n.url) + '">' + esc(n.url) + '</b>' + tokenTag(n.has_token)
-              : '<b>' + esc(hostOf(n.url)) + tokenTag(n.has_token) + '</b><small>' + esc(n.url) + '</small>';
+              ? '<div class="ch-node-info"><b title="' + esc(n.url) + '">' + esc(n.url) + tokenTag(n.has_token) + '</b></div>'
+              : '<div class="ch-node-info"><b>' + esc(hostOf(n.url)) + tokenTag(n.has_token) + '</b><small>' + esc(n.url) + '</small></div>';
             return '<div class="ch-node">' + head + nodeActs(n) + '</div>';
           }).join('') + '</div>' : '') +
       (off.length ? '<div class="ch-nodes is-off">' + off.map(function (n) {
-            return '<div class="ch-node is-off">' +
+            return '<div class="ch-node is-off"><div class="ch-node-info">' +
               '<b>' + esc(hostOf(n.url)) + '</b>' +
-              '<small>已停用 · 不派单、不传素材</small>' + nodeActs(n) + '</div>';
+              '<small>已停用 · 不派单、不传素材</small></div>' + nodeActs(n) + '</div>';
           }).join('') + '</div>' : '') +
       (!nodes.length && !off.length ? '<p class="ch-hint">这个渠道还没有可用节点。</p>' : '') +
       '</article>';
@@ -200,10 +228,10 @@
         '「随机可用」的调度用到；用完的云实例先停用，别再让它吃上传带宽。</p>' +
       '<div class="ch-nodes">' + rows.map(function (n) {
         var head = compact
-          ? '<b title="' + esc(n.url) + '">' + esc(n.url) + '</b>'
-          : '<b>' + esc(hostOf(n.url)) + tokenTag(n.has_token) + '</b><small>' + esc(n.url) + '</small>';
+          ? '<div class="ch-node-info"><b title="' + esc(n.url) + '">' + esc(n.url) + tokenTag(n.has_token) + '</b>'
+          : '<div class="ch-node-info"><b>' + esc(hostOf(n.url)) + tokenTag(n.has_token) + '</b><small>' + esc(n.url) + '</small>';
         return '<div class="ch-node' + (n.enabled === false ? ' is-off' : '') + '">' +
-          head + (n.enabled === false ? '<small>已停用 · 不派单、不传素材</small>' : '') +
+          head + (n.enabled === false ? '<small>已停用 · 不派单、不传素材</small>' : '') + '</div>' +
           nodeActs(n) + '</div>';
       }).join('') + '</div></section>';
   }
@@ -286,7 +314,12 @@
       stat('nodes', (d.nodes || []).length);
       stat('default', d.default_name || '—');
       var cnt = q('.ch-count');
-      if (cnt) cnt.textContent = rows.length + ' ' + (opts.countUnit || '个');
+      var usage = d.endpoint_usage || {};
+      if (cnt) {
+        cnt.textContent = rows.length + ' ' + (opts.countUnit || '个') +
+          (usage.max ? ' · 执行端名额 ' + (usage.enabled || 0) + '/' + usage.max +
+            (usage.enabled >= usage.max ? '（已满：停用或删除一台再加）' : '') : '');
+      }
       var list = q('.ch-list');
       if (list) {
         list.innerHTML = (rows.length
@@ -302,8 +335,13 @@
       }
     }
 
+    function notifyChanged() {
+      try { window.dispatchEvent(new CustomEvent('tingyin:comfy-changed', { detail: { source: 'exec-pool' } })); } catch (e) {}
+    }
+
     async function refresh() {
       state.data = await api('/api/exec-channels');
+        LOCAL_DEFAULT = normalizeUrl((state.data && state.data.local_default) || '');
       render();
       if (typeof opts.onData === 'function') opts.onData(state.data);
       return state.data;
@@ -321,10 +359,13 @@
       f.name = (q('#chName') || {}).value || '';
       f.rows = qa('[data-row]').map(function (row) {
         var input = row.querySelector('.ch-node-url');
+        var auth = row.querySelector('.ch-node-auth');
         return {
           key: row.getAttribute('data-key') || '',
           url: input ? normalizeUrl(input.value) : (row.getAttribute('data-url') || ''),
-          token: rowValue(row, '.ch-node-token').trim()
+          token: rowValue(row, '.ch-node-token').trim(),
+          auth_user: rowValue(row, '.ch-node-user').trim(),
+          show_auth: !!(auth && !auth.hidden)
         };
       });
       f.advanced = {
@@ -342,13 +383,13 @@
         protocol: 'comfyui', name: f.name.trim(),
         nodes: f.rows.filter(function (r) { return r.key; }).map(function (r) { return r.key; }),
         new_nodes: f.rows.filter(function (r) { return !r.key && r.url; })
-          .map(function (r) { return { url: r.url, token: r.token }; }),
+          .map(function (r) { return { url: r.url, token: r.token, auth_type: r.auth_user ? 'basic' : 'bearer', auth_user: r.auth_user || '' }; }),
         advanced: { load_policy: f.advanced.load_policy,
                     concurrency: f.advanced.concurrency,
                     timeouts: { request: f.advanced.timeouts.request } }
       };
-      var tokens = f.rows.filter(function (r) { return r.key && r.token; })
-        .map(function (r) { return { key: r.key, token: r.token }; });
+      var tokens = f.rows.filter(function (r) { return r.key && (r.token || r.auth_user); })
+        .map(function (r) { return { key: r.key, token: r.token, auth_type: r.auth_user ? 'basic' : 'bearer', auth_user: r.auth_user || '' }; });
       if (tokens.length) body.node_tokens = tokens;
       if (f.mode === 'create') body.set_default = f.set_default;
       return body;
@@ -360,7 +401,7 @@
       for (var i = 0; i < rows.length; i++) {
         try {
           var out = await api('/api/exec-channels/test', 'POST',
-            { url: rows[i].url, protocol: 'comfyui', token: rows[i].token || '' });
+            { url: rows[i].url, protocol: 'comfyui', token: rows[i].token || '', auth_type: rows[i].auth_user ? 'basic' : 'bearer', auth_user: rows[i].auth_user || '' });
           if (!out.ok) bad.push(rows[i].url + ' · ' + out.detail);
         } catch (e) { bad.push(rows[i].url + ' · ' + e.message); }
       }
@@ -390,15 +431,17 @@
         state.form = null;
         state.retry = false;
         await refresh();
+        notifyChanged();
         var made = (res && res.channel) || '';
         var hit = (state.data.channels || []).filter(function (c) { return c.id === made; })[0];
         toast(hit ? '执行端「' + hit.name + '」已保存' : '执行端已保存');
       } catch (e) { toast('保存失败：' + e.message, true); }
     }
 
-    function blankForm(protocol) {
-      return { mode: 'create', protocol: protocol || 'comfyui', name: '',
-               rows: [],
+    function blankForm(protocol, preset) {
+      var p = preset === 'local' ? 'local' : 'cloud';
+      return { mode: 'create', protocol: protocol || 'comfyui', preset: p, name: '',
+               rows: p === 'local' ? [{ key: '', url: LOCAL_DEFAULT, token: '', auth_user: '', show_auth: false }] : [],
                advanced: { load_policy: 'least_queue', concurrency: 2,
                            timeouts: { request: 30 } }, set_default: false };
     }
@@ -407,7 +450,7 @@
       var g = blankForm('comfyui');
       g.mode = 'edit'; g.cid = c.id; g.name = c.name;
       g.rows = (c.live_nodes || []).map(function (n) {
-        return { key: n.key, url: n.url, token: '' };
+        return { key: n.key, url: n.url, token: '', auth_user: n.auth_user || '' };
       });
       return g;
     }
@@ -498,16 +541,40 @@
       var cid = btn.getAttribute('data-cid') || '';
       try {
         if (act === 'new') {
-          state.form = blankForm('comfyui');
+          state.form = blankForm('comfyui', btn.getAttribute('data-preset') || 'cloud');
           state.retry = false;
           render();
-          var first = q('#chName');
+          var first = q('.ch-node-url') || q('#chName');
           if (first) first.focus();
+        } else if (act === 'preset') {
+          if (!state.form) return;
+          collectForm();
+          var nextPreset = btn.getAttribute('data-preset') === 'local' ? 'local' : 'cloud';
+          state.form.preset = nextPreset;
+          if (nextPreset === 'local') {
+            var onlyEmpty = state.form.rows.length <= 1 && (!state.form.rows[0] || !state.form.rows[0].url);
+            if (onlyEmpty) state.form.rows = [{ key: '', url: LOCAL_DEFAULT, token: '', auth_user: '', show_auth: false }];
+          } else if (state.form.rows.length === 1 && LOCAL_DEFAULT && state.form.rows[0].url === LOCAL_DEFAULT) {
+            state.form.rows = [{ key: '', url: '', token: '', auth_user: '', show_auth: true }];
+          }
+          render();
+        } else if (act === 'toggle-auth') {
+          var rowEl = btn.closest('[data-row]');
+          var authBox = rowEl && rowEl.querySelector('.ch-node-auth');
+          if (authBox) {
+            authBox.hidden = !authBox.hidden;
+            btn.classList.toggle('on', !authBox.hidden);
+          }
+        } else if (act === 'open-xgy') {
+          if (window.parent && window.parent !== window && window.parent.__settingsModal && window.parent.__settingsModal.open) {
+            ev.preventDefault();
+            window.parent.__settingsModal.open('xiangongyun');
+          }
         } else if (act === 'cancel') {
           state.form = null; state.retry = false; render();
         } else if (act === 'add-row') {
           collectForm();
-          var blank = { key: '', url: '', token: '' };
+          var blank = { key: '', url: '', token: '', auth_user: '', show_auth: state.form.preset === 'cloud' };
           var at = state.form.rows.map(function (r) { return !!r.key; }).lastIndexOf(true);
           state.form.rows.splice(at + 1, 0, blank);
           render();
@@ -522,10 +589,11 @@
           var addr = line.getAttribute('data-url') || normalizeUrl(rowValue(line, '.ch-node-url'));
           if (!addr) { toast('先填地址再测试', true); return; }
           var token = rowValue(line, '.ch-node-token').trim();
+          var authUser = rowValue(line, '.ch-node-user').trim();
           var prev = btn.textContent;
           btn.textContent = '测试中…';
           var out = await api('/api/exec-channels/test', 'POST',
-            { url: addr, protocol: 'comfyui', token: token });
+            { url: addr, protocol: 'comfyui', token: token, auth_type: authUser ? 'basic' : 'bearer', auth_user: authUser });
           btn.textContent = out.ok ? '连接成功' : '连不上';
           btn.className = 'btn ghost ch-test ' + (out.ok ? 'good' : 'bad');
           toast(out.url + ' · ' + out.detail + '（' + out.elapsed_ms + 'ms）', !out.ok);
@@ -537,11 +605,11 @@
           await save();
         } else if (act === 'default') {
           await api('/api/exec-channels/' + encodeURIComponent(cid) + '/default', 'POST', {});
-          await refresh(); toast('已设为全局默认，跟随全局的应用立即生效');
+          await refresh(); notifyChanged(); toast('已设为全局默认，跟随全局的应用立即生效');
         } else if (act === 'default-reset') {
           /* 反悔：钉住之后只剩这一条能取消钉，界面不能只有「设为默认」没有退路。 */
           await api('/api/exec-channels/default/reset', 'POST', {});
-          await refresh();
+          await refresh(); notifyChanged();
           toast('已改回自动调度：按执行端配置挑在线机器');
         } else if (act === 'vram') {
           await freeVram(btn, btn.getAttribute('data-node') || '');
@@ -554,10 +622,23 @@
           btn.disabled = true;
           var rep = await api('/api/exec-channels/nodes/' +
             encodeURIComponent(nkey) + '/enabled', 'POST', { enabled: next });
-          await refresh();
+          await refresh(); notifyChanged();
           toast(rep && rep.enabled === false
             ? '已停用：不再派单、不再传素材'
             : '已启用：回到派单与上传里');
+        } else if (act === 'node-del') {
+          var dkey = btn.getAttribute('data-node') || '';
+          var durl = btn.getAttribute('data-url') || dkey;
+          var yes = window.siteConfirm
+            ? await window.siteConfirm({ title: '删除执行端', danger: true,
+                message: '删除执行端「' + durl + '」？\n\n地址与 Token 会一并清掉，' +
+                  '名额随即释放；挂着它的渠道会摘掉这个节点。只是暂时不用就点「停用」。' })
+            : window.confirm('删除执行端「' + durl + '」？地址与 Token 会一并清掉。');
+          if (!yes) return;
+          btn.disabled = true;
+          await api('/api/exec-channels/nodes/' + encodeURIComponent(dkey), 'DELETE');
+          await refresh(); notifyChanged();
+          toast('执行端已删除，名额已释放');
         } else if (act === 'edit') {
           var c = (state.data.channels || []).filter(function (x) { return x.id === cid; })[0];
           if (!c) return;
@@ -565,8 +646,11 @@
           state.retry = false;
           render();
         } else if (act === 'del') {
-          await api('/api/exec-channels/' + encodeURIComponent(cid), 'DELETE');
-          await refresh(); toast('执行端已删除；引用它的应用会回落到全局默认');
+          var delOut = await api('/api/exec-channels/' + encodeURIComponent(cid), 'DELETE');
+          await refresh(); notifyChanged();
+          var freed = (delOut && delOut.removed_endpoints || []).length;
+          toast('渠道已删除' + (freed ? '，其独占的 ' + freed + ' 台执行端一并清掉、名额已释放' : '') +
+            '；引用它的应用会回落到全局默认');
         }
       } catch (e) { toast('操作失败：' + e.message, true); }
     });
@@ -597,8 +681,24 @@
       }
     })();
 
+    function openNew(preset) {
+      state.form = blankForm('comfyui', preset || 'cloud');
+      state.retry = false;
+      render();
+      var fh = q('.ch-form-host');
+      if (fh && fh.scrollIntoView) fh.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      var first = q('.ch-node-url') || q('#chName');
+      if (first) setTimeout(function () { first.focus(); }, 120);
+    }
+
+    window.addEventListener('tingyin:comfy-changed', function (ev) {
+      if (ev && ev.detail && ev.detail.source === 'exec-pool') return;
+      refresh().catch(function () {});
+    });
+
     return {
       refresh: refresh,
+      openNew: openNew,
       data: function () { return state.data; }
     };
   }

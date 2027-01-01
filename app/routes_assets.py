@@ -1,12 +1,5 @@
 # -*- coding: utf-8 -*-
-"""资产库路由：列表 / 分面 / 详情 / 编辑 / 回收站 / 手动入库钩子。
-
-两条与本版本范围有关的约定：
-  * 没有 `/api/assets/scan`（目录扫描）与 `/api/assets/sync/*`（自动同步）——
-    库只收用户显式保存的素材，这是产品决定，不是没做完。
-  * 全部用普通 `def`（FastAPI 放线程池）：路由里是同步 sqlite 与 PIL，
-    写在 `async def` 里会卡住事件循环（AGENTS R7）。
-"""
+"""资产库路由：无自动扫描/同步，只收显式保存；全部用普通 def（AGENTS R7）。"""
 from __future__ import annotations
 
 import json
@@ -18,16 +11,13 @@ import time
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import FileResponse
 
-from . import (asset_query, asset_templates, assets, canvas_store, inspiration,
-               prompt_sources, style_catalog)
+from . import (asset_query, asset_template_state, asset_templates, assets,
+               canvas_store, inspiration, prompt_sources, style_catalog)
 
 router = APIRouter()
 
 
 # ------------------------------- 灵感市集 · 来源 -------------------------------
-# 内置 7 个 GitHub 提示词库（经聚合仓库拉 JSON），支持自定义来源。
-# 静态路径必须排在 `/api/inspirations/{item_id}` 之前，否则 "sources" 会被当成条目 id。
-
 @router.get("/api/inspirations/sources")
 def list_inspiration_sources():
     """来源清单 + 缓存状态。首次调用会把没有缓存的来源丢到后台去拉，不等它。"""
@@ -126,7 +116,6 @@ def inspiration_cache_prefetch_cancel():
 
 @router.delete("/api/inspirations/cache")
 def inspiration_cache_clear(source: str = "", legacy: bool = False):
-    """清掉本地封面缓存（可再下载，不动资产库里已入库的副本）。"""
     return prompt_sources.clear_covers(source, legacy=legacy)
 
 
@@ -155,7 +144,6 @@ def get_inspiration(item_id: str):
 
 @router.get("/api/inspirations/{item_id}/pack")
 def inspiration_pack(item_id: str):
-    """复刻载荷：提示词 / 负面词 / 推荐尺寸 / 模型偏好。"""
     try:
         return inspiration.prompt_pack(item_id)
     except KeyError:
@@ -164,7 +152,6 @@ def inspiration_pack(item_id: str):
 
 @router.get("/api/inspirations/{item_id}/image")
 def inspiration_image(item_id: str):
-    """原图（详情用）。列表走 /api/media-preview 的缩略图，别每张都拉原图。"""
     try:
         path = inspiration.image_file(item_id)
     except KeyError:
@@ -205,7 +192,6 @@ def favorite_inspiration(item_id: str, payload: dict = Body(default={})):
 
 @router.post("/api/inspirations/{item_id}/collect")
 def collect_inspiration(item_id: str):
-    """存入资产库：示例图 + 提示词 + 标签 + 推荐参数，一条 DB 记录。"""
     try:
         return inspiration.collect(item_id)
     except KeyError:
@@ -308,16 +294,14 @@ def inspiration_to_canvas(item_id: str, payload: dict = Body(default={})):
 
 
 # ------------------------------- 提示词模板 -------------------------------
-# 模板没有物理文件，独立于文件型资产库；资产页「模板」tab 用它。
-
 @router.get("/api/asset-templates")
-def list_asset_templates(kind: str = ""):
-    return {"templates": asset_templates.list_templates(kind)}
+def list_asset_templates(kind: str = "", include_hidden: bool = False):
+    return asset_template_state.list_response(
+        asset_templates.list_templates(kind), include_hidden=include_hidden)
 
 
 @router.post("/api/asset-templates/render")
 def render_asset_template(payload: dict = Body(default={})):
-    """把用户填的字段套进模板，返回最终提示词 / 负面词 / 推荐参数。"""
     tid = str(payload.get("id") or payload.get("template_id") or "")
     values = payload.get("values") if isinstance(payload.get("values"), dict) else payload
     try:
@@ -326,9 +310,56 @@ def render_asset_template(payload: dict = Body(default={})):
         raise HTTPException(status_code=404, detail=f"模板不存在：{tid}")
 
 
-# ------------------------------- 画面风格 / 角色版式 -------------------------------
-# 项目级风格与节点级覆盖共用这一份词表：前端只渲染，不再抄一份词。
+@router.post("/api/asset-templates/batch-delete")
+def batch_delete_asset_templates(payload: dict = Body(default={})):
+    valid = {str(t.get("id") or "") for t in asset_templates.list_templates()}
+    try:
+        return asset_template_state.hide_batch(payload.get("ids"), valid)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
+
+@router.post("/api/asset-templates/restore-all")
+def restore_all_asset_templates():
+    hidden = asset_template_state.restore_all()
+    return {"hidden": hidden, "hidden_count": len(hidden)}
+
+
+@router.delete("/api/asset-templates/{template_id}")
+def delete_asset_template(template_id: str):
+    valid = {str(t.get("id") or "") for t in asset_templates.list_templates()}
+    try:
+        hidden = asset_template_state.hide(template_id, valid)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"模板不存在：{template_id}")
+    return {"id": template_id, "hidden": hidden, "hidden_count": len(hidden)}
+
+
+@router.post("/api/asset-templates/{template_id}/restore")
+def restore_asset_template(template_id: str):
+    hidden = asset_template_state.restore(template_id)
+    return {"id": template_id, "hidden": hidden, "hidden_count": len(hidden)}
+
+
+@router.post("/api/asset-templates/{template_id}/preview")
+def set_asset_template_preview(template_id: str, payload: dict = Body(default={})):
+    valid = {str(t.get("id") or "") for t in asset_templates.list_templates()}
+    try:
+        url = asset_template_state.set_preview(template_id, str(payload.get("url") or ""), valid)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"模板不存在：{template_id}")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"id": template_id, "preview": url}
+
+
+@router.delete("/api/asset-templates/{template_id}/preview")
+def clear_asset_template_preview(template_id: str):
+    asset_template_state.clear_preview(template_id)
+    return {"id": template_id, "preview": ""}
+
+
+# ------------------------------- 画面风格 / 角色版式 -------------------------------
 @router.get("/api/styles")
 def list_styles():
     return style_catalog.payload()
@@ -336,22 +367,14 @@ def list_styles():
 
 @router.post("/api/styles/layout-prompt")
 def render_layout_prompt(payload: dict = Body(default={})):
-    """版式模板套人物描述，返回可直接写进节点的提示词。
-
-    和 asset-templates/render 的区别：那份是按「模板 id + 字段」渲染的资产模板，
-    这份只服务画布面板里的版式快选（{desc} 一个占位符）。
-    """
     lid = str(payload.get("id") or payload.get("layout_id") or "")
     desc = str(payload.get("desc") or "").strip()
     item = style_catalog.layout_of(lid)
     if not item:
         raise HTTPException(status_code=404, detail=f"版式不存在：{lid}")
     prompt = str(item.get("prompt") or "").replace("{desc}", desc or "（待填人物描述）")
-    return {"id": lid, "name": item["name"], "aspect": item.get("aspect") or "16:9",
-            "prompt": prompt}
+    return {"id": lid, "name": item["name"], "aspect": item.get("aspect") or "16:9", "prompt": prompt}
 
-
-# ------------------------------- 只读 -------------------------------
 
 @router.get("/api/assets")
 def list_assets(kind: str = "", q: str = "", source: str = "", category: str = "",
@@ -367,7 +390,6 @@ def list_assets(kind: str = "", q: str = "", source: str = "", category: str = "
 
 @router.get("/api/assets/facets")
 def asset_facets():
-    """左栏分类树 / 标签云 / 来源计数，一次给全。"""
     return asset_query.facets()
 
 
@@ -376,38 +398,25 @@ def asset_stats():
     return asset_query.stats()
 
 
-# ------------------------------- 批量 -------------------------------
-# 静态路径必须排在 `/{asset_id}` 之前，否则 "batch" 会被当成资产 id。
-
 @router.post("/api/assets/batch")
 def batch_assets(payload: dict = Body(default={})):
-    """批量删除 / 恢复：`action` 取 trash（默认）、purge、restore。"""
     ids = payload.get("ids")
     if not isinstance(ids, list):
         raise HTTPException(status_code=400, detail="ids 必须是数组")
-    return assets.batch(ids, str(payload.get("action") or "trash"),
-                        force=bool(payload.get("force")))
+    return assets.batch(ids, str(payload.get("action") or "trash"), force=bool(payload.get("force")))
 
 
 @router.post("/api/assets/trash/empty")
 def empty_asset_trash(payload: dict = Body(default={})):
-    """清空回收站：被画布引用的跳过并回报。"""
     return assets.empty_trash(int(payload.get("limit") or 500))
 
 
-# ------------------------------- 手动入库 -------------------------------
-
 @router.post("/api/hooks/capture")
 def hook_capture(payload: dict = Body(default={})):
-    """画布右键「保存到我的资产」走这里：一个节点一条，按 URL/sha1 去重。
-
-    这是本版本**唯一**的画布 → 资产库通道；没有自动收取。
-    """
     try:
         asset = assets.capture(payload)
     except FileNotFoundError:
-        raise HTTPException(status_code=404,
-                            detail=f"文件不存在：{payload.get('path') or payload.get('url')}")
+        raise HTTPException(status_code=404, detail=f"文件不存在：{payload.get('path') or payload.get('url')}")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"asset": asset, "id": asset["id"], "url": asset["url"]}
@@ -438,7 +447,6 @@ def patch_asset(asset_id: str, payload: dict = Body(default={})):
 @router.delete("/api/assets/{asset_id}")
 def remove_asset(asset_id: str, force: bool = False, purge: bool = False,
                  payload: dict = Body(default={})):
-    """默认进回收站（软删）；`purge=1` 才删文件，被画布引用时要 `force=1`。"""
     try:
         return assets.delete_asset(asset_id, force=force or bool(payload.get("force")),
                                    purge=purge or bool(payload.get("purge")))
@@ -457,15 +465,7 @@ def restore_asset(asset_id: str):
 
 @router.post("/api/assets/{asset_id}/to-canvas")
 def asset_to_canvas(asset_id: str, payload: dict = Body(default={})):
-    """资产上画布：有提示词 = 一台生成节点，没提示词 = 一个素材节点。
-
-    从灵感市集存进来的资产是「图 + 提示词」成对的。以前拆成提示词卡 + 参考图卡
-    两个节点、不连线，用户还得自己把提示词粘进生成节点；现在直接按素材 kind
-    建图片/视频生成节点，提示词写进去、素材作参考图放同一个节点，拿到就能继续跑。
-
-    `with_prompt=False` 是显式「只插素材」；省略或 True 都按「有提示词就带」。
-    落点接在已有节点右侧，不叠在老内容上。
-    """
+    """资产上画布：有提示词建生成节点，无提示词建素材节点。"""
     asset = assets.get_asset(asset_id)
     if not asset:
         raise HTTPException(status_code=404, detail="资产不存在")
@@ -481,15 +481,13 @@ def asset_to_canvas(asset_id: str, payload: dict = Body(default={})):
     want_prompt = payload.get("with_prompt")
     want_prompt = bool(prompt_text) if want_prompt is None else (bool(want_prompt) and bool(prompt_text))
 
-    # 落点：接在已有节点右侧，竖向对齐最上面那个（不是固定 120 —— 会叠在老内容上）
-    right = 0.0
-    top = None
+    # 落点：接在已有节点右侧，竖向对齐最上面那个
+    right, top = 0.0, None
     for node in canvas.get("nodes") or []:
-        if not isinstance(node, dict):
-            continue
-        right = max(right, float(node.get("x") or 0) + float(node.get("w") or 332))
-        node_y = float(node.get("y") or 0)
-        top = node_y if top is None else min(top, node_y)
+        if isinstance(node, dict):
+            right = max(right, float(node.get("x") or 0) + float(node.get("w") or 332))
+            ny = float(node.get("y") or 0)
+            top = ny if top is None else min(top, ny)
     x = (right + 80) if right else 120.0
     y = 120.0 if top is None else top
 

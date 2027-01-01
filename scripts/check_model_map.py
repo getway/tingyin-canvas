@@ -15,6 +15,9 @@
 （`Qwen\\x` ↔ `Qwen/x`、多一层或少一层子目录）：提交时 `normalize_to_pool` 会按候选
 清单改过去，所以不算跑不起来 —— 不分开的话，云端机器上每条 Windows 写法都会被报成
 「工具跑不起来」，用户照着改反而改坏本来就对的条目。
+
+反方向也查一件事：**模板在用、默认表和 `.env` 里都没有**的占位符。这类最阴 ——
+映射表逐条全绿，点生成才炸。输出里带 `✗ …模板在用，但默认表和 .env 里都没有`。
 接 --endpoint 时按提交口径叠加通配项 `"*"` 与端点表（本机不吃通配；端点表的键可以写
 本机真实文件名，提交前会反查回占位符），见 AGENTS §17.12。
 
@@ -47,6 +50,18 @@ ENV_PLACEHOLDER = {
     "SIMPLE_MODEL_H3_UNET_SINGLE": "h3-single-unit-model.safetensors",
     "SIMPLE_MODEL_H3_TEXT_ENCODER": "h3-text-encoder.safetensors",
 }
+
+# 占位符的命名约定：`model-<名字>.<扩展名>`，另加上面那三条 H3 别名
+# （与 app/workflow_models.GENERATED_PLACEHOLDER_RX / PLACEHOLDERS 同一个口径）。
+PLACEHOLDER_RX = re.compile(
+    r"^(?:model-[A-Za-z0-9-]+|h3-base-model|h3-single-unit-model|h3-text-encoder)"
+    r"\.(?:safetensors|ckpt|pt|pth|bin|gguf|onnx)$", re.I)
+MODEL_TOKEN_RX = re.compile(
+    r"[A-Za-z0-9_.\-/\\]+\.(?:safetensors|ckpt|pt|pth|bin|gguf|onnx)", re.I)
+
+
+def is_placeholder(token: str) -> bool:
+    return bool(PLACEHOLDER_RX.match(token or ""))
 
 
 def base_url() -> str:
@@ -214,14 +229,14 @@ def guess(value: str, pool: list[str]) -> str:
     return ""
 
 
-def used_by_catalog(placeholders: set[str]) -> set[str]:
-    """哪些占位符被「生成目录里真能选的工具」用到。
+def catalog_targets() -> list[Path]:
+    """「生成目录里真能选的工具」对应的那批工作流文件。
 
     只算目录里登记的工作流：画布下拉里能选到的工具跑不起来才算阻塞；
     `workflows/canvas` 下没登记的（旧的、示例的）缺文件只是脏，不算挡路。
+    读不到目录就退回「全部 canvas 工作流」——宁可多报，别漏。
     """
     used: set[str] = set()
-    names: set[str] = set()
     try:
         sys.path.insert(0, str(ROOT))
         from app import gen_catalog  # noqa: WPS433
@@ -230,7 +245,7 @@ def used_by_catalog(placeholders: set[str]) -> set[str]:
             if isinstance(node, dict):
                 for key, value in node.items():
                     if key == "workflow" and isinstance(value, str):
-                        names.add(value)
+                        used.add(value)
                     else:
                         walk(value)
             elif isinstance(node, list):
@@ -239,17 +254,23 @@ def used_by_catalog(placeholders: set[str]) -> set[str]:
 
         walk(getattr(gen_catalog, "CATALOG", None) or [])
     except Exception:  # noqa: BLE001  目录读不到就退回「全部 canvas 工作流都算」
-        names = set()
+        used = set()
     folder = ROOT / "workflows"
-    if not names:
-        targets = [p for p in (folder / "canvas").glob("*.json") if not p.name.endswith(".config.json")]
-    else:
-        targets = []
-        for name in names:
-            path = folder / name
-            if path.is_file() and not path.name.endswith(".config.json"):
-                targets.append(path)
-    for path in targets:
+    if not used:
+        return [p for p in (folder / "canvas").glob("*.json")
+                if not p.name.endswith(".config.json")]
+    targets: list[Path] = []
+    for name in sorted(used):
+        path = folder / name
+        if path.is_file() and not path.name.endswith(".config.json"):
+            targets.append(path)
+    return targets
+
+
+def used_by_catalog(placeholders: set[str]) -> set[str]:
+    """哪些占位符被「生成目录里真能选的工具」用到。"""
+    used: set[str] = set()
+    for path in catalog_targets():
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:
@@ -258,6 +279,20 @@ def used_by_catalog(placeholders: set[str]) -> set[str]:
             if placeholder in text:
                 used.add(placeholder)
     return used
+
+
+def catalog_placeholders() -> dict[str, set[str]]:
+    """目录里的模板实际引用了哪些占位符 —— **含没配映射的那些**。"""
+    found: dict[str, set[str]] = {}
+    for path in catalog_targets():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for token in MODEL_TOKEN_RX.findall(text):
+            if is_placeholder(token):
+                found.setdefault(token, set()).add(path.name)
+    return found
 
 
 def endpoints() -> dict[str, dict]:
@@ -400,8 +435,12 @@ def main() -> int:
                 pool.append(item)
 
     report: dict = {"base": base, "mapped": len(mapping), "pool": len(pool),
-                    "inputs": len(options), "ok": [], "aligned": [], "bad": []}
+                    "inputs": len(options), "ok": [], "aligned": [], "bad": [],
+                    "unmapped": []}
     used = used_by_catalog(set(mapping))
+    report["unmapped"] = [{"placeholder": key, "used_by": sorted(files)}
+                          for key, files in sorted(catalog_placeholders().items())
+                          if key not in mapping]
     for placeholder, real in sorted(mapping.items()):
         item = {"placeholder": placeholder, "value": real,
                 "in_catalog": placeholder in used}
@@ -447,9 +486,18 @@ def main() -> int:
             print("       %s" % item["reason"])
             if item.get("hint"):
                 print("       → 最接近的是：%s" % item["hint"])
+        for item in report["unmapped"]:
+            files = item["used_by"]
+            print("  ✗ %-34s 模板在用，但默认表和 .env 里都没有" % item["placeholder"])
+            print("       ← %s%s" % ("、".join(files[:3]), "…" if len(files) > 3 else ""))
+            print("       改法：在 .env 的 SIMPLE_MODEL_MAP 里加 {\"%s\": \"<ComfyUI 里的真实文件名>\"}"
+                  % item["placeholder"])
         print("")
         print("结论：%d 条通过，%d 条提交时自动对齐，%d 条对不上（其中 %d 条会让生成目录里的工具跑不起来）"
               % (len(report["ok"]), len(report["aligned"]), len(report["bad"]), len(blockers)))
+        if report["unmapped"]:
+            print("      另有 %d 个占位符模板在用却没配映射，同样会让工具跑不起来（见上面 ✗）"
+                  % len(report["unmapped"]))
         if blockers:
             if endpoint_id:
                 print("改法：这台机器该叫什么名字，写进 data/model_maps.json 的 endpoints.%s；"
@@ -458,7 +506,7 @@ def main() -> int:
             else:
                 print("改法：把 .env 里 SIMPLE_MODEL_MAP 对应的那一条改成 ComfyUI 认的名字"
                       "（子目录用 \\\\ 分隔，整行是 JSON），改完重启服务。")
-    return 1 if blockers else 0
+    return 1 if (blockers or report["unmapped"]) else 0
 
 
 if __name__ == "__main__":

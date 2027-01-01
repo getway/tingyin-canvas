@@ -1323,9 +1323,13 @@ non_diegetic_music:
         <svg class="nd-ico-min" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
       </button>
       <div class="nd-tools">
-        <button data-nd="upload" title="媒体节点：替换内容（走版本池）&#10;生成/提示词节点：上传为参考并连线">
+        <button data-nd="upload" title="从电脑上传；同类媒体会替换当前内容，新增参考也可点击「画布素材」">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4.5 19.5h15"/></svg>
-          <span>上传</span>
+          <span>本地上传</span>
+        </button>
+        <button data-nd="pickref" title="从画布选择现有素材，添加为参考并自动连线">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 4 4 4-6 5 7"/></svg>
+          <span>画布素材</span>
         </button>
         <button data-nd="save" title="把当前最终版存进资产库（带这一版的提示词与生成参数）"
           hidden>
@@ -1681,6 +1685,7 @@ non_diegetic_music:
         paintParams(n);
       }
       else if (act === 'upload') { pickFile(n); }
+      else if (act === 'pickref') { openRefReplace(b, n, null); }
       else if (act === 'run') { runHost(n); }
       else if (act === 'cancel') { cancelHost(n, b); }
       else if (act === 'template') { await insertTemplate(n); }
@@ -1858,9 +1863,10 @@ non_diegetic_music:
       const files = [...(fileInput.files || [])];
       fileInput.value = '';
       const s = st();
-      const n = s && (s.nodes || []).find(x => x.id === ndState.host);
+      const n = s && (s.nodes || []).find(x => x.id === (ndState.uploadHost || ndState.host));
       const forceRef = ndState.addRefOnly;
       const repTarget = ndState.replaceRefTarget;
+      ndState.uploadHost = '';
       ndState.addRefOnly = false;
       ndState.replaceRefTarget = null;
       if (!files.length || !n) return;
@@ -1869,6 +1875,11 @@ non_diegetic_music:
         return;
       }
       await ingestFor(n, files[0], { forceRef });
+    });
+    fileInput.addEventListener('cancel', () => {
+      ndState.uploadHost = '';
+      ndState.addRefOnly = false;
+      ndState.replaceRefTarget = null;
     });
 
     /* 预览 / 替换浮层：Esc 关闭（capture 截住，别把 Esc 漏给画布快捷键） */
@@ -1889,6 +1900,9 @@ non_diegetic_music:
 
   /* 媒体节点（图片/素材、视频）→ 版本池替换；其它 → 上传为参考并连线 */
   function pickFile(n) {
+    ndState.uploadHost = n.id;
+    ndState.addRefOnly = false;
+    ndState.replaceRefTarget = null;
     const canReplace = n.type === 'image' || n.type === 'minimax';
     if (canReplace && window.__ab && window.__ab.replaceTarget) {
       fileInput.click();
@@ -2261,14 +2275,10 @@ non_diegetic_music:
     setHidden(preview, false);
   }
 
-  /* 参考条末尾「+」：上传一张/一段并连为本节点的参考，不替换宿主自身内容 */
+  /* 参考条末尾「+」与工具栏共用画布选择器，本地上传始终作为新增参考。 */
   function pickRefFile() {
-    if (!window.__ab || !window.__ab.uploadOne) {
-      toast('资产桥组件未加载，无法添加参考', true);
-      return;
-    }
-    ndState.addRefOnly = true;
-    fileInput.click();
+    const n = ((st() || {}).nodes || []).find(x => x.id === ndState.host);
+    openRefReplace(dock.querySelector('[data-nd="addref"]'), n, null);
   }
 
   /* 「存资产」只在真有产物时出现：空节点点了也只会报「还没有可保存的媒体」。
@@ -3002,13 +3012,16 @@ non_diegetic_music:
       if (e.target.closest && e.target.closest('[data-rr-upload]')) {
         if (!window.__ab || !window.__ab.uploadOne) { toast('资产桥组件未加载', true); return; }
         ndState.replaceRefTarget = refRep.target;
+        ndState.addRefOnly = !refRep.target;
+        ndState.uploadHost = refRep.hostId;
         closeRefReplace();
         fileInput.click();
         return;
       }
       const btn = e.target.closest && e.target.closest('[data-rr-pick]');
-      if (btn && !btn.disabled && refRep.hostId && refRep.target) {
-        replaceDockRef(refRep.hostId, refRep.target, btn.dataset.rrPick);
+      if (btn && !btn.disabled && refRep.hostId) {
+        if (refRep.target) replaceDockRef(refRep.hostId, refRep.target, btn.dataset.rrPick);
+        else addDockRef(refRep.hostId, btn.dataset.rrPick);
       }
     });
     document.body.appendChild(refRepEl);
@@ -3017,7 +3030,7 @@ non_diegetic_music:
 
   function refReplaceCandidates(hostId, targetRef, query) {
     const s = st();
-    if (!s || !hostId || !targetRef) return [];
+    if (!s || !hostId) return [];
     const ab = window.__ab;
     const refsNow = refListOf(hostId);
     const linkedCodeBySrc = new Map();
@@ -3028,28 +3041,35 @@ non_diegetic_music:
       if (!nd || nd.id === hostId) return;
       if (window.__longform && window.__longform.isLongform && window.__longform.isLongform(nd)) return;
       if (ab && ab.wouldCycle && ab.wouldCycle(s, nd.id, hostId)) return;
-      const items = nodeMediaItems(nd).filter(m => m.kind === targetRef.kind);
+      let media = nodeMediaItems(nd);
+      if (!media.length && ab && ab.nodeFinalUrl) {
+        const url = ab.nodeFinalUrl(nd);
+        if (url) media = [{ url, kind: guessMediaKindByUrl(url, kindOf(nd)) }];
+      }
+      const items = media.filter(m => !targetRef || m.kind === targetRef.kind);
       if (!items.length) return;
       const first = items[0];
       const name = nodeDisplayName(nd, first.url);
       if (q && (name + ' ' + nd.id).toLowerCase().indexOf(q) < 0) return;
-      const isCurrent = nd.id === targetRef.srcId;
-      const otherCode = !isCurrent ? (linkedCodeBySrc.get(nd.id) || '') : '';
-      out.push({ id: nd.id, name, url: first.url, kind: targetRef.kind, isCurrent, otherCode });
+      const isCurrent = !!targetRef && nd.id === targetRef.srcId;
+      const linked = refsNow.find(r => r.url === first.url);
+      const otherCode = !isCurrent ? (linkedCodeBySrc.get(nd.id) || (linked && linked.code) || '') : '';
+      out.push({ id: nd.id, name, url: first.url, kind: first.kind, isCurrent, otherCode });
     });
     return out;
   }
 
   function renderRefReplaceList() {
-    if (!refRep.open || !refRepEl || !refRep.target) return;
+    if (!refRep.open || !refRepEl) return;
     const listEl = refRepEl.querySelector('.nd-rr-list');
     if (!listEl) return;
     const cands = refReplaceCandidates(refRep.hostId, refRep.target, refRep.query);
     if (!cands.length) {
-      const kn = MENTION_SHORT[refRep.target.kind] || '素材';
+      const kn = MENTION_SHORT[(refRep.target || {}).kind] || '素材';
       listEl.innerHTML = `<div class="nd-rr-empty">${refRep.query
         ? `没有匹配「${esc(refRep.query)}」的${kn}素材卡`
-        : `画布里暂时没有其它可替换的${kn}素材卡，可直接点下方「上传本地替换」`}</div>`;
+        : `画布里暂时没有可选的${kn}，可点击下方按钮从电脑上传`}</div>`;
+      placeRefReplace();
       return;
     }
     listEl.innerHTML = cands.map(c => {
@@ -3061,7 +3081,7 @@ non_diegetic_music:
       let actHtml;
       if (c.isCurrent) actHtml = '<span class="nd-rr-badge">当前</span>';
       else if (c.otherCode) actHtml = `<span class="nd-rr-badge">已连 ${esc(c.otherCode)}</span>`;
-      else actHtml = `<button type="button" class="nd-rr-go" data-rr-pick="${esc(c.id)}">替换 + 连线</button>`;
+      else actHtml = `<button type="button" class="nd-rr-go" data-rr-pick="${esc(c.id)}">${refRep.target ? '替换 + 连线' : '添加参考'}</button>`;
       return `<div class="nd-rr-item${c.isCurrent || c.otherCode ? ' is-dim' : ''}">`
         + `<span class="nd-rr-th">${th}</span>`
         + `<span class="nd-rr-meta"><b class="nd-rr-name" title="${esc(c.name)}">${esc(c.name)}</b>`
@@ -3089,7 +3109,10 @@ non_diegetic_music:
   }
 
   function openRefReplace(anchorEl, hostNode, targetRef) {
-    if (!hostNode || !targetRef) return;
+    if (!hostNode) return;
+    if (window.__longform && window.__longform.isChild && window.__longform.isChild(hostNode)) {
+      toast('分镜段的参考素材在导演台里改', true); return;
+    }
     closeMention();
     closeParamPop();
     const box = refRepEnsure();
@@ -3098,9 +3121,11 @@ non_diegetic_music:
     refRep.target = targetRef;
     refRep.anchor = anchorEl || null;
     refRep.query = '';
+    const adding = !targetRef;
+    targetRef = targetRef || {};
     const kn = MENTION_SHORT[targetRef.kind] || '素材';
     const tag = targetRef.kind === 'video' ? 'Video' : targetRef.kind === 'audio' ? 'Audio' : 'Picture';
-    const th = targetRef.kind === 'image'
+    const th = adding ? '<span class="nd-mi-ico">＋</span>' : targetRef.kind === 'image'
       ? `<img src="${esc(thumbUrl(targetRef.url, 96))}" alt="" draggable="false" onerror="this.onerror=null;this.src='${esc(targetRef.url)}'">`
       : targetRef.kind === 'video'
         ? `<img src="${esc(thumbUrl(targetRef.url, 96))}" alt="" draggable="false" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><span class="nd-mi-ico" style="display:none">▶</span>`
@@ -3108,20 +3133,42 @@ non_diegetic_music:
     box.innerHTML =
       `<div class="nd-rr-head">`
       + `<span class="nd-rr-cur">${th}<em>${esc(targetRef.code)}</em></span>`
-      + `<div class="nd-rr-hinfo"><b>替换 ${esc(targetRef.code)} 参考</b>`
-      + `<p>选画布里的${kn}素材卡，替换后自动连线；${esc(targetRef.code)} 编号与提示词引用不变</p></div>`
+      + `<div class="nd-rr-hinfo"><b>${adding ? '从画布添加参考素材' : `替换 ${esc(targetRef.code)} 参考`}</b>`
+      + `<p>${adding ? '选择已有素材后自动连线，可继续添加多张；也可从电脑上传' : `选画布里的${kn}素材卡，替换后自动连线；${esc(targetRef.code)} 编号与提示词引用不变`}</p></div>`
       + `<button type="button" class="nd-rr-x" data-rr-close="1" title="关闭">×</button>`
       + `</div>`
       + `<div class="nd-rr-search"><input type="text" class="nd-rr-q" placeholder="搜索素材名 / 卡片 ID" autocomplete="off" spellcheck="false"></div>`
       + `<div class="nd-rr-list"></div>`
       + `<div class="nd-rr-foot">`
-      + `<span>旧素材卡保留在画布上，只断开它与当前节点的连线；提示词里的 &lt;${tag} n&gt; 不改写</span>`
-      + `<button type="button" class="nd-rr-up" data-rr-upload="1">＋ 上传替换</button>`
+      + `<span>${adding ? '复用原素材卡，不重复创建；已连接的素材会显示编号' : `旧素材卡保留在画布上，只断开它与当前节点的连线；提示词里的 &lt;${tag} n&gt; 不改写`}</span>`
+      + `<button type="button" class="nd-rr-up" data-rr-upload="1">${adding ? '从电脑上传' : '＋ 上传替换'}</button>`
       + `</div>`;
     box.hidden = false;
     renderRefReplaceList();
     const qInput = box.querySelector('.nd-rr-q');
     if (qInput) qInput.focus();
+  }
+
+  function addDockRef(hostId, sourceId) {
+    const s = st(), ab = window.__ab;
+    const host = s && (s.nodes || []).find(n => n.id === hostId);
+    if (!host || !ab || !ab.linkNodes) return false;
+    if (window.__longform && window.__longform.isChild && window.__longform.isChild(host)) return false;
+    const candidate = refReplaceCandidates(hostId, null, '').find(c => c.id === sourceId);
+    if (!candidate || candidate.otherCode) {
+      toast('该素材已连接或当前不可用，请选择其它素材', true); return false;
+    }
+    const reason = ab.linkNodes(s, sourceId, hostId);
+    if (reason) { toast(reason, true); return false; }
+    lastRefSig = null;
+    lastBarSig = null;
+    paintRefStrip();
+    paintRefConflict(host);
+    if (window.__h3 && window.__h3.render) window.__h3.render();
+    scheduleSaveSafe();
+    renderRefReplaceList();
+    toast(`已添加参考：${candidate.name}`);
+    return true;
   }
 
   function closeRefReplace() {
@@ -3237,7 +3284,7 @@ non_diegetic_music:
       return `<span class="nd-ref nd-ref-${r.kind}" draggable="${lfChild ? 'false' : 'true'}" data-nd="ref" data-url="${esc(r.url)}" data-kind="${r.kind}"`
         + ` data-idx="${r.index}" data-code="${r.code}" title="${esc(title)}">${inner}<em>${r.code}</em>${dur}${acts}</span>`;
     }).join('')
-      + (lfChild ? '' : '<button class="nd-ref-add" data-nd="addref" title="添加参考：上传一张/一段并连到本节点">+</button>');
+      + (lfChild ? '' : '<button class="nd-ref-add" data-nd="addref" title="添加参考：从画布选择或从电脑上传">+</button>');
     scheduleDurFill();
   }
 
@@ -4898,12 +4945,14 @@ non_diegetic_music:
     const wrap = dock.querySelector('.nd-prompt-wrap');
     const refbar = dock.querySelector('.nd-refbar');
     const upload = dock.querySelector('[data-nd="upload"]');
+    const pickref = dock.querySelector('[data-nd="pickref"]');
     const tpl = dock.querySelector('[data-nd="template"]');
     const size = dock.querySelector('[data-nd="size"]');
     const run = dock.querySelector('[data-nd="run"]');
     if (wrap) setHidden(wrap, promptless);
     if (promptless && refbar) setHidden(refbar, true);
     if (upload) setHidden(upload, promptless);
+    if (pickref) setHidden(pickref, promptless || !!(window.__longform && window.__longform.isChild && window.__longform.isChild(n)));
     if (tpl) {
       setHidden(tpl, promptless);
       /* 按钮文字都叫「模板」，插什么得跟节点走：图片是静态画面（无时长/台词/
@@ -7530,7 +7579,7 @@ non_diegetic_music:
     paintParams,
     setLarge, isLarge: () => ndState.large,
     refListOf, paintRefStrip, previewRef, closePreview, insertRefToPrompt, thumbUrl,
-    removeDockRef, replaceDockRef, openRefReplace, closeRefReplace,
+    removeDockRef, replaceDockRef, addDockRef, refReplaceCandidates, openRefReplace, closeRefReplace,
     openMention, closeMention, mentionState: () => mention,
     paintRefConflict, confirmRefConflict,
     host: () => ndState.host,

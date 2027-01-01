@@ -355,7 +355,33 @@ function makeMiniEl(tag) {
         '资产库上画布连线后应插入 <Picture 4>，实际：' + promptTa.value);
       assert.ok(renderedCount > 0 && savedCount > 0, '改动应触发渲染与存盘');
       console.log('[PASS] 6. @ 菜单选中资产库条目自动落卡连线、保持宿主选中并插入编号验证通过');
-      console.log('ALL 6 PROBES PASSED');
+
+      // 2h. 画布素材选择器新增参考：复用原卡，保留提示词，拒绝重复 URL、自连与循环。
+      state.nodes.push({ ...state.nodes.find(x => x.id === 'img4'), id: 'duplicate4' });
+      sandbox.__ab.wouldCycle = (s, from, to) => from === to || from === 'txt1';
+      const beforeAddCount = state.nodes.length;
+      const beforeAddPrompt = sandbox.__h3.promptOf(vid1);
+      const candidates = nd.refReplaceCandidates('vid1', null, '换龙袍');
+      assert.strictEqual(candidates.length, 2, '按名称搜索应列出两张同源素材卡');
+      nd.openRefReplace(makeMiniEl('button'), vid1, null);
+      const picker = createdEls.find(x => x.className === 'nd-refrep');
+      assert.ok(picker && !picker.hidden, '没有已有参考也能打开新增选择器');
+      assert.ok(picker.innerHTML.includes('从画布添加参考素材'));
+      assert.ok(picker.innerHTML.includes('从电脑上传'));
+      assert.ok(!picker.innerHTML.includes('undefined'));
+      assert.strictEqual(nd.addDockRef('vid1', 'img4'), true);
+      assert.strictEqual(state.nodes.length, beforeAddCount, '选择已有素材不能重复创建节点');
+      assert.strictEqual(sandbox.__h3.promptOf(vid1), beforeAddPrompt, '新增参考不得覆盖提示词');
+      const linksAfterAdd = state.connections.length;
+      assert.strictEqual(nd.addDockRef('vid1', 'img4'), false);
+      assert.strictEqual(nd.addDockRef('vid1', 'duplicate4'), false, '同 URL 素材不能重复引用');
+      assert.strictEqual(nd.addDockRef('vid1', 'vid1'), false);
+      assert.strictEqual(nd.addDockRef('vid1', 'txt1'), false);
+      assert.strictEqual(state.connections.length, linksAfterAdd);
+      assert.strictEqual(nd.refListOf('vid1').slice(-1)[0].code, 'P5');
+      assert.strictEqual(state.selId, 'vid1');
+      console.log('[PASS] 7. 画布素材新增参考、名称搜索、复用原卡与重复连线防护通过');
+      console.log('ALL 7 PROBES PASSED');
     } catch (e) {
       console.error(e);
       process.exit(1);

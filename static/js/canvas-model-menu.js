@@ -3412,7 +3412,7 @@
     return read.then(function () {
       var msg = '「' + ctx.label + '」这条外部渠道没跑通：\n' + detail + '\n\n' +
         '要不要改用本机模板（画布原本的工作流）重新执行？\n' +
-        '本机模板的画面风格与外部模型不同，但一定能跑。';
+        '本机执行需要先配置好本地引擎、模型和工作流，生成效果也可能不同。';
       return askDialog({ title: '外部渠道不可用', message: msg,
                          okText: '改用本机执行', cancelText: '先不跑' });
     }).then(function (go) {
@@ -3424,11 +3424,11 @@
     });
   }
 
-  /* 轮询期间失败：只提示并切回本机模板，是否重跑交给用户 */
+  /* 轮询期间失败：保留原模型，用户确认后才切回本机模板，是否重跑交给用户。 */
   function offerSwitch(info, detail) {
     var msg = '「' + (info.label || info.modelId) + '」生成失败：\n' +
       (detail || '对方没有返回失败原因') + '\n\n' +
-      '已切回本机模板（画布原本的工作流），点「生成」即可在本机重跑。';
+      '当前保留原模型。也可以切换本机模板，需先配置好本地引擎、模型和工作流。';
     askDialog({ title: '外部渠道生成失败', message: msg,
                 okText: '切回本机模板', cancelText: '保留原选择' })
       .then(function (ok) { if (ok) switchToBuiltin(info.nodeId); });

@@ -1,7 +1,7 @@
 {
   "schema": "full-suite/v1",
   "version": "0.1",
-  "updated": "2026-12-27",
+  "updated": "2027-01-02",
   "doc": "tests/全功能测试规划.md",
   "verdicts": ["PASS", "FAIL", "SKIP", "N/A"],
   "ops": ["eq", "ne", "in", "contains", "match", "range", "exists"],
@@ -15,6 +15,21 @@
   },
   "cost_policy": {"per_case_money": 0.1, "per_round_money": 0.5},
   "areas": [
+    {
+      "code": "REF", "layer": "L2", "title": "画布参考素材选择", "budget": 45, "state": "partial",
+      "cases": [
+        {"id": "FT-REF-01", "entry": "cmd:node tests/probe_dock_ref_mention_and_lipsync.js", "setup": "E0", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "画布新增参考复用原卡、保留提示词与选中态，拒绝重复、自连和循环；替换保留编号",
+         "cost": {"sec": 2, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-REF-01.txt",
+         "auto": "existing:tests/probe_dock_ref_mention_and_lipsync.js"},
+        {"id": "FT-REF-02", "entry": "cmd:python tests/test_canvas_reference_picker_browser.py", "setup": "E2", "input": {},
+         "expect": [{"target": "exit", "op": "eq", "value": 0}],
+         "judge": "真实点击、搜索、上传时切换宿主、保存刷新与 1280x720 弹层定位",
+         "cost": {"sec": 30, "gpu": false, "money": 0}, "evidence": "data/tmp/full-suite/<run>/FT-REF-02.txt",
+         "auto": "existing:tests/test_canvas_reference_picker_browser.py"}
+      ]
+    },
     {
       "code": "LFR", "layer": "L2", "title": "导演台提示词与生成模式", "budget": 45, "state": "covered",
       "cases": [

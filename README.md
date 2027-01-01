@@ -14,12 +14,40 @@
 
 生图、生视频、对口型、配音、修图，都在同一张画布上完成：
 
-- **生图** —— 文生图、参考图生图、多图编辑、局部重绘、元素移除、扩图。
-- **生视频** —— 文生视频、图生视频，单镜最长 15 秒自带音轨，最多挂 9 张参考图。
-- **对口型** —— 数字人按音频对嘴，唱段、对白都行；长片按段接续，导演台里调节奏、预览衔接、合片。
-- **配音** —— 文字设计音色，或用一段录音克隆声音；对白、自白、旁白分开标注。
-- **动作迁移** —— 用参考视频指定动作，用角色图指定人物。
-- **修图与放大** —— 超分、高清修复右键即用，结果落在新节点上，原图不动。
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/canvas-v030.webp" alt="分镜台上参考图连线到镜头，节点上直接出图">
+      <br><b>生图</b> —— 文生图、参考图生图、多图编辑、局部重绘、元素移除、扩图。
+    </td>
+    <td width="50%">
+      <img src="docs/images/demo-gen-progress.gif" alt="节点上显示排队、采样进度与预览">
+      <br><b>生视频</b> —— 文生视频、图生视频，单镜最长 15 秒自带音轨，最多挂 9 张参考图。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/director-v030.webp" alt="长视频导演台分段预览与合片">
+      <br><b>对口型</b> —— 数字人按音频对嘴，唱段、对白都行；长片按段接续，导演台调节奏、预览衔接、合片。
+    </td>
+    <td width="50%">
+      <img src="docs/images/voice-design-v030.webp" alt="用文字描述声线生成音色">
+      <br><b>配音</b> —— 文字设计音色，对白、自白、旁白分开标注。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/voice-clone-v030.webp" alt="用参考音频克隆音色">
+      <br><b>声音克隆</b> —— 传一段授权录音，克隆出同款音色，换台词照样念。
+    </td>
+    <td width="50%">
+      <img src="docs/images/demo-ai-focus.gif" alt="AI 助手把画布定位到指定镜头">
+      <br><b>AI 助手</b> —— 侧栏说一句话，画布跳到对应镜头，也能帮你建分镜、连素材。
+    </td>
+  </tr>
+</table>
+
+**动作迁移与修图放大** —— 用参考视频指定动作、角色图指定人物；超分、高清修复右键即用，结果落在新节点上，原图不动。
 
 ## 平台优势
 
@@ -37,15 +65,7 @@
 [试听音色设计](static/demo/audio/voicedesign-sample.mp3) · [试听声音克隆](static/demo/audio/voiceclone-sample.mp3) · [查看画布与导演台用法](docs/CANVAS.md)
 
 <details>
-<summary><b>查看界面与操作演示</b> · 分镜台、导演台、配音与生成过程</summary>
-
-| 分镜台 | 长视频导演台 |
-| :---: | :---: |
-| ![分镜台上的素材与镜头连线](docs/images/canvas-v030.webp) | ![导演台分段预览与合片](docs/images/director-v030.webp) |
-| **音色设计** | **声音克隆** |
-| ![用文字描述声线](docs/images/voice-design-v030.webp) | ![用参考音频克隆音色](docs/images/voice-clone-v030.webp) |
-| **AI 助手定位镜头** | **节点实时预览** |
-| ![助手将画布定位到指定镜头](docs/images/demo-ai-focus.gif) | ![节点显示排队、采样与预览](docs/images/demo-gen-progress.gif) |
+<summary><b>更多界面</b> · 工作台、画布全景、主题与云端 GPU</summary>
 
 [工作台](docs/images/home-v030.webp) · [画布全景](docs/images/canvas-overview-v030.webp) · [外观设置](docs/images/theme-v030.webp) · [主题切换演示](docs/images/demo-theme-flow.gif) · [云端 GPU](docs/images/cloud-gpu-v030.webp)
 

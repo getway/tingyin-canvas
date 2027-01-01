@@ -187,7 +187,7 @@ class ClientTests(Isolated):
 class StoreTests(Isolated):
     def test_defaults_and_load_tolerance(self):
         cfg = xgy_store.load()
-        self.assertEqual(cfg["image_id"], "bde10520-b973-44de-bdad-e49d3581f662")
+        self.assertEqual(cfg["image_id"], "a346eae7-787a-48a7-be70-5d4fcf8244ae")
         self.assertEqual(cfg["gpu_priority"], [m["id"] for m in GPU_MODELS])
         self.assertEqual(cfg["system_disk_expand_size"], 21474836480)
         self.assertFalse(cfg["system_disk_expand"])  # 默认不扩容，防有卡被挡
@@ -304,8 +304,10 @@ class StoreTests(Isolated):
         self.assertTrue(all(p["image_type"] == "community" for p in ids.values()))
         # 镜像费按平台登记（v2 ¥0.20、v3 ¥0.10），不再全按 ¥0.20 算
         self.assertEqual((ids["v2"]["price"], ids["v3"]["price"]), (0.2, 0.1))
-        self.assertEqual(xgy_store.load()["image_id"], ids["v2"]["image_id"])
+        self.assertEqual(xgy_store.load()["image_id"], ids["v3"]["image_id"])
+        self.assertIn(ids["v3"]["image_id"], pub["links"]["image_page"])
         self.assertIn(ids["v3"]["image_id"], pub["links"]["image_page_v3"])
+        self.assertIn(ids["v2"]["image_id"], pub["links"]["image_page_v2"])
 
 
 def all_enabled_config():

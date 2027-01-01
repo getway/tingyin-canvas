@@ -23,10 +23,10 @@ _GPU_IDS = [m["id"] for m in GPU_MODELS]
 # 内置已知镜像（唯一真源）：详情页地址 https://www.xiangongyun.com/image/detail/<image_id>。
 # 平台开放 API 没有公开镜像搜索接口，已知镜像在这里枚举，前端点按钮直接填入。
 IMAGE_PRESETS = [  # hardcode-ok: 平台无公开镜像索引，已知内置镜像是唯一数据源（public() 下发）
+    {"id": "v3", "label": "听音画布 v3", "price": 0.1,
+     "image_id": "a346eae7-787a-48a7-be70-5d4fcf8244ae", "image_type": "community"},
     {"id": "v2", "label": "听音画布集成版 v2", "price": 0.2,
      "image_id": "bde10520-b973-44de-bdad-e49d3581f662", "image_type": "community"},
-    {"id": "v3", "label": "听音画布 v3（dev 体验版）", "price": 0.1,
-     "image_id": "a346eae7-787a-48a7-be70-5d4fcf8244ae", "image_type": "community"},
 ]
 
 DEFAULTS: dict = {
@@ -357,13 +357,13 @@ _PRESETS = [
     {"id": "large_vram", "label": "大显存优先（48G → 4090 → 4090 D）",
      "gpu_priority": [_GPU_IDS[2], _GPU_IDS[1], _GPU_IDS[0]]},
 ]
+_IMG_BASE = "https://www.xiangongyun.com/image/detail/"
 _LINKS = {
     "register": "https://www.xiangongyun.com/register/F5ITKQ",
     "token_page": "https://www.xiangongyun.com/console/user/accesstoken?r=F5ITKQ",
-    "image_page": ("https://www.xiangongyun.com/image/detail/"
-                   + IMAGE_PRESETS[0]["image_id"] + "?r=F5ITKQ"),
-    "image_page_v3": ("https://www.xiangongyun.com/image/detail/"
-                      + IMAGE_PRESETS[1]["image_id"] + "?r=F5ITKQ"),
+    "image_page": f"{_IMG_BASE}{IMAGE_PRESETS[0]['image_id']}?r=F5ITKQ",
+    "image_page_v3": f"{_IMG_BASE}{IMAGE_PRESETS[0]['image_id']}?r=F5ITKQ",
+    "image_page_v2": f"{_IMG_BASE}{IMAGE_PRESETS[1]['image_id']}?r=F5ITKQ",
     "recharge": "https://www.xiangongyun.com/console?r=F5ITKQ",
     "console": "https://www.xiangongyun.com/?r=F5ITKQ",
     "console_instances": "https://www.xiangongyun.com/console/instance?r=F5ITKQ",

@@ -11,15 +11,16 @@
   var FALLBACK_LINKS = {
     register: 'https://www.xiangongyun.com/register/F5ITKQ',
     token_page: 'https://www.xiangongyun.com/console/user/accesstoken?r=F5ITKQ',
-    image_page: 'https://www.xiangongyun.com/image/detail/bde10520-b973-44de-bdad-e49d3581f662?r=F5ITKQ',
+    image_page: 'https://www.xiangongyun.com/image/detail/a346eae7-787a-48a7-be70-5d4fcf8244ae?r=F5ITKQ',
     image_page_v3: 'https://www.xiangongyun.com/image/detail/a346eae7-787a-48a7-be70-5d4fcf8244ae?r=F5ITKQ',
+    image_page_v2: 'https://www.xiangongyun.com/image/detail/bde10520-b973-44de-bdad-e49d3581f662?r=F5ITKQ',
     recharge: '',
     console_instances: 'https://www.xiangongyun.com/console/instance?r=F5ITKQ'
   };
   /* 内置已知镜像兜底（与服务端 xgy_store.IMAGE_PRESETS 同一组；config 回来以服务端为准） */
   var FALLBACK_IMAGE_PRESETS = [ // hardcode-ok: 服务端 IMAGE_PRESETS 的前端兜底，config 回来即被覆盖
-    { id: 'v2', label: '听音画布集成版 v2', image_id: 'bde10520-b973-44de-bdad-e49d3581f662', image_type: 'community' },
-    { id: 'v3', label: '听音画布 v3（dev 体验版）', image_id: 'a346eae7-787a-48a7-be70-5d4fcf8244ae', image_type: 'community' }
+    { id: 'v3', label: '听音画布 v3', image_id: 'a346eae7-787a-48a7-be70-5d4fcf8244ae', image_type: 'community' },
+    { id: 'v2', label: '听音画布集成版 v2', image_id: 'bde10520-b973-44de-bdad-e49d3581f662', image_type: 'community' }
   ];
   var PHASE_LABEL = {
     grabbing: '抢卡中', queued: '排队中', pending: '等待中', deploying: '部署中',
@@ -100,6 +101,7 @@
       token_page: l.token_page || FALLBACK_LINKS.token_page,
       image_page: l.image_page || FALLBACK_LINKS.image_page,
       image_page_v3: l.image_page_v3 || FALLBACK_LINKS.image_page_v3,
+      image_page_v2: l.image_page_v2 || FALLBACK_LINKS.image_page_v2,
       recharge: l.recharge || FALLBACK_LINKS.recharge,
       console_instances: l.console_instances || FALLBACK_LINKS.console_instances
     };
@@ -317,7 +319,7 @@
         + '<div class="xgy-steps">'
         + '<div><b>1.</b> <a class="xgy-link" href="' + esc(lk.register) + '" target="_blank" rel="noopener">注册仙宫云账号</a>并充值（新用户额度以平台为准）</div>'
         + '<div><b>2.</b> 到 <a class="xgy-link" href="' + esc(lk.token_page) + '" target="_blank" rel="noopener">访问令牌页</a>创建一个令牌，粘贴到下面保存</div>'
-        + '<div><b>3.</b> 回到本页点「一键抢卡部署」；镜像配置已内置 <a class="xgy-link" href="' + esc(lk.image_page) + '" target="_blank" rel="noopener">听音画布集成版 v2</a> 与 <a class="xgy-link" href="' + esc(lk.image_page_v3) + '" target="_blank" rel="noopener">听音画布 v3（dev 体验版）</a>，不用自己装环境</div>'
+        + '<div><b>3.</b> 回到本页点「一键抢卡部署」；镜像配置已内置 <a class="xgy-link" href="' + esc(lk.image_page) + '" target="_blank" rel="noopener">听音画布 v3</a>（默认）与 <a class="xgy-link" href="' + esc(lk.image_page_v2) + '" target="_blank" rel="noopener">听音画布集成版 v2</a>，不用自己装环境</div>'
         + '</div>'
         + tokenRowHtml(true)
         + '<p class="xgy-note">令牌只保存在本机服务端、只用于调用仙宫云接口，本页不会回显明文。</p>';

@@ -695,7 +695,7 @@
 
   /* ================= 仙宫云 ================= */
   var API = 'https://api.xiangongyun.com';
-  var DEFAULT_IMAGE_ID = 'bde10520-b973-44de-bdad-e49d3581f662'; // 听音画布集成版(v2)
+  var DEFAULT_IMAGE_ID = 'a346eae7-787a-48a7-be70-5d4fcf8244ae'; // 听音画布 v3
   var GPUS = [
     { id: 'NVIDIA GeForce RTX 4090 D', label: 'RTX 4090 D 24G', price: 1.99 },
     { id: 'NVIDIA GeForce RTX 4090', label: 'RTX 4090 24G', price: 2.59 },
@@ -1293,7 +1293,7 @@
           ? { id: manual, name: '手动镜像', type: 'private', dc: 1 }
           : pickImage(rows(imgData));
         if (!image) {
-          image = { id: DEFAULT_IMAGE_ID, name: '听音画布集成版(v2) 内置', type: 'private', dc: 1 };
+          image = { id: DEFAULT_IMAGE_ID, name: '听音画布 v3 内置', type: 'community', dc: 1 };
           log('镜像列表没找到听音云端版，用内置云端版镜像尝试');
         } else {
           log('云端版镜像：' + image.name);

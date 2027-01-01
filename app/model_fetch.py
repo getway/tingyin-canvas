@@ -29,7 +29,7 @@ from urllib.parse import urlparse, urlunparse
 
 import httpx
 
-from . import config, dependency_check, workflow_probe
+from . import config, dependency_check, proxy_env, workflow_probe
 
 LOCK = threading.RLock()
 JOBS: dict[str, dict] = {}
@@ -264,8 +264,11 @@ def _stream(job_id: str, url: str, part: Path) -> None:
     """断点续传写 .part；服务器不支持 Range（回 200）就从零写。"""
     offset = part.stat().st_size if part.is_file() else 0
     headers = {"Range": f"bytes={offset}-"} if offset else {}
+    # 代理口径同 app/proxy_env.py：回环直连、远端走系统代理；
+    # 不用 trust_env 默认值（NO_PROXY 含 [::1] 时 httpx 解析会崩）
     with httpx.stream("GET", url, headers=headers, timeout=TIMEOUT,
-                      follow_redirects=True) as response:
+                      follow_redirects=True,
+                      **proxy_env.httpx_kwargs(url)) as response:
         response.raise_for_status()
         resume = offset > 0 and response.status_code == 206
         total = int(response.headers.get("content-length") or 0)

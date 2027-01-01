@@ -1,9 +1,9 @@
-# 默认模板：装完就能跑的那 13 个
+# 默认模板：装完就能跑的那 14 个
 
-安装包带 **13 个**内置模板：8 个图片（Qwen-Image 2.1 五件套 + MOSS 文生图 + 两套本地超分）+ 5 个视频（MiniMax H3）。  
+安装包带 **14 个**内置模板：8 个图片（Qwen-Image 2.1 五件套 + MOSS 文生图 + 两套本地超分）+ 6 个视频（MiniMax H3）。  
 图片共用一套权重走完「生成 → 编辑 → 重绘 → 扩图 → 消除」，超分两档：ESRGAN 只要一个权重，
 VOSR2 + SeedVR2 要整合包里那套高清修复权重；  
-视频共用 H3 底模走完「参考生视频 → 满血单采 → 对口型 → 段间接续」。
+视频共用 H3 底模走完「参考生视频 → 满血单采 → 对口型 → 段间接续 → 首帧图生视频」。
 这些条目的依赖都在 ComfyUI 整合包里带齐；自己配 ComfyUI 的按第三节装插件、第四节对权重。
 
 **其中 5 条是「节点工具」不是「生成模型」**：局部重绘、元素移除、扩图、ESRGAN 超分、VOSR2 超分。
@@ -11,7 +11,7 @@ VOSR2 + SeedVR2 要整合包里那套高清修复权重；
 不进选模型下拉 —— 下拉是「换一个模型重新生成」，它们是「对这一张图做一道处理」。
 目录里用 `tool: "image"` 标记，前端据此过滤（`canvas-model-menu.js`）。
 
-源码仓库与安装包一致，`workflows/canvas/` 里**只有这 13 套**。
+源码仓库与安装包一致，`workflows/canvas/` 里**只有这 14 套**。
 作者的实验模板（MV、语音克隆、H3 二采升格、私有分镜工程等）已挪到
 `workflows/_local/`——下划线目录不参与工作流列表、也不进版本库，需要时再手动挪回。
 原因见最后一节。
@@ -50,23 +50,29 @@ VOSR2 + SeedVR2 要整合包里那套高清修复权重；
 
 ---
 
-## 二、视频五件套（MiniMax H3）
+## 二、视频六件套（MiniMax H3）
 
 H3 的参考生视频是这套产品的视频主链路：一个底模 + 一个加速 LoRA，靠「参考槽」决定  
 人物、场景、镜头，靠「时长」按 17k+5 的帧网格换算。
 
 | 模板                                            | 玩法                               | 参考槽                           | 需要额外插件                                                   |
 | --------------------------------------------- | -------------------------------- | ----------------------------- | -------------------------------------------------------- |
-| `WF-13-h3-lossless-canvas`（无损融合 · 单采满血 1.0MP） | **画布默认视频模板**。一次成片，带音轨            | 图 9 / 视频 3 / 音频 3             | `comfyui-videohelpersuite`                               |
+| `WF-13-h3-lossless-canvas`（无损融合 · 单采满血 1.0MP） | **画布默认视频模板**。一次成片，带音轨；可选「二采升格」开关（默认关） | 图 9 / 视频 3 / 音频 3 | `comfyui-videohelpersuite`；开二采升格时另需 `Comfyui_Minimax_h3_latent_Upscaler`（可选） |
 | `H3-02_通用模板_单采`（满血 5 图 · 单采 0.7MP）            | 对齐官方满血 API 的采样链，短耗时、批量草稿         | 图 5                           | 无（原生 `CreateVideo` + `SaveVideo`）                        |
 | `WF-14-h3-lipsync-canvas`（口型贴轨）               | 一条音频驱动口型，音频原样保留（`lock_source`）   | 图 3 + 驱动音频 1                  | `comfyui-minimax-h3-audio-T8`、`comfyui-videohelpersuite` |
 | `WF-15-h3-anchor-continuation`（段间锚点接续）        | 取上一段尾部帧钉进 latent，解码后裁掉前缀，接缝免二次裁切 | 图 9 / 视频 3 / 音频 3 + **接续源视频** | `ComfyUI-MiniMaxH3-Myang`、`comfyui-videohelpersuite`     |
 | `WF-16-h3-lipsync-anchor`（口播锚点接续）             | 边接上一段边对口型：两条链路同时生效               | 图 3 + 驱动音频 + **接续源视频**        | 上面两个都要                                                   |
+| `H3-04_首帧图生视频_4步`（首帧图生视频 · 4 步 turbo）      | 首帧图必填、尾帧可选；原生 H3 图生视频链，4 步出片（fl2va 底模 + 4 步 turbo LoRA） | 首帧 1 + 尾帧 1（可选）                       | 无（原生 `CreateVideo` + `SaveVideo`）                        |
 
 三条使用约定，都是踩过坑写进去的：
 
-1. **「单采」= 一次采样直接出片**，不做二采拼分辨率。要更高分辨率走仓库里未分发的  
-   `H3-03`（二采升格），代价是两倍耗时与额外 upscaler 权重。
+1. **「单采」默认 = 一次采样直接出片**（1.0MP）。无损融合模板上另有一个可选开关
+   **「二采升格」**（`upscale_enabled`，默认**关**）：开 = 一采 6 步后用
+   `MinimaxH3LatentUpscaler3D` 把 latent 放大 1.5× 再二采 4 步，画面更细，实测约
+   1.7× 耗时；需要 `Comfyui_Minimax_h3_latent_Upscaler` 节点包与
+   `model-weights-8`（`minimax_h3_latent_upscaler_3d_fp16.safetensors`，放
+   `models/latent_upscale_models/`）。缺节点包时整条二采链在组装阶段自动旁路，退回
+   单采原样，不报错。仓库里另有未分发的独立模板 `H3-03`（二采升格）可作对照。
    **「满血」= 采样参数对齐官方 API**；两条满血路线的区别只在分辨率档：
    无损融合 1.0MP（出正片）、满血 5 图 0.7MP（出草稿、批量快）。
 2. **口型模板必须挂驱动音频**，不挂会在提交前直接报「缺少必填素材：口型驱动音频」，  
@@ -89,6 +95,7 @@ H3 的参考生视频是这套产品的视频主链路：一个底模 + 一个�
 | `comfyui-videohelpersuite`      | `VHS_VideoCombine`（带音轨输出）                      | 视频（除满血单采） |
 | `comfyui-minimax-h3-audio-T8`   | `MiniMaxH3AudioConditioningT8`（音频条件）           | 视频（口型）    |
 | `ComfyUI-MiniMaxH3-Myang`       | `H3AnchorContext` / `H3AnchorTrim`（段间锚点）       | 视频（接续）    |
+| `Comfyui_Minimax_h3_latent_Upscaler` | `MinimaxH3LatentUpscaler3D`（二采 latent 放大）  | 视频（无损融合「二采升格」开关，可选） |
 
 H3 的采样主体（`MiniMaxH3ReferenceToVideo`、`ManualSigmas`、`ResolutionSelector`、  
 `BlockSparseAttention`）都在 ComfyUI **原生节点**里，不需要第三方包。
@@ -111,7 +118,7 @@ python run.py --check
 
 | 顺序 | 来源                                        | 说明                                 |
 | -- | ----------------------------------------- | ---------------------------------- |
-| 1  | `workflows/_spec/model_map.default.json`  | **随包默认表**，20 个占位符，值全是公开权重文件名；装完即可跑 |
+| 1  | `workflows/_spec/model_map.default.json`  | **随包默认表**，21 个占位符，值全是公开权重文件名；装完即可跑 |
 | 2  | `<SIMPLE_HOME>/.env` 的 `SIMPLE_MODEL_MAP` | 本机命名不同时改这里；升级不覆盖                   |
 | 3  | 系统环境变量 / 仓库根 `.env`                       | 开发用法                               |
 
@@ -142,9 +149,22 @@ ModelScope 与 HuggingFace 都能找到官方发布。三个 LoRA 是国内作�
 | `model-vae-1.safetensors`      | `minimax_h3_audio_vae_fp32.safetensors`                           | `models/vae/`           |
 | `model-weights-9.safetensors`  | `minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors` | `models/loras/`         |
 | `model-weights-10.safetensors` | `qwen3vl_32b_minimax_h3_int8_convrot.safetensors`                 | `models/text_encoders/` |
+| `model-weights-8.safetensors`（可选） | `minimax_h3_latent_upscaler_3d_fp16.safetensors`          | `models/latent_upscale_models/` |
+| `model-weights-6.safetensors`（首帧图生视频用） | `minimax_h3_fl2va_pruned_int8_convrot.safetensors`     | `models/unet/`          |
+| `model-lora-2.safetensors`（首帧图生视频用） | `minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors` | `models/loras/` |
 
-底模必须是 **ref2va**（参考生视频）那一支；`fl2va`（首尾帧）跑不了参考槽，  
-`hybrid` 也能用但要在 `.env` 里改名。VAE 是两个：视频一个、音频一个，缺音频 VAE  
+`model-weights-6` 与 `model-lora-2` 只给 `H3-04_首帧图生视频_4步` 用：fl2va（首尾帧）底模
+配 4 步 turbo LoRA，首帧必填、尾帧可选。公开仓库只发了 v1.0 的 4 步 LoRA；本机若已备
+v1.1（`minimax_h3_fl2v_turbo_4step_v1.1_768p_comfyui_bf16.safetensors`），在 `.env` 的
+`SIMPLE_MODEL_MAP` 里把 `model-lora-2.safetensors` 指过去即可。
+
+`model-weights-8` 只给无损融合的「二采升格」开关（默认关）用：来自第三方节点包
+`Comfyui_Minimax_h3_latent_Upscaler`，不在 Comfy-Org 仓库里，所以没有公开下载地址；
+没装节点包或缺这份权重时，组装阶段会把二采链整条旁路回单采，不影响默认出片。
+
+参考生视频类模板的底模必须是 **ref2va**（参考生视频）那一支，`fl2va` 跑不了参考槽；  
+`hybrid` 也能用但要在 `.env` 里改名。首帧图生视频模板（H3-04）反过来必须用 **fl2va**
+（`model-weights-6`）。VAE 是两个：视频一个、音频一个，缺音频 VAE  
 会得到「有画面没声音」——H3 是原生带音轨的模型，这不是后处理能补的。
 
 ### 4.3 超分（ESRGAN / VOSR2 + SeedVR2）
@@ -187,6 +207,9 @@ python scripts/check_model_map.py
 | 单点玩法   | `AUDIO-VoiceClone-LongCat`                                  | 依赖 `ComfyUI-LongCat-AudioDIT-TTS` / `comfyui-qwen-asr` 与 TTS 权重                                |
 | 公开权重备选 | `VID-Wan22-i2v`                                             | 只用 ComfyUI 原生 Wan2.2 节点、权重全部公开，作为 H3 之外的兜底留存；默认视频路线走 H3，所以不随包                                  |
 
+> 无损融合内置的可选「二采升格」开关与 `H3-03` 共用同一套 `MinimaxH3LatentUpscaler3D`
+> 思路，区别是默认关、缺包自动旁路回单采，所以内置模板不强制依赖该第三方包。
+
 它们已经挪出 `workflows/canvas/`，放在 `workflows/_local/canvas/`，元数据在
 `workflows/_local/apps.local.json`；要恢复某一条，按第六节的办法把文件和条目录回原处即可。
 
@@ -224,7 +247,7 @@ python -m unittest tests.test_core.DefaultTemplateShipTests
 `--full` 那一项会把结论写全：
 
 ```
-冻结后端  tingyin-canvas-backend.exe · 52 MB · 自检通过 · 空数据根铺出 13 个模板
+冻结后端  tingyin-canvas-backend.exe · 52 MB · 自检通过 · 空数据根铺出 14 个模板
 ```
 
 「空数据根铺出 N 个」是拿**临时目录**当 `SIMPLE_HOME` 起一次冻结后端、再数  

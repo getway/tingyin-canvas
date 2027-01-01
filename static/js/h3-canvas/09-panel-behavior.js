@@ -106,6 +106,7 @@ function bindPanel() {
     if (act === 'expand') { runPromptTask(n, 'expand'); return; }
     if (act === 'adapt') { runPromptTask(n, 'adapt'); return; }
     if (act === 'pick') openPicker(n);
+    if (act === 'voiceex') { toggleVoiceExMenu(); return; }
     if (act === 'camera') insertText(n, '镜头运动：缓慢推近（dolly in），35mm 手持轻微呼吸感，浅景深，人物锁定在画面中央偏左。');
     if (act === 'style') {
       /* 有风格组件就开选择器（项目/单节点两档），没有就退回旧行为：
@@ -319,6 +320,22 @@ function bindPanel() {
   bindPanelDrag();
   bindPanelResize();
 
+  /* 音色示例菜单：行内委托（填入/复制），点外关闭 */
+  const vxPop = document.getElementById('voiceExPop');
+  if (vxPop) {
+    vxPop.addEventListener('click', e => {
+      const cp = e.target.closest('[data-vx-copy]');
+      if (cp) { e.stopPropagation(); copyVoiceExample(parseInt(cp.dataset.vxCopy, 10)); return; }
+      const fill = e.target.closest('[data-vx-fill]');
+      if (fill) { e.stopPropagation(); fillVoiceExample(parseInt(fill.dataset.vxFill, 10)); }
+    });
+    document.addEventListener('click', e => {
+      if (vxPop.hidden) return;
+      if (e.target.closest('#voiceExPop') || e.target.closest('[data-tool="voiceex"]')) return;
+      vxPop.hidden = true;
+    });
+  }
+
   $('#fileImage').addEventListener('change', e => onFilesPicked(e, 'image'));
   $('#fileAudio').addEventListener('change', e => onFilesPicked(e, 'audio'));
 }
@@ -333,6 +350,82 @@ function insertText(n, text) {
   box.focus();
   scheduleSave();
 }
+
+/* ============ 音色示例（音色设计类工具的 examples.prompts） ============
+   菜单挂在「音色示例」工具按钮下：每条示例一行，点行填入提示词、点「复制」只复制。
+   示例清单只读目录条目（voiceModelRow），没有示例的工具打开菜单直接提示没有。 */
+function voiceExamplesOf(n) {
+  const row = voiceModelRow(n);
+  const prompts = (row && row.examples && Array.isArray(row.examples.prompts))
+    ? row.examples.prompts : [];
+  return prompts.filter(it => it && String(it.prompt || '').trim());
+}
+
+function closeVoiceExMenu() {
+  const pop = $('#voiceExPop');
+  if (pop) pop.hidden = true;
+}
+
+function toggleVoiceExMenu() {
+  const pop = $('#voiceExPop');
+  if (!pop) return;
+  if (!pop.hidden) { pop.hidden = true; return; }
+  const n = nodeById(state.panelId);
+  if (!n) return;
+  const list = voiceExamplesOf(n);
+  if (!list.length) {
+    toast('当前音频工具没有示例提示词');
+    return;
+  }
+  pop.innerHTML = '<div class="vx-head"><b>音色示例</b><span>点一条填入提示词 · 点「复制」只复制文本</span></div>'
+    + list.map((it, i) => '<div class="vx-row">'
+      + '<button type="button" class="vx-item" data-vx-fill="' + i + '" title="' + esc(String(it.prompt)) + '">'
+      + '<b>' + esc(String(it.title || ('示例 ' + (i + 1)))) + '</b>'
+      + '<span>' + esc(String(it.prompt).slice(0, 88)) + '</span></button>'
+      + '<button type="button" class="vx-copy" data-vx-copy="' + i + '">复制</button>'
+      + '</div>').join('');
+  pop.hidden = false;
+  /* 定位到「音色示例」按钮下方，右缘不出屏 */
+  const btn = document.querySelector('#panelTools [data-tool="voiceex"]');
+  if (btn) {
+    const r = btn.getBoundingClientRect();
+    const pw = pop.offsetWidth || 320;
+    let left = clamp(r.left, 16, innerWidth - pw - 16);
+    let top = r.bottom + 8;
+    if (top + pop.offsetHeight > innerHeight - 16) top = Math.max(64, r.top - pop.offsetHeight - 8);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  }
+}
+
+async function copyVoiceExample(index) {
+  const n = nodeById(state.panelId);
+  if (!n) return;
+  const item = voiceExamplesOf(n)[index];
+  if (!item) return;
+  const text = String(item.prompt || '');
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('音色描述已复制');
+  } catch (e) {
+    toast('复制失败，请手动选中文本', true);
+  }
+}
+
+function fillVoiceExample(index) {
+  const n = nodeById(state.panelId);
+  if (!n) return;
+  const item = voiceExamplesOf(n)[index];
+  if (!item) return;
+  closeVoiceExMenu();
+  setPromptText(n, String(item.prompt || ''));
+  setPromptOf(n, String(item.prompt || ''));
+  updatePromptFoot();
+  $('#promptBox').focus();
+  scheduleSave();
+  toast('已填入「' + String(item.title || '示例') + '」');
+}
+
 async function insertTemplate(n) {
   const box = $('#promptBox');
   if (promptTextOf(box).trim()) {
@@ -549,13 +642,23 @@ function togglePopover() {
 }
 
 /* 标准时长档（5 / 10 / 15 秒，来自 canvas_ui.json 的 video.duration.options）。
-   面板上只摆真能选到的档：声明值越界就过滤掉，滑块负责 1–30s 的自定义值。 */
+   面板上只摆真能选到的档：声明值越界就过滤掉，滑块与数字框负责自定义值。
+   时长不设上限（2026-12-12 用户：「取消时长上限设置，有的需要大于15s」），
+   这里的 max 只是滑轨的默认刻度。 */
 function durPresets() {
   const rows = Array.isArray(DURATION_UI.options) && DURATION_UI.options.length
     ? DURATION_UI.options : [5, 10, 15];
   const lo = Number(DURATION_UI.min) || 1;
-  const hi = Number(DURATION_UI.max) || 30;
+  const hiRaw = DURATION_UI.max;
+  const hi = (hiRaw === null || hiRaw === undefined || !isFinite(Number(hiRaw)))
+    ? Infinity : Number(hiRaw);
   return rows.map(Number).filter(v => Number.isFinite(v) && v >= lo && v <= hi);
+}
+/* 滑轨刻度上限：至少是配置值，当前值超过它时跟着抬高（不再有硬上限） */
+function durSliderMax(dur) {
+  const base = Number(DURATION_UI.max) || 30;
+  const cur = Number(dur) || 0;
+  return Math.max(base, Math.ceil(cur / 10) * 10);
 }
 
 function renderPopover(n) {
@@ -596,6 +699,7 @@ function renderPopover(n) {
   }
   if (kind === 'video') {
     const mp = mpOf(n), dur = durationOf(n), ar = aspectOf(n);
+    const sliderMax = durSliderMax(dur);
     pop.innerHTML = `
       <div class="h3-pop-sec"><label>比例</label>
         <div class="h3-pop-grid" style="grid-template-columns:repeat(4,1fr)">
@@ -615,8 +719,8 @@ function renderPopover(n) {
         <div class="h3-pop-grid" style="grid-template-columns:repeat(3,1fr)">
           ${durPresets().map(v => `<button class="h3-opt${Math.abs(v - dur) < 0.001 ? ' on' : ''}" data-dur-preset="${v}">${v}s</button>`).join('')}
         </div>
-        <input class="h3-slider" type="range" min="${DURATION_UI.min}" max="${DURATION_UI.max}" step="${DURATION_UI.step || 1}" value="${dur}" data-dur>
-        <div class="h3-slider-row"><span>${DURATION_UI.min}s</span><b>${dur}s</b><span>${DURATION_UI.max}s</span></div>
+        <input class="h3-slider" type="range" min="${DURATION_UI.min}" max="${sliderMax}" step="${DURATION_UI.step || 1}" value="${dur}" data-dur>
+        <div class="h3-slider-row"><span>${DURATION_UI.min}s</span><b>${dur}s</b><span>${sliderMax}s</span></div>
         <div class="h3-frame-note" data-frame-note>H3 实际 ${h3FramePlan(dur).frames} 帧 · ${h3FramePlan(dur).seconds}s（17k+5 网格）</div>
       </div>
       <div class="h3-pop-sec"><label>声音</label>
@@ -696,6 +800,7 @@ function renderPopover(n) {
       if (Number.isFinite(v)) {
         const s = segOf(n, true);
         s.duration = v; s.trimOut = v; n.duration = v;
+        rememberDuration(v);
       }
     }
     if (btn.dataset.ar) {
@@ -749,6 +854,7 @@ function renderPopover(n) {
     const v = Number(slider.value);
     const s = segOf(n, true);
     s.duration = v; s.trimOut = v; n.duration = v;
+    rememberDuration(v);
     slider.nextElementSibling.querySelector('b').textContent = v + 's';
     const note = pop.querySelector('[data-frame-note]');
     if (note) {

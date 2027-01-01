@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="/static/images/logo.png" type="image/png">
 <title>执行端 · ComfyUI 节点</title>
 <link rel="stylesheet" href="/static/css/shell.css">
@@ -41,6 +41,8 @@
     <!-- 页面只留一个挂载点：列表 / 表单 / 测试 / 显存全在同名组件里（AGENTS 9.5）。
          设置弹窗的 ComfyUI 一栏挂的是同一个组件，所以这里不写第二套。 -->
     <div class="ch-body">
+      <!-- 统一端点：本地/远端/仙宫云都是 ComfyUI，一处看状态/设默认/新标签页打开 -->
+      <section id="comfyEndpoints" class="ce-wrap"></section>
       <div id="chMount"></div>
     </div>
   </main>
@@ -51,6 +53,7 @@
 <script src="/static/js/canvas-dialog.js"></script>
 <script src="/static/js/exec-pool.js"></script>
 <script src="/static/js/channels.js"></script>
+<script src="/static/js/comfy-endpoints.js"></script>
 <script src="/static/js/settings-modal.js"></script>
 </body>
 </html>

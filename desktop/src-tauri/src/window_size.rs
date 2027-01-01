@@ -138,6 +138,7 @@ pub fn apply(win: &WebviewWindow, width: u32, height: u32) -> (u32, u32) {
         eprintln!("[desktop] 设置窗口尺寸失败: {err}");
         return current(win).unwrap_or((width, height));
     }
+    #[cfg(desktop)]
     let _ = win.center();
     (w.round() as u32, h.round() as u32)
 }

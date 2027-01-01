@@ -268,8 +268,10 @@ def adopt_catalog(provider_id: str, payload: dict = Body(default={})):
         names = [name for name in (str(item).strip() for item in wanted) if name in listed]
     else:
         raise HTTPException(status_code=400, detail="names 要么是型号名数组，要么是 *")
+    existing_rows = provider_store.models(provider_id)
     existing = [str(item.get("id") or "").split("/", 1)[-1]
-                for item in provider_store.models(provider_id)]
+                for item in existing_rows]
+    existing_names = [str(item.get("name") or "") for item in existing_rows]
     # 连接的领域声明也参与分类兜底：只声明「图片」的连接，目录里出现没有语义的
     # 型号名（Demo Gamma / m1）时不该被策略分组兜成对话（2026-11-26 实测）。
     # 厂商预设里同名型号的动作必须带过来：那是按厂商文档核对过的（图生图 /
@@ -281,6 +283,7 @@ def adopt_catalog(provider_id: str, payload: dict = Body(default={})):
     presets.update(vendor_catalog.declared_models(str(provider.get("id") or provider_id)))
     plan = capability.adopt_plan(names, existing, provider=provider_id, group=group,
                                  domains=provider.get("domains") or [], presets=presets,
+                                 existing_names=existing_names,
                                  metas=provider_store.catalog_of(provider_id).get("meta") or {})
     if not plan:
         return {"plan": [], "added": [], "skipped": [], "failed": [],
@@ -300,14 +303,22 @@ def adopt_catalog(provider_id: str, payload: dict = Body(default={})):
         try:
             # 只写 id/分类会造出跑不起来的空壳：列表「0 参数」、详情页没提示词框、
             # 运行报「submit.path 不能为空」。按策略补一份最小可跑契约再落盘。
+            # 型号级协议必须与向导首建同口径带上（preset=）：此前采纳不传，
+            # ZZ Seedance 被套 task-video、A2A 全套 /v1/generate、ToAPIs/方舟
+            # 参考型降级成普通型（2026-12-23 P0-1）。
+            _nm = str(item.get("name") or "").strip()
+            preset_row = (presets.get(_nm) or presets.get(_nm.lower())
+                          or presets.get(_nm.split("/")[-1].strip().lower()) or {})
             starter = model_protocol.starter_contract(
                 str(provider.get("policy_id") or ""), item["name"], provider,
-                capability=str(item.get("capability") or ""))
+                capability=str(item.get("capability") or ""),
+                preset=str(item.get("protocol_name")
+                           or preset_row.get("protocol")
+                           or preset_row.get("contract") or ""))
             # 厂商插件按文档核对过的参数必须带过来（与上面 `capabilities.ops` 同一条
             # 口径）：starter 只给「这条协议大概会用到哪几个字段」的通用声明（清晰度是
             # 自由文本、输出格式是自由文本），插件里有档位表就不用猜。2026-12-10 用户
             # 截图里「清晰度 / 输出格式 = 按模板默认」的空输入框就是这条丢了。
-            preset_row = presets.get(str(item.get("name") or "").strip()) or {}
             params = dict(starter.get("params") or {})
             for key, decl in (preset_row.get("params") or {}).items():
                 if isinstance(decl, dict):
@@ -320,7 +331,9 @@ def adopt_catalog(provider_id: str, payload: dict = Body(default={})):
             added.append(item["id"])
         except ERRORS as exc:   # 一条失败不影响其余（型号名冲突等），逐条回报
             failed.append({"id": item["id"], "error": str(exc)})
-    return {"plan": plan, "added": added, "skipped": skipped, "failed": failed}
+    return {"plan": plan, "added": added, "skipped": skipped, "failed": failed,
+            "added_count": len(added), "skipped_count": len(skipped),
+            "failed_count": len(failed)}
 
 
 # --------------------------------------------------------------------- 模型

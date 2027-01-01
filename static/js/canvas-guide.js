@@ -18,13 +18,21 @@
  *
  * 入口：顶栏 #btnGuide（id 不在 canvas-topbar-tools.js 的 ITEMS 名单里）。
  * 键盘：Esc 关闭、← / → 翻步；输入框打字时不接管（画布提示词框是 contenteditable）。
+ *
+ * 空画布引导（不弹窗）：#emptyState 里已有一排新建按钮，缺的是三条「不用点按钮」
+ * 的路——双击空白新建、把图片拖进画布、从模板开始。injectEmptyHint() 在空状态
+ * 卡片里补一行提示 + 一个「新建提示词（可插入模板）」按钮（模板插入要先有提示词
+ * 节点，空画布上「更多→插入六段式骨架」无节点可插、是死路，所以入口落在这里）。
+ * 提示行可 × 关掉并记 localStorage，老用户关一次永不再见；有节点时空状态整体
+ * 隐藏，提示行跟着消失。不自动弹引导、不抢焦点。
  * 样式在 canvas-guide.css，颜色只读 --h3-* 主题令牌，深浅主题都跟得住。
  */
 (function () {
   'use strict';
 
-  var VERSION = '2026.12.11.2';
+  var VERSION = '2026.12.18.1';
   var SEEN_KEY = 'h3.guide.seen.v1';
+  var EMPTY_HINT_KEY = 'h3.guide.emptyHint.v1';
 
   /* 步骤清单：唯一一份。locate 按优先级排，取第一个真的画出来的；
      加一步只改这里，静态目标记得在 h3.html / 生成处补 data-guide（AGENTS 7.6）。 */
@@ -36,7 +44,7 @@
     },
     {
       title: '中间：无限分镜台',
-      body: '这块画布就是分镜台。双击空白处可原地新建镜头；生成的图片、视频会落成可拖动的节点卡。拖空白处平移，滚轮缩放。',
+      body: '这块画布就是分镜台。双击空白处可原地新建镜头，也可以把图片直接拖进画布；生成的图片、视频会落成可拖动的节点卡。拖空白处平移（或按住空格拖动），滚轮缩放。',
       locate: ['anchor=boardEmpty', 'id=emptyState', 'sel=.h3-empty', 'anchor=board']
     },
     {
@@ -56,7 +64,7 @@
     },
     {
       title: '快捷键',
-      body: '按 ? 或点顶栏「更多」→「键盘快捷键」打开键位表；Esc 关闭面板、预览和这一层引导。',
+      body: '按 ? 或点顶栏「更多」→「键盘快捷键」打开键位表；V 选择、H 抓手、1 实际大小、2 缩放到选区；Esc 关闭面板、预览和这一层引导。',
       locate: ['anchor=moreMenu', 'text=更多']
     },
     {
@@ -345,9 +353,71 @@
     }
   }
 
+  /* ------------------------- 空画布提示行 ------------------------- */
+  function emptyHintDismissed() {
+    try { return window.localStorage.getItem(EMPTY_HINT_KEY) === '1'; } catch (e) { return false; }
+  }
+
+  function dismissEmptyHint() {
+    try { window.localStorage.setItem(EMPTY_HINT_KEY, '1'); } catch (e) { /* 隐私模式写不进就算了 */ }
+    var el = document.querySelector && document.querySelector('[data-guide-empty-hint]');
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  /* 只补一行、不弹窗：空状态卡片（#emptyState .h3-empty-in）里追加提示。
+     三条路都走已有实现：双击新建（基线 openCreateMenu）、拖入图片
+     （canvas-node-ux 的 drop 导入）、模板（先建提示词节点，面板里插六段式骨架；
+     按钮复用空状态已有的 data-act="add-prompt" 入口，不自己拼节点）。 */
+  function injectEmptyHint() {
+    if (emptyHintDismissed()) return false;
+    var host = document.querySelector
+      && document.querySelector('#emptyState .h3-empty-in');
+    if (!host || !document.createElement) return false;
+    if (host.querySelector && host.querySelector('[data-guide-empty-hint]')) return true;
+    var row = document.createElement('div');
+    row.setAttribute('data-guide-empty-hint', '1');
+    row.setAttribute('style',
+      'margin-top:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;'
+      + 'justify-content:center;font-size:12px;line-height:1.7;'
+      + 'color:var(--h3-text-2,#a8adb8)');
+    var text = document.createElement('span');
+    text.textContent = '也可以：双击空白处新建 · 把图片拖进画布 · 从模板开始';
+    var tpl = document.createElement('button');
+    tpl.type = 'button';
+    tpl.className = 'h3-ghost';
+    tpl.textContent = '新建提示词（可插入模板）';
+    tpl.setAttribute('title', '新建提示词节点后，在面板里插入六段式骨架模板');
+    tpl.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var add = document.querySelector
+        && document.querySelector('#emptyState [data-act="add-prompt"]');
+      if (add && add.click) add.click();
+    });
+    var x = document.createElement('button');
+    x.type = 'button';
+    x.textContent = '×';
+    x.setAttribute('aria-label', '不再显示这行提示');
+    x.setAttribute('title', '不再显示');
+    x.setAttribute('style',
+      'border:0;background:transparent;color:inherit;cursor:pointer;'
+      + 'font-size:14px;line-height:1;padding:2px 4px');
+    x.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      dismissEmptyHint();
+    });
+    row.appendChild(text);
+    row.appendChild(tpl);
+    row.appendChild(x);
+    host.appendChild(row);
+    return true;
+  }
+
   function boot() {
     if (window.__canvasGuide) return;
     build();
+    injectEmptyHint();
     var btn = $('btnGuide');
     if (btn && btn.setAttribute) btn.setAttribute('title', '新手引导（' + steps.length + ' 步）');
     if (btn && btn.addEventListener) {
@@ -383,6 +453,9 @@
       go: go,
       isOpen: isOpen,
       audit: audit,
+      injectEmptyHint: injectEmptyHint,
+      dismissEmptyHint: dismissEmptyHint,
+      EMPTY_HINT_KEY: EMPTY_HINT_KEY,
       targetOf: targetOf,
       ringRect: ringRect,
       cardRect: cardRect,

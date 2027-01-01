@@ -1,4 +1,23 @@
 /* ------------------------------- 生成链路 -------------------------------- */
+/* 种子：>0 = 固定（复用同一颗）；0 / 空 / 负数 = 随机（与 app/h3_engine/seed.py 同一约定）。
+ * 固定种子落点：视频节点优先当前段 seg.seed（没建段时读节点 n.seed），
+ * 图片 / 语音节点写 n.seed。0 不当固定值用 —— 后端 resolve 会把 0 重抽成随机，
+ * 记录下来的种子就和实际跑的对不上。 */
+function fixedSeedOf(n, seg) {
+  const raw = seg && seg.seed != null && seg.seed !== '' ? seg.seed
+    : (n && n.seed != null && n.seed !== '' ? n.seed : 0);
+  const v = Number(raw);
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+}
+/* 一次提交用的种子：固定 → 复用（offset 给一次循环出多张用，第 2 张起 +1，
+ * 免得固定种子时循环出同一张）；随机 → 抽 1..max（不抽 0，见上）。 */
+function pickSeed(n, seg, max, offset) {
+  const cap = Number(max) > 1 ? Math.floor(Number(max)) : 4294967295;
+  const fixed = fixedSeedOf(n, seg);
+  if (fixed > 0) return ((fixed - 1 + (Number(offset) || 0)) % cap) + 1;
+  return Math.floor(Math.random() * (cap - 1)) + 1;
+}
+
 async function runCurrent() {
   const n = nodeById(state.panelId);
   if (!n) return;
@@ -19,7 +38,7 @@ async function runCurrent() {
  *   ① n.runError = 原因 → 面板 panelError 与 dock 的 .nd-error 行照常显示
  *     （这两处本来就渲染 runError，只是「提交前就 return 的拦截」没写它）；
  *   ② __cgp.error 把失败钉在卡上（已有产物 = 右上角角标；空卡 = 红条），
- *     与 canvas-model-menu watchPoll、__mt.markFailed 同一个落点。
+ *     与 canvas-model-menu watchPoll、媒体工具层的 markFailed 同一个落点。
  * 调用方负责先写 n.runError 再喊这个，还是直接把这个当唯一出口都行。 */
 function markRunFailed(n, message, opts) {
   const msg = String(message == null ? '' : message).replace(/\s+/g, ' ').trim() || '生成失败';
@@ -189,28 +208,79 @@ function voiceToolName() {
   return VOICE_TOOL.short || VOICE_TOOL.label || '音色克隆';
 }
 
-/* 语音结果落节点：当前版本 + 历史列表 + 运行日志（首次生成与刷新恢复共用） */
+/* 音频节点当前要跑的工具行（目录条目）：customModel（菜单里选过）优先，
+   其次 n.workflow，没写过走默认音频模板 VOICE_TPL。目录还没回来时返回 null。 */
+function voiceModelRow(n) {
+  if (!n) return null;
+  const cm = (n.customModel && n.customModel.id) ? n.customModel : null;
+  const key = cm ? cm.id : (n.workflow || VOICE_TPL);
+  if (!key || !window.__cmm || typeof window.__cmm.spec !== 'function') return null;
+  try { return window.__cmm.spec(key) || null; } catch (err) { return null; }
+}
+
+/* 目录没加载到就补拉一次（对齐 dock 参数条的 reload 口径），再取不到按老口径兜底。 */
+async function voiceRowOf(n) {
+  let row = voiceModelRow(n);
+  if (!row && window.__cmm && typeof window.__cmm.reload === 'function') {
+    try { await window.__cmm.reload(); } catch (err) { /* 目录读不到按老口径 */ }
+    row = voiceModelRow(n);
+  }
+  return row;
+}
+
+/* 这条音频工具要不要参考音色：契约 request 带素材落点（source 或 refs）才要。
+   音乐生成（audio.ttm）的 request 只有 params、没有素材槽，空手就能跑；
+   目录查不到时按老的音色克隆口径兜底（不能把缺参考误判成能跑）。 */
+function voiceNeedsRef(n, row) {
+  const r = row !== undefined ? row : voiceModelRow(n);
+  if (!r) return true;
+  const req = r.request || {};
+  return !!(req.refs || (req.params && req.params.source));
+}
+
+/* 音频工具在界面 / 历史里的名字：目录 short → label，目录没有才退回默认模板名。 */
+function voiceToolLabel(n, row) {
+  const r = row !== undefined ? row : voiceModelRow(n);
+  if (r && (r.short || r.label || r.id)) return String(r.short || r.label || r.id);
+  return voiceToolName();
+}
+
+/* 音乐工具的时长：画布没有时长胶囊，值存在 customParams；没改过吃目录默认 / 模板预填。 */
+function voiceDurationOf(n, row) {
+  const r = row !== undefined ? row : voiceModelRow(n);
+  const d = (r && r.params && r.params.duration_seconds) || {};
+  const c = (n && n.customParams) ? n.customParams.duration_seconds : undefined;
+  const raw = (c !== undefined && c !== null && c !== '') ? c
+    : (d.default !== undefined && d.default !== null ? d.default : d.template);
+  const v = Number(raw);
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+/* 音频结果落节点：当前版本 + 历史列表 + 运行日志（首次生成与刷新恢复共用） */
 function applyVoiceResult(n, result, started, seed, prompt, refUrl) {
   const outs = pickOutputs(result, 'audio');
   if (!outs.length) throw new Error('工作流没有返回音频');
   const url = outs[0];
   const runMs = Math.max(0, Date.now() - (started || Date.now()));
   const secs = Math.round(runMs / 1000);
+  const toolName = voiceToolLabel(n);
   const ref = refUrl || (upstreamMedia(n.id).audios[0] || {}).url || '';
-  n.images = [{ url, kind: 'audio', name: `音色克隆 · ${secs}s` }];
+  const prev = Array.isArray(n.history) ? n.history.length : 0;
+  n.images = [{ url, kind: 'audio', name: `${toolName} · ${secs}s` }];
   n.history = Array.isArray(n.history) ? n.history : [];
   n.history.push({
     url, prompt: prompt || '', seed, ts: Date.now(),
-    name: `语音 v${n.history.length + 1}`,
-    model: voiceToolName(), ref, runMs
+    name: `${toolName} v${prev + 1}`,
+    model: toolName, ref, runMs
   });
   n.runStatus = 'succeeded';
   n.lastRunSecs = secs;
+  if (Number.isFinite(seed)) n.lastSeed = seed;   // 上一版种子：随机模式下也能一键复用
 
   if (!Array.isArray(state.canvas.logs)) state.canvas.logs = [];
   state.canvas.logs.unshift({
     status: 'success', createdAt: Date.now(), prompt: prompt || '',
-    model: voiceToolName(), seed, outputs: [url],
+    model: toolName, seed, outputs: [url],
     refs: ref ? [ref] : [], runMs,
     nodeType: 'voice', unit: nodeTitle(n)
   });
@@ -219,12 +289,16 @@ function applyVoiceResult(n, result, started, seed, prompt, refUrl) {
 }
 
 async function runVoice(n) {
-  if (state.running[n.id]) return toast('这条语音正在生成中');
+  if (state.running[n.id]) return toast('这条音频正在生成中');
+  const row = await voiceRowOf(n);
+  const needsRef = voiceNeedsRef(n, row);
   const prompt = String(promptOf(n) || '').trim();
-  if (!prompt) return toast('先写要念的台词', true);
+  if (!prompt) {
+    return toast(needsRef ? '先写要念的台词' : '先写音乐描述（曲风 / 乐器 / 情绪）', true);
+  }
   const up = upstreamMedia(n.id);
   const ref = up.audios[0];
-  if (!ref) {
+  if (needsRef && !ref) {
     markRunFailed(n, '先把一条参考音色（3-15 秒）连到这个节点');
     return toast('先把一条参考音色（3-15 秒）连到这个节点', true);
   }
@@ -234,24 +308,33 @@ async function runVoice(n) {
   setRunning(n.id, true);
   const startedAt = Date.now();
   try {
-    const comfyName = await uploadToComfy(ref.url, n);
-    const dur = await audioDurationOf(ref.url);
-    const end = dur > 0.5 ? fmtClock(Math.min(6, Math.max(1, Math.round(dur)))) : '0:06';
+    /* 参考音色只有声明了素材槽的工具才传（音色克隆）；音乐生成只递文本、种子与时长 */
+    let comfyName = '';
+    let end = '0:06';
+    if (needsRef) {
+      comfyName = await uploadToComfy(ref.url, n);
+      const dur = await audioDurationOf(ref.url);
+      end = dur > 0.5 ? fmtClock(Math.min(6, Math.max(1, Math.round(dur)))) : '0:06';
+    }
     // seed 上限跟着工具走（音色克隆是 int32，超了 ComfyUI 直接 400）
-    const seed = Math.floor(Math.random() * (VOICE_SEED_MAX || 2147483647));
-    /* 节点号与固定参数都在目录的 request 里（1.audio / 2.end_time / 4.seed …），
-       前端只递「参考音色的文件名 + 要念的台词 + 种子 + 裁剪终点」。
-       裁剪长度用契约声明的参数名递（c_ref_seconds → 2.end_time）；
-       不递裸 end_time，那个名字没有落点，算出来也会被静默丢掉。 */
+    const seed = pickSeed(n, null, VOICE_SEED_MAX || 2147483647);
+    /* 节点号与固定参数都在目录的 request 里（1.audio / 2.end_time / 94.tags …），
+       前端只递值。工具用节点上实际选中的那条（customModel 优先，其次 workflow）：
+       音乐模板只有 params 没有 source，缺省值/自定义值走 build_request 的声明兜底。 */
+    const tool = (n.customModel && n.customModel.id) || n.workflow || VOICE_TPL;
+    const values = { prompt: promptForEngine(prompt, n), seed };
+    if (needsRef) { values.source = comfyName; values.c_ref_seconds = end; }
+    const dur = voiceDurationOf(n, row);
+    if (dur > 0) values.duration = dur;
     const plan = await jsonFetch('/api/canvas/resources/compose', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        class: 'audio', tool: n.workflow || VOICE_TPL, node: n,
+        class: 'audio', tool, node: n,
         /* ref_convert：H3 转换开关（工具栏）。开着服务端把 {{Mixed 1}} 写成 <Picture 1>，关着原文不动。
            值这里先自己改一遍：服务端不认节点上的来源素材表，{{Mixed 5}} 指向音频时
            它只会写成 <Picture 5>（见 promptForEngine 的口径），落进工作流的就错了。 */
         ref_convert: refConvertOn(),
-        values: { source: comfyName, c_ref_seconds: end, prompt: promptForEngine(prompt, n), seed }
+        values
       })
     });
     const res = plan || {};
@@ -276,13 +359,13 @@ async function runVoice(n) {
       const st = state.running[n.id];
       if (st) { st.progress = p; paintPanelRun(n.id); updateRunBadge(n.id); }
     });
-    const { secs } = applyVoiceResult(n, result, startedAt, seed, prompt, ref.url);
+    const { secs } = applyVoiceResult(n, result, startedAt, seed, prompt, needsRef && ref ? ref.url : '');
     clearRunFailed(n);   // 成了就收掉上一轮的失败角标/红条
-    toast(`语音生成完成 · ${secs}s`);
+    toast(`${voiceToolLabel(n)}完成 · ${secs}s`);
   } catch (err) {
     n.runStatus = 'failed';
     markRunFailed(n, err.message);
-    toast('语音生成失败：' + err.message, true);
+    toast(`${voiceToolLabel(n)}失败：${err.message}`, true);
   } finally {
     clearPending(n.id);
     setRunning(n.id, false);
@@ -314,15 +397,18 @@ async function runVideo(n) {
 
   const wf = n.workflow || VIDEO_TPL;
   const aspect = ASPECT_LABEL[aspectOf(n)] || ASPECT_LABEL[ASPECTS[0]] || '';
-  const bounds = Array.isArray(DURATION_UI.clamp) ? DURATION_UI.clamp : [1, 60];
-  const duration = clamp(Number(seg.duration || n.duration || DURATION_UI.default || 5), bounds[0], bounds[1]);
+  const bounds = Array.isArray(DURATION_UI.clamp) ? DURATION_UI.clamp : [1, null];
+  const minDur = Number(bounds[0]) || 1;
+  const rawDur = Number(seg.duration || n.duration || DURATION_UI.default || 5);
+  /* 只保下限，不设上限（clamp 第二项为 null）；非法值落回下限，绝不悄悄截短。 */
+  const duration = Number.isFinite(rawDur) && rawDur > 0 ? Math.max(minDur, rawDur) : minDur;
   const megapixels = Number(seg.megapixels || n.megapixels || MP_DEFAULT) || MP_DEFAULT;
 
   n.runError = '';
   setRunning(n.id, true);
   const started = Date.now();
   try {
-    const seed = Math.floor(Math.random() * (VIDEO_SEED_MAX || 4294967295));
+    const seed = pickSeed(n, seg, VIDEO_SEED_MAX || 4294967295);
     /* 参考素材先传进 ComfyUI 换成文件名，再交给服务端按目录声明组装：
      * 哪张图进 136 的哪个槽、第一条音频是不是当 drive_audio、拆帧节点用几号，
      * 全在 gen_catalog 的 request 里。这里不再出现 136 / 9000 / 9040 这些节点号。 */
@@ -414,8 +500,11 @@ function loadPending() {
 function addPending(nodeId, taskId, meta) {
   const p = loadPending();
   // 记下提交时的提示词/种子：刷新后接回结果时也能把这一版的提示词写进历史
+  /* 复制粘贴接续（2026-12-28，§7.1 第 16 处）：meta 带原任务的 startedAt 时保留它，
+     副本的「已用 Ns」与接回后的历史耗时才对得上原任务。 */
+  const startedAt = Number(meta && meta.startedAt) > 0 ? Number(meta.startedAt) : Date.now();
   const row = {
-    taskId, startedAt: Date.now(),
+    taskId, startedAt,
     prompt: (meta && typeof meta.prompt === 'string') ? meta.prompt : '',
     seed: meta && Number.isFinite(meta.seed) ? meta.seed : undefined
   };
@@ -477,8 +566,11 @@ function applyVideoResult(n, result, started, seed, prompt) {
   if (state.panelId === n.id) renderPanel();
 }
 
-async function resumePendingTasks() {
-  const entries = Object.entries(loadPending());
+/* onlyId：只接回指定节点的任务（补丁层粘贴/复制副本时用，§7.1 第 16 处）；
+   不传 = 启动时把待接清单全部接回来。 */
+async function resumePendingTasks(onlyId) {
+  const all = loadPending();
+  const entries = Object.entries(all).filter(([id]) => !onlyId || id === String(onlyId));
   for (const [nodeId, info] of entries) {
     const n = nodeById(nodeId);
     if (!n || !info || !info.taskId) { clearPending(nodeId); continue; }
@@ -486,6 +578,10 @@ async function resumePendingTasks() {
     const isImage = info.kind === 'image'
       || (!isVoiceGen(n) && !isVideoGen(n) && cardKind(n) === 'image');
     setRunning(nodeId, true);
+    /* 副本跟着原任务的时钟走：「已用 Ns」从原任务提交那一刻算起 */
+    if (Number(info.startedAt) > 0 && state.running[nodeId]) {
+      state.running[nodeId].startedAt = Number(info.startedAt);
+    }
     try {
       const st = await jsonFetch('/api/canvas-comfy-tasks/' + encodeURIComponent(info.taskId));
       if (st.status === 'failed') throw new Error(st.error || '生成失败');
@@ -546,7 +642,8 @@ function clearVosr2Pending(taskId) {
    用户以为没点到、只看到一条线连出去（2026-12-08 用户口径
    「点击放大其实可以立刻生成一个子节点，然后给进度就好」）。
    结果回来由 placeVosr2Result 往这张卡里填图，节点位置因此不会在完成时跳一下。 */
-function addUpscalePlaceholder(n, factor, isVideo) {
+function addUpscalePlaceholder(n, factor, isVideo, label) {
+  const text = String(label || '').trim() || `放大 ×${factor}`;
   const out = {
     id: uid(isVideo ? 'vid' : 'img'),
     type: 'image',
@@ -554,9 +651,10 @@ function addUpscalePlaceholder(n, factor, isVideo) {
     y: Number(n.y || 0),
     w: isVideo ? 430 : 332,
     h: isVideo ? 242 : 220,
-    title: `放大 ×${factor}`,
+    title: text.slice(0, 24),
     images: [],
-    name: `VOSR2 ×${factor}`
+    name: text,
+    promptless: true
   };
   state.nodes.push(out);
   state.connections.push({ id: uid('conn'), from: n.id, to: out.id });
@@ -582,15 +680,18 @@ function runProgressHook(id) {
   };
 }
 
-function placeVosr2Result(n, result, factor, isVideo, outId) {
+function placeVosr2Result(n, result, factor, isVideo, outId, label) {
   const outUrl = pickOutputs(result, isVideo ? 'video' : 'image')[0];
   if (!outUrl) throw new Error('工作流没有返回结果');
+  const text = String(label || '').trim() || upscaleBindingLabel(isVideo, factor);
   /* 优先填回提交时那张占位卡：节点已经在画布上等着，填图即可。
      outId 缺失（老 pending 记录）才补建一张，兼容刷新前提交的任务。 */
-  const out = (outId && nodeById(outId)) || addUpscalePlaceholder(n, factor, isVideo);
-  out.images = [{ url: outUrl, kind: isVideo ? 'video' : 'image', name: `VOSR2 ×${factor}` }];
-  out.name = `VOSR2 ×${factor}`;
-  delete out.title;                    // 占位期的「放大 ×2」撤掉，标题回落到素材名
+  const out = (outId && nodeById(outId)) || addUpscalePlaceholder(n, factor, isVideo, text);
+  out.images = [{ url: outUrl, kind: isVideo ? 'video' : 'image', name: text }];
+  out.name = text;
+  out.promptless = true;
+  if (text.length > 24) out.title = text.slice(0, 24);
+  else delete out.title;
   state.selId = out.id;
   return out;
 }
@@ -602,21 +703,23 @@ async function resumeVosr2Pending() {
     if (!n) { clearVosr2Pending(info.taskId); continue; }
     const isVideo = info.kind === 'video';
     const outId = info.outId && nodeById(info.outId) ? info.outId : '';
-    if (isVideoGen(n)) setRunning(n.id, true);
+    const label = info.label || upscaleBindingLabel(isVideo, info.scale);
+    const showRun = !outId && isVideoGen(n);
+    if (showRun) setRunning(n.id, true);
     if (outId) setRunning(outId, true);
     try {
       const st = await jsonFetch('/api/canvas-comfy-tasks/' + encodeURIComponent(info.taskId));
       if (st.status === 'failed') throw new Error(st.error || '放大失败');
       const result = st.status === 'succeeded' ? (st.result || {}) : await waitTask(info.taskId, runProgressHook(outId));
-      placeVosr2Result(n, result, info.scale, isVideo, outId);
-      toast(`放大完成（×${info.scale}）`);
+      placeVosr2Result(n, result, info.scale, isVideo, outId, label);
+      toast(`${label} 完成`);
     } catch (err) {
       const gone = /不存在|404/.test(err.message || '');
       if (!gone) toast('恢复放大任务失败：' + err.message, true);
       dropUpscalePlaceholder(outId);
     } finally {
       clearVosr2Pending(info.taskId);
-      if (isVideoGen(n)) setRunning(n.id, false);
+      if (showRun) setRunning(n.id, false);
       if (outId) setRunning(outId, false);
       render();
       scheduleSave();
@@ -750,6 +853,7 @@ function applyImageResult(n, imgs, meta) {
      2026-12-10 用户：采纳过某一版之后，后续生成的新版必须自动上卡，不能一直停在旧版。 */
   n.finalUrl = fresh[fresh.length - 1];
   n.finalPicked = false;
+  if (seeds[0] != null && seeds[0] !== '') n.lastSeed = seeds[0];   // 上一版种子（见 fixedSeedOf）
   state.imgIndex[n.id] = n.images.length - 1;
   // 同步写画布操作日志，让「操作日志」也能按图 + 提示词 review
   if (!Array.isArray(state.canvas.logs)) state.canvas.logs = [];
@@ -846,7 +950,7 @@ async function runImage(n) {
        * 带给补丁层（接了「接入模型」时据此改写成 /api/gen/tasks）。此前它写在
        * 内层 `{}` 里，snapshot 引用时抛 ReferenceError「seed is not defined」，
        * 画布上所有图片节点一点生成就失败。 */
-      const seed = Math.floor(Math.random() * (VIDEO_SEED_MAX || 4294967295));
+      const seed = pickSeed(n, null, VIDEO_SEED_MAX || 4294967295, i);
       seeds.push(seed);
       const body = await buildImageBody(n, model,
         { prompt: withStyle(n, prompt), seed, d, editSource, refPics,

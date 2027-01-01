@@ -47,6 +47,11 @@ async def collect(agent, message, history=None, model="", context="", session=""
 
 class SessionPoolTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # 本机没装 codebuddy 时 stream 里的 exe_path 会先报错；用例测的是常驻
+        # 会话逻辑，exe 探活 mock 掉（warm_command 本就被 mock 成 stub）。
+        patcher = patch.object(cli_agent, "exe_path", return_value="/fake/codebuddy")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         await cli_session.close_all()
 
     async def asyncTearDown(self):
@@ -128,6 +133,11 @@ class WarmStreamTests(unittest.IsolatedAsyncioTestCase):
     """`cli_agent.stream` 走常驻路径时，对上层必须与老路径同形：只有正文块。"""
 
     async def asyncSetUp(self):
+        # 本机没装 codebuddy 时 stream 里的 exe_path 会先报错；用例测的是常驻
+        # 会话逻辑，exe 探活 mock 掉（warm_command 本就被 mock 成 stub）。
+        patcher = patch.object(cli_agent, "exe_path", return_value="/fake/codebuddy")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         await cli_session.close_all()
 
     async def asyncTearDown(self):
@@ -236,6 +246,11 @@ class PartialStreamTests(unittest.IsolatedAsyncioTestCase):
     """增量输出：决定「用户看到的是逐字出现，还是憋到最后整段砸下来」。"""
 
     async def asyncSetUp(self):
+        # 本机没装 codebuddy 时 stream 里的 exe_path 会先报错；用例测的是常驻
+        # 会话逻辑，exe 探活 mock 掉（warm_command 本就被 mock 成 stub）。
+        patcher = patch.object(cli_agent, "exe_path", return_value="/fake/codebuddy")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         await cli_session.close_all()
 
     async def asyncTearDown(self):
@@ -271,6 +286,11 @@ class PrewarmTests(unittest.IsolatedAsyncioTestCase):
     """预热：首轮 9.8s → 1.4s。它必须「只把进程跑热」，不能把首轮的历史额度吃掉。"""
 
     async def asyncSetUp(self):
+        # 本机没装 codebuddy 时 stream 里的 exe_path 会先报错；用例测的是常驻
+        # 会话逻辑，exe 探活 mock 掉（warm_command 本就被 mock 成 stub）。
+        patcher = patch.object(cli_agent, "exe_path", return_value="/fake/codebuddy")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         await cli_session.close_all()
 
     async def asyncTearDown(self):

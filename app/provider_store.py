@@ -37,7 +37,7 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 # 这里引用而不是再抄一份，加一个领域只改一处。
 VALID_CAPABILITIES = domains_mod.MODEL_DOMAINS
 VALID_BILLING = ("free", "credits", "unknown")
-VALID_AUTH_MODES = ("header", "query", "none")
+VALID_AUTH_MODES = ("header", "query", "none", "jwt-aksk")
 
 
 def _int(value: Any, lo: int = 0, hi: int = 0) -> int:
@@ -305,6 +305,7 @@ def gen_models() -> list[dict[str, Any]]:
             "purpose": str(item.get("purpose") or ""),
             "tags": item.get("tags") or [],
             "enabled": True,
+            "on_canvas": item.get("on_canvas") is not False,
             # 执行侧认这个字段：有它就走 model_protocol，而不是 external_api
             "protocol_v2": True,
             "needs_config": not _has_key_row(provider),
@@ -396,7 +397,7 @@ def _normalize_auth(payload: dict[str, Any], existing: dict[str, Any]) -> dict[s
     given = payload.get("auth") if isinstance(payload.get("auth"), dict) else {}
     mode = str(given.get("mode") or src.get("mode") or "header").strip().lower()
     if mode not in VALID_AUTH_MODES:
-        raise StoreError("auth.mode 只能是 header / query / none")
+        raise StoreError("auth.mode 只能是 header / query / none / jwt-aksk")
     out = {
         "mode": mode,
         "env": str(given.get("env") if given.get("env") is not None
@@ -620,10 +621,16 @@ def update_model_facade(model_id: str, payload: dict[str, Any]) -> dict[str, Any
         raise StoreError(f"模型接入里没有这个模型：{mid}")
     if "cover" in payload:
         hit["cover"] = workflow_import._normalize_cover(payload.get("cover"))
+    if "on_canvas" in payload:
+        if bool(payload.get("on_canvas")):
+            hit.pop("on_canvas", None)
+        else:
+            hit["on_canvas"] = False
     hit["updated_at"] = _now()
     _atomic(data)
     # 前端 setCover 用 Object.assign 合回 state.model，只需回它关心的门面字段。
-    return {"id": mid, "cover": hit.get("cover") or ""}
+    return {"id": mid, "cover": hit.get("cover") or "",
+            "on_canvas": hit.get("on_canvas") is not False}
 
 
 def remove_provider(provider_id: str, cascade: bool = False) -> dict[str, Any]:
@@ -754,13 +761,8 @@ def catalog_result(provider_id: str, *, fetched: list[str] | None,
     """把「拉目录」的结局翻译成策略允许的落盘结果。
 
     `fetched is None` 表示这次没拉成。按 policy.catalog.on_failure 决定：
-      keep_last          保留上次成功的清单，warning 说明这次没拉到
-      static_unverified  列出已有的静态候选，明确标未验证
-      deny_all           一个都不列
-
-    `note` 是**拉成功时**也要说的那句话（例如「这家没有官方目录接口，清单不一定
-    覆盖全部产物」）：来源标记仍是 `remote`（确实是问厂商要来的），但不能让人以为
-    这就是全集。
+      keep_last 保留上次成功清单 / static_unverified 列出静态候选 / deny_all 一个都不列
+    `note` 是拉成功时也要说的话：来源仍是 remote，但清单不一定覆盖全部产物。
     """
     row = provider_of(provider_id)
     if row is None:
@@ -776,11 +778,16 @@ def catalog_result(provider_id: str, *, fetched: list[str] | None,
         return record_catalog(provider_id, [], source="none",
                               warning=f"{cause}（没有可用的模型清单）")
     if fallback == "static_unverified":
+        # 已有远程清单比静态候选可信：一次网络抖动不该把几百个已验证型号冲没（12-29 实测）
+        if last.get("source") == "remote" and (last.get("models") or []):
+            return record_catalog(provider_id, last.get("models") or [], source="remote",
+                                  meta=last.get("meta") or {},
+                                  warning=f"{cause}（拉取失败，沿用上次成功拉到的目录）")
         static = [str(m.get("id") or "") for m in models(provider_id) if m.get("id")]
         return record_catalog(provider_id, static, source="static_unverified",
                               warning=f"{cause}（以下为本地登记，未验证权限）")
     return record_catalog(provider_id, last.get("models") or [], source="keep_last",
-                          warning=f"{cause}（显示上次成功的结果）")
+                          meta=last.get("meta") or {}, warning=f"{cause}（显示上次成功的结果）")
 
 
 # ----------------------------------------------------------------------- 迁移

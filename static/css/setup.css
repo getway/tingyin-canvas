@@ -90,6 +90,24 @@
   background:rgba(245,201,123,.1);border:1px solid rgba(245,201,123,.28);
   color:var(--tone-warn);font-size:12.5px;line-height:1.7;
 }
+.su-warn b{color:var(--tone-warn)}
+/* 数据目录确实在一块独立盘上——这句是「重建也不会丢」的确认，用正面色 */
+.su-ok{
+  margin:14px 0 0;padding:10px 12px;border-radius:10px;
+  background:rgba(65,209,154,.1);border:1px solid rgba(65,209,154,.28);
+  color:var(--tone-ok);font-size:12.5px;line-height:1.7;
+}
+/* 持久盘候选：一行一块盘，点一下填进「新目录」输入框 */
+.su-disks{margin:10px 0 0;display:flex;flex-direction:column;gap:6px}
+.su-disks button{
+  display:flex;align-items:baseline;gap:10px;width:100%;
+  padding:9px 11px;border-radius:9px;border:1px solid var(--line2);
+  background:var(--card2);color:var(--text);text-align:left;cursor:pointer;
+  font:500 12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.su-disks button:hover{border-color:var(--accent);background:var(--accent-soft)}
+.su-disks .p{flex:1;min-width:0;word-break:break-all}
+.su-disks .s{flex:none;color:var(--text3);font-size:11.5px;white-space:nowrap}
 .su-err{
   margin:14px 0 0;padding:10px 12px;border-radius:10px;
   background:rgba(255,92,92,.1);border:1px solid rgba(255,92,92,.3);

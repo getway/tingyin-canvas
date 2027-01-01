@@ -4,10 +4,21 @@
  * --h3-accent 等），换主题自动跟随。工具条是挂 body 的浮层，不占布局层级。
  */
 
+/* ---- 右键菜单限高（.h3-ctx 基线皮，不改 h3-canvas.css）----
+ * 条目多时（视频工具 / 扩展工具）菜单不许顶出视口底边：限高 + 内部滚动兜底；
+ * left/top 由 canvas-img-context.js 的 fitMenu 按实际高度重算。窄屏贴底 sheet
+ * 的规则在 canvas-touch.css 后加载，按媒体查询覆盖这里的 max-height。 */
+.h3-ctx {
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 /* ---- 选中节点的浮动工具条 ---- */
 .nux-bar {
   position: fixed;
-  z-index: 118;                       /* 上游菜单 95 / 模态 125 之间，与合成面板 110 同层 */
+  z-index: 65;                        /* 侧栏 66 / 顶栏 75 / 新建菜单 95 之下，不压导航与菜单 */
   display: flex;
   align-items: center;
   gap: 2px;
@@ -21,8 +32,13 @@
 }
 .nux-bar[hidden] { display: none; }
 
+/* 标题不能压进右侧按钮：flex 子项默认 min-width:auto，中文长名（「多参E2E · 12s
+   （2×6s）」）会撑到 max-width 并叠在下载按钮上（12-27 截图）。min-width:0 才肯收缩；
+   上限放到 200px，配合条目 max-width 440px 仍放得下标题 + 4 个按钮。 */
 .nux-bar-title {
-  max-width: 140px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -99,6 +115,34 @@ body.nux-file-drag::after {
  * （截图上就是两段文字叠在一起）。min-width 只保「返回」这颗按钮不被裁掉。
  * 宽窗口不受影响。 */
 .h3-top-left { overflow: hidden; min-width: 46px; }
+/* 顶栏含「更多」下拉菜单，需始终压过节点浮动编辑栏(.nd-dock 64 / .nux-bar 65)与侧栏(66) */
+.h3-top { z-index: 75; }
+/* 1280–1560 常见桌面宽：对称 1fr auto 1fr 会把标题压到只剩返回钮、且右侧设置/通知溢出。
+   改左列弹性 + 中/右列按内容排布，保标题可读、所有按钮完整落在视口内（R3 不改基线）。 */
+@media (max-width: 1560px) and (min-width: 821px) {
+  .h3-top { grid-template-columns: minmax(110px, 1fr) auto auto; gap: 8px; padding: 0 10px; }
+  .h3-top-left { min-width: 110px; gap: 6px; }
+  .h3-top-center { gap: 4px; padding: 3px 5px; min-width: 0; overflow: hidden; }
+  .h3-top-right { gap: 4px; min-width: 0; }
+  .h3-top .h3-chip { padding: 0 8px; font-size: 12px; }
+}
+@media (max-width: 1360px) and (min-width: 821px) {
+  .h3-top { grid-template-columns: minmax(84px, 1fr) auto auto; gap: 5px; padding: 0 8px; }
+  .h3-top-left { min-width: 84px; gap: 4px; }
+  #canvasTitle { min-width: 48px; }
+  .h3-top-center { gap: 3px; padding: 2px 4px; }
+  .h3-top-right { gap: 3px; }
+  .h3-top .h3-chip[data-act="tidy"],
+  .h3-top .h3-chip#topToolsBtn { padding: 0 7px; gap: 4px; }
+  .h3-top .h3-chip[data-act="tidy"] > span,
+  .h3-top .h3-chip#topToolsBtn > span { font-size: 12px; }
+  .h3-top .h3-chip.xes-chip { max-width: 108px; padding: 0 7px; }
+  .h3-top .h3-chip.xes-chip > .xes-chip-txt { max-width: 78px; }
+  .h3-top .h3-act-pill { height: 28px; padding: 0 7px; gap: 4px; font-size: 11.5px; }
+  .h3-zoom { padding: 2px 3px; gap: 1px; }
+  .h3-zoom span { min-width: 30px; font-size: 11px; }
+  .h3-zoom .h3-icon-btn { width: 24px; height: 24px; }
+}
 
 /* ---- 顶栏右列：齿轮「设置」+ 低频工具退场（canvas-topbar-tools.js，2026-11-15） ----
  * 用户口径「这个改为设置，左侧的设置就不要了」：原 ⋯ 浮层整体退役，
@@ -221,3 +265,45 @@ body.nux-file-drag::after {
 #h3app.h3-density-tight .h3-node > .h3-node-head > .h3-cat ~ .h3-cat { display:none; }
 #h3app .h3-zoom .h3-density.on { color:#fff; background:color-mix(in srgb, var(--h3-accent,#3d6ce0) 55%, transparent); }
 #h3app .h3-zoom .h3-density.on:hover { background:color-mix(in srgb, var(--h3-accent,#3d6ce0) 70%, transparent); }
+
+/* ---- 隐形焦点（2026-12-18 QA）：「更多」菜单关闭时基线只给 opacity:0，
+   13 项照样能 Tab 进去、焦点落在看不见的地方。visibility:hidden 让它退出
+   Tab 序（且不占点击），打开时恢复；过渡延迟收尾免得关菜单瞬间消失。
+   基线 css 不改（R3），补丁层覆盖。 ---- */
+#h3app .h3-menu{visibility:hidden;transition:opacity .14s,transform .14s,visibility 0s linear .14s}
+#h3app .h3-menu.open{visibility:visible;transition:opacity .14s,transform .14s}
+#h3app .h3-menu button:focus-visible,
+#h3app .h3-chip:focus-visible{outline:2px solid var(--h3-accent,#3d6ce0);outline-offset:1px}
+
+/* 节点框底下一行：比例 · 清晰度 · 时长（2026-12-28 用户「节点框底下显示呢」）。
+   常驻不透明小字，悬停/选中才亮；不挡播放条（播放条在 media 内层，z-index 更高）。 */
+.h3-node > .h3-node-meta {
+  display: block;
+  margin: 6px 2px 0;
+  height: 16px;
+  line-height: 16px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--h3-text-2, #a7a7b0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  user-select: none;
+  opacity: .92;
+  transition: opacity .15s, color .15s;
+}
+.h3-node:hover > .h3-node-meta,
+.h3-node.sel > .h3-node-meta { opacity: 1; color: var(--h3-text, #ececef); }
+
+/* ---- 画布文字清晰度优化（不改基线 h3-canvas.css，R3） ----
+ * 1. 基线 .h3-world 常驻 will-change:transform，配合 translate3d+scale 会让
+ *    Chromium/WebView2 直接用 GPU 双线性拉伸旧位图纹理，非 100% 缩放下节点文字发虚；
+ *    静止态撤回为 will-change:auto，仅平移/缩放期间由 canvas-node-ux.js 临时挂
+ *    .h3-world-moving 保持合成层流畅，停稳后让浏览器按实际缩放倍率重新矢量光栅化。
+ * 2. 适当抬高节点内过小字号与弱对比度灰字，缩小画布时仍保持清晰笔画。 */
+#world { will-change: auto; }
+html:not([data-fm-large]) #world.h3-world-moving { will-change: transform; }
+#nodeLayer .h3-tag { font-size: 11px; font-weight: 500; color: rgba(255, 255, 255, .9); }
+#nodeLayer .h3-media .h3-ph { font-size: 12px; color: var(--h3-text-2, #a7a7b0); }
+#nodeLayer .h3-node > .h3-node-head b { color: var(--h3-text, #ececef); }

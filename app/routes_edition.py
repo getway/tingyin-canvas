@@ -18,6 +18,7 @@ router = APIRouter()
 @router.get("/api/edition/feature/{name}")
 def read_one(name: str):
     """单个能力：可用性 + 说明 + 获取方式。"""
-    if name not in edition.FEATURES:
+    feats = edition.features()
+    if name not in feats:
         raise HTTPException(status_code=404, detail=f"没有这个能力：{name}")
-    return edition.gate(name)
+    return feats[name]

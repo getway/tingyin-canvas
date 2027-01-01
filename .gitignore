@@ -36,6 +36,8 @@
 *.db-wal
 *.sqlite
 *.sqlite3
+# 导出的画布包（含用户素材与私密提示词，绝不入库）
+*.miora
 
 # 2.1 工作流：随仓库分发的是 `_spec/`（契约数据）与 `canvas/`（产品内置模板）。
 #     内置模板由 `_spec/builtin_apps.json` 逐条引用，画面上的「应用库」就是它们，
@@ -123,3 +125,6 @@ desktop.ini
 
 # 8. 本机覆盖
 .gitignore.local
+
+# 安卓/PWA 图标由 logo.png 生成，不入库
+desktop/android-overlay/res/mipmap-*/

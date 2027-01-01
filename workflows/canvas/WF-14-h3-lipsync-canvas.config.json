@@ -326,6 +326,90 @@
    "scale": {
     "kind": "identity"
    }
+  },
+  {
+   "var": "ref_image_4",
+   "node": "136",
+   "input": "ref_images.ref_image_3",
+   "kind": "slot",
+   "slot": {
+    "kind": "image",
+    "index": 3
+   },
+   "default": null,
+   "scale": {
+    "kind": "identity"
+   }
+  },
+  {
+   "var": "ref_image_5",
+   "node": "136",
+   "input": "ref_images.ref_image_4",
+   "kind": "slot",
+   "slot": {
+    "kind": "image",
+    "index": 4
+   },
+   "default": null,
+   "scale": {
+    "kind": "identity"
+   }
+  },
+  {
+   "var": "ref_image_6",
+   "node": "136",
+   "input": "ref_images.ref_image_5",
+   "kind": "slot",
+   "slot": {
+    "kind": "image",
+    "index": 5
+   },
+   "default": null,
+   "scale": {
+    "kind": "identity"
+   }
+  },
+  {
+   "var": "ref_image_7",
+   "node": "136",
+   "input": "ref_images.ref_image_6",
+   "kind": "slot",
+   "slot": {
+    "kind": "image",
+    "index": 6
+   },
+   "default": null,
+   "scale": {
+    "kind": "identity"
+   }
+  },
+  {
+   "var": "ref_image_8",
+   "node": "136",
+   "input": "ref_images.ref_image_7",
+   "kind": "slot",
+   "slot": {
+    "kind": "image",
+    "index": 7
+   },
+   "default": null,
+   "scale": {
+    "kind": "identity"
+   }
+  },
+  {
+   "var": "ref_image_9",
+   "node": "136",
+   "input": "ref_images.ref_image_8",
+   "kind": "slot",
+   "slot": {
+    "kind": "image",
+    "index": 8
+   },
+   "default": null,
+   "scale": {
+    "kind": "identity"
+   }
   }
  ],
  "custom": [
@@ -485,7 +569,6 @@
    "type": "float",
    "default": null,
    "min": 1,
-   "max": 15,
    "step": 0.5,
    "options": [],
    "random_enabled": null,
@@ -515,6 +598,90 @@
    "min": 0.0,
    "max": 1.5,
    "step": 0.05,
+   "options": [],
+   "random_enabled": null,
+   "bind_prompt": null
+  },
+  {
+   "id": "f_ref_image_4",
+   "node": "136",
+   "input": "ref_images.ref_image_3",
+   "name": "参考图 4",
+   "type": "image",
+   "default": null,
+   "min": null,
+   "max": null,
+   "step": null,
+   "options": [],
+   "random_enabled": null,
+   "bind_prompt": null
+  },
+  {
+   "id": "f_ref_image_5",
+   "node": "136",
+   "input": "ref_images.ref_image_4",
+   "name": "参考图 5",
+   "type": "image",
+   "default": null,
+   "min": null,
+   "max": null,
+   "step": null,
+   "options": [],
+   "random_enabled": null,
+   "bind_prompt": null
+  },
+  {
+   "id": "f_ref_image_6",
+   "node": "136",
+   "input": "ref_images.ref_image_5",
+   "name": "参考图 6",
+   "type": "image",
+   "default": null,
+   "min": null,
+   "max": null,
+   "step": null,
+   "options": [],
+   "random_enabled": null,
+   "bind_prompt": null
+  },
+  {
+   "id": "f_ref_image_7",
+   "node": "136",
+   "input": "ref_images.ref_image_6",
+   "name": "参考图 7",
+   "type": "image",
+   "default": null,
+   "min": null,
+   "max": null,
+   "step": null,
+   "options": [],
+   "random_enabled": null,
+   "bind_prompt": null
+  },
+  {
+   "id": "f_ref_image_8",
+   "node": "136",
+   "input": "ref_images.ref_image_7",
+   "name": "参考图 8",
+   "type": "image",
+   "default": null,
+   "min": null,
+   "max": null,
+   "step": null,
+   "options": [],
+   "random_enabled": null,
+   "bind_prompt": null
+  },
+  {
+   "id": "f_ref_image_9",
+   "node": "136",
+   "input": "ref_images.ref_image_8",
+   "name": "参考图 9",
+   "type": "image",
+   "default": null,
+   "min": null,
+   "max": null,
+   "step": null,
    "options": [],
    "random_enabled": null,
    "bind_prompt": null

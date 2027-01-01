@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 
-from . import __version__, config
+from . import __version__, config, proxy_env
 
 # 缓存 TTL：公告不是即时消息，10 分钟足够新；`force=1`（未来公告页刷新按钮）跳过。
 _TTL = 600
@@ -39,7 +39,8 @@ def _fetch(timeout: float) -> list[dict]:
     url = str(config.HUB_NOTICES_URL or "").strip()
     if not url:
         return []
-    with httpx.Client(timeout=httpx.Timeout(timeout), follow_redirects=True) as client:
+    with httpx.Client(timeout=httpx.Timeout(timeout), follow_redirects=True,
+                      **proxy_env.httpx_kwargs(url)) as client:
         response = client.get(url, headers={
             "User-Agent": f"libtvs-simple/{__version__}",
             "Accept": "application/json",

@@ -7,8 +7,6 @@
 //! 与官方插件同一套写法。
 
 fn main() {
-    // 新增原生命令时这三处要一起改：本文件 commands、src/commands.rs 的
-    // generate_handler、capabilities/*.json 的权限。
     tauri_build::try_build(
         tauri_build::Attributes::new().plugin(
             "desktop",
@@ -28,4 +26,26 @@ fn main() {
         ),
     )
     .expect("tauri-build 失败");
+
+    // Windows 资源兜底：tauri-build 正常会在 OUT_DIR 生成 resource.lib（VERSIONINFO +
+    // 图标 + Common-Controls v6 清单）；若它没落地，再把 build-res/resource.res 作为链接
+    // 输入补上，避免主程序缺清单启动报「无法定位程序输入点 TaskDialogIndirect」。
+    // 两者不能同时进链接，否则 CVT1100 报 VERSION 资源重复。
+    // 重新生成：rc.exe /nologo /fo build-res/resource.res build-res/resource.rc
+    #[cfg(windows)]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let out = std::env::var("OUT_DIR").map(std::path::PathBuf::from).unwrap_or_default();
+        if !out.join("resource.lib").is_file() {
+            let dir = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default())
+                .join("build-res");
+            let resf = dir.join("resource.res");
+            if resf.is_file() {
+                println!("cargo:rerun-if-changed=build-res/resource.res");
+                println!("cargo:rerun-if-changed=build-res/resource.rc");
+                println!("cargo:rustc-link-arg-bins={}", resf.display());
+            }
+        }
+    }
 }
+
+

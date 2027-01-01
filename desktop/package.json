@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
+    "android:init": "tauri android init && python scripts/android_overlay.py",
+    "android:dev": "tauri android dev",
+    "android:build": "tauri android build --apk",
     "tauri": "tauri"
   },
   "devDependencies": {

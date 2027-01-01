@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -32,6 +33,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
 if not os.environ.get("SIMPLE_DATA_DIR"):
     _TEMP_ROOT = Path(tempfile.mkdtemp(prefix="lora_test_"))
     os.environ["SIMPLE_HOME"] = ""
@@ -40,6 +45,7 @@ if not os.environ.get("SIMPLE_DATA_DIR"):
     os.environ["SIMPLE_LORA_DIRS"] = ""
 
 from app import lora_inject, lora_lib  # noqa: E402
+from app import longform, longform_plan  # noqa: E402
 
 ENUM = ["combat/H3_Combat_V2.safetensors",
         "H3_speed_slider_1.1.safetensors",
@@ -129,11 +135,22 @@ class CollectTests(unittest.TestCase):
                           lora_inject.DEFAULT_STRENGTH])
 
     def test_over_limit_raises_instead_of_truncating(self):
-        raw = {"loras": [{"name": f"n{i}.safetensors"} for i in range(4)]}
+        # 2026-12-27：上限 3 → 5（动作类 LoRA 常要成套叠，留足余量）
+        raw = {"loras": [{"name": f"n{i}.safetensors"} for i in range(lora_inject.MAX_LORAS + 1)]}
         with self.assertRaises(lora_inject.LoraError) as ctx:
             lora_inject.collect(raw)
         self.assertEqual(ctx.exception.code, "too_many")
-        self.assertIn("最多挂 3 个", ctx.exception.message)
+        self.assertIn(f"最多挂 {lora_inject.MAX_LORAS} 个", ctx.exception.message)
+
+    def test_five_loras_fit_for_action_stack(self):
+        """5 路动作组合（动作/战斗/交互/修复/风格）必须放得下，第 6 条才拒绝。"""
+        names = ["WushuActionV7.safetensors", "H3_Combat_V2.safetensors",
+                 "H3_Fight_Flow_V1.safetensors", "Motion_Repair_V2.safetensors",
+                 "90sHKWuxiaStyle.safetensors"]
+        rows = lora_inject.collect({"loras": [{"name": n, "strength": 0.5} for n in names]})
+        self.assertEqual([r["name"] for r in rows], names)
+        with self.assertRaises(lora_inject.LoraError):
+            lora_inject.collect({"loras": [{"name": f"n{i}.safetensors"} for i in range(6)]})
 
 
 class ApplyTests(unittest.TestCase):
@@ -230,13 +247,20 @@ class ApplyTests(unittest.TestCase):
             report = lora_inject.apply(wf, [{"name": "any\\whatever.safetensors"}])
         self.assertEqual(len(report["applied"]), 1)
 
-    def test_no_model_chain_is_reported(self):
+    def test_no_model_chain_is_skipped_not_fatal(self):
+        """语音 / 合成台这类没有 model 链的模板：所有节点都能挂 LoRA（2026-12-22），
+        提交不能因此 400 —— 记 skipped(no_model_chain)，工作流原样照跑。"""
         wf = {"1": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
               "2": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0]}}}
+        before = {key: dict(body) for key, body in wf.items()}
         with OfflineNames():
-            with self.assertRaises(lora_inject.LoraError) as ctx:
-                lora_inject.apply(wf, [{"name": "combat/H3_Combat_V2.safetensors"}])
-        self.assertEqual(ctx.exception.code, "no_model_chain")
+            report = lora_inject.apply(
+                wf, [{"name": "combat/H3_Combat_V2.safetensors", "strength": 0.8}])
+        self.assertEqual(report["applied"], [])
+        self.assertEqual(report["skipped"][0]["reason"], "no_model_chain")
+        self.assertEqual(report["skipped"][0]["name"],
+                         "combat/H3_Combat_V2.safetensors")
+        self.assertEqual(wf, before)
 
     def test_multi_chain_picks_main_generation_chain_deterministically(self):
         """多条 model 链时挂「LoRA 最多的主生成链」，不能随机挂到超分链。
@@ -360,7 +384,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(wf["4"]["inputs"]["model"], ["3", 0])  # 原接线一根没动
 
     def test_retarget_rows_do_not_count_against_append_limit(self):
-        """上限只数真正追加的：调自带强度不加载新权重，不该占 3 路名额。"""
+        """上限只数真正追加的：调自带强度不加载新权重，不该占额外名额。"""
         wf = chain_workflow()
         rows = [{"name": "style/胶片.safetensors", "strength": 0.1 + i * 0.1,
                  "node": "2"} for i in range(3)]
@@ -477,6 +501,100 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(lora_inject.describe([]), "")
 
 
+class LongformLoraTests(unittest.TestCase):
+    """长视频额外 LoRA：job 级账目（建 job / 改稿 / 段提交）+ 导演台入口。"""
+
+    def test_validate_checks_only_appended_rows(self):
+        """调模板自带 LoRA 的行（带 node）不校验名字；追加行必须过清单。"""
+        with OfflineNames():
+            rows = lora_inject.validate([
+                {"name": "combat/H3_Combat_V2.safetensors", "strength": 0.8},
+                {"name": "model-weights-9.safetensors", "strength": 0.5, "node": "145"}])
+            self.assertEqual([row["strength"] for row in rows], [0.8, 0.5])
+            self.assertEqual(rows[1]["node"], "145")
+            with self.assertRaises(lora_inject.LoraError) as ctx:
+                lora_inject.validate([{"name": "nope.safetensors", "strength": 0.8}])
+            self.assertEqual(ctx.exception.code, "lora_unknown")
+
+    def test_norm_job_loras_clamps_and_rejects_bad_name(self):
+        with OfflineNames():
+            rows = longform._norm_job_loras(
+                {"loras": [{"name": "combat/H3_Combat_V2.safetensors", "strength": 9}]})
+        self.assertEqual(rows, [{"name": "combat/H3_Combat_V2.safetensors",
+                                 "strength": lora_inject.STRENGTH_MAX, "clip": None}])
+        with OfflineNames():
+            with self.assertRaises(longform.LongformError) as ctx:
+                longform._norm_job_loras({"loras": [{"name": "nope.safetensors"}]})
+        self.assertIn("LoRA 用不了", str(ctx.exception))
+        with self.assertRaises(longform.LongformError) as ctx2:
+            longform._norm_job_loras({"loras": [{"name": f"n{i}.safetensors"}
+                                               for i in range(lora_inject.MAX_LORAS + 1)]})
+        self.assertIn(f"最多挂 {lora_inject.MAX_LORAS} 个", str(ctx2.exception))
+
+    def test_apply_edit_stores_loras_and_is_idempotent(self):
+        job = {"status": "done", "prompt": "p", "total_seconds": 5.0,
+               "segments": [{"index": 1, "segmentId": "seg_a", "start": 0, "end": 5,
+                             "duration": 5, "status": "succeeded", "prompt": "p",
+                             "video_file": "a.mp4"}]}
+        patch = {"loras": [{"name": "combat/H3_Combat_V2.safetensors", "strength": 0.7}]}
+        with OfflineNames():
+            first = longform_plan.apply_edit(job, patch)
+            self.assertTrue(first["changed"])
+            self.assertEqual(job["loras"][0]["name"], "combat/H3_Combat_V2.safetensors")
+            self.assertEqual(job["loras"][0]["strength"], 0.7)
+            second = longform_plan.apply_edit(job, patch)
+            self.assertFalse(second["changed"])       # 同值不重复标改动
+            cleared = longform_plan.apply_edit(job, {"loras": []})
+        self.assertTrue(cleared["changed"])
+        self.assertEqual(job["loras"], [])
+
+    def test_submit_segment_passes_loras_in_payload(self):
+        job = {"workflows": {"first": "canvas/WF-13-h3-lossless-canvas.json",
+                             "continuations": []},
+               "loras": [{"name": "combat/H3_Combat_V2.safetensors",
+                          "strength": 0.8, "clip": None}],
+               "prompt": "", "segment_prompts": [], "recipe_id": "h3-multiref",
+               "aspect_ratio": "16:9 (Widescreen)", "megapixels": 0.7, "channel_id": ""}
+        seg = {"index": 1, "duration": 5.0, "seed": -1, "prompt": "p"}
+        captured = {}
+
+        def fake_submit(payload):
+            captured.update(payload)
+            return {"task_id": "t1"}
+
+        with mock.patch.object(longform, "template_for_segment",
+                               return_value={"workflow": "canvas/WF-13-h3-lossless-canvas.json",
+                                             "cfg": {}, "window": {}}), \
+             mock.patch.object(longform, "_param_names",
+                               return_value={"prompt": "prompt", "duration": "duration_seconds",
+                                             "seed": "seed", "aspect_ratio": "aspect_ratio",
+                                             "megapixels": "megapixels"}), \
+             mock.patch.object(longform.procutil, "ffmpeg_exe", return_value="ffmpeg"), \
+             mock.patch("app.resource_spec.build_request",
+                        return_value={"body": {"workflow_json": "x", "type": "t", "params": {}},
+                                      "missing": []}), \
+             mock.patch("app.gen_api.submit", side_effect=fake_submit):
+            longform._submit_segment(job, seg, 1, 1, "", [], "", lambda note: None)
+        self.assertEqual(captured["loras"], job["loras"])
+        self.assertEqual(seg["task_id"], "t1")
+
+    def test_director_and_picker_wire_longform_loras(self):
+        picker = (ROOT / "static" / "js" / "canvas-lora-picker.js").read_text(
+            encoding="utf-8", errors="replace")
+        self.assertIn("'longform'", picker)
+        # 所有节点都能挂：不再按 type 白名单 / nodeKind=asset 挡；模型反查走统一菜单
+        self.assertNotIn("LORA_TYPES", picker)
+        self.assertIn("cmm.modelForNode(node)", picker)
+        director = (ROOT / "static" / "js" / "canvas-longform-director.js").read_text(
+            encoding="utf-8", errors="replace")
+        self.assertIn('data-lfd="lora-toggle"', director)
+        self.assertIn("body.loras = (P && typeof P.lorasOf === 'function')", director)
+        self.assertIn("P.html(n)", director)
+        longform_js = (ROOT / "static" / "js" / "canvas-longform.js").read_text(
+            encoding="utf-8", errors="replace")
+        self.assertIn("body.loras = (loraPick", longform_js)
+
+
 class CanvasGateTests(unittest.TestCase):
     """画布侧 LoRA 判定的行为用例（补丁层 canvas-model-menu.js）。
 
@@ -505,7 +623,9 @@ class CanvasGateTests(unittest.TestCase):
 
         const noop = function () {};
         const sandbox = {
-          window: { __h3: { defaults: function () { return { video: '' }; } } },
+          window: { __h3: { defaults: function () { return { video: '' }; } },
+            TingyinDOM: { esc: function (t) { return String(t); },
+              escNoQuote: function (t) { return String(t); } } },
           document: {
             readyState: 'loading', addEventListener: noop,
             querySelector: function () { return null; },
@@ -572,6 +692,93 @@ class CanvasGateTests(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_can_lora_covers_all_node_types(self):
+        """所有节点都能挂 LoRA（2026-12-22）：语音 / 提示词 / 文本 / 素材 / 工具 /
+        长视频 / 音频节点都放行入口；只有绑了厂商通道的模型仍被挡（无本地权重）。"""
+        if not shutil.which("node"):
+            self.skipTest("本机没有 node，行为用例跳过")
+        script = r"""
+        const fs = require('fs'), vm = require('vm'), assert = require('assert');
+        const menuSrc = fs.readFileSync(process.argv[1], 'utf8');
+        const pickerSrc = fs.readFileSync(process.argv[2], 'utf8');
+        const cut = menuSrc.replace('  window.__cmm = {',
+          '  window.__cmmTest = { loraAllowed, modelForNode, state, paramsBlock };\n'
+          + '  window.__cmm = {');
+        if (cut === menuSrc) throw new Error('canvas-model-menu.js 结构变了：找不到 __cmm 导出点');
+
+        const noop = function () {};
+        const sandbox = {
+          window: { __h3: { defaults: function () { return { video: '' }; } },
+            TingyinDOM: { esc: function (t) { return String(t); },
+              escNoQuote: function (t) { return String(t); } } },
+          document: {
+            readyState: 'loading', addEventListener: noop, removeEventListener: noop,
+            querySelector: function () { return null; },
+            querySelectorAll: function () { return []; },
+            getElementById: function () { return null; },
+            createElement: function () { return { classList: { add: noop, remove: noop },
+              addEventListener: noop, style: {}, dataset: {} }; }
+          },
+          localStorage: { getItem: function () { return null; }, setItem: noop },
+          fetch: function () { return Promise.resolve({ ok: false, json: function () {
+            return Promise.resolve({ models: [], items: [] }); } }); },
+          setTimeout: setTimeout, clearTimeout: clearTimeout, console: console
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(cut, sandbox);
+        vm.runInContext(pickerSrc, sandbox);
+        const api = sandbox.window.__cmmTest;
+        const picker = sandbox.window.__loraPicker;
+        assert.ok(picker && typeof picker.canLora === 'function', 'picker 没导出 canLora');
+
+        api.state.models = [
+          { id: 'builtin/krea2-character', source_kind: 'builtin',
+            provider: 'comfy-local', workflow: 'canvas/WF-krea2.json' },
+          { id: 'builtin/audio-voiceclone-qwen3', source_kind: 'builtin',
+            provider: 'comfy-local', workflow: 'canvas/AUDIO-VoiceClone-Qwen3.json' },
+          { id: 'doubao/image', source_kind: 'cloud', provider: 'doubao', mode: 'image' }
+        ];
+        api.state.defaultProvider = 'comfy-local';
+
+        const all = [
+          { id: 'n_image', type: 'image', nodeKind: 'gen', imageModel: 'krea2-character' },
+          { id: 'n_asset', type: 'image', nodeKind: 'asset', images: ['https://x/a.png'] },
+          { id: 'n_minimax', type: 'minimax', workflow: 'canvas/WF-13-h3-lossless-canvas.json' },
+          { id: 'n_voice', type: 'voice', workflow: 'canvas/AUDIO-VoiceClone-Qwen3.json' },
+          { id: 'n_prompt', type: 'prompt', text: 'hint' },
+          { id: 'n_md', type: 'md.markdown', md: '# note' },
+          { id: 'n_output', type: 'output', nodeKind: 'asset' },
+          { id: 'n_compose', type: 'local.video-compose' },
+          { id: 'n_longform', type: 'longform', firstWorkflow: 'canvas/WF-13-h3-lossless-canvas.json' },
+          { id: 'n_audio', type: 'audio' },
+          { id: 'n_custom', type: 'plugin.whatever' }
+        ];
+        all.forEach(function (node) {
+          assert.strictEqual(picker.canLora(node), true,
+            '所有节点都该能挂 LoRA：' + node.type);
+        });
+        // 厂商通道模型没有本地权重：仍挡掉（沿用 2026-12-10 用户口径）
+        assert.strictEqual(picker.canLora(
+          { id: 'n_doubao', type: 'image', customModel: { id: 'doubao/image' } }), false);
+
+        // 参数区：没有模型的节点（文本 / 素材等）也要出 LoRA 块；厂商节点不出
+        all.filter(function (n) { return n.type !== 'image' || n.nodeKind === 'asset'; })
+          .forEach(function (node) {
+            const blk = api.paramsBlock(node);
+            assert.ok(blk && blk.loraOn && blk.html.indexOf('data-lora-block') >= 0,
+              '参数区缺 LoRA 块：' + node.type);
+          });
+        assert.strictEqual(api.paramsBlock(
+          { id: 'n_doubao', type: 'image', customModel: { id: 'doubao/image' } }), null);
+        console.log('all-node canLora OK');
+        """
+        proc = subprocess.run(
+            ["node", "-e", script,
+             str(ROOT / "static" / "js" / "canvas-model-menu.js"),
+             str(ROOT / "static" / "js" / "canvas-lora-picker.js")],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
 
 class CanvasDockLoraTests(unittest.TestCase):
     """LoRA 不占参数条：归「参数」入口（canvas-node-dock.js / canvas-model-menu.js）。
@@ -605,13 +812,15 @@ class CanvasDockLoraTests(unittest.TestCase):
     def test_param_pill_carries_lora_entry(self):
         js = self._dock()
         # 撤掉独立入口后，「参数」那颗 pill 是 LoRA 唯一的门：
-        # 没有通用参数的模板（只有比例/清晰度/数量）也要为它多摆一颗
+        # 没有通用参数的模板（只有比例/清晰度/数量）也要为它多摆一颗；
+        # 2026-12-22 起语音 / 提示词 / 文本 / 工具 / 素材节点也要摆。
         self.assertIn("function paramPill(n, count)", js)
         self.assertIn("if (!total && !loraOk(n)) return '';", js)
-        self.assertGreaterEqual(js.count("paramPill(n, 0)"), 2,
-                                "视频 / 图片分支没补「参数」入口，LoRA 就没有门了")
-        # 判定只委托，不重写：dock 里只有这一个委托点
-        self.assertEqual(js.count("cmm.loraAllowed(n)"), 1)
+        self.assertGreaterEqual(js.count("paramPill(n, 0)"), 4,
+                                "视频 / 图片 / 语音 / 无档位分支没补「参数」入口，LoRA 就没有门了")
+        # 判定只委托：dock 里只有这一个委托点（走 picker.canLora，不抄 provider）
+        self.assertEqual(js.count("loraPicker.canLora(n)"), 1)
+        self.assertIn("bare", js)
 
     def test_panel_renders_lora_section(self):
         menu = self._menu()
@@ -622,6 +831,26 @@ class CanvasDockLoraTests(unittest.TestCase):
         self.assertIn("var loraOn = !!(window.__loraPicker &&", menu)
         self.assertIn("window.__loraPicker.canLora(node) && loraAllowed(node));", menu)
 
+    def test_dock_card_binds_lora_and_submit_carries_it(self):
+        """2026-12-22 全流程 P1：dock「参数」卡里选了 LoRA 却不进提交体。
+
+        根因是 dock 调 bindParamsBox 只给容器+节点、没传 loraOn，绑定
+        只认显式参数，于是选择器从未绑定、node.loras 恒空。锁两条：
+        ① loraOn 未传时按 DOM 里的 LoRA 块派生绑定；
+        ② legacy 提交体缺 loras 时按 snapshot 节点补齐 {name,strength}。
+        """
+        menu = self._menu()
+        self.assertIn("if (loraOn === undefined)", menu)
+        self.assertIn("box.querySelector('[data-lora-block]')", menu)
+        self.assertIn("function injectNodeLoras(input, init)", menu)
+        self.assertIn("body.loras = loras;", menu)
+        picker = (ROOT / "static" / "js" / "canvas-lora-picker.js").read_text(
+            encoding="utf-8", errors="replace")
+        # 提交形状 {name, strength}，只有模板自带行才多带 node
+        self.assertIn("var row = { name: name, strength: Number(item.strength || 0.8) };",
+                      picker)
+        self.assertIn("if (item.node) row.node = String(item.node);", picker)
+
     def test_gate_reuses_cmm_judgement(self):
         menu = self._menu()
         # 判定不重写：loraAllowed 只在 canvas-model-menu 定义一次（provider
@@ -631,11 +860,60 @@ class CanvasDockLoraTests(unittest.TestCase):
             encoding="utf-8", errors="replace")
         self.assertIn("cmm.loraAllowed(node)", picker)
         dock = self._dock()
-        # dock 不抄判定：不写 provider 比较，只留一个委托点
-        self.assertNotIn("=== 'comfy-local'", dock)
-        self.assertNotIn("=== 'h3'", dock)
-        self.assertEqual(dock.count("loraAllowed(n)"), 1)
+        # dock 不抄判定：loraOk 函数体里不写 provider 比较，只转调 picker.canLora。
+        # （dock 别处有本地模板清单按 provider=comfy-local 筛目录，不在 LoRA 判定里。）
+        start = dock.index("function loraOk(n)")
+        end = dock.index("function paramPill", start)
+        body = dock[start:end]
+        self.assertNotIn("comfy-local", body)
+        self.assertNotIn("'h3'", body)
+        self.assertEqual(dock.count("loraPicker.canLora(n)"), 1)
 
+    def test_dock_params_section_auto_binds_lora(self):
+        """dock 的 bindParamsSec 只传 (box, node)：若只认第三个参数 loraOn，
+        参数卡里的额外 LoRA 下拉永远只有「不使用」（用户 2026-12-22「lora加不了」）。
+        bindParamsBox 必须按段内是否有 [data-lora-block] 自动判定并补选项。"""
+        menu = self._menu()
+        self.assertIn("typeof loraOn === 'boolean' ? loraOn", menu)
+        self.assertIn("box.querySelector('[data-lora-block]')", menu)
+        self.assertIn('window.__loraPicker.bind(box, node)', menu)
+        self.assertIn('window.__loraPicker.paint(box)', menu)
+        dock = self._dock()
+        self.assertIn("window.__cmm.bindParamsBox(cpSec, live)", dock)
+
+
+class WushuLoraNoPresetTests(unittest.TestCase):
+    """2026-12-27 13:00 用户：「武术 LoRA 不放到内置应用，也不要预设胶囊，只给个 LoRA 目录放模型就行」。
+
+    - workflows/_spec/lora_presets.json 与 /api/lora/presets 不存在；
+    - builtin_apps 里没有 wushu / 绣春刀 应用；
+    - picker 里没有预设胶囊逻辑（快捷预设/常用组合都要过，必须是模型目录选）；
+    - 模型仍走 /api/lora/options（扫 LoRA 目录 + 对齐 ComfyUI 枚举）。
+    """
+
+    def test_no_preset_surface_left(self):
+        self.assertFalse((ROOT / "workflows" / "_spec" / "lora_presets.json").exists())
+        from app import routes_lora
+        paths = [getattr(route, "path", "") for route in routes_lora.router.routes]
+        self.assertNotIn("/api/lora/presets", paths)
+        self.assertIn("/api/lora/options", paths)
+
+    def test_no_wushu_builtin_app(self):
+        spec = json.loads((ROOT / "workflows" / "_spec" / "builtin_apps.json")
+                          .read_text(encoding="utf-8"))
+        ids = {a["id"] for a in spec["apps"]}
+        self.assertNotIn("builtin/wushu-lora", ids)
+        self.assertNotIn("builtin/xcd-wuxia", ids)
+
+    def test_picker_has_no_preset_ui(self):
+        js = read("static/js/canvas-lora-picker.js")
+        for token in ("/api/lora/presets", "data-lora-preset", "h3-lora-preset",
+                      "applyPreset", "快捷预设", "常用组合"):
+            self.assertNotIn(token, js, token)
+        self.assertIn("/api/lora/options", js)
+        css = read("static/css/canvas-lora-picker.css")
+        self.assertNotIn(".h3-lora-preset", css)
+        self.assertIn("var MAX_LORAS = 5", js)
 
 
 if __name__ == "__main__":

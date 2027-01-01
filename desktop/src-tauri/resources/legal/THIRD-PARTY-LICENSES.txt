@@ -2,9 +2,9 @@
 THIRD-PARTY LICENSES
 ========================================================================
 
-适用版本：0.2.44
-组件数量：Rust 379 个（静态链接） · Python 38 个（随包分发） · 其它 4 个（随包分发的可执行文件）
-许可全文：67 组（同一条款只印一次，版权行随组列出）
+适用版本：0.3.2
+组件数量：Rust 377 个（静态链接） · Python 36 个（随包分发） · 其它 4 个（随包分发的可执行文件）
+许可全文：64 组（同一条款只印一次，版权行随组列出）
 
 本文件由 `scripts/third_party_notices.py` 从构建环境直接生成，不是手写的。
 安装后位于 `<安装目录>\resources\legal\THIRD-PARTY-LICENSES.txt`；
@@ -32,7 +32,6 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
   bit-set                       0.8.0       Apache-2.0 OR MIT
   bit-vec                       0.10.2      Apache-2.0 OR MIT
   bit-vec                       0.8.0       Apache-2.0 OR MIT
-  bitflags                      1.3.2       MIT OR Apache-2.0
   bitflags                      2.13.2      MIT OR Apache-2.0
   block-buffer                  0.12.1      MIT OR Apache-2.0
   block2                        0.6.2       MIT
@@ -282,7 +281,6 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
   string_cache_codegen          0.6.1       MIT OR Apache-2.0
   strsim                        0.11.1      MIT
   subtle                        2.6.1       BSD-3-Clause
-  syn                           1.0.109     MIT OR Apache-2.0
   syn                           2.0.119     MIT OR Apache-2.0
   syn                           3.0.10      MIT OR Apache-2.0
   sync_wrapper                  1.0.2       Apache-2.0
@@ -413,7 +411,6 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
   certifi                    2026.10.23  MPL-2.0
   cffi                       2.1.1       M
   click                      8.5.1       B
-  cryptography               50.0.2      A
   fastapi                    0.162.2     M
   h11                        0.16.0      MIT
   httpcore                   1.0.9       B
@@ -443,7 +440,6 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
   typing_extensions          4.16.0      P
   uvicorn                    0.54.0      B
   watchfiles                 1.3.0       MIT
-  websockets                 17.4        B
 
 ------------------------------------------------------------------------
 三、随包分发的其它可执行文件
@@ -471,7 +467,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
 同一份条款只印一次：逐字节相同的文本早已合并，仅版权行不同的也做了归并，
 版权行列在每组开头（这正是 MIT / BSD 要求保留的那句话）。
 
-[1] 适用组件（200 个）：PyYAML 6.0.3, adler2 2.0.1, anyhow 1.0.104, async-channel 2.5.0, atomic-waker 1.1.2, autocfg 1.5.1, bit-set 0.11.1, bit-set 0.8.0, bit-vec 0.10.2, bit-vec 0.8.0……
+[1] 适用组件（198 个）：PyYAML 6.0.3, adler2 2.0.1, anyhow 1.0.104, async-channel 2.5.0, atomic-waker 1.1.2, autocfg 1.5.1, bit-set 0.11.1, bit-set 0.8.0, bit-vec 0.10.2, bit-vec 0.8.0……
 
     版权声明：
       Copyright (c) 2018 Josh Stone
@@ -589,7 +585,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
 
-[2] 适用组件（147 个）：async-channel 2.5.0, atomic-waker 1.1.2, autocfg 1.5.1, base64 0.23.1, bit-set 0.11.1, bit-set 0.8.0, bit-vec 0.10.2, bit-vec 0.8.0, bitflags 1.3.2, bitflags 2.13.2……
+[2] 适用组件（145 个）：async-channel 2.5.0, atomic-waker 1.1.2, autocfg 1.5.1, base64 0.23.1, bit-set 0.11.1, bit-set 0.8.0, bit-vec 0.10.2, bit-vec 0.8.0, bitflags 2.13.2, block-buffer 0.12.1……
 
     版权声明：
       copyright notice that is included in or attached to the work
@@ -1970,7 +1966,61 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
     SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-[17] 适用组件（4 个）：cryptography 50.0.2, getrandom 0.2.17, getrandom 0.3.4, getrandom 0.4.3
+[17] 适用组件（3 个）：pywin32 312, pywin32 312, pywin32 312
+
+    版权声明：
+      Copyright (c) 1996-2008, Greg Stein and Mark Hammond.
+
+    Unless stated in the specific source file, this work is
+    Copyright (c) 1996-2008, Greg Stein and Mark Hammond.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+
+    Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the distribution.
+
+    Neither names of Greg Stein, Mark Hammond nor the name of contributors may be used
+    to endorse or promote products derived from this software without
+    specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS ``AS
+    IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+    TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+    PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR
+    CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+    EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+    PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+    PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+    LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+    NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+    SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+[18] 适用组件（3 个）：alloc-no-stdlib 3.0.0, brotli 9.1.3, brotli-decompressor 6.3.2
+
+    版权声明：
+      Copyright (c) 2016 Dropbox, Inc.
+
+    Copyright (c) 2016 Dropbox, Inc.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+    3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+[19] 适用组件（3 个）：adler2 2.0.1, cargo-platform 0.1.9, proc-macro-crate 3.5.0
 
     版权声明：
       copyright notice that is included in or attached to the work
@@ -1979,7 +2029,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
 
     Apache License
                             Version 2.0, January 2004
-                         https://www.apache.org/licenses/
+                         https://www.apache.org/licenses/LICENSE-2.0
 
     TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
@@ -2179,61 +2229,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     See the License for the specific language governing permissions and
     limitations under the License.
 
-[18] 适用组件（3 个）：pywin32 312, pywin32 312, pywin32 312
-
-    版权声明：
-      Copyright (c) 1996-2008, Greg Stein and Mark Hammond.
-
-    Unless stated in the specific source file, this work is
-    Copyright (c) 1996-2008, Greg Stein and Mark Hammond.
-    All rights reserved.
-
-    Redistribution and use in source and binary forms, with or without
-    modification, are permitted provided that the following conditions
-    are met:
-
-    Redistributions of source code must retain the above copyright notice,
-    this list of conditions and the following disclaimer.
-
-    Redistributions in binary form must reproduce the above copyright
-    notice, this list of conditions and the following disclaimer in
-    the documentation and/or other materials provided with the distribution.
-
-    Neither names of Greg Stein, Mark Hammond nor the name of contributors may be used
-    to endorse or promote products derived from this software without
-    specific prior written permission.
-
-    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS ``AS
-    IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
-    TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
-    PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR
-    CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-    EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-    PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-    PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
-    LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-    NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-    SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-[19] 适用组件（3 个）：alloc-no-stdlib 3.0.0, brotli 9.1.3, brotli-decompressor 6.3.2
-
-    版权声明：
-      Copyright (c) 2016 Dropbox, Inc.
-
-    Copyright (c) 2016 Dropbox, Inc.
-    All rights reserved.
-
-    Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
-
-    1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
-
-    2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
-
-    3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
-
-    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-[20] 适用组件（3 个）：adler2 2.0.1, cargo-platform 0.1.9, proc-macro-crate 3.5.0
+[20] 适用组件（3 个）：getrandom 0.2.17, getrandom 0.3.4, getrandom 0.4.3
 
     版权声明：
       copyright notice that is included in or attached to the work
@@ -2242,7 +2238,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
 
     Apache License
                             Version 2.0, January 2004
-                         https://www.apache.org/licenses/LICENSE-2.0
+                         https://www.apache.org/licenses/
 
     TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
@@ -4226,13 +4222,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
         FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
         DEALINGS IN THE SOFTWARE.
 
-[41] 适用组件（1 个）：cryptography 50.0.2
-
-    This software is made available under the terms of *either* of the licenses
-    found in LICENSE.APACHE or LICENSE.BSD. Contributions to cryptography are made
-    under the terms of *both* these licenses.
-
-[42] 适用组件（1 个）：unicode-ident 1.0.27
+[41] 适用组件（1 个）：unicode-ident 1.0.27
 
     版权声明：
       COPYRIGHT AND PERMISSION NOTICE
@@ -4278,7 +4268,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     dealings in these Data Files or Software without prior written
     authorization of the copyright holder.
 
-[43] 适用组件（1 个）：crossbeam-channel 0.5.17
+[42] 适用组件（1 个）：crossbeam-channel 0.5.17
 
     版权声明：
       COPYRIGHT AND/OR OTHER APPLICABLE LAW. ANY USE OF THE WORK OTHER THAN AS
@@ -4883,7 +4873,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     See the License for the specific language governing permissions and
     limitations under the License.
 
-[44] 适用组件（1 个）：adler2 2.0.1
+[43] 适用组件（1 个）：adler2 2.0.1
 
     版权声明：
       Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
@@ -4901,7 +4891,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
     OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-[45] 适用组件（1 个）：typing_extensions 4.16.0
+[44] 适用组件（1 个）：typing_extensions 4.16.0
 
     版权声明：
       Copyright (c) 1991 - 1995, Stichting Mathematisch Centrum Amsterdam,
@@ -5186,7 +5176,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
     PERFORMANCE OF THIS SOFTWARE.
 
-[46] 适用组件（1 个）：pycparser 3.12
+[45] 适用组件（1 个）：pycparser 3.12
 
     版权声明：
       Copyright (c) 2008-2027, Eli Bendersky
@@ -5219,7 +5209,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
     OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-[47] 适用组件（1 个）：idna 3.20
+[46] 适用组件（1 个）：idna 3.20
 
     版权声明：
       Copyright (c) 2013-2026, Kim Davies and contributors.
@@ -5256,7 +5246,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
     SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-[48] 适用组件（1 个）：chrono 0.4.45
+[47] 适用组件（1 个）：chrono 0.4.45
 
     版权声明：
       Copyright (c) 2014, Kang Seonghoon.
@@ -5504,7 +5494,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     limitations under the License.
     ~~~~
 
-[49] 适用组件（1 个）：python-dotenv 1.2.4
+[48] 适用组件（1 个）：python-dotenv 1.2.4
 
     版权声明：
       Copyright (c) 2014, Saurabh Kumar (python-dotenv), 2013, Ted Tieken (django-dotenv-rw), 2013, Jacob Kaplan-Moss (django-dotenv)
@@ -5537,7 +5527,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
     SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-[50] 适用组件（1 个）：httptools 0.9.0
+[49] 适用组件（1 个）：httptools 0.9.0
 
     版权声明：
       Copyright (c) 2015 MagicStack Inc.  http://magic.io
@@ -5564,7 +5554,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
     THE SOFTWARE.
 
-[51] 适用组件（1 个）：atomic-waker 1.1.2
+[50] 适用组件（1 个）：atomic-waker 1.1.2
 
     版权声明：
       Copyright (c) 2016 Alex Crichton
@@ -5616,7 +5606,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
 
-[52] 适用组件（1 个）：dpi 0.1.2
+[51] 适用组件（1 个）：dpi 0.1.2
 
     版权声明：
       Copyright (c) 2018 Jorge Aparicio
@@ -5681,7 +5671,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     have been licensed under extremely permissive terms.
     ------------------------------------------------------------------------------
 
-[53] 适用组件（1 个）：minisign-verify 0.3.0
+[52] 适用组件（1 个）：minisign-verify 0.3.0
 
     版权声明：
       Copyright (c) 2019-2025 Frank Denis
@@ -5748,7 +5738,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
 
-[54] 适用组件（1 个）：static_vcruntime 3.0.0
+[53] 适用组件（1 个）：static_vcruntime 3.0.0
 
     版权声明：
       Copyright (c) 2021 Chris Denton.
@@ -5763,7 +5753,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
 
     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[55] 适用组件（1 个）：dom_query 0.28.0
+[54] 适用组件（1 个）：dom_query 0.28.0
 
     版权声明：
       Copyright (c) 2023 Mykola Humanov
@@ -5796,70 +5786,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     derived from the "nipper" project (https://github.com/importcjj/nipper),
     developed by Chen Jiaju, licensed under the MIT License and the Apache License 2.0 (dual licensed).
 
-[56] 适用组件（1 个）：websockets 17.4
-
-    版权声明：
-      Copyright (c) Aymeric Augustin and contributors
-
-    Copyright (c) Aymeric Augustin and contributors
-
-    Redistribution and use in source and binary forms, with or without
-    modification, are permitted provided that the following conditions are met:
-
-        * Redistributions of source code must retain the above copyright notice,
-          this list of conditions and the following disclaimer.
-        * Redistributions in binary form must reproduce the above copyright notice,
-          this list of conditions and the following disclaimer in the documentation
-          and/or other materials provided with the distribution.
-        * Neither the name of the copyright holder nor the names of its contributors
-          may be used to endorse or promote products derived from this software
-          without specific prior written permission.
-
-    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-    ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-    WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-    OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-[57] 适用组件（1 个）：cryptography 50.0.2
-
-    版权声明：
-      Copyright (c) Individual contributors.
-
-    Copyright (c) Individual contributors.
-    All rights reserved.
-
-    Redistribution and use in source and binary forms, with or without
-    modification, are permitted provided that the following conditions are met:
-
-        1. Redistributions of source code must retain the above copyright notice,
-           this list of conditions and the following disclaimer.
-
-        2. Redistributions in binary form must reproduce the above copyright
-           notice, this list of conditions and the following disclaimer in the
-           documentation and/or other materials provided with the distribution.
-
-        3. Neither the name of PyCA Cryptography nor the names of its contributors
-           may be used to endorse or promote products derived from this software
-           without specific prior written permission.
-
-    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-    ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-    WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
-    ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-    (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
-    ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-    SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-[58] 适用组件（1 个）：pywin32 312
+[55] 适用组件（1 个）：pywin32 312
 
     版权声明：
       Copyright 1998-2003 by Neil Hodgson <neilh@scintilla.org>
@@ -5885,7 +5812,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE
     OR PERFORMANCE OF THIS SOFTWARE.
 
-[59] 适用组件（1 个）：siphasher 1.0.4
+[56] 适用组件（1 个）：siphasher 1.0.4
 
     版权声明：
       Copyright 2012-2016 The Rust Project Developers.
@@ -5899,7 +5826,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
     option.
 
-[60] 适用组件（1 个）：parking 2.2.1
+[57] 适用组件（1 个）：parking 2.2.1
 
     版权声明：
       Copyright 2014-2020 The Rust Project Developers
@@ -5914,7 +5841,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     option. All files in the project carrying such notice may not be
     copied, modified, or distributed except according to those terms.
 
-[61] 适用组件（1 个）：rustls-webpki 0.103.17
+[58] 适用组件（1 个）：rustls-webpki 0.103.17
 
     版权声明：
       Copyright 2015 Brian Smith.
@@ -5940,7 +5867,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     The files under third-party/chromium are licensed as described in
     third-party/chromium/LICENSE.
 
-[62] 适用组件（1 个）：shlex 2.0.1
+[59] 适用组件（1 个）：shlex 2.0.1
 
     版权声明：
       Copyright 2015 Nicholas Allegra (comex).
@@ -5959,7 +5886,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     See the License for the specific language governing permissions and
     limitations under the License.
 
-[63] 适用组件（1 个）：ring 0.17.14
+[60] 适用组件（1 个）：ring 0.17.14
 
     版权声明：
       Copyright 2015-2025 Brian Smith.
@@ -5979,7 +5906,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
     CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-[64] 适用组件（1 个）：static_vcruntime 3.0.0
+[61] 适用组件（1 个）：static_vcruntime 3.0.0
 
     版权声明：
       Copyright [yyyy] [name of copyright owner]
@@ -6046,7 +5973,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     See the License for the specific language governing permissions and
     limitations under the License.
 
-[65] 适用组件（1 个）：pillow 13.0.0
+[62] 适用组件（1 个）：pillow 13.0.0
 
     版权声明：
       Copyright © 1997-2011 by Secret Labs AB
@@ -7726,7 +7653,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
 
     3. This notice may not be removed or altered from any source distribution.
 
-[66] 适用组件（1 个）：cargo_toml 1.0.1
+[63] 适用组件（1 个）：cargo_toml 1.0.1
 
     版权声明：
       copyright notice that is included in or attached to the work
@@ -7935,7 +7862,7 @@ android / wasm / macOS 等其它目标，未进入本产物。许可标识取自
     IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
 
-[67] 适用组件（1 个）：ring 0.17.14
+[64] 适用组件（1 个）：ring 0.17.14
 
     版权声明：
       copyright notice that is included in or attached to the work

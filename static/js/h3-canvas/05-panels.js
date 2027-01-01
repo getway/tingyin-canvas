@@ -19,6 +19,8 @@ function closePanel() {
   state.panelId = '';
   $('#panel').hidden = true;
   $('#popover').hidden = true;
+  const vxPop = document.getElementById('voiceExPop');
+  if (vxPop) vxPop.hidden = true;
   paintSelection();
 }
 
@@ -48,6 +50,10 @@ function renderPanel() {
   } else if (isVoiceGen(n)) {
     tools.push(toolBtn('audio', ICON.audio, '上传音色'));
     tools.push(toolBtn('pick', ICON.image, '画布参考'));
+    /* 音色示例（音色设计类工具的 examples.prompts）：点开小菜单，填入或复制。
+       按钮是否出现由菜单渲染时按目录条目动态判断（没有示例的工具点了也白点，
+       干脆不摆）。 */
+    tools.push(toolBtn('voiceex', ICON.sparkle, '音色示例'));
   } else {
     tools.push(toolBtn('template', ICON.text, '六段式'));
   }
@@ -123,9 +129,17 @@ function renderPanel() {
     paramPill.textContent = `${aspectOf(n)} · ${h3Pixels(mpOf(n))} · ${durationOf(n)}s`;
     renderRefPill(n, up);
   } else if (isVoiceGen(n)) {
-    modelPill.innerHTML = `<b>${esc(VOICE_TOOL.short || '音色克隆')}</b><span style="opacity:.55">本地 · 参考音色</span>`;
-    modelPill.title = VOICE_TOOL.label || (n.workflow || VOICE_TPL);
-    paramPill.textContent = up.audios.length ? `参考音色 ${up.audios.length} 条` : '未接参考音色';
+    /* 音频节点不止音色克隆：音乐生成（text-to-music）空手就能跑、只有时长/歌词参数。
+       胶囊文案按目录条目与契约 declaration 走，不按工具名写死某一类。 */
+    const row = voiceModelRow(n);
+    const needRef = voiceNeedsRef(n, row);
+    const toolName = voiceToolLabel(n, row);
+    modelPill.innerHTML = `<b>${esc(toolName)}</b><span style="opacity:.55">本地 · ${needRef ? '参考音色' : '音乐生成'}</span>`;
+    modelPill.title = (row && row.label) || VOICE_TOOL.label || (n.workflow || VOICE_TPL);
+    const durSecs = voiceDurationOf(n, row);
+    paramPill.textContent = needRef
+      ? (up.audios.length ? `参考音色 ${up.audios.length} 条` : '未接参考音色')
+      : (durSecs ? `时长 ${durSecs}s` : '音乐生成');
     renderRefPill(n, up);
   } else if (kind === 'image') {
     const im = imageModelOf(n);
@@ -171,7 +185,7 @@ function renderPanel() {
       refPill.style.display = 'none';
     }
   }
-  $('#runBtn').disabled = kind === 'text' || (isVoiceGen(n) && !up.audios.length);
+  $('#runBtn').disabled = kind === 'text' || (isVoiceGen(n) && voiceNeedsRef(n) && !up.audios.length);
   $('#runBtn').classList.toggle('busy', !!(state.running[n.id]));
   paintPanelRun(n.id);
   panelH = 0;
@@ -202,6 +216,13 @@ function renderRefPill(n, up) {
     return;
   }
   if (isVoiceGen(n)) {
+    /* 音乐生成（audio.ttm）不吃参考素材：参考计数整颗收起来，不把「缺失」挂成红灯 */
+    if (!voiceNeedsRef(n)) {
+      pill.style.color = '';
+      pill.title = '';
+      pill.style.display = 'none';
+      return;
+    }
     const ok = up.audios.length > 0;
     pill.style.color = ok ? '' : 'var(--h3-warn)';
     pill.title = '音色克隆需要一条参考音频（3-15 秒；本节点只用第一条）';
@@ -257,14 +278,14 @@ function renderHistory(n, kind) {
     const cur = (nodeImages(n)[0] || {}).url || '';
     box.hidden = false;
     box.innerHTML = `
-      <div class="h3-hist-head"><b>生成历史</b><em>${list.length} 条语音 · 选中一条设为当前</em></div>
+      <div class="h3-hist-head"><b>生成历史</b><em>${list.length} 条音频 · 选中一条设为当前</em></div>
       <div class="h3-voice-list">
         ${list.slice().reverse().map(h => `<div class="h3-voice-item${h.url === cur ? ' on' : ''}">
-          <div class="h3-voice-top"><b>${esc(h.name || '语音')}</b><span>${h.ts ? new Date(h.ts).toLocaleString('zh-CN', { hour12: false }) : ''}</span></div>
+          <div class="h3-voice-top"><b>${esc(h.name || '音频')}</b><span>${h.ts ? new Date(h.ts).toLocaleString('zh-CN', { hour12: false }) : ''}</span></div>
           <audio src="${esc(h.url)}" controls preload="none"></audio>
           <div class="h3-voice-foot">
             <em title="${esc(h.prompt || '')}">${esc(String(h.prompt || '').slice(0, 70))}</em>
-            <button data-voice-rerun="${esc(h.url)}" title="用这条的台词再生成一版">重新生成</button>
+            <button data-voice-rerun="${esc(h.url)}" title="用这条的提示词/台词再生成一版">重新生成</button>
             <button data-voice-use="${esc(h.url)}"${h.url === cur ? ' disabled' : ''}>${h.url === cur ? '当前' : '设为当前'}</button>
           </div>
         </div>`).join('')}

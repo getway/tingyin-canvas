@@ -88,8 +88,10 @@
     mode: 'connect', provider: null,
     step: 'pick', vendor: null, siteId: '',
     policies: [], rows: [], filter: 'all', q: '', emptyText: '', busy: false,
-    catalogSource: 'manual', catalogIds: [], verified: false
+    catalogSource: 'manual', catalogIds: [], catalogAll: [], verified: false,
+    onlySelected: false, catalogTruncated: false, dirtyBase: ''
   };
+  var CATALOG_LIMIT = 200, COMMIT_LIMIT = 60;
   var modal = null;
 
   function esc(v) { return window.TingyinDOM.esc(v); }
@@ -97,6 +99,48 @@
   function capLabel(v) {
     for (var i = 0; i < CAPS.length; i++) if (CAPS[i][0] === v) return CAPS[i][1];
     return '文本';
+  }
+  /* 价格/上下文统一口径（与接入页、picker 同一套文案）：有价写 ≈¥x/次起，
+     没声明明说未声明，不编数。 */
+  function priceText(r) {
+    var v = String((r && (r.price || r.credit_hint)) || '').trim();
+    if (v) return v.indexOf('¥') >= 0 && v.indexOf('≈') < 0 ? '≈' + v : v;
+    if (r && r.billing === 'free') return '本地免费';
+    if (r && r.billing === 'credits') return '按点数计费';
+    return '价格未声明';
+  }
+  function ctxText(r) {
+    var n = Number((r && (r.context_window || r.context_length || r.ctx)) || 0);
+    if (!(n > 0)) return '';
+    var v = n >= 1000000 ? (Math.round(n / 100000) / 10) + 'M'
+      : n >= 1000 ? Math.round(n / 1000) + 'K' : String(n);
+    return '上下文 ' + v;
+  }
+  function metaBadges(r) {
+    var ctx = ctxText(r);
+    return '<span class="pw-mmeta" title="价格为厂商目录/插件声明的起价，实际以厂商账单为准">'
+      + esc(priceText(r)) + '</span>'
+      + (ctx ? '<span class="pw-mmeta">' + esc(ctx) + '</span>' : '');
+  }
+  /* 错误人话：errno/英文原文不许漏到界面（ux-gap-C #9）。 */
+  function humanize(msg) {
+    var t = String(msg || '未知原因');
+    if (/Connection refused|Errno 111|ECONNREFUSED/i.test(t))
+      return '连不上这个地址：对方拒绝连接——多半是地址/端口不对，或服务没启动';
+    if (/timed out|timeout|Errno 110/i.test(t)) return '连接超时：地址可能不对，或网络/代理挡住了';
+    if (/Name or service not known|getaddrinfo|Errno -2|nodename/i.test(t))
+      return '域名解析不了：检查地址拼写与网络';
+    if (/SSL|certificate/i.test(t)) return 'HTTPS 证书校验失败：检查地址是不是 https、证书是否过期';
+    return t.replace(/^连不上[:：]\s*连不上地址[:：]\s*/,'连不上这个地址：')
+      .replace(/\[Errno \d+\]\s*/g, '');
+  }
+  function askClose() {
+    var opts = { title: '放弃未保存的修改？',
+      message: '向导里填的内容和勾选还没保存，关掉就没了。',
+      okText: '放弃并关闭', danger: true };
+    if (host.siteConfirm) return host.siteConfirm(opts);
+    if (window.siteConfirm) return window.siteConfirm(opts);
+    return Promise.resolve(confirm(opts.message));
   }
 
   var TEMPLATE = ''
@@ -148,11 +192,12 @@
     + '          <button class="pw-btn" id="pwTest" type="button">验证连接</button>'
     + '          <span id="pwTestState">只读探测，不产生计费</span>'
     + '        </div>'
+    + '        <div class="pw-stages" id="pwStages" hidden></div>'
     + '        <details class="pw-more"><summary>高级选项（认证方式 / 请求头 / 备注）</summary>'
     + '          <div class="pw-more-grid">'
     + '            <label class="pw-field"><span>认证方式</span><select id="pwAuthMode">'
     + '              <option value="header">请求头（Bearer）</option><option value="query">查询参数</option>'
-    + '              <option value="none">不需要认证</option></select></label>'
+    + '              <option value="jwt-aksk">AK/SK 签 JWT（可灵）</option><option value="none">不需要认证</option></select></label>'
     + '            <label class="pw-field"><span>请求头名</span>'
     + '              <input id="pwAuthHeader" type="text" value="Authorization"></label>'
     + '            <label class="pw-field"><span>前缀</span>'
@@ -173,6 +218,13 @@
     + '        <div class="pw-find"><input id="pwSearch" type="search" spellcheck="false"'
     + '          autocomplete="off" placeholder="搜型号名（不区分大小写，与上面的类型筛选叠加）"></div>'
     + '        <div class="pw-filters" id="pwFilters"></div>'
+    + '        <div class="pw-batch" id="pwBatch">'
+    + '          <button class="pw-btn" id="pwSelVisible" type="button">全选当前筛选</button>'
+    + '          <button class="pw-btn" id="pwSelInvert" type="button">反选当前筛选</button>'
+    + '          <button class="pw-btn" id="pwSelClear" type="button">清空已选</button>'
+    + '          <button class="pw-btn" id="pwOnlySel" type="button" aria-pressed="false">只看已选</button>'
+    + '          <span id="pwBatchHint"></span></div>'
+    + '        <div class="pw-trunc" id="pwTrunc" hidden></div>'
     + '        <div class="pw-empty" id="pwEmpty">还没有模型。点「拉取模型」向厂商要目录，或在下面手动输入模型 ID。</div>'
     + '        <div class="pw-rows" id="pwRows"></div>'
     + '        <div class="pw-add">'
@@ -332,7 +384,7 @@
     state.siteId = v ? (v.default_site || '') : '';
     state.step = 'form';
     state.rows = [];
-    state.catalogIds = [];
+    state.catalogIds = []; state.catalogAll = [];
     state.catalogSource = 'manual';
     state.filter = 'all';
     clearQuery();
@@ -385,6 +437,9 @@
                  capability: m.capability || 'text',
                  kinds: m.kinds || kindsForCap(m.capability || 'text'),
                  uses: m.uses || usesForCap(m.capability || 'text'),
+                 price: m.price || '', billing: m.billing || '',
+                 context_window: m.context_window || m.context_length || 0,
+                 description: m.description || '', aliases: m.aliases || [],
                  selected: false, source: 'preset' };
       });
       note('下面是内置预设型号（未验证权限），勾选后可直接添加');
@@ -393,6 +448,7 @@
     }
     showStep('form');
     renderRows();
+    markClean();
     try { $('pwKey').focus(); } catch (e) { /* noop */ }
   }
 
@@ -522,9 +578,35 @@
 
   function renderFilters() {
     $('pwFilters').innerHTML = FILTERS.map(function (f) {
+      var n = f[0] === 'all' ? state.rows.length
+        : state.rows.filter(function (r) { return r.capability === f[0]; }).length;
       return '<button type="button" data-filter="' + f[0] + '"' +
-        (state.filter === f[0] ? ' class="on"' : '') + '>' + f[1] + '</button>';
+        (state.filter === f[0] ? ' class="on"' : '') + '>' + f[1] + '（' + n + '）</button>';
     }).join('');
+  }
+  function visibleRows() {
+    var q = String(state.q || '').trim().toLowerCase();
+    return state.rows.filter(function (r) {
+      if (state.filter !== 'all' && r.capability !== state.filter) return false;
+      if (state.onlySelected && !r.selected && !r.has) return false;
+      if (!q) return true;
+      var hay = [r.name, r.label, r.description, capLabel(r.capability),
+        (r.aliases || []).join(' '), r.family || ''].join(' ').toLowerCase();
+      return q.split(/\s+/).filter(Boolean).every(function (w) { return hay.indexOf(w) >= 0; });
+    });
+  }
+  function dirtySnapshot() {
+    var ids = ['pwLabel','pwBase','pwKey','pwNotes','pwManualId','pwManualLabel'];
+    var vals = ids.map(function (id) { var el = $(id); return el ? el.value : ''; });
+    var sel = state.rows.filter(function (r) { return r.selected; })
+      .map(function (r) { return r.name; }).join(',');
+    return vals.join('\u0001') + '\u0002' + sel + '\u0002' + state.rows.length;
+  }
+  function markClean() { try { syncRows(); } catch (e) {} state.dirtyBase = dirtySnapshot(); }
+  function isDirty() {
+    if (!modal || modal.hidden || state.step !== 'form') return false;
+    try { syncRows(); } catch (e) {}
+    return dirtySnapshot() !== state.dirtyBase;
   }
 
   /* 清搜索词（含输入框）。型号过滤是「类型 + 名字」两层，换数据源（拉取 / 手填 / 换厂商）
@@ -545,6 +627,7 @@
       return '<div class="pw-row is-has" data-name="' + esc(r.name) + '">'
         + '<label class="pw-check"><input class="pw-sel" type="checkbox" disabled></label>'
         + '<code class="pw-mid" title="' + esc(r.name) + '">' + esc(r.name) + '</code>'
+        + metaBadges(r)
         + '<span class="pw-mhas">已添加</span>'
         + '</div>';
     }
@@ -554,6 +637,7 @@
       + '<input class="pw-mlabel" type="text" value="'
       + esc(r.label && r.label !== r.name ? r.label : '') + '" placeholder="显示名称（可选）">'
       + '<select class="pw-mcap">' + caps + '</select>'
+      + metaBadges(r)
       + '<span class="pw-msrc" data-src="' + esc(r.source) + '">' + (SOURCE_LABEL[r.source] || '手填') + '</span>'
       + '<button class="pw-mdel" type="button" data-del="' + esc(r.name) + '" title="移除">✕</button>'
       + '</div>';
@@ -566,12 +650,7 @@
      靠类型分组仍需滚很久才能找到某个型号。 */
   function renderRows() {
     var q = String(state.q || '').trim().toLowerCase();
-    var visible = state.rows.filter(function (r) {
-      if (state.filter !== 'all' && r.capability !== state.filter) return false;
-      if (!q) return true;
-      // 型号名与显示名一起搜：用户可能记得中文别名而不记得上游 id。
-      return (String(r.name || '') + ' ' + String(r.label || '')).toLowerCase().indexOf(q) >= 0;
-    });
+    var visible = visibleRows();
     var html = CAP_GROUPS.map(function (group) {
       var rows = visible.filter(function (r) {
         return r.capability === group[0];
@@ -605,11 +684,35 @@
       else empty.textContent = '「' + capLabel(state.filter) + '」下暂无型号，点「全部」看其它类型。';
     }
     $('pwRows').hidden = !visible.length;
+    var bh = $('pwBatchHint');
+    if (bh) {
+      var selN = state.rows.filter(function (r) { return r.selected; }).length;
+      bh.textContent = '当前筛选 ' + visible.length + ' 个 · 已选 ' + selN + ' 个'
+        + (state.mode === 'connect' ? '（一次最多添加 ' + COMMIT_LIMIT + ' 个）' : '');
+    }
+    var only = $('pwOnlySel');
+    if (only) { only.classList.toggle('on', !!state.onlySelected);
+      only.setAttribute('aria-pressed', state.onlySelected ? 'true' : 'false'); }
+    var tr = $('pwTrunc');
+    if (tr) {
+      tr.hidden = !state.catalogTruncated;
+      if (state.catalogTruncated) tr.textContent =
+        '注意：列表只显示前 ' + CATALOG_LIMIT + ' 个型号；其余型号仍会记入这条连接的目录，'
+        + '需要的型号可在下面手填 ID，不会再被误判成失效。';
+    }
+    renderFilters();
     refreshFoot();
   }
 
   function refreshFoot() {
     var n = selected().length;
+    if (state.mode === 'connect' && n > COMMIT_LIMIT) {
+      $('pwFootHint').textContent = '已选 ' + n + ' 个，超过一次添加上限 ' + COMMIT_LIMIT
+        + ' 个：请取消 ' + (n - COMMIT_LIMIT) + ' 个再添加（多出来的后端会静默丢弃，这里先拦住）';
+      $('pwFootHint').className = 'is-bad';
+      $('pwSubmit').disabled = true;
+      return;
+    }
     var noun = state.mode === 'models' ? '型号' : '模型';
     $('pwFootHint').textContent = n
       ? ('已选 ' + n + ' 个' + noun + '，添加后立刻出现在画布与应用里')
@@ -657,22 +760,50 @@
     }
   }
 
+  /* 分段结果留卡片：可达 / 鉴权与目录接口 / 型号清单。单次只读探测只能
+     证前两段，第三段明说要点「拉取模型」确认，不冒充已验证。 */
+  function renderStages(r) {
+    var box = $('pwStages');
+    if (!box) return;
+    if (!r) { box.hidden = true; box.innerHTML = ''; return; }
+    var reason = humanize(r.reason || '');
+    var status = Number(r.status || 0);
+    var unreachable = !r.ok && !status;
+    var authBad = status === 401 || status === 403 || /Key|鉴权|401|403/.test(reason);
+    var stages = [
+      ['地址可达', !unreachable, unreachable ? reason : '已连上对方服务'],
+      ['鉴权与目录接口', !!r.ok, r.ok ? ('HTTP ' + (status || 200) + ' · ' + (r.latency_ms || 0) + 'ms')
+        : (authBad ? 'Key 不对或没权限：' + reason : reason)],
+      ['型号清单', null, r.ok ? '点「拉取模型」确认能拿到哪些型号' : '前一段没过，暂未确认']
+    ];
+    box.hidden = false;
+    box.innerHTML = stages.map(function (st) {
+      var mark = st[1] === null ? '○' : st[1] ? '✓' : '✗';
+      var cls = st[1] === null ? 'is-wait' : st[1] ? 'is-ok' : 'is-bad';
+      return '<div class="pw-stage ' + cls + '"><i>' + mark + '</i><b>' + st[0]
+        + '</b><span>' + esc(st[2]) + '</span></div>';
+    }).join('');
+  }
+
   async function doTest() {
     if (!requireBase()) return;
     busy(true);
     $('pwTestState').textContent = '正在探测…';
+    renderStages(null);
     try {
       var r = await api(WIZ + '/test', shape());
       state.verified = !!r.ok;
       $('pwTestState').textContent = r.ok
         ? ('连接正常 · HTTP ' + (r.status || 200) + ' · ' + (r.latency_ms || 0) + 'ms')
-        : ('连不上：' + (r.reason || '未知原因'));
+        : humanize(r.reason);
       $('pwTestState').className = r.ok ? 'is-ok' : 'is-bad';
+      renderStages(r);
       note(r.ok ? '连接可用，接下来点「拉取模型」' : '请先核对地址与 Key', !r.ok);
     } catch (e) {
-      $('pwTestState').textContent = '验证失败：' + e.message;
+      $('pwTestState').textContent = '验证失败：' + humanize(e.message);
       $('pwTestState').className = 'is-bad';
-      note(e.message, true);
+      renderStages({ ok: false, reason: e.message });
+      note(humanize(e.message), true);
     } finally { busy(false); }
   }
 
@@ -683,7 +814,7 @@
     note('正在向厂商拉取模型目录…');
     try {
       var r = await api(WIZ + '/catalog', shape());
-      if (!r.ok) { note('拉取失败：' + (r.reason || '未知原因'), true); return; }
+      if (!r.ok) { note('拉取失败：' + humanize(r.reason), true); renderStages(r); return; }
       syncRows();
       var known = {};
       state.rows.forEach(function (x) { known[String(x.name).toLowerCase()] = true; });
@@ -695,15 +826,26 @@
                           capability: m.capability || 'text',
                           kinds: m.kinds || kindsForCap(m.capability || 'text'),
                           uses: m.uses || usesForCap(m.capability || 'text'),
+                          price: m.price || '', billing: m.billing || '',
+                          context_window: m.context_window || m.context_length || 0,
+                          description: m.description || '', aliases: m.aliases || [],
+                          family: m.family || '',
                           selected: false, source: 'remote' });
       });
       state.catalogSource = 'remote';
       state.catalogIds = (r.models || []).map(function (m) { return m.name; });
+      /* 目录记录要用全集：列表只展示前 200 个，但手填的型号也得算在目录里，
+         否则后端记下的目录会缺后半段，刚加完就被判「目录里已消失」。 */
+      state.catalogAll = (r.all_names && r.all_names.length) ? r.all_names : [];
+      state.catalogTruncated = !!(r.truncated || (r.total && r.total > (r.count || 0))
+        || (r.count || 0) >= CATALOG_LIMIT);
       clearQuery();
       renderRows();
-      note('拉到 ' + (r.count || 0) + ' 个模型，勾选要启用的型号');
+      note('拉到 ' + (r.count || 0) + ' 个模型，勾选要启用的型号'
+        + (state.catalogTruncated ? '（列表只显示前 ' + CATALOG_LIMIT + ' 个，其余会记入目录，可手填 ID）' : ''),
+        state.catalogTruncated);
     } catch (e) {
-      note('拉取失败：' + e.message, true);
+      note('拉取失败：' + humanize(e.message), true);
     } finally { busy(false); }
   }
 
@@ -739,7 +881,8 @@
                kinds: r.kinds || kindsForCap(r.capability),
                uses: r.uses || usesForCap(r.capability) };
     });
-    s.catalog = state.catalogIds.map(function (name) { return { name: name }; });
+    var catNames = state.catalogAll.length ? state.catalogAll : state.catalogIds;
+    s.catalog = catNames.map(function (name) { return { name: name }; });
     s.catalog_source = state.catalogSource;
     return s;
   }
@@ -792,10 +935,14 @@
         return { name: row.name, label: row.label || row.name,
                  capability: cap, kinds: kindsForCap(cap), uses: usesForCap(cap),
                  has: !!row.imported, price: row.price || '',
+                 context_window: row.context_window || row.context_length || 0,
+                 description: row.description || '', aliases: row.aliases || [],
+                 family: row.family || '',
                  selected: false, source: 'remote' };
       });
       state.catalogSource = 'remote';
       state.catalogIds = state.rows.map(function (row) { return row.name; });
+      state.catalogAll = state.catalogIds.slice();
       state.emptyText = state.rows.length
         ? ''
         : '这条连接的目录还是空的：点「刷新目录」向厂商要一次，或在下面直接手填型号 ID。';
@@ -808,8 +955,10 @@
       note('读目录失败：' + e.message, true);
     } finally {
       busy(false);
+      state.catalogTruncated = false;   /* entries 给的是完整目录，不是前 200 个 */
       applyMode();
       renderRows();
+      markClean();
     }
   }
 
@@ -877,9 +1026,9 @@
         }
       }
       note('已添加 ' + added + ' 个型号' +
-        (failed.length ? ('；' + failed.length + ' 个没加上：' + failed[0]) : ''),
+        (failed.length ? ('；' + failed.length + ' 个没加上：' + failed.join('；')) : ''),
         !!failed.length);
-      if (added) { notifyChanged(); setTimeout(close, 600); }
+      if (added) { notifyChanged(); setTimeout(function () { close(true); }, 600); }
     } catch (e) {
       note('添加失败：' + e.message, true);
     } finally { busy(false); }
@@ -895,8 +1044,9 @@
     state.filter = 'all';
     state.q = '';
     state.emptyText = '';
-    state.catalogIds = [];
+    state.catalogIds = []; state.catalogAll = [];
     state.catalogSource = 'remote';
+    state.onlySelected = false; state.catalogTruncated = false;
     state.verified = true;
     clearQuery();
     var av = $('pwAv');
@@ -912,6 +1062,7 @@
     showStep('form');
     modal.hidden = false;
     doc.body.classList.add('pw-locked');
+    markClean();
     loadProviderModels();
   }
 
@@ -919,22 +1070,31 @@
     if (state.mode === 'models') { await commitModels(); return; }
     var rows = selected();
     if (!rows.length) { note('至少选择一个模型', true); return; }
+    if (rows.length > COMMIT_LIMIT) {
+      note('已选 ' + rows.length + ' 个，超过一次添加上限 ' + COMMIT_LIMIT
+        + ' 个，请先取消 ' + (rows.length - COMMIT_LIMIT) + ' 个', true);
+      return;
+    }
     if (!requireBase()) return;
     var mode = $('pwAuthMode').value;
     var policy = $('pwPolicy').value;
     if (!shape().key && mode !== 'none' && policy !== 'local-openai') {
       note('这个协议需要 API Key', true);
+      /* 报错就把它送到该填的地方：底栏一句话离输入框太远，用户不知道该改哪。 */
+      try { $('pwKey').focus(); } catch (e) { /* noop */ }
       return;
     }
     busy(true);
     note('正在添加厂商…');
     try {
       var r = await api(WIZ + '/commit', payload());
-      note('已添加 ' + (r.count || rows.length) + ' 个模型');
+      /* 后端明示的截断/撞名改名/重复不能吞：有 warning 就停久一点给人看完 */
+      note('已添加 ' + (r.count || rows.length) + ' 个模型'
+        + (r.warning ? '。' + r.warning : ''), !!r.warning);
       notifyChanged();
-      setTimeout(close, 420);
+      setTimeout(function () { close(true); }, r.warning ? 2600 : 420);
     } catch (e) {
-      note('添加失败：' + e.message, true);
+      note('添加失败：' + humanize(e.message), true);
     } finally { busy(false); }
   }
 
@@ -945,8 +1105,9 @@
     try { if (window !== host) window.dispatchEvent(new Event('provider:changed')); } catch (e) { /* noop */ }
   }
 
-  function openAdvanced() {
-    close();
+  async function openAdvanced() {
+    if (isDirty() && !(await askClose())) return;
+    close(true);
     var target = (host.__providerWizardFrame || doc);
     var btn = target.querySelector('[data-act="new-adv"]');
     if (btn) btn.click();
@@ -968,11 +1129,28 @@
     var id = hit.id;
     if (id === 'pwClose' || id === 'pwCancel' || id === 'pwPickClose') close();
     else if (id === 'pwAdvanced') openAdvanced();
-    else if (id === 'pwSwitch') showStep('pick');
+    else if (id === 'pwSwitch') {
+      if (isDirty()) { askClose().then(function (ok) { if (ok) { showStep('pick'); markClean(); } }); }
+      else showStep('pick');
+    }
     else if (id === 'pwTest') doTest();
     else if (id === 'pwFetch') doFetch();
     else if (id === 'pwManualAdd') doManualAdd();
     else if (id === 'pwSubmit') doCommit();
+    else if (id === 'pwSelVisible' || id === 'pwSelInvert' || id === 'pwSelClear') {
+      syncRows();
+      var vis = visibleRows();
+      vis.forEach(function (r) {
+        if (r.has) return;
+        if (id === 'pwSelVisible') r.selected = true;
+        else if (id === 'pwSelInvert') r.selected = !r.selected;
+      });
+      if (id === 'pwSelClear') state.rows.forEach(function (r) { r.selected = false; });
+      renderRows();
+    }
+    else if (id === 'pwOnlySel') {
+      syncRows(); state.onlySelected = !state.onlySelected; renderRows();
+    }
     else if (hit.hasAttribute('data-filter')) {
       syncRows();
       state.filter = hit.getAttribute('data-filter');
@@ -1051,8 +1229,9 @@
     state.rows = [];
     state.filter = 'all';
     clearQuery();
-    state.catalogIds = [];
+    state.catalogIds = []; state.catalogAll = [];
     state.catalogSource = 'manual';
+    state.onlySelected = false; state.catalogTruncated = false;
     state.verified = false;
     state.vendor = null;
     state.siteId = '';
@@ -1076,14 +1255,17 @@
     applyMode();
     renderFilters();
     renderRows();
+    renderStages(null);
     loadPolicies();
     showStep('pick');
+    markClean();
     modal.hidden = false;
     doc.body.classList.add('pw-locked');
   }
 
-  function close() {
+  async function close(force) {
     if (!modal || modal.hidden) return;
+    if (!force && isDirty() && !(await askClose())) return;
     modal.hidden = true;
     if (doc.body) doc.body.classList.remove('pw-locked');
   }

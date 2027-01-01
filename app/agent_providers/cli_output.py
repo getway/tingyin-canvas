@@ -20,13 +20,19 @@ from .openai_http import ProviderError
 DEFAULT_CLI = "codebuddy"
 INSTALL_HINT = "npm install -g @tencent-ai/codebuddy-code"
 
-_AUTH_RX = re.compile(r"authentication required|please use /login|not logged in|unauthorized",
-                      re.IGNORECASE)
+_AUTH_RX = re.compile(
+    r"authentication required|failed to authenticate|please use /login|not logged in|"
+    r"unauthorized|login required|run `codex login`|gemini_api_key|api error:\s*401",
+    re.IGNORECASE,
+)
 # 额度用完（2026-12-10 实测本机 `--model auto`：stderr 只有一句
 # 「429 额度已用尽，请访问以下链接，购买加量包…」，stdout 空、退出码 0）。
 # 这条与「型号没开通」要分开说：一个是去开通/换型号，一个是这个型号的钱用完了，
 # 而两者共用的下一步都是「把型号留空走 CLI 默认档，别替用户挑清单里第一个」。
-_QUOTA_RX = re.compile(r"额度已用尽|额度不足|加量包|quota|rate.?limit|\b429\b", re.I)
+_QUOTA_RX = re.compile(
+    r"额度已用尽|额度不足|加量包|quota|rate.?limit|usage limit|hit your.*limit|\b429\b",
+    re.I,
+)
 # 模型维度有两种拒绝：账号没开通（"is not allowed for user type"）、或者没有该模型的服务信息
 # （"service info not found"，此时 CLI 会把可用清单一起打出来）。
 _MODEL_RX = re.compile(r"model \[([^\]]+)\]\s+(?:is not allowed|service info not found)", re.I)
@@ -74,15 +80,22 @@ def _pick_text(obj: Any) -> str:
     return ""
 
 
-def parse_output(raw: str) -> str:
+def _login_tip(cli_name: str = DEFAULT_CLI, login_cmd: str = "") -> str:
+    cmd = str(login_cmd or cli_name or DEFAULT_CLI).strip()
+    if cmd == DEFAULT_CLI:
+        return ("命令行 agent 还没登录：点上方「联动终端扫码登录」并在终端输入 /login（扫码或账号），"
+                "完成后页面会自动检测打通。")
+    return ("命令行 agent（%s）还没登录或认证已失效：点「联动终端扫码登录」运行 `%s` 完成登录，"
+            "完成后页面会自动检测打通。" % (cli_name, cmd))
+
+
+def parse_output(raw: str, *, cli_name: str = DEFAULT_CLI, login_cmd: str = "") -> str:
     """把 CLI 的 stdout 变成本轮正文；认不出就回空串（交给 ``failure_message`` 判失败）。"""
     text = _clean(raw)
     if not text:
         return ""
     if _AUTH_RX.search(text):
-        raise ProviderError(
-            "命令行 agent 还没登录：在终端跑一次 %s，按提示完成 /login（扫码或账号），"
-            "再回来点「测试」。" % DEFAULT_CLI)
+        raise ProviderError(_login_tip(cli_name, login_cmd))
     if text.startswith(("{", "[")):
         # json 形态（换过输出格式、或 agent.exec 指向别的 CLI 时可能出现）：
         # 认得出正文就取，认不出就回空——**绝不能把一整段 json 当答复贴给用户**。
@@ -127,7 +140,8 @@ def _quota_hint(audit: str) -> str:
             "或者换一个账号还有额度的型号再测。原文：" + audit[:120])
 
 
-def failure_message(stdout: str, stderr: str, note: str = "") -> str:
+def failure_message(stdout: str, stderr: str, note: str = "",
+                    *, cli_name: str = DEFAULT_CLI, login_cmd: str = "") -> str:
     """没拿到正文时该给用户看什么。
 
     实测（2026-12-08）：未登录时认证错误写在 **stderr**，stdout 空，退出码仍是 0。
@@ -138,8 +152,7 @@ def failure_message(stdout: str, stderr: str, note: str = "") -> str:
     「没有返回回复」而被真正的原因蒙住。
     """
     if _AUTH_RX.search(stderr) or _AUTH_RX.search(stdout) or _AUTH_RX.search(note):
-        return ("命令行 agent 还没登录：在终端跑一次 %s，按提示完成 /login（扫码或账号），"
-                "再回来点「测试」。" % DEFAULT_CLI)
+        return _login_tip(cli_name, login_cmd)
     audit = _clean(stderr) or _clean(note)
     if audit:
         # 登录没问题、只是模型没开通时，直接说清该填什么，比贴一段英文 400 有用。
@@ -149,8 +162,9 @@ def failure_message(stdout: str, stderr: str, note: str = "") -> str:
         return "命令行 agent 报错：" + audit[:240]
     # 双流都空、退出码 0：2026-12-08 的成因之一是 cmd 断行（已由 _node_entry 修掉），
     # 剩下的常见原因是未登录。文案要把下一步直接说出来，否则用户只看到「没反应」。
+    cmd = str(login_cmd or cli_name or DEFAULT_CLI).strip()
     return ("命令行 agent 没有返回回复（也没有报错）。最常见的原因是它还没登录："
-            "在终端跑一次 %s 完成 /login，再回来点「测试」。" % DEFAULT_CLI)
+            "在终端跑一次 %s 完成登录，再回来点「测试」。" % cmd)
 
 
 __all__ = ["DEFAULT_CLI", "INSTALL_HINT", "_clean", "_decode", "failure_message",

@@ -153,6 +153,16 @@
     }
   }
 
+  function isHiddenOrphan(id) {
+    var n = nodeById(id);
+    if (!n || !n.lfChild) return false;
+    if (n.lfMissing) return true;
+    var p = nodeById(n.lfChild.parentId);
+    if (!p || !Array.isArray(p.segments)) return true;
+    var sid = String(n.lfChild.segmentId || '');
+    return !p.segments.some(function (s) { return s && String(s.segmentId || '') === sid; });
+  }
+
   function apply() {
     if (!box) return;
     var kids = Array.prototype.slice.call(box.children);
@@ -167,6 +177,11 @@
         return;
       }
       if (!el.dataset || !el.dataset.clip) return;   /* 基线的空态提示不参与过滤 */
+      if (isHiddenOrphan(el.dataset.clip)) {
+        el.style.display = 'none';
+        el.classList.add('ss-filtered');
+        return;
+      }
       total += 1;
       var hit = !query || haystack(el, el.dataset.clip).indexOf(query) >= 0;
       el.style.display = hit ? '' : 'none';

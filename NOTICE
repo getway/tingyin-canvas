@@ -30,7 +30,6 @@ Copyright 2026 沈听音 (tingyin-canvas contributors)
   httpx              BSD-3-Clause
   mcp                MIT（官方 MCP Python SDK）
 
-
   pytest             MIT（仅测试，不进运行时）
 
 传递依赖（starlette、anyio、h11、pydantic 等）以安装时的包元数据为准。
@@ -73,3 +72,18 @@ Rust 把两百多个 crate 静态链接进 `libtvs-desktop.exe`，WebView2 引�
 安装后该文件在 `<安装目录>\resources\legal\`。
 
 本项目与上述组件的维护者无隶属、代理或背书关系，也不对其可用性与费用负责。
+
+--------------------------------------------------------------------
+创作台 skills 规则借鉴
+--------------------------------------------------------------------
+
+AI 创作台（docs/STUDIO.md）一、二期 skills 的规则结构借鉴并改造自
+lixiaoxiao9888-create 的 manju-laoli-skill 与 forest-laoli-h3
+（MIT License，Copyright (c) 2026 Short-Drama Director Suite contributors）：
+  - manju-laoli-skill：https://github.com/lixiaoxiao9888-create/manju-laoli-skill
+  - forest-laoli-h3：https://github.com/lixiaoxiao9888-create/forest-laoli-h3
+五道锁与画风锁 → 立项锁与生成前确认；七段式投喂 → Seedance 提示词
+适配器；H3 六段式口径；选题/对标拆解 → 题材助手；打戏/玄幻/真人
+专项 → 类型包 skills。听音只吸收规则结构，模板文本为自有改写，
+未随仓库分发其原文与脚本；用户在本机自行安装第三方技能包时，界面亦保留
+其上游来源链接与开源许可标注。

@@ -223,7 +223,7 @@ class DomLibTests(unittest.TestCase):
 
     def test_exports(self):
         out = self.run_node("console.log(Object.keys(window.TingyinDOM).sort().join(','));")
-        self.assertEqual(out.strip(), "esc,escNoQuote")
+        self.assertEqual(out.strip(), "esc,escNoQuote,toast")  # toast 已收敛进 TingyinDOM
 
     def test_escape_outputs(self):
         out = self.run_node("""

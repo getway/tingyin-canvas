@@ -233,7 +233,88 @@ def source_document(ref: Any) -> tuple[dict, dict]:
 
 # ---------------------------------------------------------------- 双向分析
 
-def analyze(document: Any, profile: str = "") -> dict:
+# 锁定字段的「勾开放时该摆什么控件」建议：分类内核默认锁采样基线/模型名，
+# 但用户在映射表里勾开时，表单要立刻知道这是下拉还是滑杆、范围多大、
+# 归哪组。标准变量表里有的（steps/cfg/seed/宽高）直接查表；表里没有的
+# （采样器/调度器/模型/LoRA/参考图）在这里给语义建议，枚举候选优先
+# 问已连 ComfyUI 的 object_info（见 _node_table），问不到就只给当前值。
+_FIELD_SUGGEST = {
+    "sampler_name": {"label": "采样方法", "group": "sampling", "widget": "select"},
+    "scheduler": {"label": "调度器", "group": "sampling", "widget": "select"},
+    "ckpt_name": {"label": "大模型", "group": "model", "widget": "select"},
+    "unet_name": {"label": "模型权重", "group": "model", "widget": "select"},
+    "model_name": {"label": "模型", "group": "model", "widget": "select"},
+    "lora_name": {"label": "LoRA 模型", "group": "model", "widget": "select"},
+    "vae_name": {"label": "VAE", "group": "model", "widget": "select"},
+    "clip_name": {"label": "CLIP", "group": "model", "widget": "select"},
+    "control_net_name": {"label": "ControlNet 模型", "group": "model", "widget": "select"},
+    "image": {"label": "参考图片", "group": "media", "widget": "image"},
+    "video": {"label": "参考视频", "group": "media", "widget": "video"},
+    "audio": {"label": "参考音频", "group": "media", "widget": "audio"},
+    "strength_model": {"label": "LoRA 强度", "group": "model", "widget": "number",
+                       "min": 0, "max": 1.5, "step": 0.05},
+    "strength_clip": {"label": "LoRA 文本强度", "group": "model", "widget": "number",
+                      "min": 0, "max": 1.5, "step": 0.05},
+    "denoise": {"label": "重绘强度", "group": "sampling", "widget": "number",
+                "min": 0, "max": 1, "step": 0.01},
+}
+
+
+def _field_suggestion(node: dict, name: str, value: Any,
+                      info: Optional[dict] = None) -> dict:
+    """一个可写字段的识别结果：语义名/分组/控件/范围/枚举候选。"""
+    table = workflow_vars.workflow_vars()
+    var = workflow_spec.match_var(node, name) or ""
+    klass = str(node.get("class_type") or "")
+    if not var and name == "image" and "LoadImage" in klass:
+        var = "input_image"
+    if not var and name in ("audio", "file") and "LoadAudio" in klass:
+        var = "source_audio"
+    if not var and name in ("video", "file") and "LoadVideo" in klass:
+        var = "source_video"
+    out: dict[str, Any] = {"var": var}
+    defn = table.get(var) or {}
+    hint = _FIELD_SUGGEST.get(name) or {}
+    out["label"] = str(defn.get("label") or hint.get("label") or name)
+    out["group"] = str(defn.get("group") or hint.get("group") or "other")
+    kind = str(defn.get("type") or "")
+    widget = hint.get("widget") or (
+        "select" if kind == "enum" else
+        "switch" if kind == "bool" else
+        "image" if kind == "image" else
+        "video" if kind == "video" else
+        "audio" if kind == "audio" else
+        "number" if kind in ("int", "float", "number") else
+        "textarea" if name in ("text", "prompt") or (
+            isinstance(value, str) and len(value) > 60) else
+        "switch" if isinstance(value, bool) else
+        "number" if isinstance(value, (int, float)) else "text")
+    out["widget"] = widget
+    for key in ("min", "max", "step"):
+        if defn.get(key) is not None:
+            out[key] = defn[key]
+        elif hint.get(key) is not None:
+            out[key] = hint[key]
+    options = [str(item) for item in (defn.get("options") or [])]
+    if not options and info:
+        try:
+            from . import comfy
+            options = comfy.options_in(info, klass, name)
+        except Exception:  # noqa: BLE001 - 候选拿不到就只给当前值
+            options = []
+    if options:
+        # 当前值不在清单里（模型未命中）也要进枚举：否则勾开就报
+        # 「options 至少两项」且默认值无处安放
+        if isinstance(value, str) and value and value not in options:
+            options = [value] + options
+        out["options"] = options[:300]
+        if widget == "text":
+            out["widget"] = "select"
+    return out
+
+
+def analyze(document: Any, profile: str = "",
+            inventory: Any = None) -> dict:
     """一次分析，两种读法：`summary` 给小白，`expert` 给高级用户。"""
     data = _as_json(document, "工作流")
     original_format = "api" if workflow_probe.is_api_format(data) else "ui"
@@ -306,14 +387,32 @@ def analyze(document: Any, profile: str = "") -> dict:
         readiness = "block"
     if blocked:
         summary["readiness"] = "block"
+    # 模型映射：preview 刚问过 object_info（缓存里有），这里复用不重复
+    # 走网络；inventory 是 mock/测试注入的清单时以它为准。
+    from . import workflow_model_map
+    try:
+        model_map = workflow_model_map.match(data, inventory=inventory)
+    except Exception as exc:  # noqa: BLE001 - 映射核对不该打断分析
+        model_map = {"endpoint_id": "", "checked": False, "rows": [],
+                     "summary": {}, "error": str(exc)}
+    info = inventory if isinstance(inventory, dict) and inventory and \
+        isinstance(next(iter(inventory.values()), None), dict) and \
+        "input" in next(iter(inventory.values()), {}) else None
+    if info is None:
+        try:
+            from . import comfy
+            info = comfy.cached_info() or None
+        except Exception:  # noqa: BLE001
+            info = None
     return {
         "summary": summary, "warnings": warnings, "readiness": readiness,
         "params": params, "inputs": inputs, "locked": preview.get("locked") or [],
-        "models": models_info, "format": original_format,
+        "models": models_info, "model_map": model_map,
+        "format": original_format,
         "report": preview.get("report") or "", "notes": preview.get("notes") or [],
         "expert": {
             "profile": str(contract.get("profile") or ""),
-            "nodes": _node_table(data, contract),
+            "nodes": _node_table(data, contract, info),
             "contract": contract,
             "entries": entries,
         },
@@ -338,7 +437,8 @@ def _build_contract(workflow: dict, profile: str = "") -> dict:
                 "locked": [], "standard": [], "custom": []}
 
 
-def _node_table(workflow: dict, contract: dict) -> list[dict]:
+def _node_table(workflow: dict, contract: dict,
+                info: Optional[dict] = None) -> list[dict]:
     """专家模式的节点表：谁是什么、被谁连、字段归哪一层。"""
     layers: dict[tuple[str, str], str] = {}
     for bucket in ("standard", "custom", "locked"):
@@ -363,7 +463,9 @@ def _node_table(workflow: dict, contract: dict) -> list[dict]:
             "title": str((node.get("_meta") or {}).get("title") or ""),
             "inputs": {str(k): _short(v) for k, v in ins.items()},
             "links": sorted(set(links)),
-            "fields": [{"name": str(k), "value": _short(v), "layer": layers.get((str(node_id), str(k)), "free")}
+            "fields": [{"name": str(k), "value": _short(v),
+                        "layer": layers.get((str(node_id), str(k)), "free"),
+                        "suggest": _field_suggestion(node, str(k), v, info)}
                        for k, v in ins.items() if not isinstance(v, list)],
         })
     return rows

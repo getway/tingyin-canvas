@@ -70,7 +70,10 @@ class Report:
 
 
 def _apps() -> list[dict]:
-    return json.loads(SPEC.read_text(encoding="utf-8"))["apps"]
+    # 出厂停用（`enabled: false`）的应用不进素材矩阵：它们不在画布/候选入口里，
+    # 缺本机节点不该拦住发布门禁（如 2026-12-18 停用的 kandinsky 视频超分）。
+    rows = json.loads(SPEC.read_text(encoding="utf-8"))["apps"]
+    return [row for row in rows if row.get("enabled") is not False]
 
 
 # ------------------------------------------------------------------ 小工具

@@ -5,7 +5,7 @@ const styles = [
   ['plain', '极简留白'], ['wall', '灵感拼贴'], ['custom', '自选图片']
 ];
 const sizes = [['compact', '紧凑'], ['standard', '标准'], ['tall', '宽景']];
-const defaults = {style:'wave', title:'创作工作台', size:'standard', stats:true, y:50, shade:8, image:''};
+const defaults = {view:'hub', style:'wave', title:'创作工作台', size:'standard', stats:true, y:50, shade:8, image:''};
 const clamp = (n, max, fallback) => Number.isFinite(n) ? Math.min(max, Math.max(0, n)) : fallback;
 const localImage = s => typeof s === 'string' && /^\/assets\/(input|output)\/[^?#\\]+$/.test(s) &&
   !/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(s);
@@ -17,8 +17,9 @@ export function normalizeBanner(raw) {
   const image = localImage(raw.image) ? raw.image : '';
   const style = styles.some(([id]) => id === raw.style) && (raw.style !== 'custom' || image)
     ? raw.style : defaults.style;
+  const view = raw.view === 'banner' ? 'banner' : 'hub';
   return {
-    style, image,
+    view, style, image,
     title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0,22) : defaults.title,
     size: sizes.some(([id]) => id === raw.size) ? raw.size : defaults.size,
     stats: raw.stats !== false,
@@ -54,10 +55,19 @@ function paint(box, config) {
 }
 
 const home = document.querySelector('.home-hero');
+const hubWrap = document.getElementById('homeHubWrap');
+const bannerWrap = document.getElementById('homeBannerWrap');
 function refreshHome() {
   if (!home) return;
+  const cfg = read();
+  /* 极简/谷歌式首页会隐藏经典横幅、只保留居中创作综合台；此时若仍按旧偏好
+     隐藏 hubWrap，会导致横幅和综合台同时消失（上方留白只剩折叠条）。 */
+  const showBanner = cfg.view === 'banner'
+    && !document.documentElement.classList.contains('ui-home-google');
+  if (hubWrap) hubWrap.hidden = showBanner;
+  if (bannerWrap) bannerWrap.hidden = !showBanner;
   const prev = home.dataset.style;
-  paint(home, read());
+  paint(home, cfg);
   if (prev !== home.dataset.style) document.dispatchEvent(new Event('home:banner'));
 }
 if (home) {
@@ -91,6 +101,7 @@ function editorMarkup() {
       <label class="bn-info"><input type="checkbox"> 显示画布和素材统计</label>
     </fieldset>
     <div class="bn-save"><span role="status"></span>
+      <button type="button" class="btn" data-use-hub>恢复综合台</button>
       <button type="button" class="btn" data-back>取消</button>
       <button type="button" class="btn primary" data-apply>应用横幅</button></div>`;
 }
@@ -197,7 +208,7 @@ export function mountBanner(host, upload, back, done) {
         draft.image = url;
         file = null;
       }
-      const config = normalizeBanner(draft);
+      const config = normalizeBanner({...draft, view: 'banner'});
       if (blob && draft.image === blob) config.image = read().image;
       localStorage.setItem(key, JSON.stringify(config));
       refreshHome();
@@ -220,6 +231,12 @@ export function mountBanner(host, upload, back, done) {
     const btn = e.target.closest('button');
     if (!btn || btn.disabled) return;
     if (btn.hasAttribute('data-back')) return back();
+    if (btn.hasAttribute('data-use-hub')) {
+      const config = normalizeBanner({...read(), view: 'hub'});
+      localStorage.setItem(key, JSON.stringify(config));
+      refreshHome();
+      return done();
+    }
     if (btn === apply) return save();
     if (btn.hasAttribute('data-reset')) { release(); draft = {...defaults}; }
     if (btn.hasAttribute('data-replace') || (btn.dataset.choice === 'custom' && !draft.image)) return picker.click();

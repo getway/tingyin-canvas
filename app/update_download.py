@@ -32,7 +32,7 @@ from typing import Optional
 
 import httpx
 
-from . import config, update_manifest
+from . import config, proxy_env, update_manifest
 
 # 单包上限：NSIS 整包当前 ~50 MB，给到 2 GiB 足够覆盖以后的离线整合包，
 # 又不至于让一个写错的清单把磁盘灌满。
@@ -123,7 +123,8 @@ def _download(url: str, dest: Path, expected_sha: str, expected_size: int) -> di
     downloaded = 0
     started = time.time()
     try:
-        with httpx.Client(timeout=httpx.Timeout(20.0, read=60.0), follow_redirects=True) as client:
+        with httpx.Client(timeout=httpx.Timeout(20.0, read=60.0), follow_redirects=True,
+                          **proxy_env.httpx_kwargs(url)) as client:
             with client.stream("GET", url, headers={"User-Agent": "tingyin-update"}) as response:
                 if response.status_code >= 400:
                     raise RuntimeError(f"下载地址返回 HTTP {response.status_code}")

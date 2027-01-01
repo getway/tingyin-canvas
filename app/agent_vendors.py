@@ -34,11 +34,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import vendor_catalog
-try:
-    from .webchat import sites as wc_sites
-except ImportError:                     # 开源包不含网页版助手（见 app/edition.py）
-    wc_sites = None
+from . import ext, vendor_catalog
 
 MODE_API = "openai"
 MODE_WEB = "webchat"
@@ -70,7 +66,10 @@ def serves_chat(vendor: dict[str, Any]) -> bool:
 
 def api_mode(vendor: dict[str, Any]) -> dict[str, Any]:
     row = dict(_API_MODE)
-    row["base_url"] = str((vendor_catalog.site_of(vendor) or {}).get("base") or "")
+    # chat_base 优先：百炼这类连接 base 是域名根（媒体原生异步在 /api/v1），
+    # 助手对话必须打兼容层地址，拿连接 base 拼 /chat/completions 必 404。
+    row["base_url"] = str(vendor.get("chat_base")
+                          or (vendor_catalog.site_of(vendor) or {}).get("base") or "")
     # 预设型号：只是候选（static_unverified 那张表的真源），填完 Key 可以「拉取模型」覆盖。
     # 只挑对话型号：§13.7 里助手只吃 uses=chat，生图型号进「模型」框会在
     # /chat/completions 上失败（A2A Fans 的预设恰好全是生图），等于给用户挖坑。
@@ -142,7 +141,7 @@ def _local_cli_card() -> dict[str, Any]:
         "label": "本机命令行 agent",
         "abbr": "CLI",
         "tone": "info",
-        "desc": "用本机已登录的命令行 agent 当模型，不填 Key、不按 token 计费。",
+        "desc": "支持 Codex / Gemini / Claude / WorkBuddy / CodeBuddy 及任意本机 CLI，免 Key。",
         "console": "", "signup": "", "docs": "",
         "policy_id": "",
         "custom": False,
@@ -155,7 +154,7 @@ def _local_cli_card() -> dict[str, Any]:
             "label": "本机 CLI",
             "badge": "本机",
             "credits": False,
-            "note": "不填地址与 Key；工具仍在画布这一侧执行。首次使用要先去终端登录一次。",
+            "note": "自动检测本机已装的 CLI（Codex / Gemini / Claude / WorkBuddy / 自定义），一键登录并测试。",
             "agent_type": "cli-agent",
             "base_url": "",
             "models": [],
@@ -174,21 +173,14 @@ def catalog() -> dict[str, Any]:
         card = _card(vendor)
         index[card["id"]] = card
         cards.append(card)
-    # 网页版接法（`<站点>-web`）来自 `app/webchat/sites.py`；开源包里那份不在，
-    # 这一圈直接跳过 —— 厂商卡片只剩接口型的，不是漏渲染。
-    for site in (wc_sites.SITES.values() if wc_sites is not None else ()):
-        vendor_id = str(site.get("vendor") or site.get("id") or "")
-        if not vendor_id:
+    # 扩展助手提供的接法（如网页版免积分接法），由 `app/ext` 注册表聚合。
+    for vendor_id, mode_row in ext.registry.agent_vendor_modes():
+        if not vendor_id or not isinstance(mode_row, dict):
             continue
-        card = index.get(vendor_id)
+        card = index.get(str(vendor_id))
         if card is None:
-            # 只有网页版、没有对应 API 厂商的站点**不占卡**（2026-12-13）：这一栏
-            # 的文案就是「选一家厂商走它的 OpenAI 接口」，给一张点进去没有可选接法
-            # 的卡只会让人以为配错了。豆包就是这么撤掉的（站点表里也已无此站）；
-            # 要恢复「网页当模型」不必改这里，先确认那一栏的定位有没有变。
             continue
-        # 免积分排前面：默认选中它，用户点一下就能先试，再决定要不要买 Key
-        card["modes"].insert(0, web_mode(site))
+        card["modes"].insert(0, dict(mode_row))
     # 有免积分接法的排最前（「先试再买」是默认路径），其余按厂商表原顺序
     cards.sort(key=lambda row: 0 if any(not m["credits"] for m in row["modes"]) else 1)
     cards.append(_local_cli_card())

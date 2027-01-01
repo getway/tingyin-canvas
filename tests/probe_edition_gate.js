@@ -4,7 +4,7 @@
  * 用最小 DOM stub + mock fetch 喂一份「只剩豆包、且不可用」的能力清单，
  * 钉住四件事：
  *
- *   1. 卡里必须出现「仅内部版」、功能名、联系方式；没有配获取链接时不画「获取」行；
+ *   1. 卡里必须出现「内部版专享」、功能名、联系方式；没有配获取链接时不画「获取」行；
  *   2. `/internal?f=doubao` 进来时展开豆包那一项；
  *   3. 只有一项能力时**不摆能力清单表**（一张卡够了，同一句话不说两遍）；
  *   4. `EG.has()` 与后端 `available` 同义 —— 前端不许自己另判一套。
@@ -79,7 +79,7 @@ function boot(search) {
   await a.EG.load();
   assert.strictEqual(a.EG.has('doubao'), false, '后端说不可用，前端就得是不可用');
   const card = a.EG.card('doubao');
-  [['仅内部版', '缺"仅内部版"标签'],
+  [['内部版专享', '缺"内部版专享"标签'],
     ['豆包', '缺功能名'],
     ['本机浏览器', '缺档位标签'],
     ['用你本机浏览器里已登录的豆包账号出片', '缺一句话说明'],
@@ -96,9 +96,9 @@ function boot(search) {
   const html = b.doc._store.egMount.innerHTML;
   assert.ok(html.includes('豆包'), '说明页没展开豆包那一项');
   assert.ok(html.includes('本机浏览器'), '缺档位标签');
-  assert.ok(html.includes('仅内部版'), '缺「仅内部版」标签');
+  assert.ok(html.includes('内部版专享'), '缺「内部版专享」标签');
   assert.ok(!html.includes('版本能力'), '只有一项时不该摆能力清单表');
-  assert.strictEqual(b.doc._store.egTitle.textContent, '豆包 · 仅内部版', '标题没跟着能力走');
+  assert.strictEqual(b.doc._store.egTitle.textContent, '豆包 · 内部版专享', '标题没跟着能力走');
 
   // 3) 无获取方式时不编造
   const c = boot('');

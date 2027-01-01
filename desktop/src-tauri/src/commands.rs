@@ -225,9 +225,14 @@ pub async fn pick_files(app: AppHandle, opts: PickOptions) -> Result<Vec<String>
     }
 
     if opts.directory {
+        #[cfg(desktop)]
         dialog.pick_folder(move |picked| {
             let _ = tx.send(picked.map(|p| vec![p]));
         });
+        #[cfg(mobile)]
+        {
+            let _ = tx.send(None);
+        }
     } else if opts.multiple {
         dialog.pick_files(move |picked| {
             let _ = tx.send(picked);
@@ -462,6 +467,13 @@ pub struct UpdateCheck {
 
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> Result<UpdateCheck, String> {
+    #[cfg(mobile)]
+    {
+        let current = app.package_info().version.to_string();
+        return Ok(UpdateCheck { available: false, current: current.clone(), version: current, notes: String::new() });
+    }
+    #[cfg(desktop)]
+    {
     use tauri_plugin_updater::UpdaterExt;
 
     let current = app.package_info().version.to_string();
@@ -481,6 +493,7 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateCheck, String> {
             notes: String::new(),
         },
     })
+    }
 }
 
 /// 下载并安装，完成后由安装器重启应用。
@@ -488,6 +501,13 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateCheck, String> {
 /// 进度用事件回传而不是返回值：一次下载几十 MB，页面需要看到「在动」而不是转圈。
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        return Err("移动版请通过应用商店或重新安装 APK 更新".into());
+    }
+    #[cfg(desktop)]
+    {
     use tauri::Emitter;
     use tauri_plugin_updater::UpdaterExt;
 
@@ -514,4 +534,5 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
 
     // Windows 上安装器会自行结束旧进程；这行只在其它平台兜底。
     app.restart()
+    }
 }

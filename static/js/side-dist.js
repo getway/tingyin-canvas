@@ -68,7 +68,10 @@
       .then(function (res) { return res.ok ? res.json() : {}; })
       .then(function (info) {
         if (info && info.version) {
-          ver.textContent = 'v' + String(info.version).replace(/^v/i, '');
+          var vText = 'v' + String(info.version).replace(/^v/i, '');
+          ver.textContent = vText;
+          var foot = document.getElementById('footVer');
+          if (foot) foot.textContent = vText;
         }
       })
       .catch(function () { /* 读不到就留页面自己的默认值，不影响出图 */ });

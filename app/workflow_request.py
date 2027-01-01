@@ -25,6 +25,8 @@ CANVAS_INPUT_ALIASES: dict[str, tuple[str, ...]] = {
     # 画布「张数」是标准面，不认模板里 c_batch_size 这种自定义名。契约只要
     # 声明了 batch_size 标准变量，这里就把它翻译成 request.params.batch_size。
     "batch_size": ("batch_size",),
+    # 「二采升格」开关（带二采链的模板才声明）：画布同样按标准变量名递值。
+    "upscale_enabled": ("upscale_enabled",),
 }
 
 REF_LOADERS = {

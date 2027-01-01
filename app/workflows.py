@@ -316,6 +316,10 @@ def build_workflow(request: dict) -> tuple[dict, dict]:
         raise HTTPException(status_code=400, detail=exc.detail()) from exc
     if lora_report.get("applied"):
         meta.setdefault("spec", {})["loras"] = lora_report["applied"]
+    lora_skipped = [row for row in (lora_report.get("skipped") or [])
+                    if row.get("reason") == "no_model_chain"]
+    if lora_skipped:
+        meta.setdefault("spec", {})["loras_skipped"] = lora_skipped
     return workflow, meta
 
 

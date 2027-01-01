@@ -26,6 +26,8 @@ class El {
     this.style = {};
     this.textContent = '';
     this.innerHTML = '';
+    this.dataset = {};
+    this.listeners = {};
     const self = this;
     this.classList = {
       add: (name) => {
@@ -46,6 +48,15 @@ class El {
     this.children.push(child);
     return child;
   }
+  insertBefore(child, ref) {
+    child.parentNode = this;
+    const at = ref ? this.children.indexOf(ref) : -1;
+    if (at >= 0) this.children.splice(at, 0, child);
+    else this.children.push(child);
+    return child;
+  }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  click() { (this.listeners.click || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); }
   removeChild(child) {
     const at = this.children.indexOf(child);
     if (at >= 0) this.children.splice(at, 1);
@@ -56,12 +67,14 @@ class El {
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   removeAttribute(name) { delete this.attrs[name]; }
   querySelector(sel) {
-    const want = String(sel).replace(/^\./, '');
+    const wants = String(sel).split(',').map((s) => s.trim().replace(/^\./, ''));
+    const hit = (kid) => wants.some((w) => (kid.className || '').split(/\s+/).includes(w)
+      || kid.tagName === w.toUpperCase());
     const walk = (node) => {
       for (const kid of node.children) {
-        if ((kid.className || '').split(/\s+/).includes(want) || kid.tagName === want.toUpperCase()) return kid;
-        const hit = walk(kid);
-        if (hit) return hit;
+        if (hit(kid)) return kid;
+        const got = walk(kid);
+        if (got) return got;
       }
       return null;
     };
@@ -90,6 +103,7 @@ function boot() {
     removeEventListener: () => {},
   };
   let responder = () => ({ ok: true, clone: () => ({ json: () => Promise.resolve({}) }) });
+  const calls = [];
   const sandbox = {
     document,
     console,
@@ -104,7 +118,10 @@ function boot() {
     JSON,
   };
   sandbox.window = {
-    fetch: (...args) => Promise.resolve(responder(...args)),
+    fetch: (...args) => {
+      calls.push({ url: String(args[0]), init: args[1] || null });
+      return Promise.resolve(responder(...args));
+    },
     __ASSET_V__: 'probe',
   };
   vm.createContext(sandbox);
@@ -112,6 +129,7 @@ function boot() {
   return {
     byId,
     head,
+    calls,
     win: () => sandbox.window,
     node(id) {
       const host = new El('div');
@@ -138,12 +156,20 @@ function layerOf(host) { return host.querySelector('.cgp-layer'); }
 
   const host = env.node('node1');
   await env.reply({
+    id: 'task_abc123456',
     status: 'running',
     request: { snapshot: { node_id: 'node1' } },
     progress: { percent: 0.4, preview: { seq: 3, url: '/api/gen/preview/pid123456?v=3' } },
   });
   const layer = layerOf(host);
   assert.ok(layer, 'w 有帧就该在卡片上铺图层');
+  const stopBtn = layer.querySelector('.cgp-cancel');
+  assert.ok(stopBtn, '图层里要有「停止」按钮');
+  assert.strictEqual(stopBtn.hidden, false, '普通生成从轮询里认领任务号后，卡片上必须露出「停止」');
+  stopBtn.click();
+  assert.strictEqual(env.calls[env.calls.length - 1].url, '/api/gen/tasks/task_abc123456/cancel',
+    '点「停止」要打到这条任务的 cancel 接口');
+  assert.strictEqual(env.calls[env.calls.length - 1].init.method, 'POST');
   assert.strictEqual(layer.querySelector('img').getAttribute('data-src'),
     '/api/gen/preview/pid123456?v=3', 'img 要指向当前那一帧（URL 上带 seq）');
   const bar = layer.querySelector('.cgp-bar');
@@ -216,8 +242,28 @@ function layerOf(host) { return host.querySelector('.cgp-layer'); }
     progress: { percent: 1 },
   });
   const tailLabel = layerOf(tail).querySelector('.cgp-bar').querySelector('span').textContent;
-  assert.ok(tailLabel.indexOf('收尾中 100%') === 0,
-    '100% 之后还有编码，再写「采样中 100%」等于撒谎（实际是「' + tailLabel + '」）');
+  assert.ok(tailLabel === '采样中' && tailLabel.indexOf('100%') < 0,
+    '100% 只可能来自终态；空卡的大字已经念了百分比，状态行不重复（实际是「' + tailLabel + '」）');
+
+  // 长视频子节点：预览层必须挂进 .h3-media 内，绝不压住底部状态条/按钮
+  const lfChild = env.node('lf_child1');
+  lfChild.classList.add('lf-child-node');
+  const card = new El('div');
+  card.className = 'h3-card';
+  const media = new El('div');
+  media.className = 'h3-media';
+  card.appendChild(media);
+  lfChild.appendChild(card);
+  env.win().__cgp.watch('lf_child1', '第 1 段', 'task_lf_1');
+  await env.reply({
+    status: 'running', request: { snapshot: { node_id: 'lf_child1' } },
+    progress: { pct: 42, phase_label: '采样中', preview: { url: '/p/lf1.jpg?v=2', kind: 'image' } },
+  });
+  const lfLayer = media.querySelector('.cgp-layer');
+  assert.ok(lfLayer && lfLayer.parentNode === media,
+    '长视频子节点的 .cgp-layer 必须挂在 .h3-media 内，不能压住底部操作条');
+  env.win().__cgp.done('lf_child1');
+  assert.ok(!media.querySelector('.cgp-layer'), 'done() 后应撤掉 .h3-media 里的预览层');
 
   // 不是任务轮询的请求：原样返回，不做任何事
   await env.fetchUrl('/api/gen/catalog');
@@ -226,6 +272,7 @@ function layerOf(host) { return host.querySelector('.cgp-layer'); }
   console.log('ok   gen_preview_layer_and_lifecycle');
   console.log('ok   gen_preview_ignores_unknown_targets');
   console.log('ok   gen_preview_watch_pending_node');
+  console.log('ok   gen_preview_lf_child_mounts_in_media');
 })().catch((err) => {
   console.error('FAIL', err && err.message ? err.message : err);
   process.exit(1);

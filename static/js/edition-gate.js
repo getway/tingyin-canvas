@@ -6,7 +6,8 @@
  * 视频生成预览不在这套门里 —— 它开源版默认就有（`app/preview_inject.py`
  * 随包走）。这里不判它，免得出现「界面说本版没有、实际能跑」。
  *
- * 文案只有一个来源：后端 `/api/edition` 从 `app/edition.py` 的 FEATURES 出。
+ * 文案只有一个来源：后端 `/api/edition` 从 `app/edition.py` 出
+ * （已加载扩展的声明 + 未装扩展时的 INTERNAL_CATALOG 基线说明）。
  * 落点（设置页本机浏览器栏 / AI 应用执行渠道 / /doubao 页）都调这里，
  * 不各写一句 —— 同一个功能说三种话，用户会以为有三个功能。
  *
@@ -83,7 +84,7 @@
     if (!f) return '<div class="eg-card"><span class="eg-muted">读不到版本能力清单</span></div>';
     var how = f.how || {};
     var html = '<div class="eg-card">' +
-      '<div class="eg-head"><span class="eg-tag">仅内部版</span><b>' + esc(f.label) + '</b>' +
+      '<div class="eg-head"><span class="eg-tag">内部版专享</span><b>' + esc(f.label) + '</b>' +
         (f.tag ? '<em>' + esc(f.tag) + '</em>' : '') + '</div>' +
       '<p class="eg-sum">' + esc(f.summary) + '</p>' +
       '<p class="eg-detail">' + esc(f.detail) + '</p>' +
@@ -138,7 +139,7 @@
       var on = !!f.available;
       return '<div class="eg-list-row' + (n === current ? ' eg-cur' : '') + '">' +
         '<b>' + esc(f.label || n) + '</b>' +
-        '<span class="' + (on ? 'eg-on' : 'eg-off') + '">' + (on ? '本版已包含' : '仅内部版') + '</span>' +
+        '<span class="' + (on ? 'eg-on' : 'eg-off') + '">' + (on ? '本版已包含' : '内部版专享') + '</span>' +
         (n === current ? '' : '<a href="/internal?f=' + encodeURIComponent(n) + '">查看 →</a>') +
         '</div>';
     }).join('');
@@ -168,7 +169,7 @@
       }
       host.innerHTML = card(name) + list(name);
       var title = document.getElementById('egTitle');
-      if (title && f) title.textContent = f.label + ' · 仅内部版';
+      if (title && f) title.textContent = f.label + ' · 内部版专享';
       var crumb = document.getElementById('egCrumb');
       if (crumb && f) crumb.textContent = f.label;
     });

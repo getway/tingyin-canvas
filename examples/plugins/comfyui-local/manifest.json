@@ -6,7 +6,12 @@
   "vendor": "storyboard",
   "description": "以插件形式接入 ComfyUI 原生 REST 端点：上传素材、提交工作流、轮询 history 并下载产物。与内置本机执行端能力完全一致，可设为默认执行端；把接口地址换成云端 ComfyUI 即可切换执行位置。",
   "protocol": "comfyui",
-  "capabilities": ["image", "video", "audio", "text"],
+  "capabilities": [
+    "image",
+    "video",
+    "audio",
+    "text"
+  ],
   "defaults": {},
   "settings": [
     {
@@ -22,11 +27,25 @@
       "type": "text",
       "hint": "只填变量名，值写在 .env，不落盘也不回显"
     },
-    { "key": "timeout", "label": "超时（秒）", "type": "number", "default": 20 }
+    {
+      "key": "timeout",
+      "label": "超时（秒）",
+      "type": "number",
+      "default": 20
+    }
   ],
   "checks": [
-    { "name": "执行端在线", "protocol": "comfyui", "endpoint": "/system_stats" }
+    {
+      "name": "执行端在线",
+      "protocol": "comfyui",
+      "endpoint": "/system_stats"
+    }
   ],
-  "inject": { "models": false, "workflows": false, "group": "本机" },
-  "models": []
+  "inject": {
+    "models": false,
+    "workflows": false,
+    "group": "本机"
+  },
+  "models": [],
+  "release_version": "0.3.0"
 }

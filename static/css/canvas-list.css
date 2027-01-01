@@ -1,11 +1,11 @@
 /* 画布管理 */
 .grid{
-  display:grid;gap:18px;
-  grid-template-columns:repeat(auto-fill,minmax(298px,1fr));
+  display:grid;gap:16px;
+  grid-template-columns:repeat(auto-fill,minmax(262px,1fr));
 }
 /* 文件夹视图顶层：一格一个文件夹，只列文件夹本身，不铺里面的画布卡。
    （用户 2026-12-11「文件夹模式只显示文件夹，不要显示多余的」） */
-.grid.as-folder{display:grid;gap:18px;grid-template-columns:repeat(auto-fill,minmax(232px,1fr))}
+.grid.as-folder{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(216px,1fr))}
 .folder-card{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;
   overflow:hidden;cursor:pointer;transition:border-color .15s,transform .15s;
   box-shadow:0 2px 12px rgba(0,0,0,.14)}
@@ -22,7 +22,7 @@
 .folder-card-body{padding:13px 14px 14px;display:flex;flex-direction:column;gap:5px}
 .folder-card-name b{font-size:14px;font-weight:600;color:var(--text);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;padding-right:52px}
-.folder-card-meta{font-size:11.5px;color:var(--text3)}
+.folder-card-meta{font-size:12px;color:var(--text2)}
 /* 列表形态：和画布卡一致，缩略在左、文字在右；管理键仍在封面右上 */
 .grid.as-folder.as-list{display:flex;flex-direction:column;gap:10px}
 .grid.as-folder.as-list .folder-card{display:flex;flex-direction:row;align-items:center;min-height:96px}
@@ -33,30 +33,30 @@
 .folder-mgmt{position:absolute;right:9px;top:9px;display:flex;align-items:center;gap:2px;z-index:3;
   background:rgba(8,8,10,.84);border:1px solid var(--line2);border-radius:9px;padding:3px;
   backdrop-filter:blur(8px)}
-.folder-mgmt-btn{width:22px;height:22px;display:grid;place-items:center;border:0;
+.folder-mgmt-btn{width:28px;height:28px;display:grid;place-items:center;border:0;
   background:transparent;color:var(--text3);border-radius:5px;cursor:pointer}
 .folder-mgmt-btn:hover{background:var(--st-wash);color:var(--text)}
 /* 删除键默认带一点暖色，不用悬停也能认出；悬停再加深 */
 .folder-mgmt-btn[data-folder-del]{color:#c96a6a}
 .folder-mgmt-btn[data-folder-del]:hover{color:var(--danger)}
-.folder-mgmt-btn svg{width:13px;height:13px}
+.folder-mgmt-btn svg{width:14px;height:14px}
 
 /* 卡片库工具条：分组 tab + 排序 + 网格/列表切换 */
 .library-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
   margin-bottom:20px;padding-bottom:14px;border-bottom:1px solid var(--line)}
 .lib-tabs{display:flex;align-items:center;gap:4px;background:var(--card2);
   border:1px solid var(--line);border-radius:10px;padding:3px}
-.lib-tab{border:0;background:transparent;color:var(--text2);font-size:12.5px;
-  padding:6px 15px;border-radius:7px;cursor:pointer;transition:.15s}
+.lib-tab{border:0;background:transparent;color:var(--text2);font-size:13px;min-height:34px;
+  padding:0 16px;border-radius:7px;cursor:pointer;transition:.15s}
 .lib-tab:hover{color:var(--text)}
 .lib-tab.on{background:var(--accent-soft);color:var(--st-on-accent);font-weight:600}
 /* 文件夹管理入口：只在文件夹视图出现，紧跟 tab，样式沿用 ghost 按钮 */
 .folder-tools{display:flex;align-items:center;gap:6px}
 .folder-tools[hidden]{display:none}
-.folder-tools .btn{height:30px;padding:0 10px;font-size:12px;display:inline-flex;align-items:center;gap:5px}
+.folder-tools .btn{height:34px;padding:0 10px;font-size:12px;display:inline-flex;align-items:center;gap:5px}
 .folder-tools .btn svg{width:14px;height:14px}
 .lib-tools{margin-left:auto;display:flex;align-items:center;gap:8px}
-.lib-sort{display:flex;align-items:center;gap:5px;height:32px;padding:0 9px;
+.lib-sort{display:flex;align-items:center;gap:5px;height:34px;padding:0 9px;
   border:1px solid var(--line);border-radius:9px;color:var(--text3);cursor:pointer}
 .lib-sort svg{width:14px;height:14px}
 .lib-sort select{border:0;background:transparent;color:var(--text2);font-size:12px;
@@ -64,7 +64,7 @@
 .lib-sort select option{background:var(--card);color:var(--text)}
 .lib-view{display:flex;align-items:center;gap:2px;border:1px solid var(--line);
   border-radius:9px;padding:2px}
-.lib-view-btn{width:28px;height:26px;display:grid;place-items:center;
+.lib-view-btn{width:32px;height:30px;display:grid;place-items:center;
   border:0;background:transparent;color:var(--text3);border-radius:6px;cursor:pointer}
 .lib-view-btn:hover{color:var(--text)}
 .lib-view-btn.on{background:var(--accent-soft);color:var(--st-on-accent)}
@@ -92,8 +92,17 @@
 .cover-badge{
   position:absolute;left:9px;top:9px;display:flex;align-items:center;gap:4px;
   background:rgba(12,12,16,.7);border:1px solid rgba(255,255,255,.22);border-radius:999px;
-  padding:2px 8px;font-size:10.5px;color:rgba(255,255,255,.92);
+  padding:3px 8px;font-size:11px;color:rgba(255,255,255,.94);
   box-shadow:0 2px 8px rgba(0,0,0,.28);backdrop-filter:blur(6px);
+}
+/* 桌面徽标落封面左下：右上让给悬停操作条、右下是「导出」键，三块各占一角互不遮挡。
+   操作条 196px + 徽标最宽约 96px 在 262px 窄列下同处顶行必然压字（2026-12-26 实测压 14–29px）。
+   移动端（≤560px）操作条沉到卡底、封面仅 104px 宽，仍留在左上，见 mobile.css。 */
+@media (min-width:561px){
+  .cover-badge{top:auto;bottom:9px}
+  /* 列表视图封面只剩 150px 宽：徽标回左上，否则左下徽标与右下「导出」键相压
+     （实测压 16px）；该形态操作条在整行卡尾，不占封面右上的位置。 */
+  .grid.as-list .cover-badge{top:9px;bottom:auto}
 }
 .card-body{padding:13px 14px 14px;display:flex;flex-direction:column;gap:5px}
 .card-title{
@@ -101,13 +110,13 @@
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text;
 }
 /* 描述行：镜头/节点/分组摘要，固定一行高度让卡片底部对齐 */
-.card-desc{font-size:11.5px;line-height:1.5;color:var(--text3);
+.card-desc{font-size:12px;line-height:1.5;color:var(--text2);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:17px}
 .card-title-input{
   width:100%;background:var(--card2);border:1px solid var(--line2);border-radius:7px;
   padding:3px 7px;outline:none;font-size:13px;color:var(--text);
 }
-.card-meta{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text3);flex-wrap:nowrap;white-space:nowrap;overflow:hidden;
+.card-meta{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text2);flex-wrap:nowrap;white-space:nowrap;overflow:hidden;
   margin-top:3px;padding-top:9px;border-top:1px solid var(--line)}
 .dot{width:3px;height:3px;border-radius:50%;background:var(--text3)}
 .card-actions{
@@ -116,7 +125,20 @@
   border-radius:9px;padding:3px;backdrop-filter:blur(8px);z-index:3;
 }
 .card:hover .card-actions{opacity:1}
-.card-actions .btn{height:24px;padding:0 7px;font-size:11px;border-radius:6px}
+/* 键盘 Tab 进卡片时操作条同样露出，不让焦点落在隐形按钮上 */
+.card:focus-within .card-actions{opacity:1}
+/* 聚焦必须显形（2026-12-18 QA）：操作条靠 focus-within 露出后，
+   按钮本身还要有可见焦点环，否则 Tab 到导出键看不出落在哪 */
+.card-actions .btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px;opacity:1}
+.card:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* 操作条只放图标键：6 枚文字键合计 286px，列宽最小 262px 的卡片放不下，会被 .card 的
+   overflow:hidden 从左缘裁掉第一枚（置顶态「取消置顶」还要更宽）。图标键定宽 28px，
+   整条 196px，任何列宽都完整可见；文字只在移动端底栏（mobile.css ≤560px）露出，
+   语义靠 title / aria-label 兜底。 */
+.card-actions .btn{width:28px;height:28px;padding:0;justify-content:center;font-size:11.5px;border-radius:6px}
+.card-actions .btn svg{width:15px;height:15px;display:block;pointer-events:none;flex:none}
+.card-actions .act-t{display:none}
+.card-actions .btn.on{color:#f4c96b}
 .pin{color:#f4c96b}
 
 /* 首张「新建画布」卡：虚线框 + 加号，和真实卡片同尺寸同节奏 */
@@ -124,7 +146,7 @@
   aspect-ratio:auto;min-height:0;border:1.5px dashed var(--line2);border-radius:16px;
   background:transparent;color:var(--text3);cursor:pointer;
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
-  font-size:12.5px;min-height:210px;transition:.15s;
+  font-size:13px;min-height:180px;transition:.15s;
 }
 .card-new:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft);transform:translateY(-2px)}
 .card-new-plus{width:46px;height:46px;display:grid;place-items:center;border-radius:14px;
@@ -158,7 +180,7 @@
   border-right-color:transparent}
 .menu-wrap .split-carets,
 .menu-wrap .split-caret{
-  width:28px;padding:0;justify-content:center;
+  width:32px;padding:0;justify-content:center;
   border-top-left-radius:0;border-bottom-left-radius:0;margin-left:-1px;
 }
 .menu-wrap .split-caret[aria-expanded="true"]{background:var(--st-wash);color:var(--text)}
@@ -202,12 +224,12 @@
 .history-items em{font-style:normal;color:var(--text3);flex:none}
 .history-items span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .history-actions{display:flex;gap:4px;margin-left:auto}
-.history-actions .btn{height:24px;font-size:11px;padding:0 8px;border-radius:6px}
+.history-actions .btn{height:30px;font-size:11.5px;padding:0 8px;border-radius:6px}
 .trash-head{display:flex;align-items:center;gap:10px;padding:15px 20px;border-bottom:1px solid var(--line);font-size:12.5px}
 .trash-head b{font-size:13.5px;font-weight:600}
 .trash-head span{color:var(--text3);font-size:11.5px}
 /* 头部动作按钮收小一档：别把标题栏撑高，也别跟右侧关闭键抢注意力 */
-.trash-head .btn{height:26px;padding:0 9px;font-size:11.5px;border-radius:7px}
+.trash-head .btn{height:30px;padding:0 9px;font-size:11.5px;border-radius:7px}
 /* .btn 自己声明了 display:inline-flex，会盖掉 UA 的 [hidden]{display:none}——
    不加这一条，「一键清理」在空回收站里照样占着位置（同类坑见 canvas-agent.css 头部注释） */
 .trash-head .btn[hidden]{display:none}

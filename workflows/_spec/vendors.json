@@ -35,18 +35,18 @@
       ],
       "models": [
         {
+          "name": "glm-5.3-flash",
+          "label": "GLM-5.3 Flash（最新 · 看图）",
+          "capability": "text"
+        },
+        {
+          "name": "glm-5.4",
+          "label": "GLM-5.4（旗舰）",
+          "capability": "text"
+        },
+        {
           "name": "glm-5.3",
-          "label": "GLM-5.3（旗舰）",
-          "capability": "text"
-        },
-        {
-          "name": "glm-4.7-flash",
-          "label": "GLM-4.7 Flash（轻量）",
-          "capability": "text"
-        },
-        {
-          "name": "glm-4.6",
-          "label": "GLM-4.6",
+          "label": "GLM-5.3",
           "capability": "text"
         }
       ]
@@ -107,7 +107,7 @@
       "label": "DeepSeek",
       "abbr": "DS",
       "tone": "warn",
-      "desc": "官方直连，纯文本对话与推理，便宜。",
+      "desc": "官方直连，对话、推理与看图（Flash），便宜。",
       "policy_id": "openai-compatible",
       "domains": [
         "text"
@@ -132,13 +132,13 @@
       ],
       "models": [
         {
-          "name": "deepseek-v4-pro",
-          "label": "DeepSeek-V4 Pro（旗舰）",
+          "name": "deepseek-flash",
+          "label": "DeepSeek-V4.1 Flash（最新 · 看图）",
           "capability": "text"
         },
         {
-          "name": "deepseek-flash",
-          "label": "DeepSeek-V4.1 Flash（轻量）",
+          "name": "deepseek-v4-pro",
+          "label": "DeepSeek-V4 Pro（旗舰）",
           "capability": "text"
         }
       ]

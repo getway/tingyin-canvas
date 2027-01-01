@@ -51,6 +51,7 @@ pub fn ensure_once(app: &AppHandle) {
     }
 
     let mut created = Vec::new();
+    #[cfg(desktop)]
     if let Some(dir) = app.path().desktop_dir().ok() {
         if create_if_missing(&dir, &exe) {
             created.push(dir.join(LNK_NAME));
@@ -81,6 +82,7 @@ pub fn ensure_once(app: &AppHandle) {
 /// 用户主动删掉的图标不该因为这段清理又长回来。
 fn absorb_legacy(app: &AppHandle) {
     let mut dirs: Vec<PathBuf> = Vec::new();
+    #[cfg(desktop)]
     if let Ok(dir) = app.path().desktop_dir() {
         dirs.push(dir);
     }

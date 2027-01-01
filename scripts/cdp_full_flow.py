@@ -329,6 +329,11 @@ def canvas_flow(browser, base: str, report: Report, outdir: Path) -> str:
                  f"clicked={target_ar!r} node={node_ar!r}")
 
     target_count = next((c for c in opts["counts"] if c == "2"), opts["counts"][-1:] or ["1"])[0]
+    # 参数卡是「选完就收」：点完比例，卡会收起；跟真实用户一样先点「生成数量」pill 再点档位。
+    page.eval("(()=>{if(document.querySelector('.nd-pop-all [data-count]'))return;"
+              "const p=document.querySelector('.nd-nd[data-act=\"all\"][data-ndgrp=\"count\"]');"
+              "if(p)p.click();})()")
+    time.sleep(0.3)
     page.eval("(()=>{const b=[...document.querySelectorAll('.nd-pop-all [data-count]')]"
               ".find(x=>x.dataset.count===" + json.dumps(target_count) + "); if(b)b.click();})()")
     time.sleep(0.25)
@@ -534,6 +539,87 @@ def rest_flow(browser, base: str, cid: str, report: Report, outdir: Path) -> Non
     page.close()
 
 
+def mobile_pet_drag(page, report: Report) -> None:
+    """移动端拖离底栏后，点击区域应贴合宠物本身。"""
+    page.send("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+    page.wait_for("innerWidth <= 420")
+    x, y = page.eval("""(()=>{const r=document.querySelector('#uiPet').getBoundingClientRect();
+        return [r.left+r.width/2,r.top+r.height/2]})()""")
+    for event, px, py in (("mousePressed", x, y), ("mouseMoved", 170, 270), ("mouseReleased", 170, 270)):
+        page.send("Input.dispatchMouseEvent", type=event, x=px, y=py, button="left",
+                  buttons=0 if event == "mouseReleased" else 1, clickCount=1)
+    page.wait_for("document.querySelector('#uiPet').dataset.petPos === '1'")
+    size = page.eval("""(()=>{const r=document.querySelector('#uiPet').getBoundingClientRect();
+        return [r.width,r.height]})()""")
+    report.check("萌宠", "手机拖动后点击区域与形象等大", size[0] > 0 and abs(size[0] - size[1]) < 1, str(size))
+    page.eval("document.querySelector('#uiPet').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))")
+    page.wait_for("document.querySelector('#uiPetCtxMenu')?.offsetHeight > 0")
+    visible = page.eval("""(()=>{
+        const p=document.querySelector('#uiPet').getBoundingClientRect();
+        const m=document.querySelector('#uiPetCtxMenu').getBoundingClientRect();
+        return (m.top>=p.bottom || m.bottom<=p.top || m.left>=p.right || m.right<=p.left)
+            && m.left>=0 && m.top>=0 && m.bottom<=innerHeight && m.right<=innerWidth;
+    })()""")
+    report.check("萌宠", "手机换装菜单不盖住宠物", visible, str(visible))
+
+
+def pet_series_flow(browser, base: str, report: Report, outdir: Path) -> None:
+    """用隔离浏览器实际切换形象，核对缩略图、绘制内容、低动效表情和跨页保存。"""
+    page = browser.new_page(viewport=(1280, 720))
+    group = "萌宠"
+    try:
+        page.goto(base + "/")
+        page.wait_for("!!document.querySelector('#uiPetKind') && !!window.TingyinPet")
+        page.send("Emulation.setEmulatedMedia", media="screen",
+                  features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+        # 隔离页面模拟持续生成中的卡片，换装跨多个分组，不能依赖重新创建节点。
+        page.eval("""document.body.insertAdjacentHTML('beforeend',
+          '<section hidden id="petFixture" class="h3-node running"><div class="h3-card">'+
+          '<div class="h3-media"></div></div></section>')""")
+        page.eval("document.querySelector('#uiPet').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))")
+        for tab in ("soft", "toy", "anime"):
+            click(page, f'[data-pctx-tab="{tab}"]')
+            page.wait_for("Array.from(document.querySelectorAll('[data-portrait]'))"
+                          ".filter(i=>i.naturalWidth>0).length>=6", timeout=6)
+            counts = page.eval("""(async()=>{
+              const items=document.querySelectorAll('[data-portrait]'), icons=new Set(), poses=new Set();
+              let changed=0, matches=0;
+              for(const img of items){
+                icons.add(img.src);
+                img.closest('button').click();
+                await new Promise(resolve=>requestAnimationFrame(resolve));
+                const canvas=document.querySelector('#uiPet canvas.pet-series');
+                if(!canvas || canvas.dataset.kind!==img.dataset.portrait) continue;
+                if(document.querySelector('#uiPetKind').value===img.dataset.portrait) matches++;
+                const idle=canvas.toDataURL();
+                poses.add(idle);
+                TingyinPet.setState('sleep');
+                if(canvas.toDataURL()!==idle) changed++;
+                TingyinPet.setState('idle');
+              }
+              return [items.length,icons.size,poses.size,matches,changed];
+            })()""")
+            report.check(group, f"{tab} 形象、缩略图、设置与闭眼表情",
+                         counts[0] >= 6 and len(set(counts)) == 1, str(counts))
+            page.wait_for("""(()=>{
+              const selected=document.querySelector('[data-pctx-kind][aria-pressed=true] img');
+              return selected && ['.tc-pet-peek','.ui-gen-pet'].every(s=>
+                document.querySelector('#petFixture '+s+' img')?.src===selected.src);
+            })()""", timeout=4, what="生成中的宠物与菜单同步")
+            page.shot(str(outdir / f"pet-{tab}.png"))
+        kind = page.eval("document.querySelector('#uiPetKind').value")
+        page.goto(base + "/canvases")
+        page.wait_for("(()=>{const c=document.querySelector('#uiPet canvas.pet-series');"
+                      "return c && c.getContext('2d').getImageData(c.width/2,c.height/2,1,1).data[3]>0})()", timeout=6)
+        restored = page.eval("document.querySelector('#uiPet canvas.pet-series').dataset.kind")
+        report.check(group, "跨页恢复当前形象", restored == kind, restored)
+        mobile_pet_drag(page, report)
+    except Exception as exc:  # 保留其他流程的验收报告
+        report.check(group, "形象切换", False, repr(exc)[:250])
+    finally:
+        page.close()
+
+
 def write_report(report: Report, outdir: Path, base: str, version: str, started: str) -> Path:
     ok = sum(1 for r in report.rows if r["ok"] is True)
     fail = sum(1 for r in report.rows if r["ok"] is False)
@@ -593,6 +679,7 @@ def main() -> int:
                     rest_flow(browser, base, cid, report, outdir)
                 else:
                     report.skip("周边能力", "依赖画布", "建画布失败")
+                pet_series_flow(browser, base, report, outdir)
         finally:
             server.should_exit = True
         md = write_report(report, outdir, base, __version__, started)

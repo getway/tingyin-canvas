@@ -14,7 +14,7 @@
   overflow: hidden;
   background: #0b0d10;
   pointer-events: none;
-  z-index: 4;
+  z-index: 8;
   animation: cgp-fade .18s ease-out;
 }
 
@@ -157,7 +157,7 @@
 
 /* 卡上「停止」：右上角一枚小胶囊。一个 20 秒的任务点错了，不必先去任务中心翻列表。
    用文字不用 ×：卡头本来就有删除键，一个红 × 摆在卡里会被读成「删掉这张卡」。
-   平时压到 55% 透明、指到卡上才亮——进度层是「在看」的东西，别让按钮抢眼。
+   平时压到 78% 透明、指到卡上才全亮——进度层是「在看」的东西，但按钮也不能淡到找不到。
    图层本身 pointer-events:none（不挡卡片点选），按钮单独把命中开回来。 */
 .cgp-cancel {
   position: absolute;
@@ -175,7 +175,7 @@
   font: 500 11px/1 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
   letter-spacing: .04em;
   cursor: pointer;
-  opacity: .55;
+  opacity: .78;
   pointer-events: auto;
   transition: opacity .15s ease, background .15s ease, border-color .15s ease, color .15s ease;
   z-index: 2;
@@ -233,6 +233,9 @@
 .cgp-err-acts {
   margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
   align-items: center;
   gap: 5px;
   flex: 0 0 auto;
@@ -240,6 +243,7 @@
 }
 
 .cgp-err-acts[hidden] { display: none; }
+.cgp-err-act[hidden] { display: none; }
 
 .cgp-failed .cgp-err-msg {
   min-width: 0;

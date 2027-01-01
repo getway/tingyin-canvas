@@ -30,23 +30,23 @@ import time
 from typing import Any
 
 from . import agent_providers as providers
-from . import agent_store, gen_api, pipeline_runs, tasks
-from .agent_protocol import plain_text
+from . import agent_store, pipeline_runs, skill_packs
+from .agent_protocol import plain_text, unpack_events
+from .pipeline_runner_media import (
+    GEN_POLL, GEN_TIMEOUT, _asset_path, _nearest_text, _plan_gen_items,
+    _refs_upstream, _submit_and_wait, run_compose, run_generate,
+)
 from .pipeline_runs import PipelineError
 
 # 单条上游产物塞进上下文的字数上限。整份 JSON 铺进去，两步就能把窗口撑爆。
 UPSTREAM_ONE = 4000
 UPSTREAM_TOTAL = 28000
+SKILL_PACK_CHARS = 8000
 
 # 过程事件的聚合节奏：攒够 60 字、或者距上次已经 0.35 秒，就吐一段。
 # 逐 token 写盘会让每步多几千次 open/write；攒太久又变成「一卡一卡地跳」。
 DELTA_FLUSH_CHARS = 60
 DELTA_FLUSH_SECS = 0.35
-
-# 生成类：取进度的节奏与等待上限。一条 H3 视频要跑十几分钟，
-# 上限给 45 分钟是为了「慢但不死」的情况别被误杀；真卡住了用户会点取消。
-GEN_POLL = 0.7
-GEN_TIMEOUT = 45 * 60
 
 
 def _pick_agent(provider: str, model: str) -> tuple[dict[str, Any], str]:
@@ -119,6 +119,28 @@ def _upstream(run: dict, step: dict) -> str:
     return "\n\n".join(kept)
 
 
+def _skill_pack_text(step: dict) -> tuple[str, str]:
+    """若步骤绑定了技能包规则，按需读其第一页原文（最多 SKILL_PACK_CHARS 字）。"""
+    sp = step.get("skill_pack")
+    if not isinstance(sp, dict) or not sp.get("pack"):
+        return "", ""
+    pack_id = str(sp.get("pack") or "").strip()
+    rel = str(sp.get("path") or "").strip()
+    try:
+        if not rel:
+            rel = str(skill_packs.summary(pack_id).get("entry") or "")
+        if not rel:
+            return "", ""
+        page = skill_packs.read_page(pack_id, rel, limit=SKILL_PACK_CHARS)
+    except skill_packs.PackError:
+        return "", ""
+    label = f"{pack_id}/{page.get('path') or rel}"
+    body = str(page.get("content") or "").strip()
+    if body and not page.get("complete"):
+        body += "\n（以上为该规则文件前 %d 字核心章节）" % len(body)
+    return label, body
+
+
 def _compose(step: dict, run: dict) -> str:
     parts: list[str] = []
     skill = _skill_of(str(step.get("skill") or ""))
@@ -126,15 +148,22 @@ def _compose(step: dict, run: dict) -> str:
         parts.append(f"【本步任务：{skill.get('name') or skill.get('id')}】\n{skill.get('prompt')}")
     else:
         parts.append(f"【本步任务：{step.get('name')}】")
+    pack_label, pack_body = _skill_pack_text(step)
+    if pack_body:
+        parts.append(f"【技能包权威规则：{pack_label}】\n{pack_body}")
     params = step.get("params") or {}
     if params:
         parts.append("【用户设定的参数】\n" + json.dumps(params, ensure_ascii=False, indent=2))
     if run.get("source"):
-        parts.append("【原始输入】\n" + str(run["source"]))
+        src = str(run["source"])
+        parts.append("【原始输入】\n" + src)
+        if len(src) > 1500:
+            parts.append("【长剧本节奏要求】输入篇幅较长，请保持每幕/每段精炼紧凑（每幕提炼 2–4 个核心视频段），"
+                         "直接给出现成结构化表格或批次，切勿在内部反复演算或逐字复述原文。")
     ups = _upstream(run, step)
     if ups:
         parts.append("【上游结果】\n" + ups)
-    parts.append("直接给出结果本身。不要复述任务要求，不要写「好的」「以下是」这类开场话。")
+    parts.append("直接给出结果本身，简明紧凑。不要复述任务要求，不要写「好的」「以下是」这类开场话。")
     return "\n\n".join(parts)
 
 
@@ -148,8 +177,10 @@ async def _collect(agent: dict[str, Any], message: str, model: str,
     chunks: list[str] = []
     buf: list[str] = []
     sent = 0
+    think_chars = 0
     started = time.time()
     last = 0.0
+    last_think_emit = 0.0
 
     def flush() -> None:
         nonlocal sent, last
@@ -162,10 +193,20 @@ async def _collect(agent: dict[str, Any], message: str, model: str,
         pipeline_runs.emit(run_id, "delta", piece, step_id,
                            {"chars": sent, "elapsed": round(last - started, 1)})
 
-    async for chunk in providers.stream(agent, message, [], model, ""):
-        # provider 的流里除了正文还夹着信封（思考过程 / 步骤卡）。产物只该是正文：
-        # 拼进去就是一堆 {"type":"thinking"}，还会占掉上游产物的字数上限。
-        chunk = plain_text(chunk)
+    async for raw_chunk in providers.stream(agent, message, [], model, ""):
+        # 推理模型在出正文前可能思考几十秒：把思考进度按节流吐成 stage，
+        # 让流水线面板持续有心跳，而不是整分钟一片空白。
+        for ev in unpack_events(raw_chunk):
+            if ev.get("type") == "thinking":
+                think_chars += len(str(ev.get("delta") or ""))
+                now = time.time()
+                if now - last_think_emit >= 4.0:
+                    last_think_emit = now
+                    pipeline_runs.emit(
+                        run_id, "stage",
+                        f"模型思考中（已思考 {think_chars} 字，{now - started:.0f}s）…",
+                        step_id, {"thinking_chars": think_chars, "elapsed": round(now - started, 1)})
+        chunk = plain_text(raw_chunk)
         if not chunk:
             continue
         chunks.append(chunk)
@@ -187,9 +228,15 @@ def run_text(step: dict, run: dict) -> dict:
                        sid, {"prompt_chars": len(prompt), "model": model,
                              "provider": str(agent.get("id") or "")})
     # 纯文本任务关掉原生工具调用：否则模型可能顺手去建节点、改画布，
-    # 而我们只是想要一段字。
+    # 而我们只是想要一段字；未设单次输出上限时给推理模型留足 16384 token，
+    # 避免网关默认 4096 被思考过程吃光导致正文为空。
     safe = dict(agent)
     safe["native_tools"] = False
+    thinking = str((step.get("params") or {}).get("thinking") or "off").strip().lower()
+    if thinking in ("off", "low", "auto"):
+        safe["thinking"] = thinking
+    if int(safe.get("max_tokens") or 0) <= 0:
+        safe["max_tokens"] = 16384
     try:
         text, secs = asyncio.run(_collect(safe, prompt, model, rid, sid))
     except providers.ProviderError as exc:
@@ -204,183 +251,10 @@ def run_text(step: dict, run: dict) -> dict:
             "model": model, "chars": len(text)}
 
 
-def _nearest_text(run: dict, step: dict) -> str:
-    """只取紧邻上游那一步的正文，不做 Markdown 包装。
-
-    图像步骤要的是一段能直接喂模型的正向描述；`_upstream()` 的
-    「### 步骤名」标题拼进去只会被当成画面内容的一部分。
-    """
-    last = ""
-    for prev in run.get("steps") or []:
-        if str(prev.get("id")) == str(step.get("id")):
-            break
-        arts = prev.get("artifacts")
-        if isinstance(arts, dict) and isinstance(arts.get("text"), str) and arts["text"].strip():
-            last = arts["text"]
-    return last
-
-
-def _refs_upstream(run: dict, step: dict, only: str = "") -> dict[str, list[str]]:
-    """把上游生成出来的图/视频收成参考素材，喂给多参考模型。
-
-    为什么需要这一步：多参考（满血 H3 那类 9 图 + 3 视频 + 3 音频）的能力全在
-    `refs` 里，而 `params` 只是标量旋钮。流程配置只能存 `params`，所以
-    「这一步拿上一步出的图当参考」必须由执行器在这里接上——否则资产图出得再好，
-    镜头那一步也只看得到文字，人物一致性就退化成「每次重新想象一张脸」。
-
-    取的是 `items[].url`（生成类产物的公共形状），不看 `text`：文本步没有素材可引。
-    `only` 给步骤 id 就只取那一步；留空 / `upstream` 取全部上游。
-    """
-    out: dict[str, list[str]] = {}
-    want = "" if only in ("", "upstream", "*") else only
-    for prev in run.get("steps") or []:
-        if str(prev.get("id")) == str(step.get("id")):
-            break
-        pid = str(prev.get("id") or "")
-        if want and pid != want:
-            continue
-        arts = prev.get("artifacts")
-        if not isinstance(arts, dict):
-            continue
-        for item in arts.get("items") or []:
-            if not isinstance(item, dict):
-                continue
-            url = str(item.get("url") or "")
-            if not url:
-                continue
-            kind = str(item.get("kind") or "")
-            bucket = {"image": "images", "video": "videos", "audio": "audios"}.get(kind, "")
-            if bucket:
-                out.setdefault(bucket, []).append(url)
-    return out
-
-
-
-def run_generate(step: dict, run: dict) -> dict:
-    """图像 / 视频类步骤：提交一条生成任务，等它出片。
-
-    为什么不让前端提交：前端提交要先把「节点 → 请求体」那一套在浏览器里做一遍，
-    一旦用户切走窗口，`runTool` 的轮询和上下文一起消失，任务在跑但没人知道它在跑。
-    后端提交则天然带着 `task_id`，重启也能接回来（`tasks._recover`）。
-
-    产物只回 URL，**不建画布节点**：节点树是前端内存对象，后端写它会覆盖用户
-    没保存的改动。要落到画布上，由面板「落到画布」按产物 URL 建节点 —— 那一步
-    由前端做，因为它知道当前摆位。
-
-    过程：ComfyUI 采样进度经 `progress_hub` 合成百分比，这里每 0.7 秒取一次，
-    **只在文字变化时才 emit** —— 否则一条视频会往过程流里灌几千行「执行中」。
-    """
-    rid = str(run.get("id") or "")
-    sid = str(step.get("id") or "")
-    kind = str(step.get("kind") or "image")
-
-    params = dict(step.get("params") or {})
-    model_id = str(params.pop("model_id", "") or step.get("model") or "").strip()
-    if not model_id:
-        raise PipelineError(
-            f"「{step.get('name')}」没选生成模型：在 AI 流程配置里给它指定一个"
-            f"{'图片' if kind == 'image' else '视频'}模型")
-    prompt = str(params.pop("prompt", "") or "").strip() or _nearest_text(run, step)
-    if not prompt:
-        raise PipelineError(f"「{step.get('name')}」没有提示词：上游没出正文，也没在参数里写 prompt")
-
-    # 参考素材两条来路：参数里写死（`refs`），或从上游产物里捞（`refs_from`）。
-    # 两者能同时用：显式给的桶优先，`refs_from` 只补没给的桶。
-    refs = params.pop("refs", None)
-    refs_from = str(params.pop("refs_from", "") or "")
-    if not isinstance(refs, dict):
-        refs = {}
-    if refs_from:
-        picked = _refs_upstream(run, step, refs_from)
-        for bucket, urls in picked.items():
-            if not refs.get(bucket):
-                refs[bucket] = urls
-    elif not refs:
-        refs = {}
-    ref_count = sum(len(v) for v in refs.values() if isinstance(v, list))
-
-    payload = {"model_id": model_id, "prompt": prompt, "params": params,
-               "type": "pipeline"}
-    if ref_count:
-        payload["refs"] = refs
-    pipeline_runs.emit(rid, "stage",
-                       f"提交 {model_id}（提示词 {len(prompt)} 字"
-                       + (f"，参考素材 {ref_count} 件" if ref_count else "") + "）", sid,
-                       {"model": model_id, "prompt_chars": len(prompt),
-                        "refs": ref_count})
-    try:
-        task = gen_api.submit(payload)
-    except Exception as exc:                # noqa: BLE001 - GenError 等一律转成这一步的失败
-        pipeline_runs.emit(rid, "error", f"提交失败：{exc}", sid)
-        raise PipelineError(f"提交失败：{exc}") from exc
-
-    tid = str(task.get("id") or "")
-    if not tid:
-        raise PipelineError("提交后没拿到任务号，无法跟踪进度")
-    pipeline_runs.emit(rid, "stage", f"已进队列（任务 {tid[:8]}），等待执行端", sid,
-                       {"task_id": tid})
-
-    deadline = time.time() + GEN_TIMEOUT
-    last_line = ""
-    last_emit = 0.0
-    while time.time() < deadline:
-        if pipeline_runs.cancelled(rid):
-            # 取消要真的停：状态机在两 tick 之间才看取消标记，
-            # 一条视频十分钟，这里不主动撤单就是「点了取消还在烧钱」。
-            try:
-                tasks.cancel(tid)
-            except Exception:               # noqa: BLE001
-                pass
-            raise PipelineError("已取消")
-
-        now = tasks.get(tid) or {}
-        status = str(now.get("status") or "")
-        progress = now.get("progress") if isinstance(now.get("progress"), dict) else {}
-
-        if status == "succeeded":
-            result = now.get("result") if isinstance(now.get("result"), dict) else {}
-            items = [{"url": str(it.get("url") or ""), "kind": str(it.get("kind") or kind),
-                      "name": str(it.get("name") or ""), "label": str(it.get("label") or "")}
-                     for it in (result.get("items") or []) if isinstance(it, dict) and it.get("url")]
-            if not items:
-                raise PipelineError("任务跑完了但没有拿到产物（可能是工作流没有输出节点）")
-            pipeline_runs.emit(rid, "stage", f"出片 {len(items)} 个", sid,
-                               {"items": len(items), "elapsed": round(time.time() - (deadline - GEN_TIMEOUT), 1)})
-            return {"kind": kind, "task_id": tid, "model_id": model_id,
-                    "prompt": prompt[:500], "items": items,
-                    "count": len(items),
-                    "urls": [it["url"] for it in items]}
-
-        if status in ("failed", "cancelled"):
-            reason = str(now.get("error") or "执行失败")[:300]
-            pipeline_runs.emit(rid, "error", reason, sid)
-            raise PipelineError(reason)
-
-        line = tasks.progress_text(now, progress) or "等待执行端"
-        # 只有文案变了、且距上次至少一秒才记一行：
-        # 采样百分比每次都在变，但「执行中」这三个字不变 —— 不节流就是几千行噪音。
-        if line != last_line and time.time() - last_emit >= 1.0:
-            last_emit = time.time()
-            last_line = line
-            pipeline_runs.emit(rid, "stage", line, sid,
-                               {"status": status,
-                                "percent": round(float(progress.get("percent") or 0) * 100)})
-        time.sleep(GEN_POLL)
-
-    try:
-        tasks.cancel(tid)
-    except Exception:                       # noqa: BLE001
-        pass
-    raise PipelineError(f"生成超时（等待上限 {GEN_TIMEOUT // 60} 分钟）")
-
-
 def install() -> None:
-    """把能跑的能力挂上去。没挂的能力执行时会被明确拒掉。
-
-    图像 / 视频走 `run_generate`：同一套逻辑，差别只在模型目录里选的是哪一类模型。
-    合成（compose）没接 —— 它要吃画布上多个镜头的排布，而后端不持有节点树，
-    硬接会变成「凭磁盘副本猜用户当前摆了什么」，比不接更难查。
-    """
+    """把全部可执行能力挂上去：文本、图像、视频、音频、合成成片。"""
     pipeline_runs.register("text", run_text)
     pipeline_runs.register("image", run_generate)
     pipeline_runs.register("video", run_generate)
+    pipeline_runs.register("audio", run_generate)
+    pipeline_runs.register("compose", run_compose)

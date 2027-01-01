@@ -1,0 +1,118 @@
+{
+  "spec_version": 2,
+  "title": "视频超分 · FlashVSR",
+  "workflow": "canvas/VID-Upscale-FlashVSR.json",
+  "profile": "full",
+  "custom_quota": 2,
+  "expose_extra": [],
+  "outputs": {
+    "primary": {
+      "node": "5",
+      "kind": "video"
+    },
+    "all": [
+      {
+        "node": "5",
+        "kind": "video"
+      }
+    ],
+    "routes": [
+      {
+        "node": "5",
+        "kind": "video",
+        "role": "primary",
+        "label": "视频超分结果",
+        "stage": 1,
+        "depth": 1,
+        "only": 1
+      }
+    ]
+  },
+  "locked": [
+    {
+      "node": "3",
+      "input": "model",
+      "value": "FlashVSR",
+      "reason": "管线档位直接写目录名（模型映射表只收文件路径，目录档位不进映射）；本机装的是 FlashVSR-v1.1 时把这里改成 FlashVSR-v1.1。权重是五件套（DiT/VAE/LQ投影/TC解码器/提示向量），不做成旋钮"
+    },
+    {
+      "node": "3",
+      "input": "mode",
+      "value": "tiny-long",
+      "reason": "tiny-long 流式管线显存不随时长涨（官方为长视频出的档）；要更高质量可改 full，但显存峰值会显著上升"
+    },
+    {
+      "node": "3",
+      "input": "tiled_vae",
+      "value": true,
+      "reason": "VAE 分块解码：显存换速度，16GB 卡上保平峰值的基线"
+    },
+    {
+      "node": "3",
+      "input": "tiled_dit",
+      "value": true,
+      "reason": "DiT 空间分块：大幅降低显存峰值，低显存机器唯一安全路径"
+    },
+    {
+      "node": "3",
+      "input": "unload_dit",
+      "value": true,
+      "reason": "解码前卸载 DiT：再压一截显存峰值，代价是每块多一次搬运"
+    },
+    {
+      "node": "5",
+      "input": "filename_prefix",
+      "value": "upscale/flashvsr",
+      "reason": "产物目录固定，输出解析依赖它；倍数不进目录名，两档共用一条链"
+    }
+  ],
+  "standard": [
+    {
+      "var": "source_video",
+      "node": "1",
+      "input": "file",
+      "scale": {
+        "kind": "identity"
+      },
+      "kind": "slot",
+      "required": true
+    },
+    {
+      "var": "seed",
+      "node": "3",
+      "input": "seed",
+      "scale": {
+        "kind": "identity"
+      }
+    }
+  ],
+  "custom": [
+    {
+      "id": "c_scale_factor",
+      "label": "放大倍数",
+      "type": "enum",
+      "default": "2",
+      "options": [
+        "2",
+        "4"
+      ],
+      "option_labels": {
+        "2": "2 倍",
+        "4": "4 倍（官方推荐档）"
+      },
+      "targets": [
+        {
+          "node": "3",
+          "input": "scale",
+          "scale": {
+            "kind": "float"
+          }
+        }
+      ],
+      "group": "size",
+      "reason": "放大倍数是 FlashVSR 的像素倍率，节点只收整数；官方建议 4 倍效果最好，2 倍更快更省显存",
+      "source": "user"
+    }
+  ],
+  "fields": []
+}

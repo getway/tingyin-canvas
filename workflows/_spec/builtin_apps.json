@@ -1,1186 +1,2128 @@
 {
-  "schema": "builtin-apps/v1",
-  "note": "内置模板清单。模板本体在 workflows/canvas/（同名 .config.json 是参数契约），这里只写门面：id / 名称 / 短名 / 分类 / 说明 / 参考槽上限。参数面与落点归契约，不在这里重抄。`ship` 决定这条是否进安装包：源码仓库一律保留（开发、测试、案例都要用），安装包只带 ship=true 的那批，其余条目在装好的机器上因为没有模板文件而自动隐去。用户想改门面就在 data/gen_catalog.json 里按同 id 覆盖；想下架就在应用库里软删（进 hidden 清单，文件不动）。",
-  "fields": {
-    "id": "必须是 builtin/ 前缀：应用库据此走「软删」而不是真删",
-    "label": "选择器与应用卡上的全名",
-    "short": "画布节点胶囊上的短名，超过 8 字会被截断",
-    "kind": "video-h3 / video-generic / image / upscale / audio",
-    "workflow": "相对 workflows/ 的模板路径，必须存在，否则这条自动跳过",
-    "ship": "true = 随安装包分发（默认模板，开箱即用）；false/缺省 = 只在源码仓库里，不打包。判据是「开源用户装完能不能直接跑」，不是「作者本地能不能跑」",
-    "capabilities.ref_slots": "画布上最多能挂几张参考图 / 视频 / 音频，按模板真实槽位写",
-    "purpose": "t2v / i2v / r2v / lipsync / anchor / general，缺省按能力画像与名字推断",
-    "default": "同一 kind 里只标一条，作为没有用户默认值时的兜底",
-    "tool": "image / video：这是「节点工具」而不是可选模型，只在对应类型的节点上用，不进选模型下拉。缺省 = 普通生成模型"
-  },
-  "apps": [
-    {
-      "id": "builtin/h3-lossless",
-      "ship": true,
-      "label": "无损融合 · 单采满血（1.0MP）",
-      "short": "无损融合",
-      "kind": "video-h3",
-      "workflow": "canvas/WF-13-h3-lossless-canvas.json",
-      "note": "一次成片。参考槽全空＝文生视频，挂 1~9 张参考图＝参考生视频，最长 15 秒。",
-      "description": "H3 原生单采：9 图 / 3 视频 / 3 音频的参考槽全部可选，1.0MP 一次出片，带音轨。画布默认视频模板。",
-      "tags": [
-        "H3",
-        "单采",
-        "通用"
-      ],
-      "default": true,
-      "capabilities": {
-        "ref_slots": {
-          "image": 9,
-          "video": 3,
-          "audio": 3
-        }
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "hint": "这一段的分镜描述；参考图用 <Picture 1> 这类占位符引用"
-        },
-        "duration_seconds": {
-          "label": "时长（秒）",
-          "type": "number",
-          "min": 1,
-          "max": 15,
-          "step": 1,
-          "default": 8,
-          "hint": "1~15 秒；帧数由契约按 17k+5 网格对齐"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "default": -1,
-          "hint": "−1 = 每次随机；填正数可复现同一段画面"
-        },
-        "c_audio_lock": {
-          "label": "声音处理",
-          "type": "select",
-          "options": [
-            {
-              "value": "off",
-              "label": "参考音色（不锁）"
-            },
-            {
-              "value": "lock",
-              "label": "锁定原声"
-            },
-            {
-              "value": "remix",
-              "label": "混音重绘"
-            }
-          ],
-          "default": "off",
-          "hint": "参考音色（不锁）：音频只当参考，模型自己发声，音色跟参考走、台词由提示词决定（默认）；锁定原声：音频原样进音轨，成片音轨就是这条音频、口型逐帧贴它；混音重绘：保留音频结构再按强度重画。不挂音频时自动走模型自己生成声音。"
-        }
-      }
-    },
-    {
-      "id": "builtin/h3-anchor",
-      "ship": true,
-      "label": "段间锚点接续（多分镜无缝）",
-      "short": "段间接续",
-      "kind": "video-h3",
-      "workflow": "canvas/WF-15-h3-anchor-continuation.json",
-      "note": "接上一段的尾部画面继续生成，接缝不用二次裁切；必须给「接续源视频」。",
-      "description": "取上一段尾 22 帧钉进 latent 前几步，解码后连画面带声音裁掉前缀。时长按成片算，锚点窗自动补。分镜连戏用这条。",
-      "tags": [
-        "H3",
-        "接续",
-        "多分镜"
-      ],
-      "purpose": "anchor",
-      "capabilities": {
-        "ref_slots": {
-          "image": 9,
-          "video": 3,
-          "audio": 3
-        },
-        "anchor": true
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "hint": "这一段的分镜描述；参考图用 <Picture 1> 这类占位符引用"
-        },
-        "duration_seconds": {
-          "label": "时长（秒）",
-          "type": "number",
-          "min": 1,
-          "max": 15,
-          "step": 1,
-          "default": 8,
-          "hint": "这一段成片的长度。锚点窗 0.92s 由服务端自动加进请求，出片按 17 帧（0.708s）台阶向上取，会比这个数略长"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "default": -1,
-          "hint": "−1 = 每次随机；填正数可复现同一段画面"
-        }
-      },
-      "request": {
-        "params": {
-          "prompt": "138.value"
-        },
-        "refs": {
-          "context": {
-            "slot": "900.file",
-            "max": 1,
-            "direct": true,
-            "title": "接续源视频"
-          }
-        }
-      }
-    },
-    {
-      "id": "builtin/h3-lipsync",
-      "ship": true,
-      "label": "口型贴轨（唱段 / 对白）",
-      "short": "口型贴轨",
-      "kind": "video-h3",
-      "workflow": "canvas/WF-14-h3-lipsync-canvas.json",
-      "note": "一条音频驱动口型，音频原样保留；再挂 1~3 张参考图锁人物。",
-      "description": "lock_source 模式：音频不改调不改速，只让画面里的嘴对上；成片音轨原样取驱动音频（不重编码）。唱段、配音、口播都走这条。",
-      "tags": [
-        "H3",
-        "口型",
-        "唱段"
-      ],
-      "purpose": "lipsync",
-      "capabilities": {
-        "ref_slots": {
-          "image": 3,
-          "video": 0,
-          "audio": 1
-        },
-        "lipsync": true
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "hint": "这一段的分镜描述；参考图用 <Picture 1> 这类占位符引用"
-        },
-        "duration_seconds": {
-          "label": "时长（秒）",
-          "type": "number",
-          "min": 1,
-          "max": 15,
-          "step": 1,
-          "default": 8,
-          "hint": "画面长度。成片音轨原样取驱动音频（不重编码），比画面长时按画面截断"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "default": -1,
-          "hint": "−1 = 每次随机；填正数可复现同一段画面"
-        },
-        "c_audio_lock": {
-          "label": "声音处理",
-          "type": "select",
-          "options": [
-            {
-              "value": "off",
-              "label": "参考音色（不锁）"
-            },
-            {
-              "value": "lock",
-              "label": "锁定原声"
-            },
-            {
-              "value": "remix",
-              "label": "混音重绘"
-            }
-          ],
-          "default": "lock",
-          "hint": "口型模板默认锁定原声：源音频原样进音轨，口型逐帧贴它；参考音色：音频只当线索，模型自己发声，台词由提示词决定但口型不保证；混音重绘：保留音频结构再按强度重画。不挂音频时自动走模型自己生成。"
-        }
-      }
-    },
-    {
-      "id": "builtin/h3-lipsync-anchor",
-      "ship": true,
-      "label": "口播锚点接续（口型贴轨 + 段间锚点）",
-      "short": "口播接续",
-      "kind": "video-h3",
-      "workflow": "canvas/WF-16-h3-lipsync-anchor.json",
-      "note": "又要有接续源、又要对口型时用这条：两条链路同时生效。",
-      "description": "口型贴轨与段间锚点合并版：接上一段画面继续说话，口型跟着新音频走。驱动音自动前接 0.9167s 上一段尾音，出片音轨直接取源文件。",
-      "tags": [
-        "H3",
-        "口型",
-        "接续"
-      ],
-      "purpose": "lipsync",
-      "capabilities": {
-        "ref_slots": {
-          "image": 3,
-          "video": 0,
-          "audio": 1
-        },
-        "lipsync": true,
-        "anchor": true
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "hint": "这一段的分镜描述；参考图用 <Picture 1> 这类占位符引用"
-        },
-        "duration_seconds": {
-          "label": "时长（秒）",
-          "type": "number",
-          "min": 1,
-          "max": 15,
-          "step": 1,
-          "default": 8,
-          "hint": "这一段成片的长度。锚点窗 0.92s 自动加进请求，驱动音前会接上一段尾音，接缝处口型不漂"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "default": -1,
-          "hint": "−1 = 每次随机；填正数可复现同一段画面"
-        },
-        "c_audio_lock": {
-          "label": "声音处理",
-          "type": "select",
-          "options": [
-            {
-              "value": "off",
-              "label": "参考音色（不锁）"
-            },
-            {
-              "value": "lock",
-              "label": "锁定原声"
-            },
-            {
-              "value": "remix",
-              "label": "混音重绘"
-            }
-          ],
-          "default": "lock",
-          "hint": "口播锚点模板默认锁定原声：源音频原样进音轨，口型与锚点接缝都贴着它；参考音色：音频只当线索，模型自己发声，口型不保证。不挂音频时自动绕开。"
-        }
-      },
-      "request": {
-        "params": {
-          "prompt": "138.value"
-        },
-        "refs": {
-          "context": {
-            "slot": "900.file",
-            "max": 1,
-            "direct": true,
-            "title": "接续源视频"
-          }
-        }
-      }
-    },
-    {
-      "id": "builtin/h3-continuum",
-      "ship": true,
-      "label": "整曲唱段 · Continuum 模型内接续",
-      "short": "整曲接续",
-      "kind": "video-h3",
-      "workflow": "canvas/WF-17-h3-continuum.json",
-      "note": "长视频专用：整条音频一次提交，工作流内部按 5s 块推进，块间模型内接续（不是分段拼接）。",
-      "description": "H3 Continuum V39：首帧 + 整曲音频 + 提示词，chunks×5s 一次成片，音轨即驱动音连续版。配合长视频编排（配方 h3-song-continuum）跑整曲，口型衔接质量优于分段锚点方案（2026-12-07 15s 实测验收）。",
-      "tags": [
-        "H3",
-        "长视频",
-        "整曲"
-      ],
-      "purpose": "lipsync",
-      "capabilities": {
-        "ref_slots": {
-          "image": 3,
-          "video": 0,
-          "audio": 1
-        },
-        "lipsync": true
-      },
-      "params": {
-        "prompt": {
-          "label": "演唱提示词",
-          "type": "text",
-          "hint": "整曲的演唱描述；参考图用 <Picture 1> 这类占位符引用"
-        },
-        "duration_seconds": {
-          "label": "分块数（每块 5 秒）",
-          "type": "number",
-          "min": 1,
-          "max": 16,
-          "step": 1,
-          "default": 3,
-          "hint": "工作流内部按 5s 一块推进：3 块 = 15 秒。长视频编排会按音频实长自动换算，画布单跑时手动给"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "min": 0,
-          "max": 9007199254740991,
-          "step": 1,
-          "default": 0,
-          "hint": "0 = 每次随机；填正数可复现同一段画面"
-        }
-      }
-    },
-    {
-      "id": "builtin/h3-full-single",
-      "ship": true,
-      "label": "满血 5 图 · 单采 0.7MP",
-      "short": "满血单采",
-      "kind": "video-h3",
-      "workflow": "canvas/H3-02_通用模板_单采.json",
-      "note": "官方满血参数、5 张参考图、0.7MP 单采；短耗时，适合批量。",
-      "description": "对齐官方满血 API 的采样链，5 图参考，一采出片。批量出草稿用这条。",
-      "tags": [
-        "H3",
-        "满血",
-        "单采"
-      ],
-      "capabilities": {
-        "ref_slots": {
-          "image": 5,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "hint": "这一段的分镜描述；参考图用 <Picture 1> 这类占位符引用"
-        },
-        "duration_seconds": {
-          "label": "时长（秒）",
-          "type": "number",
-          "min": 1,
-          "max": 15,
-          "step": 1,
-          "default": 5,
-          "hint": "官方满血短耗时档，批量草稿用 5 秒"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "default": -1,
-          "hint": "−1 = 每次随机；填正数可复现同一段画面"
-        }
-      }
-    },
-    {
-      "id": "builtin/qwen21-turbo-t2i",
-      "ship": true,
-      "label": "Qwen2.1 Turbo 九步｜生图",
-      "short": "Q21-t2i",
-      "kind": "image",
-      "workflow": "canvas/IMG-Qwen21Turbo-t2i.json",
-      "note": "Qwen2.1 Turbo 9 步文生图，支持比例与百万像素。",
-      "description": "九步 Turbo 调度文生图；提示词优化分支默认关闭，保证一次只跑一条采样链。",
-      "tags": [
-        "生图",
-        "九步",
-        "Qwen"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 0,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "default": "一位年轻亚洲少女，古典汉服，柔和阳光，真实皮肤质感",
-          "hint": "主提示词；扩图/移除/重绘都写「要补成什么样 / 要去掉什么」"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "default": -1,
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "hint": "-1 = 每次随机；正数可复现"
-        },
-        "aspect_ratio": {
-          "label": "画面比例",
-          "type": "select",
-          "default": "1:1 (Square)",
-          "options": [
-            "1:1 (Square)",
-            "4:3 (Standard)",
-            "3:4 (Portrait Standard)",
-            "16:9 (Widescreen)",
-            "9:16 (Portrait Widescreen)",
-            "2:3 (Portrait Photo)",
-            "3:2 (Photo)",
-            "21:9 (Ultrawide)"
-          ]
-        },
-        "megapixels": {
-          "label": "百万像素",
-          "type": "number",
-          "default": 1,
-          "min": 0.16,
-          "max": 4.2,
-          "step": 0.08
-        }
-      },
-      "rev": "2026-11-21",
-      "default": true,
-      "recommended": true
-    },
-    {
-      "id": "builtin/moss-t2i",
-      "ship": true,
-      "label": "MOSS 照片感生图｜25 步",
-      "short": "MOSS-t2i",
-      "kind": "image",
-      "workflow": "canvas/IMG-Moss-t2i.json",
-      "note": "本机照片质感最强的一档：毛孔、自然光、手部结构都稳，画面里的中文也准。",
-      "description": "MOSS + 观澜 LoRA 25 步文生图，默认出片就是胶片质感的纪实照片；观澜强度 0.8 = 精致人像，0 = 纪实抓拍。",
-      "tags": [
-        "生图",
-        "MOSS",
-        "照片感",
-        "中文文字"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 0,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "default": "竖幅构图的纪实人像。午后窄巷，一位穿灰蓝工装的中年男人靠在砖墙上抽着烟，侧脸被斜射的阳光切开，皮肤有毛孔和汗迹，头发被风吹乱几缕。背景是褪色的红砖、晾着的衣物和一辆旧自行车，景深浅，胶片颗粒，自然光，没有摆拍感。",
-          "hint": "MOSS 吃自然语言长句（谁、在哪、什么光、什么材质），标签堆料几乎不起作用"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "default": -1,
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "hint": "-1 = 每次随机；正数可复现"
-        },
-        "width": {
-          "label": "宽",
-          "type": "number",
-          "default": 1024,
-          "min": 512,
-          "max": 4096,
-          "step": 16,
-          "hint": "由上面的画面尺寸统一换算；手填时按 16 网格对齐"
-        },
-        "height": {
-          "label": "高",
-          "type": "number",
-          "default": 1024,
-          "min": 512,
-          "max": 4096,
-          "step": 16,
-          "hint": "由上面的画面尺寸统一换算；手填时按 16 网格对齐"
-        }
-      },
-      "rev": "2026-11-22",
-      "default": false,
-      "recommended": true
-    },
-    {
-      "id": "builtin/qwen21-turbo-edit",
-      "ship": true,
-      "label": "Qwen2.1 Turbo 九步｜多图编辑",
-      "short": "Q21-edit",
-      "kind": "image",
-      "workflow": "canvas/IMG-Qwen21Turbo-edit.json",
-      "note": "1–3 张图的指令编辑/融合，支持 <image1> 这种编号。",
-      "description": "Qwen2.1 Turbo 多图编辑：图 1 为主图，图 2/3 可选；不传的参考图会自动摘掉。",
-      "prompt_ref_style": "image",
-      "tags": [
-        "编辑",
-        "多图",
-        "九步",
-        "Qwen"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 3,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "default": "在<image1>中，把服装换成<image2>中的样式，其余保持不变",
-          "hint": "主提示词；扩图/移除/重绘都写「要补成什么样 / 要去掉什么」"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "default": -1,
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "hint": "-1 = 每次随机；正数可复现"
-        },
-        "megapixels": {
-          "label": "参考图百万像素",
-          "type": "number",
-          "default": 1,
-          "min": 0.25,
-          "max": 4.2,
-          "step": 0.1,
-          "hint": "参考图送入编码器前的总像素；输出画幅由下方宽/高决定"
-        },
-        "width": {
-          "label": "输出宽度",
-          "type": "int",
-          "default": 1024,
-          "min": 64,
-          "max": 4096,
-          "step": 8,
-          "hint": "画布比例 + 清晰度落到输出 latent；比例和清晰度都选「原图」时分别由底图真实宽高比/原始长边决定（长边夹 4096）；改变画幅可能改变构图"
-        },
-        "height": {
-          "label": "输出高度",
-          "type": "int",
-          "default": 1024,
-          "min": 64,
-          "max": 4096,
-          "step": 8,
-          "hint": "画布比例 + 清晰度落到输出 latent；比例和清晰度都选「原图」时分别由底图真实宽高比/原始长边决定（长边夹 4096）；改变画幅可能改变构图"
-        }
-      },
-      "rev": "2026-11-21",
-      "default": false,
-      "recommended": true,
-      "inputs": {
-        "images": {
-          "label": "参考图 / 蒙版底图",
-          "max": 3,
-          "accept": "image",
-          "slots": [
-            "input_image",
-            "ref_image_2",
-            "ref_image_3"
-          ]
-        }
-      }
-    },
-    {
-      "id": "builtin/qwen21-turbo-inpaint",
-      "ship": true,
-      "label": "Qwen2.1 Turbo 九步｜局部重绘",
-      "short": "Q21-inpaint",
-      "kind": "image",
-      "workflow": "canvas/IMG-Qwen21Turbo-inpaint.json",
-      "note": "原图 + 第二参考图，透明区=要重绘的区域。",
-      "description": "Qwen2.1 一致性 LoRA 的局部重绘：上传带 alpha 透明区的 PNG，透明处按提示词重画。",
-      "prompt_ref_style": "image",
-      "tags": [
-        "重绘",
-        "局部",
-        "九步",
-        "Qwen"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 2,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "default": "把选中的产品换成苹果，保持原图光影",
-          "hint": "主提示词；扩图/移除/重绘都写「要补成什么样 / 要去掉什么」"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "default": -1,
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "hint": "-1 = 每次随机；正数可复现"
-        },
-        "c_max_size": {
-          "label": "最大采样尺寸（长边）",
-          "type": "number",
-          "default": 2048,
-          "min": 512,
-          "max": 4096,
-          "step": 64,
-          "hint": "孤海缩放链路的长边上限；显存吃紧就调小"
-        }
-      },
-      "rev": "2026-11-21",
-      "default": false,
-      "recommended": false,
-      "inputs": {
-        "images": {
-          "label": "参考图 / 蒙版底图",
-          "max": 2,
-          "accept": "image",
-          "slots": [
-            "input_image",
-            "ref_image_2"
-          ]
-        }
-      },
-      "tool": "image"
-    },
-    {
-      "id": "builtin/qwen21-turbo-remove",
-      "ship": true,
-      "label": "Qwen2.1 Turbo 九步｜元素移除",
-      "short": "Q21-remove",
-      "kind": "image",
-      "workflow": "canvas/IMG-Qwen21Turbo-remove.json",
-      "note": "一张带透明蒙版的图，透明区被自然抹除并补全背景。",
-      "description": "Qwen2.1 万物移除 LoRA：把想去掉的部分涂成透明，模型无缝补背景。",
-      "prompt_ref_style": "image",
-      "tags": [
-        "移除",
-        "九步",
-        "Qwen"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 1,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "default": "移除透明区域中的物体，无缝延展为背景",
-          "hint": "主提示词；扩图/移除/重绘都写「要补成什么样 / 要去掉什么」"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "default": -1,
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "hint": "-1 = 每次随机；正数可复现"
-        },
-        "c_max_size": {
-          "label": "最大采样尺寸（长边）",
-          "type": "number",
-          "default": 2048,
-          "min": 512,
-          "max": 4096,
-          "step": 64,
-          "hint": "孤海缩放链路的长边上限；显存吃紧就调小"
-        }
-      },
-      "rev": "2026-11-21",
-      "default": false,
-      "recommended": false,
-      "inputs": {
-        "images": {
-          "label": "参考图 / 蒙版底图",
-          "max": 1,
-          "accept": "image",
-          "slots": [
-            "input_image"
-          ]
-        }
-      },
-      "tool": "image"
-    },
-    {
-      "id": "builtin/qwen21-turbo-outpaint",
-      "ship": true,
-      "label": "Qwen2.1 Turbo 九步｜扩图",
-      "short": "Q21-outpaint",
-      "kind": "image",
-      "workflow": "canvas/IMG-Qwen21Turbo-outpaint.json",
-      "note": "灰底画板向外扩，靠专用 LoRA 补出新区域。",
-      "description": "Qwen2.1 扩图 LoRA：上传带外扩灰底的 PNG，模型把新画幅补完整。",
-      "prompt_ref_style": "image",
-      "tags": [
-        "扩图",
-        "九步",
-        "Qwen"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 1,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "params": {
-        "prompt": {
-          "label": "提示词",
-          "type": "text",
-          "default": "把画面自然向外延展，保持主体一致",
-          "hint": "主提示词；扩图/移除/重绘都写「要补成什么样 / 要去掉什么」"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "default": -1,
-          "min": -1,
-          "max": 9007199254740991,
-          "step": 1,
-          "hint": "-1 = 每次随机；正数可复现"
-        },
-        "c_pad_left": {
-          "label": "左扩（%）",
-          "type": "number",
-          "default": 20,
-          "min": -90,
-          "max": 300,
-          "step": 5,
-          "hint": "百分比：左右按宽度算、上下按高度算；负值 = 向内裁"
-        },
-        "c_pad_right": {
-          "label": "右扩（%）",
-          "type": "number",
-          "default": 20,
-          "min": -90,
-          "max": 300,
-          "step": 5,
-          "hint": "百分比：左右按宽度算、上下按高度算；负值 = 向内裁"
-        },
-        "c_pad_top": {
-          "label": "上扩（%）",
-          "type": "number",
-          "default": 20,
-          "min": -90,
-          "max": 300,
-          "step": 5,
-          "hint": "百分比：左右按宽度算、上下按高度算；负值 = 向内裁"
-        },
-        "c_pad_bottom": {
-          "label": "下扩（%）",
-          "type": "number",
-          "default": 20,
-          "min": -90,
-          "max": 300,
-          "step": 5,
-          "hint": "百分比：左右按宽度算、上下按高度算；负值 = 向内裁"
-        },
-        "c_max_size": {
-          "label": "最大采样尺寸（长边）",
-          "type": "number",
-          "default": 2048,
-          "min": 512,
-          "max": 4096,
-          "step": 64,
-          "hint": "孤海缩放链路的长边上限；显存吃紧就调小"
-        }
-      },
-      "rev": "2026-11-21",
-      "default": false,
-      "recommended": false,
-      "inputs": {
-        "images": {
-          "label": "参考图 / 蒙版底图",
-          "max": 1,
-          "accept": "image",
-          "slots": [
-            "input_image"
-          ]
-        }
-      },
-      "tool": "image"
-    },
-    {
-      "id": "builtin/upscale-esrgan",
-      "ship": true,
-      "label": "本地超分 · ESRGAN 4x",
-      "short": "超分",
-      "kind": "upscale",
-      "tool": "image",
-      "workflow": "canvas/IMG-Upscale-ESRGAN.json",
-      "note": "把已有图片放大 4 倍并补细节；只在图片节点上用。",
-      "description": "本地 ESRGAN 超分：UpscaleModelLoader + ImageUpscaleWithModel，一次 4x 放大并补细节。默认权重 4x-UltraSharpV2，换模型改 SIMPLE_MODEL_MAP。",
-      "tags": [
-        "超分",
-        "放大",
-        "ESRGAN",
-        "本地"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 1,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "params": {},
-      "rev": "2026-11-22",
-      "default": false,
-      "recommended": false,
-      "inputs": {
-        "images": {
-          "label": "要放大的图片",
-          "max": 1,
-          "accept": "image",
-          "slots": [
-            "input_image"
-          ]
-        }
-      }
-    },
-    {
-      "id": "builtin/upscale-vosr2-seedvr2",
-      "ship": true,
-      "label": "VOSR2 + SeedVR2 · 极速高清修复",
-      "short": "高清修复",
-      "kind": "upscale",
-      "tool": "image",
-      "workflow": "canvas/IMG-Upscale-VOSR2-SeedVR2.json",
-      "note": "先把图放大到目标长边（VOSR2 一步超分），再用 SeedVR2 7B 一步修复细节；只在图片节点上用。",
-      "description": "VOSR2 2.0 一步 1.4B 超分（tile 512/128）把长边顶到目标值，轻微柔化后用 SeedVR2 7B int8 一步采样修复纹理与边缘，最后按 VOSR2 结果做色彩对齐。放大倍数由「输出长边 ÷ 原图长边」现算，所以只有一个长边旋钮。",
-      "tags": [
-        "超分",
-        "放大",
-        "高清修复",
-        "VOSR2",
-        "SeedVR2",
-        "本地"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 1,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "params": {
-        "c_long_side": {
-          "label": "输出长边",
-          "type": "number",
-          "min": 1024,
-          "max": 8192,
-          "step": 64,
-          "default": 4096,
-          "hint": "4096 ≈ 4K 长边；越大越慢，且 VOSR2 与 SeedVR2 都要分块跑"
-        }
-      },
-      "request": {
-        "params": {
-          "source": "1.image",
-          "c_long_side": {
-            "at": "3.值",
-            "from": "c_long_side",
-            "default": 4096
-          }
-        }
-      },
-      "rev": "2026-11-22",
-      "default": false,
-      "recommended": false,
-      "inputs": {
-        "images": {
-          "label": "要修复放大的图片",
-          "max": 1,
-          "accept": "image",
-          "slots": [
-            "input_image"
-          ]
-        }
-      }
-    },
-    {
-      "id": "builtin/audio-voiceclone-qwen3",
-      "ship": true,
-      "label": "音色克隆 · Qwen3-TTS（参考一条音色念台词）",
-      "short": "音色克隆",
-      "kind": "audio",
-      "workflow": "canvas/AUDIO-VoiceClone-Qwen3.json",
-      "note": "接一条 3-15 秒的人声当参考，写下要念的台词，出同音色的语音。只吃音频、不接图。",
-      "description": "Qwen3-TTS 1.7B-Base 零样本音色克隆：参考音先截前 8 秒并做响度归一化，只取声纹向量（不需要参考音频的转写文本），出片后再补一次响度。实测同一位说话人 Δ0.39 半音、异性交叉 11 半音以上。需要 ComfyUI 装 FB_Qwen3TTS 节点包，首次运行自动下载 1.7B 权重。",
-      "tags": [
-        "音色克隆",
-        "语音",
-        "TTS",
-        "Qwen3",
-        "本地"
-      ],
-      "mode": "audio",
-      "default": true,
-      "modes": [
-        "clone"
-      ],
-      "capabilities": {
-        "ref_slots": {
-          "image": 0,
-          "video": 0,
-          "audio": 1
-        }
-      },
-      "params": {
-        "prompt": {
-          "label": "台词",
-          "type": "text",
-          "hint": "要念的内容；参考音色只决定音色，不决定说什么"
-        },
-        "seed": {
-          "label": "随机种子",
-          "type": "number",
-          "min": 0,
-          "max": 2147483647,
-          "step": 1,
-          "default": -1,
-          "hint": "−1 = 每次随机；同一句台词换种子会换语气停顿，音色不变"
-        }
-      },
-      "inputs": {
-        "audios": {
-          "label": "参考音色",
-          "max": 1,
-          "accept": "audio"
-        }
-      },
-      "rev": "2026-11-29",
-      "recommended": true
-    },
-    {
-      "id": "builtin/upscale-kandinsky-sr2",
-      "ship": true,
-      "label": "图像超分 · 细节重建（1/2/4 倍）",
-      "short": "超分重建",
-      "kind": "upscale",
-      "tool": "image",
-      "workflow": "canvas/IMG-Upscale-KandinskySR2.json",
-      "note": "把已有图片放大 1/2/4 倍并重绘细节；只在图片节点上用。",
-      "description": "单节点扩散式超分：原图直接进超分节点，按 1/2/4 倍输出并重建纹理与边缘。节点自带 VAE，不要提示词、也不要底图以外的素材。权重走占位符映射，换模型改 SIMPLE_MODEL_MAP。",
-      "tags": [
-        "超分",
-        "放大",
-        "细节重建",
-        "Kandinsky",
-        "本地"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 1,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "params": {
-        "c_upscale_factor": {
-          "label": "放大倍数",
-          "type": "select",
-          "options": [
-            {
-              "value": "1",
-              "label": "1 倍（只重建细节，不放大）"
-            },
-            {
-              "value": "2",
-              "label": "2 倍"
-            },
-            {
-              "value": "4",
-              "label": "4 倍"
-            }
-          ],
-          "default": "4",
-          "hint": "相对原图的放大倍数：1 倍只重建细节不放大，4 倍最费显存也最容易出细节"
-        },
-        "c_creativity": {
-          "label": "创意强度",
-          "type": "number",
-          "min": 0,
-          "max": 8,
-          "step": 1,
-          "default": 4,
-          "hint": "0 最保守（只补边），8 最能加纹理；4 是模型自己的标定默认值"
-        }
-      },
-      "rev": "2026-12-08",
-      "default": false,
-      "recommended": false,
-      "inputs": {
-        "images": {
-          "label": "要放大的图片",
-          "max": 1,
-          "accept": "image",
-          "slots": [
-            "input_image"
-          ]
-        }
-      }
-    },
-    {
-      "id": "builtin/vsr-kandinsky-sr2",
-      "ship": true,
-      "label": "视频超分（2/4 倍）",
-      "short": "视频超分",
-      "kind": "upscale",
-      "tool": "video",
-      "workflow": "canvas/VID-Upscale-KandinskyVSR2.json",
-      "aliases": [
-        "builtin/vsr-kandinsky-sr2-x2",
-        "builtin/vsr-kandinsky-sr2-x4"
-      ],
-      "note": "把已有视频放大 2 倍或 4 倍并重绘细节，音轨原样带过去；只在视频节点上用。",
-      "description": "官方视频超分节点包（kandinsky6-sr）的独立超分链：源视频拆成帧、音频与帧率 → latent 放大器 + 超分 DiT 分块重绘 → 重新合成带音轨的视频。不需要提示词，也不需要生成模型与文本编码器。放大倍数是一个参数（2 档输出约 2.25 倍，4 档输出 4 倍），提交时同时落到 latent 放大器档位与超分节点收尾倍数两处，两处永远配套。权重走占位符映射；节点包与权重要自己装（ComfyUI Manager 搜 kandinsky6-sr）。",
-      "tags": [
-        "超分",
-        "放大",
-        "视频",
-        "细节重建",
-        "本地"
-      ],
-      "mode": "video",
-      "capabilities": {
-        "ref_slots": {
-          "image": 0,
-          "video": 1,
-          "audio": 0
-        }
-      },
-      "params": {
-        "c_scale_factor": {
-          "label": "放大倍数",
-          "type": "select",
-          "options": [
-            {
-              "value": "2",
-              "label": "2 倍（输出约 2.25 倍）"
-            },
-            {
-              "value": "4",
-              "label": "4 倍"
-            }
-          ],
-          "default": "2",
-          "hint": "相对原视频的放大倍数；2 档最快，4 档最费显存"
-        },
-        "c_tiles_batch_size": {
-          "label": "分块批大小",
-          "type": "number",
-          "min": 1,
-          "max": 16,
-          "step": 1,
-          "default": 1,
-          "hint": "一次同时跑几块：调大更快也更吃显存，显存不够就调回 1"
-        }
-      },
-      "rev": "2026-12-13",
-      "default": false,
-      "recommended": false,
-      "inputs": {
-        "videos": {
-          "label": "要放大的视频",
-          "max": 1,
-          "accept": "video",
-          "slots": [
-            "source_video"
-          ]
-        }
-      }
-    },
-    {
-      "id": "builtin/krea2-character",
-      "ship": true,
-      "label": "KREA2人物资产流",
-      "short": "KREA2-人物",
-      "kind": "image",
-      "workflow": "canvas/IMG-Krea2-character.json",
-      "note": "参考图人物资产流：保身材与风格双 LoRA 链，竖版 9:16 出人物立绘。",
-      "description": "Krea2 raw 底模 + turbo 采样，天魔-身材 / 风情万种-风格 LoRA + 文本融合 LoRA，最多 5 张参考图喂人物特征，末段 SeedVR2 高清修复。",
-      "tags": [
-        "生图",
-        "Krea2",
-        "人物",
-        "参考图"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 5,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "rev": "2026-12-13",
-      "default": false,
-      "recommended": true
-    },
-    {
-      "id": "builtin/krea2-scene",
-      "ship": true,
-      "label": "KREA2场景资产流",
-      "short": "KREA2-场景",
-      "kind": "image",
-      "workflow": "canvas/IMG-Krea2-scene.json",
-      "note": "参考图场景资产流：MJ 风格滤镜 + Afterlight 氛围链，宽幅 16:9 出场景图。",
-      "description": "Krea2 raw 底模 + turbo 采样，MJ-风格滤镜 / Afterlight LoRA + 文本融合 LoRA，最多 5 张参考图喂场景特征，末段 SeedVR2 高清修复。",
-      "tags": [
-        "生图",
-        "Krea2",
-        "场景",
-        "参考图"
-      ],
-      "mode": "image",
-      "capabilities": {
-        "ref_slots": {
-          "image": 5,
-          "video": 0,
-          "audio": 0
-        }
-      },
-      "rev": "2026-12-13",
-      "default": false,
-      "recommended": true
+ "schema": "builtin-apps/v1",
+ "note": "内置模板清单。模板本体在 workflows/canvas/（同名 .config.json 是参数契约），这里只写门面：id / 名称 / 短名 / 分类 / 说明 / 参考槽上限。参数面与落点归契约，不在这里重抄。`ship` 决定这条是否进安装包：源码仓库一律保留（开发、测试、案例都要用），安装包只带 ship=true 的那批，其余条目在装好的机器上因为没有模板文件而自动隐去。用户想改门面就在 data/gen_catalog.json 里按同 id 覆盖；想下架就在应用库里软删（进 hidden 清单，文件不动）。",
+ "fields": {
+  "id": "必须是 builtin/ 前缀：应用库据此走「软删」而不是真删",
+  "label": "选择器与应用卡上的全名",
+  "short": "画布节点胶囊上的短名，超过 8 字会被截断",
+  "kind": "video-h3 / video-generic / image / upscale / audio",
+  "workflow": "相对 workflows/ 的模板路径，必须存在，否则这条自动跳过",
+  "ship": "true = 随安装包分发（默认模板，开箱即用）；false/缺省 = 只在源码仓库里，不打包。判据是「开源用户装完能不能直接跑」，不是「作者本地能不能跑」",
+  "capabilities.ref_slots": "画布上最多能挂几张参考图 / 视频 / 音频，按模板真实槽位写",
+  "purpose": "t2v / i2v / r2v / lipsync / anchor / general，缺省按能力画像与名字推断",
+  "default": "同一 kind 里只标一条，作为没有用户默认值时的兜底",
+  "tool": "image / video：这是「节点工具」而不是可选模型，只在对应类型的节点上用，不进选模型下拉。缺省 = 普通生成模型"
+ },
+ "apps": [
+  {
+   "id": "builtin/h3-lossless",
+   "ship": true,
+   "label": "无损融合 · 单采满血（1.0MP）",
+   "short": "无损融合",
+   "kind": "video-h3",
+   "workflow": "canvas/WF-13-h3-lossless-canvas.json",
+   "note": "一次成片（可选二采升格）。参考槽全空＝文生视频，挂 1~9 张参考图＝参考生视频，时长不设上限。",
+   "description": "H3 原生单采：9 图 / 3 视频 / 3 音频的参考槽全部可选，1.0MP 一次出片，带音轨。画布默认视频模板。「二采升格」可选：开＝一采 6 步后把 latent 放大 1.5 倍再按官方 3 步重绘曲线精修（需另装 H3 latent 放大器节点包与权重），关＝默认单采直出。",
+   "tags": [
+    "H3",
+    "单采",
+    "通用"
+   ],
+   "default": true,
+   "capabilities": {
+    "ref_slots": {
+     "image": 9,
+     "video": 3,
+     "audio": 3
     }
-  ]
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "hint": "这一段的分镜描述；参考图用 <Picture 1> 这类占位符引用"
+    },
+    "duration_seconds": {
+     "label": "时长（秒）",
+     "type": "number",
+     "min": 1,
+     "step": 1,
+     "default": 8,
+     "hint": "1 秒以上，不设上限；帧数由契约按 17k+5 网格对齐"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "default": -1,
+     "hint": "−1 = 每次随机；填正数可复现同一段画面"
+    },
+    "c_audio_lock": {
+     "label": "声音处理",
+     "type": "select",
+     "options": [
+      {
+       "value": "off",
+       "label": "参考音色（不锁）"
+      },
+      {
+       "value": "lock",
+       "label": "锁定原声"
+      },
+      {
+       "value": "remix",
+       "label": "混音重绘"
+      }
+     ],
+     "default": "off",
+     "hint": "参考音色（不锁）：音频只当参考，模型自己发声，音色跟参考走、台词由提示词决定（默认）；锁定原声：音频原样进音轨，成片音轨就是这条音频、口型逐帧贴它；混音重绘：保留音频结构再按强度重画。不挂音频时自动走模型自己生成声音。"
+    },
+    "upscale_enabled": {
+     "label": "二采升格",
+     "type": "switch",
+     "default": false,
+     "hint": "开＝一采 6 步后把 latent 放大 ×1.5 再按官方 3 步重绘曲线精修（画面更细、自动卸载放大器省显存；需装 H3 latent 放大器节点包与权重）；关＝默认单采一次出片（1.0MP）。"
+    }
+   },
+   "examples": {
+    "prompts": [
+     {
+      "title": "台上唱戏 · 水袖圆场",
+      "prompt": "她在台上唱，水袖从左侧甩出去又收回来，肩膀随着唱腔轻轻起伏，脚下走了半步圆场。前景那个青年人的后脑一动不动。镜头不动。"
+     },
+     {
+      "title": "两只青花杯碰在一起",
+      "prompt": "两只青花小杯碰在一起，酒晃出来一点落在她手背上；她笑起来，眼睛弯成月牙，牙露出来。镜头带一点手持的轻晃。"
+     },
+     {
+      "title": "雨夜送别 · 门槛里",
+      "prompt": "他站在门槛里没有动，捏着珠花的手指越收越紧、指节发白；门外的黄包车碾过积水往前走，车和她的人影在雨幕里越来越远、越来越糊。镜头不动。"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/h3-anchor",
+   "ship": true,
+   "label": "段间锚点接续（多分镜无缝）",
+   "short": "段间接续",
+   "kind": "video-h3",
+   "workflow": "canvas/WF-15-h3-anchor-continuation.json",
+   "note": "接上一段的尾部画面继续生成，接缝不用二次裁切；必须给「接续源视频」。",
+   "description": "取上一段尾 22 帧钉进 latent 前几步，解码后连画面带声音裁掉前缀。时长按成片算，锚点窗自动补。分镜连戏用这条。",
+   "tags": [
+    "H3",
+    "接续",
+    "多分镜"
+   ],
+   "purpose": "anchor",
+   "capabilities": {
+    "ref_slots": {
+     "image": 9,
+     "video": 3,
+     "audio": 3
+    },
+    "anchor": true
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "hint": "这一段的分镜描述；参考图用 <Picture 1> 这类占位符引用"
+    },
+    "duration_seconds": {
+     "label": "时长（秒）",
+     "type": "number",
+     "min": 1,
+     "step": 1,
+     "default": 8,
+     "hint": "这一段成片的长度。锚点窗 0.92s 由服务端自动加进请求，出片按 17 帧（0.708s）台阶向上取，会比这个数略长"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "default": -1,
+     "hint": "−1 = 每次随机；填正数可复现同一段画面"
+    }
+   },
+   "request": {
+    "params": {
+     "prompt": "138.value"
+    },
+    "refs": {
+     "context": {
+      "slot": "900.file",
+      "max": 1,
+      "direct": true,
+      "title": "接续源视频"
+     }
+    }
+   },
+   "examples": {
+    "prompts": [
+     {
+      "title": "续写镜 2 · 客栈花生",
+      "prompt": "<Picture 1>为郭襄。 <Picture 2>为客栈。3秒桌面近摄，筷子把花生拨过一条木缝。4秒切郭襄眼平近景，她托腮看花生滚回原处。炉火只落在脸侧。喧闹压在远处，筷子点碟两下，第三下换邻桌拍桌。真人古装武侠电影，横屏，郭襄在左看右，杨过在右看左，空右袖仅用左手。人物近景保持眼睛清楚，脸前无雾。四格是同一人物的参考，不出现拼图和字幕。【同期声】只保留本镜指定对白、画外音、自然环境与动作声，未写对白时保持无人声。全程无配乐、无背景音乐、无乐器旋律、无歌声。"
+     },
+     {
+      "title": "续写镜 5 · 郭襄追问",
+      "prompt": "<Picture 1>为郭襄。 <Picture 2>为客甲。 <Picture 3>为客栈。郭襄探身追问「他为什么总戴着面具呀？」切甲回答「曾与心爱之人有十六年之约……」真人古装武侠电影，横屏，郭襄在左看右，杨过在右看左，空右袖仅用左手。人物近景保持眼睛清楚，脸前无雾。四格是同一人物的参考，不出现拼图和字幕。【同期声】只保留本镜指定对白、画外音、自然环境与动作声，未写对白时保持无人声。全程无配乐、无背景音乐、无乐器旋律、无歌声。"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/h3-lipsync",
+   "ship": true,
+   "label": "口型贴轨（唱段 / 对白）",
+   "short": "口型贴轨",
+   "kind": "video-h3",
+   "workflow": "canvas/WF-14-h3-lipsync-canvas.json",
+   "note": "一条音频驱动口型，音频原样保留；再挂 1~3 张参考图锁人物。",
+   "description": "lock_source 模式：音频不改调不改速，只让画面里的嘴对上；成片音轨原样取驱动音频（不重编码）。唱段、配音、口播都走这条。",
+   "tags": [
+    "H3",
+    "口型",
+    "唱段"
+   ],
+   "purpose": "lipsync",
+   "capabilities": {
+    "ref_slots": {
+     "image": 3,
+     "video": 0,
+     "audio": 1
+    },
+    "lipsync": true
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "hint": "这一段的分镜描述；参考图用 <Picture 1> 这类占位符引用"
+    },
+    "duration_seconds": {
+     "label": "时长（秒）",
+     "type": "number",
+     "min": 1,
+     "step": 1,
+     "default": 8,
+     "hint": "画面长度。成片音轨原样取驱动音频（不重编码），比画面长时按画面截断"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "default": -1,
+     "hint": "−1 = 每次随机；填正数可复现同一段画面"
+    },
+    "c_audio_lock": {
+     "label": "声音处理",
+     "type": "select",
+     "options": [
+      {
+       "value": "off",
+       "label": "参考音色（不锁）"
+      },
+      {
+       "value": "lock",
+       "label": "锁定原声"
+      },
+      {
+       "value": "remix",
+       "label": "混音重绘"
+      }
+     ],
+     "default": "lock",
+     "hint": "口型模板默认锁定原声：源音频原样进音轨，口型逐帧贴它；参考音色：音频只当线索，模型自己发声，台词由提示词决定但口型不保证；混音重绘：保留音频结构再按强度重画。不挂音频时自动走模型自己生成。"
+    }
+   },
+   "examples": {
+    "prompts": [
+     {
+      "title": "舞台演唱 · 口型贴轨",
+      "prompt": "人物按首帧参考出镜演唱：嘴随歌声一张一合，口型与歌词逐字对上，听到歌声立即开口；有第2张参考时，人物所处环境换成第2张参考的场景（光照与人物自然融合）；有第3张参考时，服装与风格向第3张看齐；头部随旋律轻微律动，镜头固定，画面稳定连贯。"
+     },
+     {
+      "title": "戏台对唱 · 老生旦角",
+      "prompt": "年轻的老生正面朝镜头唱：头对着镜头，嘴张开，脖子伸得直，右手抬到胸口又收回来一点；唱到后半段，他侧过身，和半步外的年轻旦角面对面，两个人脚下慢慢挪着台步，她微微仰起下巴听，眼睛不躲；最后两个人往台口那侧褪色的暗红幕布边挪，他靠着幕布笑起来，她抬手轻轻捶了一下他的胸口。镜头不推不拉，台口两盏钨黄的灯一直亮着，幕布的褶子在轻轻动。画面里没有任何字幕、文字、水印。"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/h3-lipsync-anchor",
+   "ship": true,
+   "label": "口播锚点接续（口型贴轨 + 段间锚点）",
+   "short": "口播接续",
+   "kind": "video-h3",
+   "workflow": "canvas/WF-16-h3-lipsync-anchor.json",
+   "note": "又要有接续源、又要对口型时用这条：两条链路同时生效。",
+   "description": "口型贴轨与段间锚点合并版：接上一段画面继续说话，口型跟着新音频走。驱动音自动前接 0.9167s 上一段尾音，出片音轨直接取源文件。",
+   "tags": [
+    "H3",
+    "口型",
+    "接续"
+   ],
+   "purpose": "lipsync",
+   "capabilities": {
+    "ref_slots": {
+     "image": 3,
+     "video": 0,
+     "audio": 1
+    },
+    "lipsync": true,
+    "anchor": true
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "hint": "这一段的分镜描述；参考图用 <Picture 1> 这类占位符引用"
+    },
+    "duration_seconds": {
+     "label": "时长（秒）",
+     "type": "number",
+     "min": 1,
+     "step": 1,
+     "default": 8,
+     "hint": "这一段成片的长度。锚点窗 0.92s 自动加进请求，驱动音前会接上一段尾音，接缝处口型不漂"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "default": -1,
+     "hint": "−1 = 每次随机；填正数可复现同一段画面"
+    },
+    "c_audio_lock": {
+     "label": "声音处理",
+     "type": "select",
+     "options": [
+      {
+       "value": "off",
+       "label": "参考音色（不锁）"
+      },
+      {
+       "value": "lock",
+       "label": "锁定原声"
+      },
+      {
+       "value": "remix",
+       "label": "混音重绘"
+      }
+     ],
+     "default": "lock",
+     "hint": "口播锚点模板默认锁定原声：源音频原样进音轨，口型与锚点接缝都贴着它；参考音色：音频只当线索，模型自己发声，口型不保证。不挂音频时自动绕开。"
+    }
+   },
+   "request": {
+    "params": {
+     "prompt": "138.value"
+    },
+    "refs": {
+     "context": {
+      "slot": "900.file",
+      "max": 1,
+      "direct": true,
+      "title": "接续源视频"
+     }
+    }
+   },
+   "examples": {
+    "prompts": [
+     {
+      "title": "低头唱歌 · 口型衔接",
+      "prompt": "他一直低着头，脸侧过去一点点，眼睛看着右边窗台上相框里的黑白照片；他一直在唱歌，下颌一开一合明显地动，每次张嘴都能看到口腔里的暗部，嘴唇开合的节奏和歌声里每个字严格对上，字一出口嘴就动，字一停嘴就合上；喉咙跟着发声滚动；头不抬起来，也不左右摇。镜头不动，桌上的酒壶和三碟小菜、窗边的相框都纹丝不动。画面里没有任何字幕、文字、水印。"
+     },
+     {
+      "title": "推近吟唱 · 口型衔接",
+      "prompt": "镜头慢慢推近他的脸；他一直在唱歌，下颌一开一合明显地动，每次张嘴都能看到口腔里的暗部，嘴唇开合的节奏和歌声里每个字严格对上，字一出口嘴就动，字一停嘴就合上；他的眼眶红着，眼睛干着，没有泪；唱到最后，眼睛轻轻眨一下，嘴唇合上。桌上和窗边的物件都不动。画面里没有任何字幕、文字、水印。"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/h3-continuum",
+   "ship": true,
+   "label": "整曲唱段 · Continuum 模型内接续",
+   "short": "整曲接续",
+   "kind": "video-h3",
+   "workflow": "canvas/WF-17-h3-continuum.json",
+   "note": "长视频专用：整条音频一次提交，工作流内部按 5s 块推进，块间模型内接续（不是分段拼接）。",
+   "description": "H3 Continuum V39：首帧 + 整曲音频 + 提示词，chunks×5s 一次成片，音轨即驱动音连续版。配合长视频编排（配方 h3-song-continuum）跑整曲，口型衔接质量优于分段锚点方案（2026-12-07 15s 实测验收）。",
+   "tags": [
+    "H3",
+    "长视频",
+    "整曲"
+   ],
+   "purpose": "lipsync",
+   "capabilities": {
+    "ref_slots": {
+     "image": 3,
+     "video": 0,
+     "audio": 1
+    },
+    "lipsync": true
+   },
+   "params": {
+    "prompt": {
+     "label": "演唱提示词",
+     "type": "text",
+     "hint": "整曲的演唱描述；参考图用 <Picture 1> 这类占位符引用"
+    },
+    "duration_seconds": {
+     "label": "分块数（每块 5 秒）",
+     "type": "number",
+     "min": 1,
+     "max": 16,
+     "step": 1,
+     "default": 3,
+     "hint": "工作流内部按 5s 一块推进：3 块 = 15 秒。长视频编排会按音频实长自动换算，画布单跑时手动给"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "min": 0,
+     "max": 9007199254740991,
+     "step": 1,
+     "default": 0,
+     "hint": "0 = 每次随机；填正数可复现同一段画面"
+    }
+   },
+   "examples": {
+    "prompts": [
+     {
+      "title": "牡丹亭 · 整曲吟唱（一）",
+      "prompt": "subject_definitions:演唱女子（唯一主体）：长相、发型、发色、妆容、服装、体型、配饰完全按 <Picture 1>；<Picture 1> 的四个视图（正面、侧面、背面、全身）为同一人物的同一套造型，视为同一个主体；不新增其他人物、地点与道具。\nsummary:6 秒 16:9 宽画幅视频：人物完全按 <Picture 1> 出镜演唱，歌声（<Audio 1>）一响起立即开口，嘴随歌声一张一合、口型与歌词逐字对上；头部随旋律轻微律动，镜头固定，画面稳定连贯。\nretention_analysis:保留原文全部事实——人物按首帧参考（即 <Picture 1>）出镜演唱；听到歌声立即开口，嘴部开合与歌词逐字对齐；头部随旋律轻微律动；镜头固定、画面稳定连贯。原文中「有第2张参考换场景（光照自然融合）」「有第3张参考对齐服装与风格」为条件分支，本次实际素材仅 1 张图（<Picture 1>）与 1 段音频（<Audio 1>），不存在第2、第3张参考，故场景与服装均不另行切换，人物外观与服装一律以 <Picture 1> 为准；<Picture 1> 为角色多视图设定图，其浅色底板仅为展示底板，不作为真实场景写环境与光线；<Audio 1>（25 秒）只作口型与音轨对齐依据，不虚构其歌词内容；原文未给出歌词文本，不新增台词，台词总量控制在 30 字以内。\ndetailed_description:视频时长 6 秒，画幅 16:9（宽银幕）。人物完全按 <Picture 1> 出镜，正面平视机位、近景至中景，镜头全程固定、无推拉摇移。歌声一响起人物立即张口演唱，嘴部随歌声一张一合，口型与歌声逐字精确对齐，不提前、不滞后；头部随旋律做轻微自然的律动，身体姿态保持稳定；整段画面稳定连贯，无跳切、无变形，人物形象与服装前后完全一致。\noverall_soundscape:全片声音以 <Audio 1> 的歌声为核心：人物开口演唱，人声与口型逐帧贴合，除歌声外不添加原素材以外的音效；6 秒画面与音频精确同步，声画一致。\nnon_diegetic_music:无额外画外配乐，不叠加 <Audio 1> 以外的任何音乐或歌曲。"
+     },
+     {
+      "title": "牡丹亭 · 整曲吟唱（二）",
+      "prompt": "subject_definitions: 人物长相、发型、发色、妆容、体型、服装与配饰完全按 <Picture 1>；<Picture 1> 的四视图分别是同一人物同一造型的正脸、侧脸、背面和全身展示，不是多人、多套造型；演唱声轨对应 <Audio 1>。\nsummary: 本段是全片 25.00 秒里的第 2/3 段，6.44–15.48 秒，时长 9.04 秒，16:9 画幅；它是锚点接续段，不是全片开头，而是承接上一段 0–6.44 秒尾帧的演唱状态与口型继续推进：人物嘴部从上一段结束时的开合位置接着动，不重新起势，不重新起唱；人物完全按 <Picture 1> 出镜，在上一段延续下来的环境里继续演唱，镜头固定，画面稳定连贯。\nretention_analysis: 延续上一段尾帧的人物姿态、演唱状态与口型进度，嘴部开合从上一段结束时接着动，不归零重起；保持 <Picture 1> 的人物形象、发型、服装与配饰一致；<Audio 1> 的演唱声轨在 6.44 秒处无缝接续；不新增人物、服装、道具或场景，不改变参考素材的编号与指向。\ndetailed_description: 9.04 秒单镜固定机位，画面自上一段尾帧直接续接，人物按 <Picture 1> 出镜，演唱状态无中断：嘴部承接上一段结尾的张合位置继续随歌声开合，口型与 <Audio 1> 中的歌声逐字对应，气息与表情连贯过渡，不出现重新起势或重新起唱的动作；头部随旋律轻微律动，肩颈有细微的呼吸起伏，眼神看向镜头，目光稳定；机位保持固定，景别与前段一致不跳切，构图稳定，曝光与色调连续，虚化与画质一致，全程无镜头运动与画面抖动，画面稳定连贯，末帧保持在演唱进行中的状态，供下一段接续。\noverall_soundscape: 演唱人声自 <Audio 1> 在 6.44 秒处接着延续，前后衔接连续，不重新起音，中间无停顿或换气重启的明显断点；人声清晰靠前，空间感与前段一致，不新增环境声、噪声或额外音效；本段节奏与画面口型同步推进，至 15.48 秒处仍在演唱进行中。\nnon_diegetic_music: 与 <Audio 1> 人声相伴的伴奏随本段连续承接上一段的调性、速度与音量，不做重置、淡入或重新进入；不新增乐器、和声或其他音乐元素，末尾保持延续状态，不提前收束。"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/h3-full-single",
+   "ship": true,
+   "label": "满血 5 图 · 单采 0.7MP",
+   "short": "满血单采",
+   "kind": "video-h3",
+   "workflow": "canvas/H3-02_通用模板_单采.json",
+   "note": "官方满血参数、5 张参考图、0.7MP 单采；短耗时，适合批量。",
+   "description": "对齐官方满血 API 的采样链，5 图参考，一采出片。批量出草稿用这条。",
+   "tags": [
+    "H3",
+    "满血",
+    "单采"
+   ],
+   "capabilities": {
+    "ref_slots": {
+     "image": 5,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "hint": "这一段的分镜描述；参考图用 <Picture 1> 这类占位符引用"
+    },
+    "duration_seconds": {
+     "label": "时长（秒）",
+     "type": "number",
+     "min": 1,
+     "step": 1,
+     "default": 5,
+     "hint": "官方满血短耗时档，批量草稿用 5 秒"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "default": -1,
+     "hint": "−1 = 每次随机；填正数可复现同一段画面"
+    }
+   },
+   "examples": {
+    "prompts": [
+     {
+      "title": "牡丹亭 · 园林吟唱",
+      "prompt": "<Picture 1> 定主体人物：牡丹亭古装女子；<Picture 2> 定凤冠与服饰制式参考。古典园林亭台之间，女子正面半身对镜轻声吟唱，衣袂与凤冠流苏微微晃动，镜头缓慢推近，薄雾与柔和烛光，画面唯美稳定连贯，动作自然，音画同步。"
+     },
+     {
+      "title": "风陵渡口 · 金岸问缘",
+      "prompt": "<Picture 1>为郭襄。 <Picture 2>为戴面具杨过。 <Picture 3>为清晨江岸背景。2秒郭襄右手攥住他左袖，5秒单人近景抬眼追问，2秒手松开一半。服装沿用各自参考。郭「大哥哥，我们以后还能再见面吗？」衣料轻响。真人古装武侠电影，横屏，郭襄在左看右，杨过在右看左，空右袖仅用左手。人物近景保持眼睛清楚，脸前无雾。四格是同一人物的参考，不出现拼图和字幕。【同期声】只保留本镜指定对白、画外音、自然环境与动作声，未写对白时保持无人声。全程无配乐、无背景音乐、无乐器旋律、无歌声。"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/h3-i2v-4step",
+   "ship": true,
+   "label": "首帧图生视频 · 4步 turbo",
+   "short": "首帧4步",
+   "kind": "video-h3",
+   "workflow": "canvas/H3-04_首帧图生视频_4步.json",
+   "note": "首帧图必填、尾帧可选；原生 H3 图生视频链 4 步出一段带音轨的视频。",
+   "description": "首帧图生视频（fl2va 底模 + 4 步 turbo LoRA）：首帧决定起幅画面与构图，尾帧可选；镜头运动写在提示词里（每段只给一个动作）。输出 0.7MP、24fps，原生 CreateVideo + SaveVideo 带音轨，无需第三方节点包。",
+   "tags": [
+    "H3",
+    "图生视频",
+    "首帧",
+    "4步"
+   ],
+   "purpose": "i2v",
+   "capabilities": {
+    "ref_slots": {
+     "image": 2,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "hint": "首帧描述 + 运动描述；每段只给一个镜头动作（如固定镜头、风吹衣发轻动）"
+    },
+    "duration_seconds": {
+     "label": "时长（秒）",
+     "type": "number",
+     "min": 1,
+     "step": 1,
+     "default": 5,
+     "hint": "1 秒以上，不设上限；帧数由契约按 17k+5 网格对齐"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "default": -1,
+     "hint": "−1 = 每次随机；填正数可复现同一段画面"
+    }
+   },
+   "rev": "2026-12-25",
+   "examples": {
+    "prompts": [
+     {
+      "title": "帷帽侧脸 · 开篇题字",
+      "prompt": "subject_definitions:\n<Subject 1> is the young Song-dynasty woman in <Picture 1>: fair skin, fine brows, lowered eyes, muted rose lips, black hair gathered in a low bun behind, a woven bamboo hat with sheer cream gauze veil resting around the brim, an ivory silk jacquard robe with white floral embroidery and pale gold thread along the high collar and shoulder.\n\nsummary:\nreference generation, Song-dynasty minimalist aesthetic, low-saturation ivory and grey-cyan palette, soft natural daylight, 16:9 landscape, 5 seconds. <Picture 1> is the opening frame and sole reference for the woman, costume and backdrop.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - face, low bun, bamboo hat with gauze veil, ivory embroidered silk robe and grey-cyan backdrop retained exactly.\n\ndetailed_description:\nSoft daylight falls from the upper left, a thin haze of dust floats in the air, the near foreground falls softly out of focus, and the right half is empty grey-cyan wall. The layout follows <Picture 1>.\n[Shot 1] Close-up profile · eye-level · fixed camera · 85mm lens · 5 seconds; <Subject 1> is framed on the left in right-facing profile, eyes lowered; her eyelids tremble gently and her gaze drifts downward, a few loose black strands at her temple stir softly in a light breeze while the gauze veil stays draped on the bamboo brim, the embroidered collar stays fixed, the grey-cyan wall behind remains unchanged and the image holds still at the end.\n\noverall_soundscape:\nA light breeze brushes past in soft wisps, the silk cloth rustles faintly, a few loose hairs whisper against fabric; the air stays quiet and open.\n\nnon_diegetic_music:\nN/A"
+     },
+     {
+      "title": "沙原驼队 · 缓缓前行",
+      "prompt": "subject_definitions:\n<Subject 1> is the camel caravan in <Picture 1>: a single-file line of pale camels with red, teal and green packs and seated riders, flanked by walking escorts in long pale robes and straw hats, moving across flat pale sand.\n\nsummary:\nreference generation, Song-dynasty minimalist aesthetic, low-saturation sand-beige and off-white palette, soft hazy daylight, 16:9 landscape, 5 seconds. <Picture 1> is the opening frame and sole reference for the caravan, sand and sky.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - camel line, packs, riders, walking escorts, flat pale sand and vast off-white sky retained exactly.\n\ndetailed_description:\nWarm hazy daylight spreads from the upper right, a fine dust veil hangs low in the air, and faint footprints blur in the near foreground of the sand. The layout follows <Picture 1>.\n[Shot 1] Wide shot · eye-level · fixed camera · 35mm lens · 5 seconds; <Subject 1> advances at a slow walk from left to right across the lower band of pale sand, camel legs stepping in rhythm, packs rocking with each stride, escorts striding beside them while thin dust rises around their feet; the vast off-white sky stays unchanged and the image holds still at the end.\n\noverall_soundscape:\nDry desert wind sweeps across open sand with a soft hiss, padded camel footsteps fall in slow rhythm, packs creak gently and several small bells ring faintly in the distance.\n\nnon_diegetic_music:\nN/A"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/qwen21-turbo-t2i",
+   "ship": true,
+   "label": "Qwen2.1 Turbo 九步｜生图",
+   "short": "Q21-t2i",
+   "kind": "image",
+   "workflow": "canvas/IMG-Qwen21Turbo-t2i.json",
+   "note": "Qwen2.1 Turbo 9 步文生图，支持比例与百万像素。",
+   "description": "九步 Turbo 调度文生图；提示词优化分支默认关闭，保证一次只跑一条采样链。",
+   "tags": [
+    "生图",
+    "九步",
+    "Qwen"
+   ],
+   "mode": "image",
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "default": "一位年轻亚洲少女，古典汉服，柔和阳光，真实皮肤质感",
+     "hint": "主提示词；扩图/移除/重绘都写「要补成什么样 / 要去掉什么」"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "hint": "-1 = 每次随机；正数可复现"
+    },
+    "aspect_ratio": {
+     "label": "画面比例",
+     "type": "select",
+     "default": "1:1 (Square)",
+     "options": [
+      "1:1 (Square)",
+      "4:3 (Standard)",
+      "3:4 (Portrait Standard)",
+      "16:9 (Widescreen)",
+      "9:16 (Portrait Widescreen)",
+      "2:3 (Portrait Photo)",
+      "3:2 (Photo)",
+      "21:9 (Ultrawide)"
+     ]
+    },
+    "megapixels": {
+     "label": "百万像素",
+     "type": "number",
+     "default": 1,
+     "min": 0.16,
+     "max": 4.2,
+     "step": 0.08
+    }
+   },
+   "rev": "2026-11-21",
+   "default": true,
+   "recommended": true,
+   "cover": "/static/demo/img/palace-empress.webp",
+   "examples": {
+    "prompts": [
+     {
+      "title": "宫廷贵女 · 凤冠霞帔",
+      "prompt": "正面半身肖像，头肩特写，一位二十岁左右的中国古典宫廷贵女，鹅蛋脸，肤色白皙通透，细腻真实的皮肤纹理，柳叶细眉，棕色杏眼，眼神平静端庄直视镜头，细长眼线，朱砂红枣红色唇妆，暖调淡腮红，神态清冷高贵；乌黑浓密长发盘成唐代高髻，中分，额前与鬓边垂落几缕细碎发丝；头戴华丽鎏金累丝凤冠，黄金镂空缠枝雕花，正中镶嵌淡青绿色青玉与白玉花片，两侧对称伸出金累丝挑牌，垂挂成串珍珠流苏、水滴形珍珠与青玉坠，金步摇随髻垂落，佩戴珍珠青玉耳坠；身穿酒红绛红色织金齐胸襦裙，外罩暗纹织锦大袖衫，衣料为缠枝宝相花与卷草暗纹织锦，丝绸缎面光泽，衣襟领口有金色织纹，胸前缀金色璎珞与玉石腰饰，重工刺绣；黄昏暖金色侧逆光，金色轮廓光勾勒发丝与肩头，面部柔和补光，皮肤温润高光，柔和阴影，电影级光影；纯净均匀的纯黑色影棚纯色背景，背景无任何宫殿、建筑、景物、光斑与散景，干净无杂物；85mm 人像镜头，f/1.8，浅景深，特写构图，8K 超高清，超写实，PBR 材质质感，电影剧照，国风古装写真，高级质感",
+      "params": {
+       "aspect_ratio": "3:4 (Portrait Standard)",
+       "megapixels": 1
+      }
+     },
+     {
+      "title": "宋式·帷帽角色设定",
+      "prompt": "角色设定图，纯白背景，同一名二十岁出头的东方古典美人两个视角并排：左侧是半身正面，右侧是四分之三全身立像，同一张脸、同一套衣冠；清雅淡妆，细淡远山眉，眼尾微挑，唇形小巧点一点淡朱红，皮肤白皙细腻；乌黑长发在脑后低挽成圆润发髻；头戴一顶宽檐细竹编斗笠式帷帽，帽檐垂一层米色薄纱，薄纱在脸侧撩开露出面容；身穿月白偏米色暗花罗立领素衣、领口绣极淡的同色折枝纹，下身素白长裙垂至脚面，脚穿素面布履；身姿清瘦挺直，双手自然垂放，神情安静克制；柔和均匀的棚拍漫射光，真实皮肤、竹编与薄纱质感，人物设定卡，干净清晰，无文字、无标注、无边框，纯白底自然投影。",
+      "params": {
+       "aspect_ratio": "3:4 (Portrait Standard)",
+       "megapixels": 1
+      }
+     },
+     {
+      "title": "夜晚卧室人像",
+      "prompt": "高质量，自然细腻通透的皮肤质感，清楚的五官与妆面层次，真实的发丝与蕾丝、缎带材质反应，柔和连续的暖调室内光过渡，浅景深下主体清晰、背景柔化，协调的奶白暖粉色彩。一幅竖幅真人室内人像摄影：夜晚的卧室大床上，一位年轻东亚女性侧卧倚靠，一只手托着脸颊、另一只手轻按身前床单，身体自画面左上斜向延伸至右下，面向镜头浅笑；画面自头顶取至大腿，背景为床头、台灯与玫瑰花瓶。\n\n女子肌肤白皙通透，带柔亮自然高光与粉色腮红；大而圆的棕色眼睛直视镜头，粉色系眼影晕染、下睫毛与卧蚕清楚提亮，眉形柔和平直；唇为水润粉红、微抿带一点浅笑，神情甜美安静。深棕色长卷发松散披落，齐眉空气刘海覆于额前，观者右侧发间别一枚白色蕾丝蝴蝶结发夹、飘带自然垂落，耳畔一颗小珍珠花形耳钉；几缕碎发拂过面颊与肩头。\n\n她以肘撑床、观者左侧的手掌托住脸颊与下颌，手指自然贴合面部轮廓；观者右侧的手臂向前下伸展，手掌轻按并微抓身前的白色被面，指节柔和放松；躯干微侧、肩线向观者右下倾斜，双腿屈于身后，观者右下角露出大腿肌肤与蕾丝裙摆边缘。\n\n她身穿象牙白蕾丝连衣裙：半透蕾丝泡泡短袖缀立体小花与扇贝形花边，方心形领口缘缀蕾丝，胸衣面密布珍珠钉珠与刺绣花纹，胸部丰满自然，胸口正中系一枚缎面蝴蝶结、两条长缎带垂落衣身；裙身为半透花卉蕾丝，层叠铺展于床面与腿侧，孔眼纹理在光下清楚可辨。\n\n身后为奶白色软包床头与蓬松的白色被枕；观者右上背景是一张深木色床头柜，柜上一盏亮着的米色灯罩台灯散出暖光，一只玻璃花瓶插着粉色玫瑰，旁侧放一本合上的书；右缘纱帘后的窗外是夜晚城市的蓝白光点、虚化成柔和光斑。主光为柔和的室内暖光配合正面补光，面部受光均匀、阴影极浅，蕾丝与缎带在光下呈半透与丝光质感；整体为高调奶白与暖粉调，肤色粉白，唇色与玫瑰为点缀色；人物焦点清晰、蕾丝孔眼与发丝可辨，背景台灯、花瓶与窗光适度虚化，氛围温柔、甜美而私密。",
+      "params": {
+       "aspect_ratio": "3:4 (Portrait Standard)",
+       "megapixels": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/moss-t2i",
+   "ship": true,
+   "label": "MOSS 照片感生图｜25 步",
+   "short": "MOSS-t2i",
+   "kind": "image",
+   "workflow": "canvas/IMG-Moss-t2i.json",
+   "note": "本机照片质感最强的一档：毛孔、自然光、手部结构都稳，画面里的中文也准。",
+   "description": "MOSS + 观澜 LoRA 25 步文生图，默认出片就是胶片质感的纪实照片；观澜强度 0.8 = 精致人像，0 = 纪实抓拍。",
+   "tags": [
+    "生图",
+    "MOSS",
+    "照片感",
+    "中文文字"
+   ],
+   "mode": "image",
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "default": "竖幅构图的纪实人像。午后窄巷，一位穿灰蓝工装的中年男人靠在砖墙上抽着烟，侧脸被斜射的阳光切开，皮肤有毛孔和汗迹，头发被风吹乱几缕。背景是褪色的红砖、晾着的衣物和一辆旧自行车，景深浅，胶片颗粒，自然光，没有摆拍感。",
+     "hint": "MOSS 吃自然语言长句（谁、在哪、什么光、什么材质），标签堆料几乎不起作用"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "hint": "-1 = 每次随机；正数可复现"
+    },
+    "width": {
+     "label": "宽",
+     "type": "number",
+     "default": 1024,
+     "min": 512,
+     "max": 4096,
+     "step": 16,
+     "hint": "由上面的画面尺寸统一换算；手填时按 16 网格对齐"
+    },
+    "height": {
+     "label": "高",
+     "type": "number",
+     "default": 1024,
+     "min": 512,
+     "max": 4096,
+     "step": 16,
+     "hint": "由上面的画面尺寸统一换算；手填时按 16 网格对齐"
+    }
+   },
+   "rev": "2026-11-22",
+   "default": false,
+   "recommended": true,
+   "cover": "/static/demo/img/opera-dan.webp",
+   "examples": {
+    "prompts": [
+     {
+      "title": "梅素秋 · 京剧旦角",
+      "prompt": "写实电影剧照。二十岁的中国戏曲旦角演员：鹅蛋脸、脸上有肉，鼻梁直而窄，眼距略宽，左眉尾一颗小痣；梅派点翠头面（点翠泡子、大顶、鬓花、水钻），白粉底，胭脂从眼尾扫到颧骨，柳叶眉，正红小圆唇。\n\n穿月白绣花褶子、白色水袖。半身，正面偏四分之三，眼神看向镜头外左侧。\n\n戏台顶光从上方斜打，台口一排暖橘地脚灯从下往上舔亮台板，观众席全黑。背景是老式木戏台、绣花守旧天幕、台口绣帘。\n\n电影质感，35mm 胶片颗粒，浅景深，16:9 宽银幕，画面中没有任何文字、字幕、水印。",
+      "params": {
+       "width": 768,
+       "height": 1024
+      }
+     },
+     {
+      "title": "凤冠宫廷贵女",
+      "prompt": "正面半身肖像，头肩特写，一位二十岁左右的中国古典宫廷贵女，鹅蛋脸，肤色白皙通透，细腻真实的皮肤纹理，柳叶细眉，棕色杏眼，眼神平静端庄直视镜头，细长眼线，朱砂红枣红色唇妆，暖调淡腮红，神态清冷高贵；乌黑浓密长发盘成唐代高髻，中分，额前与鬓边垂落几缕细碎发丝；头戴华丽鎏金累丝凤冠，黄金镂空缠枝雕花，正中镶嵌淡青绿色青玉与白玉花片，两侧对称伸出金累丝挑牌，垂挂成串珍珠流苏、水滴形珍珠与青玉坠，金步摇随髻垂落，佩戴珍珠青玉耳坠；身穿酒红绛红色织金齐胸襦裙，外罩暗纹织锦大袖衫，衣料为缠枝宝相花与卷草暗纹织锦，丝绸缎面光泽，衣襟领口有金色织纹，胸前缀金色璎珞与玉石腰饰，重工刺绣；黄昏暖金色侧逆光，金色轮廓光勾勒发丝与肩头，面部柔和补光，皮肤温润高光，柔和阴影，电影级光影；浅景深虚化的中式古典宫殿，红墙黑瓦飞檐，宫廷庭院，背景暖调夕阳，散景光斑；85mm 人像镜头，f/1.8，浅景深，特写构图，8K 超高清，超写实，PBR 材质质感，电影剧照，国风古装写真，高级质感",
+      "params": {
+       "width": 768,
+       "height": 1024
+      }
+     },
+     {
+      "title": "清晨渡口空镜",
+      "prompt": "古装武侠风陵渡口江边清晨外景，16:9 宽银幕空镜。大雪已停，天色微亮，晨雾弥漫江面，远处山影淡如水墨；木板搭成的渡口栈桥伸入江中，几艘老旧木渡船泊在岸边，桅杆与缆绳挂着薄雪；岸边土坡上立着一座两层木构老客栈，屋檐积雪，灯笼未熄，四周一片清冷宁静。清晨第一缕柔和晨光穿透云层与薄雾，柔白破云光（约 4500K）洒在江面、栈桥与雪地上，江风薄雾流动，雾蒙蒙的清冷感中透出一点暖金。古装武侠电影质感，留白构图、水墨烟霞、金尘微光、高对比但柔和，35mm 胶片颗粒，写实摄影，空镜无人。不要任何文字招牌，不要可辨认的字，不要现代物品。",
+      "params": {
+       "width": 1024,
+       "height": 576
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/qwen21-turbo-edit",
+   "ship": true,
+   "label": "Qwen2.1 Turbo 九步｜多图编辑",
+   "short": "Q21-edit",
+   "kind": "image",
+   "workflow": "canvas/IMG-Qwen21Turbo-edit.json",
+   "note": "1–3 张图的指令编辑/融合，支持 <image1> 这种编号。",
+   "description": "Qwen2.1 Turbo 多图编辑：图 1 为主图，图 2/3 可选；不传的参考图会自动摘掉。",
+   "prompt_ref_style": "image",
+   "tags": [
+    "编辑",
+    "多图",
+    "九步",
+    "Qwen"
+   ],
+   "mode": "image",
+   "capabilities": {
+    "ref_slots": {
+     "image": 3,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "default": "在<image1>中，把服装换成<image2>中的样式，其余保持不变",
+     "hint": "主提示词；扩图/移除/重绘都写「要补成什么样 / 要去掉什么」"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "hint": "-1 = 每次随机；正数可复现"
+    },
+    "megapixels": {
+     "label": "参考图百万像素",
+     "type": "number",
+     "default": 1,
+     "min": 0.25,
+     "max": 4.2,
+     "step": 0.1,
+     "hint": "参考图送入编码器前的总像素；输出画幅由下方宽/高决定"
+    },
+    "width": {
+     "label": "输出宽度",
+     "type": "int",
+     "default": 1024,
+     "min": 64,
+     "max": 4096,
+     "step": 8,
+     "hint": "画布比例 + 清晰度落到输出 latent；比例和清晰度都选「原图」时分别由底图真实宽高比/原始长边决定（长边夹 4096）；改变画幅可能改变构图"
+    },
+    "height": {
+     "label": "输出高度",
+     "type": "int",
+     "default": 1024,
+     "min": 64,
+     "max": 4096,
+     "step": 8,
+     "hint": "画布比例 + 清晰度落到输出 latent；比例和清晰度都选「原图」时分别由底图真实宽高比/原始长边决定（长边夹 4096）；改变画幅可能改变构图"
+    }
+   },
+   "rev": "2026-11-21",
+   "default": false,
+   "recommended": true,
+   "inputs": {
+    "images": {
+     "label": "参考图 / 蒙版底图",
+     "max": 3,
+     "accept": "image",
+     "slots": [
+      "input_image",
+      "ref_image_2",
+      "ref_image_3"
+     ]
+    }
+   },
+   "cover": "/static/demo/img/edit-gown.webp",
+   "examples": {
+    "prompts": [
+     {
+      "title": "换装 · 青衫换藕荷",
+      "prompt": "{{Mixed 1}} 的人物换上 {{Mixed 2}} 的衣服，原图 1 人物的脸、发型发饰、姿态与背景保持不变"
+     },
+     {
+      "title": "多图换装",
+      "prompt": "{{Mixed 1}} 的人物穿上 {{Mixed 2}} 的衣服，原图片1的人物形象不变，只变更衣服"
+     },
+     {
+      "title": "局部改色 · 青绿→藕荷",
+      "prompt": "以 {{Mixed 1}} 为底图做局部编辑，不要重新生成整张图。\n仅改动：外衫由青绿色改为藕荷紫色，保留衣缘的折枝花刺绣、衣料暗纹与褶皱明暗。\n严格保持不变：面部五官与脸型、肤色与腮红、眼妆唇色、发髻与珍珠花钿发饰、耳坠、低眉侧脸的神态与肩颈姿态、灰蓝色背景、构图与取景范围、柔和的侧光方向与色温、浅景深与画质。\n禁止：重新构图、换脸、改动背景、增删任何元素、改变画幅。"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/qwen21-turbo-inpaint",
+   "ship": true,
+   "label": "Qwen2.1 Turbo 九步｜局部重绘",
+   "short": "Q21-inpaint",
+   "kind": "image",
+   "workflow": "canvas/IMG-Qwen21Turbo-inpaint.json",
+   "note": "原图 + 第二参考图，透明区=要重绘的区域。",
+   "description": "Qwen2.1 一致性 LoRA 的局部重绘：上传带 alpha 透明区的 PNG，透明处按提示词重画。",
+   "prompt_ref_style": "image",
+   "tags": [
+    "重绘",
+    "局部",
+    "九步",
+    "Qwen"
+   ],
+   "mode": "image",
+   "capabilities": {
+    "ref_slots": {
+     "image": 2,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "default": "把选中的产品换成苹果，保持原图光影",
+     "hint": "主提示词；扩图/移除/重绘都写「要补成什么样 / 要去掉什么」"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "hint": "-1 = 每次随机；正数可复现"
+    },
+    "c_max_size": {
+     "label": "最大采样尺寸（长边）",
+     "type": "number",
+     "default": 2048,
+     "min": 512,
+     "max": 4096,
+     "step": 64,
+     "hint": "孤海缩放链路的长边上限；显存吃紧就调小"
+    }
+   },
+   "rev": "2026-11-21",
+   "default": false,
+   "recommended": false,
+   "inputs": {
+    "images": {
+     "label": "参考图 / 蒙版底图",
+     "max": 2,
+     "accept": "image",
+     "slots": [
+      "input_image",
+      "ref_image_2"
+     ]
+    }
+   },
+   "tool": "image",
+   "cover": "/static/demo/img/inpaint-robe.webp",
+   "examples": {
+    "prompts": [
+     {
+      "title": "局部改色 · 藕荷→月白",
+      "prompt": "以 {{Mixed 1}} 为底图做局部改色：只把外衫与披帛的藕荷粉色改为月白色，保留领口与衣襟的刺绣纹样、衣料褶皱与明暗关系；人物的脸、神情、发髻发饰、手中的团扇、身后的红窗与白花、构图与取景范围全部保持不变。"
+     },
+     {
+      "title": "局部换衣 · 月白",
+      "prompt": "{{Mixed 1}} 图片中女子的外衫变为月白色"
+     },
+     {
+      "title": "局部替换 · 扇面",
+      "prompt": "把 {{Mixed 1}} 中女子手中团扇的扇面换成水墨山水，其余保持不变"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/qwen21-turbo-remove",
+   "ship": true,
+   "label": "Qwen2.1 Turbo 九步｜元素移除",
+   "short": "Q21-remove",
+   "kind": "image",
+   "workflow": "canvas/IMG-Qwen21Turbo-remove.json",
+   "note": "一张带透明蒙版的图，透明区被自然抹除并补全背景。",
+   "description": "Qwen2.1 万物移除 LoRA：把想去掉的部分涂成透明，模型无缝补背景。",
+   "prompt_ref_style": "image",
+   "tags": [
+    "移除",
+    "九步",
+    "Qwen"
+   ],
+   "mode": "image",
+   "capabilities": {
+    "ref_slots": {
+     "image": 1,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "default": "移除透明区域中的物体，无缝延展为背景",
+     "hint": "主提示词；扩图/移除/重绘都写「要补成什么样 / 要去掉什么」"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "hint": "-1 = 每次随机；正数可复现"
+    },
+    "c_max_size": {
+     "label": "最大采样尺寸（长边）",
+     "type": "number",
+     "default": 2048,
+     "min": 512,
+     "max": 4096,
+     "step": 64,
+     "hint": "孤海缩放链路的长边上限；显存吃紧就调小"
+    }
+   },
+   "rev": "2026-11-21",
+   "default": false,
+   "recommended": false,
+   "inputs": {
+    "images": {
+     "label": "参考图 / 蒙版底图",
+     "max": 1,
+     "accept": "image",
+     "slots": [
+      "input_image"
+     ]
+    }
+   },
+   "tool": "image",
+   "cover": "/static/demo/img/remove-blossom.webp",
+   "examples": {
+    "prompts": [
+     {
+      "title": "移除白花枝",
+      "prompt": "移除选区中的物体，移除花瓶里插着的这枝白花与花枝，自然补全背景与光影"
+     },
+     {
+      "title": "移除选区物体",
+      "prompt": "移除选区中的物体，自然补全背景与光影"
+     },
+     {
+      "title": "去掉空袖手臂",
+      "prompt": "以<image1>为底图，只改画面右侧那位戴白面具男子靠画左一侧的手臂，其余一切保持不变（少女、两人的脸与神情、站位与朝向、衣袍、雪岸、栈桥、木船、江面、远山、晨光与屋檐都不变）。具体改动：把该男子靠画左一侧的那只手和那条前臂整段去掉——他的右臂自肩以下没有，只剩灰黑袖管空荡地垂在身侧，袖口瘪塌、里面空无一物，不要画出袖口里的手或手指。他只剩另一侧的那条左臂和那只手。整张画面里这位男子只有一只手。"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/qwen21-turbo-outpaint",
+   "ship": true,
+   "label": "Qwen2.1 Turbo 九步｜扩图",
+   "short": "Q21-outpaint",
+   "kind": "image",
+   "workflow": "canvas/IMG-Qwen21Turbo-outpaint.json",
+   "note": "灰底画板向外扩，靠专用 LoRA 补出新区域。",
+   "description": "Qwen2.1 扩图 LoRA：上传带外扩灰底的 PNG，模型把新画幅补完整。",
+   "prompt_ref_style": "image",
+   "tags": [
+    "扩图",
+    "九步",
+    "Qwen"
+   ],
+   "mode": "image",
+   "capabilities": {
+    "ref_slots": {
+     "image": 1,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "default": "把画面自然向外延展，保持主体一致",
+     "hint": "主提示词；扩图/移除/重绘都写「要补成什么样 / 要去掉什么」"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "hint": "-1 = 每次随机；正数可复现"
+    },
+    "c_pad_left": {
+     "label": "左扩（%）",
+     "type": "number",
+     "default": 20,
+     "min": -90,
+     "max": 300,
+     "step": 5,
+     "hint": "百分比：左右按宽度算、上下按高度算；负值 = 向内裁"
+    },
+    "c_pad_right": {
+     "label": "右扩（%）",
+     "type": "number",
+     "default": 20,
+     "min": -90,
+     "max": 300,
+     "step": 5,
+     "hint": "百分比：左右按宽度算、上下按高度算；负值 = 向内裁"
+    },
+    "c_pad_top": {
+     "label": "上扩（%）",
+     "type": "number",
+     "default": 20,
+     "min": -90,
+     "max": 300,
+     "step": 5,
+     "hint": "百分比：左右按宽度算、上下按高度算；负值 = 向内裁"
+    },
+    "c_pad_bottom": {
+     "label": "下扩（%）",
+     "type": "number",
+     "default": 20,
+     "min": -90,
+     "max": 300,
+     "step": 5,
+     "hint": "百分比：左右按宽度算、上下按高度算；负值 = 向内裁"
+    },
+    "c_max_size": {
+     "label": "最大采样尺寸（长边）",
+     "type": "number",
+     "default": 2048,
+     "min": 512,
+     "max": 4096,
+     "step": 64,
+     "hint": "孤海缩放链路的长边上限；显存吃紧就调小"
+    }
+   },
+   "rev": "2026-11-21",
+   "default": false,
+   "recommended": false,
+   "inputs": {
+    "images": {
+     "label": "参考图 / 蒙版底图",
+     "max": 1,
+     "accept": "image",
+     "slots": [
+      "input_image"
+     ]
+    }
+   },
+   "tool": "image",
+   "cover": "/static/demo/img/outpaint-glow.webp",
+   "examples": {
+    "prompts": [
+     {
+      "title": "自然向外延展",
+      "prompt": "把画面自然向外延展，保持主体与光影一致"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/upscale-esrgan",
+   "ship": true,
+   "label": "本地超分 · ESRGAN 4x",
+   "short": "超分",
+   "kind": "upscale",
+   "tool": "image",
+   "workflow": "canvas/IMG-Upscale-ESRGAN.json",
+   "note": "把已有图片放大 4 倍并补细节；只在图片节点上用。",
+   "description": "本地 ESRGAN 超分：UpscaleModelLoader + ImageUpscaleWithModel，一次 4x 放大并补细节。默认权重 4x-UltraSharpV2，换模型改 SIMPLE_MODEL_MAP。",
+   "tags": [
+    "超分",
+    "放大",
+    "ESRGAN",
+    "本地"
+   ],
+   "mode": "image",
+   "capabilities": {
+    "ref_slots": {
+     "image": 1,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {},
+   "rev": "2026-11-22",
+   "default": false,
+   "recommended": false,
+   "inputs": {
+    "images": {
+     "label": "要放大的图片",
+     "max": 1,
+     "accept": "image",
+     "slots": [
+      "input_image"
+     ]
+    }
+   },
+   "cover": "/static/demo/img/dune-ripples.webp"
+  },
+  {
+   "id": "builtin/upscale-vosr2-seedvr2",
+   "ship": true,
+   "label": "VOSR2 + SeedVR2 · 极速高清修复",
+   "short": "高清修复",
+   "kind": "upscale",
+   "tool": "image",
+   "workflow": "canvas/IMG-Upscale-VOSR2-SeedVR2.json",
+   "note": "先把图放大到目标长边（VOSR2 一步超分），再用 SeedVR2 7B 一步修复细节；只在图片节点上用。",
+   "description": "VOSR2 2.0 一步 1.4B 超分（tile 512/128）把长边顶到目标值，轻微柔化后用 SeedVR2 7B int8 一步采样修复纹理与边缘，最后按 VOSR2 结果做色彩对齐。放大倍数由「输出长边 ÷ 原图长边」现算，所以只有一个长边旋钮。",
+   "tags": [
+    "超分",
+    "放大",
+    "高清修复",
+    "VOSR2",
+    "SeedVR2",
+    "本地"
+   ],
+   "mode": "image",
+   "capabilities": {
+    "ref_slots": {
+     "image": 1,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "c_long_side": {
+     "label": "输出长边",
+     "type": "number",
+     "min": 1024,
+     "max": 8192,
+     "step": 64,
+     "default": 4096,
+     "hint": "4096 ≈ 4K 长边；越大越慢，且 VOSR2 与 SeedVR2 都要分块跑"
+    }
+   },
+   "request": {
+    "params": {
+     "source": "1.image",
+     "c_long_side": {
+      "at": "3.值",
+      "from": "c_long_side",
+      "default": 4096
+     }
+    }
+   },
+   "rev": "2026-11-22",
+   "default": false,
+   "recommended": false,
+   "inputs": {
+    "images": {
+     "label": "要修复放大的图片",
+     "max": 1,
+     "accept": "image",
+     "slots": [
+      "input_image"
+     ]
+    }
+   },
+   "cover": "/static/demo/img/guoxiang-4k.webp"
+  },
+  {
+   "id": "builtin/audio-voiceclone-qwen3",
+   "ship": true,
+   "label": "音色克隆 · Qwen3-TTS（参考一条音色念台词）",
+   "short": "音色克隆",
+   "kind": "audio",
+   "workflow": "canvas/AUDIO-VoiceClone-Qwen3.json",
+   "note": "接一条 3-15 秒的人声当参考，写下要念的台词，出同音色的语音。只吃音频、不接图。",
+   "description": "Qwen3-TTS 1.7B-Base 零样本音色克隆：参考音先截前 8 秒并做响度归一化，只取声纹向量（不需要参考音频的转写文本），出片后再补一次响度。实测同一位说话人 Δ0.39 半音、异性交叉 11 半音以上。需要 ComfyUI 装 FB_Qwen3TTS 节点包，首次运行自动下载 1.7B 权重。",
+   "tags": [
+    "音色克隆",
+    "语音",
+    "TTS",
+    "Qwen3",
+    "本地"
+   ],
+   "mode": "audio",
+   "default": true,
+   "modes": [
+    "clone"
+   ],
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 0,
+     "audio": 1
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "台词",
+     "type": "text",
+     "hint": "要念的内容；参考音色只决定音色，不决定说什么"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "min": -1,
+     "max": 2147483647,
+     "step": 1,
+     "default": -1,
+     "hint": "−1 = 每次随机；同一句台词换种子会换语气停顿，音色不变"
+    }
+   },
+   "inputs": {
+    "audios": {
+     "label": "参考音色",
+     "max": 1,
+     "accept": "audio"
+    }
+   },
+   "rev": "2026-11-29",
+   "recommended": true,
+   "examples": {
+    "media": "/static/demo/audio/voiceclone-sample.mp3",
+    "prompts": [
+     {
+      "title": "画布问候",
+      "prompt": "你好，这里是听音画布，感谢你的聆听"
+     },
+     {
+      "title": "沈听音自我介绍",
+      "prompt": "大家好，我是沈听音，今天来给大家测试下克隆音频"
+     },
+     {
+      "title": "音色克隆测试",
+      "prompt": "测试，这个是沈听音音色克隆"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/audio-voicedesign-h3",
+   "ship": true,
+   "label": "音色设计 · H3（写音色描述，生成对应音色）",
+   "short": "音色设计",
+   "kind": "audio",
+   "workflow": "canvas/AUDIO-VoiceDesign-H3.json",
+   "note": "写一段音色描述（年龄性别、质感、语速语气、收音方式），生成这个音色的试音。不吃任何素材。",
+   "description": "MiniMax H3 描述音色：VoiceProfile 把中文音色描述编码成声纹画像，SpeechPlan 按台词出语音规划，SpeechStudio 一次渲染约 8.5 秒试音。描述越具体（音调高低、气声/沙哑、贴麦距离、语速停顿）音色越贴。需要 ComfyUI 装 MiniMax H3 T8 节点与 H3 ref2va 底模。",
+   "tags": [
+    "音色设计",
+    "描述音色",
+    "语音",
+    "TTS",
+    "H3",
+    "本地"
+   ],
+   "mode": "audio",
+   "modes": [
+    "tts"
+   ],
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "音色描述",
+     "type": "text",
+     "hint": "描述想要的声音：年龄性别、音色质感（清亮/低沉/气声）、语速语气、收音距离"
+    },
+    "c_speech_text": {
+     "label": "试音台词",
+     "type": "text",
+     "default": "大家好，写一段音色描述，就能生成属于这个声音的试音。",
+     "hint": "让这个音色念的内容；换台词不影响音色本身"
+    },
+    "c_emotion": {
+     "label": "情绪",
+     "type": "text",
+     "default": "neutral",
+     "hint": "neutral / happy / sad / angry / excited…影响语气，不改变音色"
+    },
+    "c_emotion_intensity": {
+     "label": "情绪强度",
+     "type": "number",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "default": 0.5,
+     "hint": "0 最平，1 最浓"
+    },
+    "c_space": {
+     "label": "收音距离",
+     "type": "select",
+     "options": [
+      {
+       "value": "studio",
+       "label": "录音棚（干净无混响）"
+      },
+      {
+       "value": "close",
+       "label": "贴麦（近距离人声）"
+      },
+      {
+       "value": "across_table",
+       "label": "隔桌（对面说话）"
+      },
+      {
+       "value": "living_room",
+       "label": "客厅（日常空间感）"
+      },
+      {
+       "value": "bedside",
+       "label": "枕边（极近耳语感）"
+      },
+      {
+       "value": "stage",
+       "label": "舞台（开阔空间感）"
+      }
+     ],
+     "default": "studio",
+     "hint": "影响空间混响与距离感"
+    },
+    "c_render_seconds": {
+     "label": "试音时长",
+     "type": "number",
+     "min": 5.17,
+     "max": 15.08,
+     "step": 0.1,
+     "default": 8.5,
+     "hint": "单次渲染窗口（秒），台词长就调大"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "min": 0,
+     "max": 2147483647,
+     "step": 1,
+     "hint": "同一描述换种子，音色会有细微差异；想复现试音就固定种子"
+    }
+   },
+   "rev": "2026-12-26",
+   "recommended": true,
+   "examples": {
+    "media": "/static/demo/audio/voicedesign-sample.mp3",
+    "prompts": [
+     {
+      "title": "清亮女声（本次实测）",
+      "prompt": "22岁中国女性，音调中偏高，音色清亮偏冷带一点气声，句尾轻微沙哑，吐字清晰略松弛，语速自然、句间有细微停顿，近距离贴麦收音，标准普通话"
+     },
+     {
+      "title": "低沉男声",
+      "prompt": "45岁中国男性，音调低沉浑厚，胸声足、头腔共鸣少，嗓音带岁月磨出的沙砾感，吐字沉稳不拖沓，语速偏慢、句间停顿从容，录音棚麦克风收音，标准普通话"
+     },
+     {
+      "title": "温柔御姐",
+      "prompt": "30岁中国女性，中低音区，音色温润饱满带自然气声，笑意藏在尾音里，吐字圆润，语速舒缓、停顿柔和，近距离贴麦收音，标准普通话"
+     },
+     {
+      "title": "少年感男声",
+      "prompt": "17岁中国男性少年，音调偏高明亮，嗓音清瘦干净、几乎无气声，尾音上扬带朝气，吐字利落，语速偏快、换气明显，近距离收音，标准普通话"
+     },
+     {
+      "title": "沙哑烟嗓",
+      "prompt": "38岁中国女性，中音区，音色沙哑粗粝像多年烟嗓，声带边缘带毛边，强气息支撑，咬字随性略含混，语速慢、句尾习惯性下沉，livehouse 现场麦克风收音，标准普通话"
+     },
+     {
+      "title": "沉稳播音腔",
+      "prompt": "35岁中国男性，播音员音色，中低音区浑厚扎实，共鸣位置靠前，字正腔圆零口音，吐字颗粒清晰，语速平稳、段落感强，专业电容麦录音棚收音，标准普通话"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/audio-voicedesign-qwen3",
+   "ship": true,
+   "label": "音色设计 · Qwen3-TTS（音色描述生成对应音色）",
+   "short": "音色设计Q",
+   "kind": "audio",
+   "workflow": "canvas/AUDIO-VoiceDesign-Qwen3.json",
+   "note": "写音色描述（年龄性别/质感/语速），Qwen3 直接照描述造声并念出台词。不吃参考音频。",
+   "description": "Qwen3-TTS 1.7B VoiceDesign 底模：instruct 描述音色，text 念试音台词，纯本地推理。相比 H3 链更快（无 latent 渲染），描述写法更简洁。需要 ComfyUI 装 FB_Qwen3TTS 节点包，首次运行自动下载 VoiceDesign 权重。",
+   "tags": [
+    "音色设计",
+    "语音",
+    "TTS",
+    "Qwen3",
+    "本地"
+   ],
+   "mode": "audio",
+   "modes": [
+    "tts"
+   ],
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "音色描述",
+     "type": "text",
+     "hint": "描述想要的声音：年龄性别、音色质感（清亮/低沉/气声）、语速语气；Qwen3 理解简洁自然语言"
+    },
+    "c_speech_text": {
+     "label": "试音台词",
+     "type": "text",
+     "default": "大家好，写一段音色描述，就能生成属于这个声音的试音。",
+     "hint": "让这个音色念的内容；换台词不影响音色本身"
+    },
+    "c_temperature": {
+     "label": "发挥度",
+     "type": "number",
+     "min": 0.1,
+     "max": 1.5,
+     "step": 0.05,
+     "default": 0.9,
+     "hint": "低＝更贴描述、稳；高＝更自然、随性"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "min": 0,
+     "max": 2147483647,
+     "step": 1,
+     "hint": "同一描述换种子，音色会有细微差异；想复现试音就固定种子"
+    }
+   },
+   "rev": "2026-12-26",
+   "recommended": true,
+   "examples": {
+    "prompts": [
+     {
+      "title": "清亮女声",
+      "prompt": "22岁中国女性，音色清亮偏冷带一点气声，吐字清晰，语速自然，标准普通话"
+     },
+     {
+      "title": "低沉男声",
+      "prompt": "45岁中国男性，音调低沉浑厚，胸声足，吐字沉稳，语速偏慢，标准普通话"
+     },
+     {
+      "title": "温柔御姐",
+      "prompt": "30岁中国女性，音色温润饱满带自然气声，笑意在尾音，语速舒缓，标准普通话"
+     },
+     {
+      "title": "少年感男声",
+      "prompt": "17岁男性少年，音调偏高明亮，嗓音干净，尾音上扬有朝气，语速偏快，标准普通话"
+     },
+     {
+      "title": "沙哑烟嗓",
+      "prompt": "38岁中国女性，音色沙哑粗粝像烟嗓，气息感强，咬字随性，语速慢，标准普通话"
+     },
+     {
+      "title": "沉稳播音腔",
+      "prompt": "35岁中国男性，播音员音色，浑厚扎实，字正腔圆，语速平稳，标准普通话"
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/audio-voiceclone-indextts",
+   "ship": true,
+   "label": "音色克隆 · IndexTTS 2.5（参考音色念台词，可调情绪）",
+   "short": "克隆I-TTS",
+   "kind": "audio",
+   "workflow": "canvas/AUDIO-VoiceClone-IndexTTS.json",
+   "note": "接一条 3-15 秒人声当参考，写下台词出同音色语音；还能按 8 维情绪滑杆或文字描述控制语气。",
+   "description": "IndexTTS-2.5 零样本克隆：参考音频走画布上传（优先于音色库下拉），长文本自动按标点拆段规避咬字退化。独门能力是情绪控制——vector 模式 8 维情绪滑杆（喜/怒/哀/惧/厌/郁/惊/静），text 模式一句话描述语气。需要 ComfyUI 装 IndexTTS 2.5 节点包并启动服务。",
+   "tags": [
+    "音色克隆",
+    "语音",
+    "情绪",
+    "IndexTTS",
+    "本地"
+   ],
+   "mode": "audio",
+   "modes": [
+    "clone"
+   ],
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 0,
+     "audio": 1
+    }
+   },
+   "params": {
+    "prompt": {
+     "label": "台词",
+     "type": "text",
+     "hint": "要念的内容；参考音色只决定音色，不决定说什么"
+    },
+    "c_emotion_mode": {
+     "label": "情绪控制",
+     "type": "select",
+     "options": [
+      {
+       "value": "none",
+       "label": "不控制（自然语气）"
+      },
+      {
+       "value": "vector",
+       "label": "情绪向量（精细调节）"
+      },
+      {
+       "value": "text",
+       "label": "文字描述（一句话定语气）"
+      }
+     ],
+     "default": "none",
+     "hint": "控制语气不改变音色本体"
+    },
+    "c_emo_text": {
+     "label": "情绪描述",
+     "type": "text",
+     "default": "",
+     "hint": "情绪控制选「文字描述」时生效，如：激动地、带着笑意"
+    },
+    "c_duration_factor": {
+     "label": "语速倍率",
+     "type": "number",
+     "min": 0.5,
+     "max": 2,
+     "step": 0.05,
+     "default": 1,
+     "hint": "相对参考音色的语速缩放，0.5 慢一倍、2 快一倍"
+    }
+   },
+   "rev": "2026-12-26",
+   "recommended": true,
+   "examples": {
+    "prompts": [
+     {
+      "title": "自然念白",
+      "prompt": "大家好，今天我们聊聊怎么把一条普通的人声样本变成可用的配音。"
+     },
+     {
+      "title": "情绪描述版",
+      "prompt": "太好了！这个方案比我想的还要周全，就这么定了！",
+      "params": {
+       "c_emotion_mode": "text",
+       "c_emo_text": "激动地、带着笑意"
+      }
+     },
+     {
+      "title": "慢速旁白",
+      "prompt": "夜色渐深，城市的光一盏盏熄灭，只剩下风穿过街道的声音。",
+      "params": {
+       "c_duration_factor": 0.8
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/upscale-kandinsky-sr2",
+   "ship": true,
+   "label": "图像超分 · 细节重建（1/2/4 倍）",
+   "short": "超分重建",
+   "kind": "upscale",
+   "tool": "image",
+   "workflow": "canvas/IMG-Upscale-KandinskySR2.json",
+   "note": "把已有图片放大 1/2/4 倍并重绘细节；只在图片节点上用。",
+   "description": "单节点扩散式超分：原图直接进超分节点，按 1/2/4 倍输出并重建纹理与边缘。节点自己吃整份权重（自带 VAE），不要提示词、也不要底图以外的素材。权重走占位符映射，换模型改 SIMPLE_MODEL_MAP。",
+   "tags": [
+    "超分",
+    "放大",
+    "细节重建",
+    "Kandinsky",
+    "本地"
+   ],
+   "mode": "image",
+   "capabilities": {
+    "ref_slots": {
+     "image": 1,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "params": {
+    "c_upscale_factor": {
+     "label": "放大倍数",
+     "type": "select",
+     "options": [
+      {
+       "value": "1",
+       "label": "1 倍（只重建细节，不放大）"
+      },
+      {
+       "value": "2",
+       "label": "2 倍"
+      },
+      {
+       "value": "4",
+       "label": "4 倍"
+      }
+     ],
+     "default": "4",
+     "hint": "相对原图的放大倍数：1 倍只重建细节不放大，4 倍最费显存也最容易出细节"
+    },
+    "c_creativity": {
+     "label": "创意强度",
+     "type": "number",
+     "min": 0,
+     "max": 8,
+     "step": 1,
+     "default": 4,
+     "hint": "0 最保守（只补边），8 最能加纹理；4 是模型自己的标定默认值"
+    }
+   },
+   "rev": "2026-12-18",
+   "default": false,
+   "recommended": false,
+   "inputs": {
+    "images": {
+     "label": "要放大的图片",
+     "max": 1,
+     "accept": "image",
+     "slots": [
+      "input_image"
+     ]
+    }
+   },
+   "cover": "/static/demo/img/song-beauty.webp"
+  },
+  {
+   "id": "builtin/vsr-kandinsky-sr2",
+   "ship": true,
+   "label": "视频超分（2/4 倍）",
+   "short": "视频超分",
+   "kind": "upscale",
+   "tool": "video",
+   "workflow": "canvas/VID-Upscale-KandinskyVSR2.json",
+   "aliases": [
+    "builtin/vsr-kandinsky-sr2-x2",
+    "builtin/vsr-kandinsky-sr2-x4"
+   ],
+   "note": "已停用（默认关闭）：官方视频超分节点包整段视频一次性进 VAE，16GB 显存卡上会爆显存；视频高清放大默认走 RelayVSR 2x，需要时可到「设置 → 画布工具」或 gen_catalog 覆盖重新启用。",
+   "description": "官方视频超分节点包（kandinsky6-sr）的独立超分链：源视频拆成帧、音频与帧率 → latent 放大器 + 超分 DiT 分块重绘 → 重新合成带音轨的视频。不需要提示词，也不需要生成模型与文本编码器。放大倍数是一个参数（2 档输出约 2.25 倍，4 档输出 4 倍），提交时同时落到 latent 放大器档位与超分节点收尾倍数两处，两处永远配套。权重走占位符映射；节点包与权重要自己装（ComfyUI Manager 搜 kandinsky6-sr）。 注意：整段视频一次性进 VAE 与时间注意力，长视频在 16GB 显存卡上会爆显存（Win 共享内存抖动导致整机卡死）；显存不够请改用「视频超分 · SeedVR2」。",
+   "tags": [
+    "超分",
+    "放大",
+    "视频",
+    "细节重建",
+    "本地"
+   ],
+   "mode": "video",
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 1,
+     "audio": 0
+    }
+   },
+   "params": {
+    "c_scale_factor": {
+     "label": "放大倍数",
+     "type": "select",
+     "options": [
+      {
+       "value": "2",
+       "label": "2 倍（输出约 2.25 倍）"
+      },
+      {
+       "value": "4",
+       "label": "4 倍"
+      }
+     ],
+     "default": "2",
+     "hint": "相对原视频的放大倍数；2 档输出约 2.25 倍，4 档最费显存。显存随输出像素×帧数涨：16GB 卡 512×288 两秒 2 档实测会 OOM，提交前会预检并提示切短/降档；输出帧数按分块对齐裁剪，成片可能略短"
+    },
+    "c_tiles_batch_size": {
+     "label": "分块批大小",
+     "type": "number",
+     "min": 1,
+     "max": 16,
+     "step": 1,
+     "default": 1,
+     "hint": "一次同时跑几块：调大更快也更吃显存，显存不够就调回 1"
+    }
+   },
+   "rev": "2026-12-18",
+   "default": false,
+   "recommended": false,
+   "inputs": {
+    "videos": {
+     "label": "要放大的视频",
+     "max": 1,
+     "accept": "video",
+     "slots": [
+      "source_video"
+     ]
+    }
+   },
+   "enabled": false,
+   "examples": {
+    "media": "/static/demo/video/upscale-sample-480p.mp4"
+   }
+  },
+  {
+   "id": "builtin/vsr-flashvsr",
+   "ship": true,
+   "label": "视频超分 · FlashVSR（快档，2/4 倍）",
+   "short": "视频超分",
+   "kind": "upscale",
+   "tool": "video",
+   "workflow": "canvas/VID-Upscale-FlashVSR.json",
+   "note": "速度优先的视频放大：流式扩散一步出片，显存不随时长涨；只在视频节点上用。",
+   "description": "FlashVSR 流式视频超分（第三方节点包 ComfyUI-FlashVSR_Ultra_Fast）：DiT 空间分块 + VAE 分块解码 + 解码前卸载，显存峰值低且不随视频时长增长，长视频友好。放大倍数 2 或 4（官方推荐 4 倍效果最好）；产物回到原帧率，音轨原样带过去。不需要提示词，也不需要文本编码器。权重是五件套（DiT、VAE、LQ 投影、TC 解码器、提示向量），放 models/FlashVSR/ 整套目录；装了 FlashVSR-v1.1 的把模板锁定值改成 FlashVSR-v1.1 即可。",
+   "tags": [
+    "超分",
+    "放大",
+    "视频",
+    "快速",
+    "FlashVSR",
+    "本地"
+   ],
+   "mode": "video",
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 1,
+     "audio": 0
+    }
+   },
+   "params": {
+    "c_scale_factor": {
+     "label": "放大倍数",
+     "type": "select",
+     "options": [
+      {
+       "value": "2",
+       "label": "2 倍"
+      },
+      {
+       "value": "4",
+       "label": "4 倍（官方推荐档）"
+      }
+     ],
+     "default": "2",
+     "hint": "相对原视频的放大倍数；4 倍细节最好但耗时约翻倍，2 倍最快"
+    }
+   },
+   "rev": "2026-12-18",
+   "default": false,
+   "recommended": false,
+   "inputs": {
+    "videos": {
+     "label": "要放大的视频",
+     "max": 1,
+     "accept": "video",
+     "slots": [
+      "source_video"
+     ]
+    }
+   },
+   "examples": {
+    "media": "/static/demo/video/upscale-sample-480p.mp4"
+   }
+  },
+  {
+   "id": "builtin/vsr-relayvsr-x2",
+   "ship": true,
+   "label": "视频超分 · RelayVSR 2x（均衡档）",
+   "short": "视频超分",
+   "kind": "upscale",
+   "tool": "video",
+   "workflow": "canvas/VID-Upscale-RelayVSR-X2.json",
+   "note": "画布默认视频超分（RelayVSR 2x）：只对每 15 帧过一次模型，Flash 解码器还原全部帧；倍数由权重文件决定（x2/x4 各一条模板，主模型与 Flash VAE 必须配对）。只在视频节点上用。",
+   "tags": [
+    "超分",
+    "放大",
+    "视频",
+    "RelayVSR",
+    "均衡",
+    "本地"
+   ],
+   "mode": "video",
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 1,
+     "audio": 0
+    }
+   },
+   "params": {
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "default": 42
+    }
+   },
+   "inputs": {
+    "videos": {
+     "slots": [
+      "source_video"
+     ],
+     "label": "要放大的视频",
+     "max": 1,
+     "accept": "video"
+    }
+   },
+   "rev": "2026-12-18",
+   "description": "RelayVSR 2 倍视频超分（ComfyUI 0.49+ 原生 RelayVSRConditioning/VSRDecode 节点）：只有每第 15 帧真正过模型采样，其余帧由 Flash 解码器按低清帧还原，所以速度与显存都很克制；倍数由权重文件决定，x2 主模型 + x2 Flash VAE 配对锁定。不需要提示词，也不需要文本编码器。",
+   "default": true,
+   "recommended": true,
+   "examples": {
+    "media": "/static/demo/video/upscale-sample-480p.mp4"
+   }
+  },
+  {
+   "id": "builtin/vsr-relayvsr-x4",
+   "ship": true,
+   "label": "视频超分 · RelayVSR 4x（大倍档）",
+   "short": "视频超分",
+   "kind": "upscale",
+   "tool": "video",
+   "workflow": "canvas/VID-Upscale-RelayVSR-X4.json",
+   "note": "视频超分 RelayVSR 4x（大倍档）：只对每 15 帧过一次模型，Flash 解码器还原全部帧；倍数由权重文件决定（与 2x 各用一套配对权重）。只在视频节点上用。",
+   "tags": [
+    "超分",
+    "放大",
+    "视频",
+    "RelayVSR",
+    "大倍",
+    "本地"
+   ],
+   "mode": "video",
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 1,
+     "audio": 0
+    }
+   },
+   "params": {
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "default": 42
+    }
+   },
+   "inputs": {
+    "videos": {
+     "slots": [
+      "source_video"
+     ],
+     "label": "要放大的视频",
+     "max": 1,
+     "accept": "video"
+    }
+   },
+   "rev": "2026-12-18",
+   "description": "RelayVSR 4 倍视频超分（ComfyUI 0.49+ 原生节点）：与 2x 版同一条链，仅换 4x 主模型 + 4x Flash VAE 权重；官方推荐 4 倍档，细节保留最好。不需要提示词，也不需要文本编码器。",
+   "default": false,
+   "recommended": true,
+   "examples": {
+    "media": "/static/demo/video/upscale-sample-480p.mp4"
+   }
+  },
+  {
+   "id": "builtin/vsr-seedvr2",
+   "ship": true,
+   "label": "视频超分 · SeedVR2（2/4 倍）",
+   "short": "视频超分",
+   "kind": "upscale",
+   "tool": "video",
+   "workflow": "canvas/VID-Upscale-SeedVR2.json",
+   "note": "把已有视频放大 2 倍或 4 倍并重建细节，音轨原样带过去；只在视频节点上用。",
+   "description": "SeedVR2 原生视频超分（ComfyUI 自带 SeedVR2 节点，3B int8 底模）：整段视频按空闲显存自动切成带重叠的时间块，逐块一步修复后交叉淡化合并；VAE 编解码也分块，16GB 显存卡也能整段跑完。倍数是一个参数（2 倍 / 4 倍），权重走占位符映射；不需要提示词，也不需要文本编码器。",
+   "tags": [
+    "超分",
+    "放大",
+    "视频",
+    "细节重建",
+    "SeedVR2",
+    "本地"
+   ],
+   "mode": "video",
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 1,
+     "audio": 0
+    }
+   },
+   "params": {
+    "c_scale_factor": {
+     "label": "放大倍数",
+     "type": "select",
+     "options": [
+      {
+       "value": "2",
+       "label": "2 倍"
+      },
+      {
+       "value": "4",
+       "label": "4 倍"
+      }
+     ],
+     "default": "2",
+     "hint": "相对原视频的放大倍数；2 倍最常用，4 倍输出像素多 4 倍、耗时长很多"
+    }
+   },
+   "rev": "2026-12-17",
+   "default": false,
+   "recommended": false,
+   "inputs": {
+    "videos": {
+     "label": "要放大的视频",
+     "max": 1,
+     "accept": "video",
+     "slots": [
+      "source_video"
+     ]
+    }
+   },
+   "examples": {
+    "media": "/static/demo/video/upscale-sample-480p.mp4"
+   }
+  },
+  {
+   "id": "builtin/krea2-character",
+   "ship": true,
+   "label": "KREA2人物资产流",
+   "short": "KREA2-人物",
+   "kind": "image",
+   "workflow": "canvas/IMG-Krea2-character.json",
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "default": "",
+     "hint": "主提示词：描述人物外貌、服饰、构图与光影"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "hint": "-1 = 每次随机；正数可复现"
+    },
+    "aspect_ratio": {
+     "label": "画面比例",
+     "type": "select",
+     "default": "9:16 (Portrait Widescreen)",
+     "options": [
+      "16:9 (Widescreen)",
+      "9:16 (Portrait Widescreen)",
+      "1:1 (Square)",
+      "4:3 (Standard)",
+      "3:4 (Portrait Standard)",
+      "21:9 (Ultrawide)",
+      "2:3 (Portrait Photo)",
+      "3:2 (Photo)"
+     ]
+    },
+    "megapixels": {
+     "label": "百万像素",
+     "type": "number",
+     "default": 1,
+     "min": 0.1,
+     "max": 4,
+     "step": 0.1
+    }
+   },
+   "note": "人物资产流：保身材与风格双 LoRA 链，竖版 9:16 出人物立绘（文生图，不吃参考图）。",
+   "description": "Krea2 raw 底模 + turbo 采样，天魔-身材 / 风情万种-风格 LoRA + 文本融合 LoRA，末段 SeedVR2 高清修复。模板里的 LoadImage 无消费者，参考图不生效，故不声明参考槽。",
+   "tags": [
+    "生图",
+    "Krea2",
+    "人物"
+   ],
+   "mode": "image",
+   "modes": [
+    "t2i",
+    "text"
+   ],
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "rev": "2026-12-13",
+   "default": false,
+   "recommended": true,
+   "cover": "/static/demo/img/veiled-lady.webp",
+   "examples": {
+    "prompts": [
+     {
+      "title": "风中抚纱 · 帷帽素衣",
+      "prompt": "半身侧影，一位二十岁出头的东方古典美人，清雅淡妆，细淡远山眉，眼尾微挑，唇形小巧、点一点淡朱红胭脂，皮肤白皙细腻、带真实毛孔与绒毛，神情安静克制；乌黑长发在脑后低挽成圆润发髻，鬓边几缕细碎发丝被微风轻轻拂起；头戴一顶宽檐细竹编斗笠式帷帽，帽檐薄而毛糙，帽檐边缘垂下轻薄的米色薄纱；身穿月白偏米色的暗花罗立领素衣，立领挺括，领口绣极淡的同色折枝纹，衣料在光下隐约透出细密罗纹。一阵侧风把帽下垂着的米色薄纱掀向画面右侧，薄纱半透明地拂过她的脸颊与肩头，帽檐在额上投下浅影；她微微侧头，目光望向画面右前方，双手抬起在胸前轻轻拢住被风吹起的纱边，露出立领上的同色折枝绣线。背景是均匀的灰青色天幕，人物偏画面左侧，画面右侧与上方留出大片空白；柔和侧逆光从右后方照来，薄纱边缘与发丝泛出淡淡暖光。85mm 镜头，浅景深，真人古装电影剧照，宋式极简留白美学，低饱和天青与月白配色，写实竹编、薄纱与丝绸织物纹理，细腻胶片颗粒，no text, no watermark."
+     },
+     {
+      "title": "茶席焚香 · 执建盏",
+      "prompt": "半身人像，二十岁出头的宋代年轻女子，清瘦的鹅蛋脸，肤色素白里透一点冷，细长而淡的远山眉，细长杏眼、眼尾平收、眼睑低垂，鼻梁秀挺、鼻头小巧，薄唇只点一层极淡的朱红唇脂，眉目素净不施浓妆，眉心点一粒极小的朱红圆点（淡朱砂花钿），神情安静克制；乌黑长发尽数向上梳起，在头顶偏后绾成一个光洁饱满的宋代高髻，额前发际线干净利落，发髻上没有任何梳子、头箍或冠，只斜插一支素银细钗（钗头一朵小小的素银梅花），鬓边簪一小朵素白绢花，耳垂一对小珍珠耳铛，鬓角只留几缕细碎绒发；内着素白罗抹胸，外罩一件天青色暗花罗对襟窄袖褙子，领缘与袖口镶一道浅赭色缂丝领抹、上面绣着稀疏的折枝小花，襟前垂一条浅赭色丝绦，料子轻薄垂坠、暗花罗纹隐约可见。她跪坐在一张宋代黑漆矮茶案前，上身微微前倾，双手捧着一只黑釉兔毫建盏，盏中茶汤浮着细白沫，案上放一只青瓷小香炉，一缕青烟袅袅升起，旁边一只素瓷瓶斜插一枝白梅。她低垂眼睑看着盏中的茶，神情专注安静。背景是朦胧的木格窗与窗外摇曳的竹影，柔和侧光从画面右方照来，照亮半边脸颊与盏沿，另一侧落在淡影里。85mm 人像镜头，浅景深，真人古装电影剧照，宋式极简美学，低饱和天青、牙白与深褐配色，写实罗纱、建盏釉光与青烟，细腻胶片颗粒，no text, no watermark."
+     },
+     {
+      "title": "侧脸近景 · 竹编帷帽",
+      "prompt": "近距离侧脸特写，一位二十岁出头的东方古典美人，四分之三右侧脸，微微垂眸望向画面右下方，神情安静克制。她头戴一顶宽檐细竹编斗笠式帷帽，帽檐压到眉骨上方，帽檐边缘薄而毛糙，帽檐下垂一层米色薄纱；乌黑长发在脑后低挽成发髻，一束长发垂在颈后，鬓边几缕碎发被微风轻轻拂起。清雅淡妆，细淡远山眉，眼尾微挑，唇形小巧、点一点淡朱红胭脂，皮肤白皙细腻、带真实毛孔与绒毛。身穿月白偏米色的暗花罗立领素衣，立领挺括，领口绣极淡的同色小折枝纹，衣料在光下隐约透出细密罗纹。背景是均匀的灰青色纯色背景，画面右侧留出大片空白。柔和漫射自然光从左前方照来，脸颊与帽檐下过渡柔和，没有硬阴影。85mm 人像镜头，浅景深，真人古装电影剧照，宋式极简美学，低饱和天青与月白配色，写实竹编、薄纱与织物纹理，细腻胶片颗粒感，no text, no watermark."
+     }
+    ]
+   }
+  },
+  {
+   "id": "builtin/krea2-scene",
+   "ship": true,
+   "label": "KREA2场景资产流",
+   "short": "KREA2-场景",
+   "kind": "image",
+   "workflow": "canvas/IMG-Krea2-scene.json",
+   "params": {
+    "prompt": {
+     "label": "提示词",
+     "type": "text",
+     "default": "",
+     "hint": "主提示词：描述场景空间、光影与氛围"
+    },
+    "seed": {
+     "label": "随机种子",
+     "type": "number",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "step": 1,
+     "hint": "-1 = 每次随机；正数可复现"
+    },
+    "aspect_ratio": {
+     "label": "画面比例",
+     "type": "select",
+     "default": "16:9 (Widescreen)",
+     "options": [
+      "16:9 (Widescreen)",
+      "9:16 (Portrait Widescreen)",
+      "1:1 (Square)",
+      "4:3 (Standard)",
+      "3:4 (Portrait Standard)",
+      "21:9 (Ultrawide)",
+      "2:3 (Portrait Photo)",
+      "3:2 (Photo)"
+     ]
+    },
+    "megapixels": {
+     "label": "百万像素",
+     "type": "number",
+     "default": 1,
+     "min": 0.1,
+     "max": 4,
+     "step": 0.1
+    }
+   },
+   "note": "场景资产流：MJ 风格滤镜 + Afterlight 氛围链，宽幅 16:9 出场景图（文生图，不吃参考图）。",
+   "description": "Krea2 raw 底模 + turbo 采样，MJ-风格滤镜 / Afterlight LoRA + 文本融合 LoRA，末段 SeedVR2 高清修复。模板里的 LoadImage 无消费者，参考图不生效，故不声明参考槽。",
+   "tags": [
+    "生图",
+    "Krea2",
+    "场景"
+   ],
+   "mode": "image",
+   "modes": [
+    "t2i",
+    "text"
+   ],
+   "capabilities": {
+    "ref_slots": {
+     "image": 0,
+     "video": 0,
+     "audio": 0
+    }
+   },
+   "rev": "2026-12-13",
+   "default": false,
+   "recommended": true,
+   "cover": "/static/demo/img/desert-caravan.webp",
+   "examples": {
+    "prompts": [
+     {
+      "title": "沙丘脚下驼队",
+      "prompt": "极远景，一座巨大的浅赭色沙丘占据画面中上部，沙丘迎风面的沙脊线起伏绵长，强风把沙粒吹成一道横贯画面的淡色尘雾，尘雾如纱幔般飘散。一队驼队沿着沙丘脚下的谷底自左向右缓行，只见细小的剪影与拉长的影子，几名旅人披着暗红斗篷走在队尾。画面上方保留大片浅米色天空留白。整体是浅驼色、米灰与淡赭色，低饱和，空气浑浊，柔和漫射光，强风氛围。长焦压缩感，真人实景般的电影剧照，史诗感，写实沙纹与飞尘，no text, no watermark."
+     },
+     {
+      "title": "低角度沙丘风纹",
+      "prompt": "极远景，低角度望向起伏的沙丘，风把沙丘表面的细沙吹成一道道斜向的白色沙雾纹理，在画面前景流动。远处沙丘脊线上，一队驼队与两名黑袍旅人排成细线自左向右行进，人物只占画面很小一部分，显得渺小而辽远。上半幅是浅米色天空与薄雾，大面积留白。整体是暖沙色、米白与淡灰，低饱和，晨昏柔和光，空气通透中带着细尘。长焦压缩感，真人实景般的电影剧照，史诗感，写实风纹与沙粒，no text, no watermark."
+     },
+     {
+      "title": "风陵渡口 · 雪夜外景",
+      "prompt": "风雪夜的黄河渡口古客栈外景，16:9 宽银幕全景空镜。鹅毛大雪纷飞，天地苍茫，一座两层木构老客栈立于渡口岸边土坡上，飞檐与屋顶积雪厚重，门楣挂着一块字迹模糊不可辨的旧木匾，门前一盏暖黄纸灯笼在风雪中摇晃，窗棂透出温暖昏黄的火光与酒气蒸腾的暖意；远处是结着薄冰的浑黄河面与停泊的木渡船，隐约桅杆和缆绳，黑沉沉的雪夜天空压着低云。冷暖强烈对比：屋内暖橙火光与灯笼暖黄（2700K–3200K）对比屋外冷蓝雪光（5600K–6500K）。徐克《新龙门客栈》式古装武侠电影质感，大地暖调与冷蓝夜色碰撞，金沙/朱砂/墨绿/米白/瓦黛配色，高对比、逆光金尘与飞雪、水墨烟霞、金轮廓光，35mm 胶片颗粒，电影级写实摄影。不要任何文字招牌，不要可辨认的字，不要现代物品，不要人物特写。"
+     }
+    ]
+   }
+  }
+ ]
 }

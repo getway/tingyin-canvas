@@ -1,0 +1,337 @@
+{
+  "spec_version": 2,
+  "title": "音色设计 · H3（音色描述生成对应音色）",
+  "workflow": "canvas/AUDIO-VoiceDesign-H3.json",
+  "profile": "full",
+  "custom_quota": 2,
+  "expose_extra": [],
+  "outputs": {
+    "primary": {
+      "node": "9",
+      "kind": "audio"
+    },
+    "all": [
+      {
+        "node": "9",
+        "kind": "audio"
+      }
+    ],
+    "routes": [
+      {
+        "node": "9",
+        "kind": "audio",
+        "role": "primary",
+        "label": "试音",
+        "stage": 1,
+        "depth": 1,
+        "only": 1
+      }
+    ]
+  },
+  "locked": [
+    {
+      "node": "1",
+      "input": "unet_name",
+      "value": "model-weights-3.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "1",
+      "input": "weight_dtype",
+      "value": "default",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "2",
+      "input": "clip_name",
+      "value": "model-continuum-clip.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "2",
+      "input": "type",
+      "value": "minimax",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "2",
+      "input": "device",
+      "value": "default",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "3",
+      "input": "vae_name",
+      "value": "model-vae-2.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "4",
+      "input": "vae_name",
+      "value": "model-vae-1.safetensors",
+      "reason": "模型/资产文件名，改动即换底模"
+    },
+    {
+      "node": "5",
+      "input": "voice_mode",
+      "value": "described_voice",
+      "reason": "本应用唯一用途就是按描述造音色；reference_voice 是音色克隆那条路，不在这里开放"
+    },
+    {
+      "node": "5",
+      "input": "speaker_id",
+      "value": "speaker_1",
+      "reason": "单音色一次一像；多说话人要改链路结构，不是参数"
+    },
+    {
+      "node": "5",
+      "input": "rights_confirmed",
+      "value": true,
+      "reason": "described_voice 无真人参考音，权限确认对纯描述路径恒成立"
+    },
+    {
+      "node": "5",
+      "input": "reference_start_seconds",
+      "value": 0.0,
+      "reason": "无参考音频路径，参考截取窗口不生效"
+    },
+    {
+      "node": "5",
+      "input": "reference_duration_seconds",
+      "value": 0.0,
+      "reason": "无参考音频路径，参考截取窗口不生效"
+    },
+    {
+      "node": "5",
+      "input": "highpass_60hz",
+      "value": true,
+      "reason": "60Hz 以下隆隆声滤除属试音链保真基线，实测关掉低频浑浊"
+    },
+    {
+      "node": "5",
+      "input": "peak_limit_minus_3_dbfs",
+      "value": true,
+      "reason": "-3dBFS 峰值限制属试音链保真基线，关掉偶发削波爆音"
+    },
+    {
+      "node": "6",
+      "input": "language",
+      "value": "Chinese",
+      "reason": "试音台词与音色描述都按中文口语调校；多语种台词另行验证，不默认开放"
+    },
+    {
+      "node": "6",
+      "input": "chunking",
+      "value": "single_segment",
+      "reason": "单段试音一次渲染出完整一句；language_aware 分段属长文链路，试音用不上"
+    },
+    {
+      "node": "7",
+      "input": "segment_index",
+      "value": 0,
+      "reason": "试音只有一段，多段衔接属长文链路"
+    },
+    {
+      "node": "7",
+      "input": "resolution",
+      "value": 32,
+      "reason": "32 属语音渲染保真基线，调低音质发闷，调高无收益纯耗时"
+    },
+    {
+      "node": "7",
+      "input": "sampler_name",
+      "value": "res_multistep",
+      "reason": "采样器属采样链实现细节，调整会破坏音质基线"
+    },
+    {
+      "node": "7",
+      "input": "scheduler",
+      "value": "simple",
+      "reason": "调度器属采样链实现细节，调整会破坏音质基线"
+    },
+    {
+      "node": "7",
+      "input": "shift_video",
+      "value": 12.0,
+      "reason": "噪声位移属采样链实现细节，调整会破坏音质基线"
+    },
+    {
+      "node": "7",
+      "input": "shift_audio",
+      "value": 3.0,
+      "reason": "噪声位移属采样链实现细节，调整会破坏音质基线"
+    },
+    {
+      "node": "7",
+      "input": "trim_mode",
+      "value": "conservative_energy",
+      "reason": "conservative_energy 按能量保守修剪首尾静音，实测比 none 尾音干净"
+    },
+    {
+      "node": "7",
+      "input": "verify_mode",
+      "value": "off",
+      "reason": "ASR 相似度校验要多载一个 ASR 模型、耗时翻倍；试音场景人耳就是校验"
+    },
+    {
+      "node": "7",
+      "input": "asr_model_directory",
+      "value": "",
+      "reason": "verify_mode=off 时不加载 ASR，目录无意义"
+    },
+    {
+      "node": "7",
+      "input": "asr_language",
+      "value": "auto",
+      "reason": "verify_mode=off 时不生效，保持默认"
+    },
+    {
+      "node": "7",
+      "input": "min_similarity",
+      "value": 0.85,
+      "reason": "verify_mode=off 时不生效，保持默认"
+    },
+    {
+      "node": "7",
+      "input": "unload_asr_after_verify",
+      "value": true,
+      "reason": "verify_mode=off 时不生效，保持默认"
+    },
+    {
+      "node": "7",
+      "input": "speaker_check_mode",
+      "value": "off",
+      "reason": "说话人一致性校验属克隆验收链路；音色本就是新造的，没有对照基准"
+    },
+    {
+      "node": "7",
+      "input": "speaker_model_directory",
+      "value": "",
+      "reason": "speaker_check_mode=off 时不加载模型，目录无意义"
+    },
+    {
+      "node": "7",
+      "input": "min_speaker_similarity",
+      "value": 0.86,
+      "reason": "speaker_check_mode=off 时不生效，保持默认"
+    },
+    {
+      "node": "7",
+      "input": "unload_speaker_after_verify",
+      "value": true,
+      "reason": "speaker_check_mode=off 时不生效，保持默认"
+    },
+    {
+      "node": "7",
+      "input": "peak_limit_dbfs",
+      "value": -1.0,
+      "reason": "-1dBFS 出口峰值限制属成片保真基线，再抬会削波"
+    },
+    {
+      "node": "7",
+      "input": "release_policy",
+      "value": "clear_execution_cache",
+      "reason": "跑完清执行缓存是本机显存基线策略；保留缓存只对连续多段有利"
+    },
+    {
+      "node": "9",
+      "input": "filename_prefix",
+      "value": "audio/VoiceDesign-H3",
+      "reason": "输出解析依赖固定设置"
+    },
+    {
+      "node": "9",
+      "input": "quality",
+      "value": "V0",
+      "reason": "试音要二次进视频/克隆链路，中间产物不压码率"
+    }
+  ],
+  "standard": [
+    {
+      "var": "prompt",
+      "node": "5",
+      "input": "voice_description",
+      "scale": {
+        "kind": "identity"
+      }
+    },
+    {
+      "var": "seed",
+      "node": "7",
+      "input": "seed",
+      "scale": {
+        "kind": "identity"
+      }
+    }
+  ],
+  "custom": [
+    {
+      "id": "c_speech_text",
+      "node": "6",
+      "input": "text",
+      "type": "text",
+      "label": "试音台词",
+      "default": "大家好，写一段音色描述，就能生成属于这个声音的试音。",
+      "reason": "台词是试音的显示内容，与音色描述（prompt）语义不同；标准变量表没有第二个文本槽，落 custom 面板"
+    },
+    {
+      "id": "c_emotion",
+      "node": "6",
+      "input": "emotion",
+      "type": "text",
+      "label": "情绪",
+      "default": "neutral",
+      "reason": "情绪词由节点枚举自由输入（neutral/happy/sad/angry…），标准变量表里没有对应量纲"
+    },
+    {
+      "id": "c_emotion_intensity",
+      "node": "6",
+      "input": "emotion_intensity",
+      "type": "float",
+      "label": "情绪强度",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05,
+      "reason": "情绪强度是 0-1 连续量，与情绪词配对使用，标准变量表里没有对应量纲"
+    },
+    {
+      "id": "c_space",
+      "node": "6",
+      "input": "space",
+      "type": "enum",
+      "label": "收音距离",
+      "default": "studio",
+      "options": ["studio", "close", "across_table", "living_room", "bedside", "stage"],
+      "reason": "收音空间感是枚举选择，影响混响与距离感，标准变量表里没有对应量纲"
+    },
+    {
+      "id": "c_render_seconds",
+      "node": "7",
+      "input": "render_seconds",
+      "type": "float",
+      "label": "试音时长（秒）",
+      "default": 8.5,
+      "min": 5.17,
+      "max": 15.08,
+      "step": 0.1,
+      "reason": "单次渲染窗口是显存/时长的显式权衡，标准时长量纲（duration_seconds）语义是视频时长，不混用"
+    }
+  ],
+  "fields": [
+    {
+      "id": "f_voice_description",
+      "node": "5",
+      "input": "voice_description",
+      "name": "音色描述（年龄性别/音色质感/语速语气/收音方式）",
+      "type": "textarea",
+      "default": "22岁中国女性，音调中偏高，音色清亮偏冷带一点气声，句尾轻微沙哑，吐字清晰略松弛，语速自然、句间有细微停顿，近距离贴麦收音，标准普通话",
+      "min": null,
+      "max": null,
+      "step": null,
+      "options": [],
+      "bind_prompt": true
+    }
+  ],
+  "mini_cards": {}
+}

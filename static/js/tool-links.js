@@ -221,6 +221,14 @@
           seed: params.seed === undefined ? '' : params.seed
         }
       };
+      /* 失败卡上的「重试」要能原样再提交：body 跟着占位卡落盘（__mt.resubmitDerived
+         读取 pending.retry），刷新后仍然点得动；不重开工具弹窗、不新建第二张卡。 */
+      var retrySpec = { url: '/api/gen/tasks', body: body, kind: accept,
+                        label: resultLabel, detail: detail };
+      if (holder) {
+        holder.pending = holder.pending || {};
+        holder.pending.retry = retrySpec;
+      }
       return fetch('/api/gen/tasks', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -237,7 +245,7 @@
            否则那张「排队中」的卡会变成永远空着的壳 */
         if (holder) {
           holder.pending = { label: resultLabel, taskId: task.task_id, t0: Date.now(),
-                             kind: accept, detail: detail };
+                             kind: accept, detail: detail, retry: retrySpec };
           var hh = h3();
           if (hh && hh.scheduleSave) { try { hh.scheduleSave(); } catch (e) { } }
         }
@@ -281,7 +289,8 @@
         var m2 = window.__mt;
         if (holder && m2 && typeof m2.markFailed === 'function') {
           try {
-            m2.markFailed(holder, resultLabel, err && err.message ? err.message : err, detail);
+            m2.markFailed(holder, resultLabel, err && err.message ? err.message : err,
+                          detail, retrySpec);
           } catch (e) { dropHolder(); }
         } else {
           dropHolder();
@@ -357,10 +366,28 @@
       tiers_kind: cand.tiers_kind || binding.tiers_kind || '',
       tiers_param: cand.tiers_param || binding.tiers_param || '',
       tier_labels: cand.tier_labels || binding.tier_labels || {},
+      tier_range: cand.tier_range || null,
+      knobs: Array.isArray(cand.knobs) ? cand.knobs : [],
       tip: String(binding.tip || ''),
       /* 绑定那条 = 默认；候选里来的就是「还能选的工作流」 */
       bound: cand.bound === undefined ? true : !!cand.bound
     };
+  }
+
+  /* 一条槽位自带的候选（目录里能干这活的工作流），绑定那条排最前。
+     绑定只是默认值，不是唯一能跑的那条：换绑不会把别的应用藏起来。 */
+  function slotViews(binding) {
+    var out = [], seen = {};
+    var list = (binding && binding.candidates && binding.candidates.length)
+      ? binding.candidates : [null];
+    list.forEach(function (cand) {
+      var view = viewOf(binding, cand);
+      if (!view.id || seen[view.id]) return;
+      seen[view.id] = view;
+      out.push(view);
+    });
+    out.sort(function (a, b) { return (b.bound ? 1 : 0) - (a.bound ? 1 : 0); });
+    return out;
   }
 
   /* 一个分组里**现在能跑**的全部工作流：各槽位带来的候选合并、按应用去重。
@@ -370,11 +397,7 @@
   function viewsOf(group) {
     var out = [], seen = {};
     byGroup(group).forEach(function (binding) {
-      var list = (binding.candidates && binding.candidates.length)
-        ? binding.candidates : [null];
-      list.forEach(function (cand) {
-        var view = viewOf(binding, cand);
-        if (!view.id) return;
+      slotViews(binding).forEach(function (view) {
         var got = seen[view.id];
         if (got) {
           /* 同一应用同时出现在两条槽位的候选里时留哪一份：
@@ -543,6 +566,37 @@
     });
   }
 
+  /* 槽位级两级入口（视频高清放大）：先按这条槽位自己的候选选工作流，再问档位。
+     与 pickGroup 的差别只在候选范围 —— 只看这一条槽位，不把同分组的其它工具混进来。
+     只有一条候选时不弹窗，直接进档位 / 直接跑（与 pickAndRun 同一条路）。 */
+  function pickSlot(slotId, nodeRef, opts) {
+    opts = opts || {};
+    return load().then(function () {
+      var binding = get(slotId);
+      var bad = bindError(binding);
+      if (bad) throw new Error(bad);
+      var views = slotViews(binding);
+      if (!views.length) {
+        throw new Error(opts.empty || ('「' + binding.label + '」还没有可用的工作流：去「设置 → 画布工具」选一个'));
+      }
+      if (views.length === 1) return askTier(views[0], nodeRef, opts);
+      var items = views.map(function (view) {
+        return { label: appName(view), meta: describe(view) };
+      });
+      var ask = window.siteChoose
+        ? window.siteChoose({
+          title: opts.title || ('选一条工作流 · ' + binding.label),
+          message: opts.message || '每一条是目录里能干这活的一条工作流（默认那条排最前）；有倍数档的在选完后再挑。',
+          items: items
+        })
+        : Promise.resolve(0);
+      return ask.then(function (idx) {
+        if (idx === null || idx === undefined) return null;
+        return askTier(views[idx] || views[0], nodeRef, opts);
+      });
+    });
+  }
+
   /* 不吃提示词的应用（**模型 id** → 产物 kind）：给存量节点补写 `promptless` 用。
      判据只认后端候选上的 `needs_prompt`（`tool_links_tiers._candidate()` 按「这条
      工作流的参数里有没有 prompt」算），前端不另立名单 —— 名单抄一份就会有「后端
@@ -567,8 +621,11 @@
     get: get,
     run: run,
     byGroup: byGroup,
+    viewsOf: viewsOf,
+    resultLabelOf: resultLabelOf,
     pickAndRun: pickAndRun,
     pickGroup: pickGroup,
+    pickSlot: pickSlot,
     describe: describe,
     appName: appName,
     tierLabel: tierLabel,

@@ -16,7 +16,8 @@
   var $$ = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
   var KIND_LABEL = { image: '图片', video: '视频', audio: '音频' };
 
-  var state = { models: [], broken: [], filter: '', editing: null, busy: false };
+  var state = { models: [], broken: [], filter: '', search: '', category: '',
+                editing: null, editDirty: false, busy: false };
 
   /* 从模型应用页的「编辑」跳过来：?edit=<model id> 直接开那张弹窗 */
   var editWanted = new URLSearchParams(location.search).get('edit') || '';
@@ -81,6 +82,10 @@
           encodeURIComponent('model|' + model.id) + '" title="决定哪些参数开放给用户调">参数</a>' +
         '<a class="btn mini ghost" href="/model-app?id=' +
           encodeURIComponent(model.id) + '" title="用这个模型跑一次">试跑</a>' +
+        '<button class="btn mini ghost" type="button" data-act="trial" ' +
+          'title="小尺寸组装+模型映射体检，不提交生成、不占执行端">试运行小样</button>' +
+        '<button class="btn mini ghost" type="button" data-act="duplicate" ' +
+          'title="复制工作流与契约成独立副本（默认下线）">复制</button>' +
         '<button class="btn mini" type="button" data-act="export" ' +
           'title="切到导出并生成 ComfyUI 的 API 工作流">导出到 ComfyUI</button>' +
         '<button class="btn mini ghost" type="button" data-act="edit">编辑</button>' +
@@ -89,12 +94,36 @@
     '</article>';
   }
 
+  function syncCategories() {
+    var sel = $('#wmCategory');
+    if (!sel) return;
+    var cats = {};
+    state.models.forEach(function (m) {
+      (m.tags || []).forEach(function (t) { if (t) cats[t] = 1; });
+    });
+    var current = state.category;
+    sel.innerHTML = '<option value="">全部分类</option>' +
+      Object.keys(cats).sort().map(function (c) {
+        return '<option value="' + esc(c) + '"' +
+          (c === current ? ' selected' : '') + '>' + esc(c) + '</option>';
+      }).join('');
+    if (current && !cats[current]) state.category = '';
+  }
+
   function render() {
     var list = $('#wmList');
     if (!list) return;
+    syncCategories();
+    var q = state.search.trim().toLowerCase();
     var rows = state.models.filter(function (model) {
-      if (!state.filter) return true;
-      return String(model.kind || '').indexOf(state.filter) === 0;
+      if (state.filter && String(model.kind || '').indexOf(state.filter) !== 0)
+        return false;
+      if (state.category && (model.tags || []).indexOf(state.category) < 0)
+        return false;
+      if (!q) return true;
+      var hay = [model.id, model.label, model.title, model.description, model.kind,
+                 (model.tags || []).join(' ')].join(' ').toLowerCase();
+      return hay.indexOf(q) >= 0;
     });
     var html = '';
     if (state.broken.length) {
@@ -175,6 +204,7 @@
 
   function openEdit(model) {
     state.editing = model;
+    state.editDirty = false;
     $('#wmLabel').value = model.label || model.id;
     $('#wmTags').value = tagsOf(model).join(', ');
     $('#wmDesc').value = model.description || '';
@@ -182,8 +212,19 @@
     setTimeout(function () { $('#wmLabel').focus(); }, 20);
   }
 
-  function closeEdit() {
+  async function closeEdit(force) {
+    if (!force && state.editDirty) {
+      var ok = window.siteConfirm
+        ? await window.siteConfirm({
+          title: '有未保存的修改',
+          message: '模板信息改过还没保存，放弃这些修改吗？',
+          okText: '放弃修改', danger: true
+        })
+        : confirm('模板信息改过还没保存，放弃这些修改吗？');
+      if (!ok) return;
+    }
     state.editing = null;
+    state.editDirty = false;
     $('#wmEditModal').hidden = true;
   }
 
@@ -204,7 +245,8 @@
           description: ($('#wmDesc').value || '').trim()
         })
       });
-      closeEdit();
+      state.editDirty = false;
+      closeEdit(true);
       await load();
       notify();
       toast('已保存');
@@ -212,6 +254,59 @@
       toast('保存失败：' + err.message, true);
     } finally {
       btn.disabled = false;
+    }
+  }
+
+  /* ---------------- 复制 / 试运行小样 ---------------- */
+
+  async function duplicateModel(model) {
+    try {
+      var out = await api('/api/gen/models/' + encodeURIComponent(model.id) +
+                          '/duplicate', { method: 'POST' });
+      await load();
+      notify();
+      toast('已复制为「' + ((out.model || {}).label || (out.model || {}).id) +
+            '」，默认下线，改好参数再上线');
+    } catch (err) {
+      toast('复制失败：' + err.message, true);
+    }
+  }
+
+  async function trialModel(model) {
+    try {
+      var out = await api('/api/gen/models/' + encodeURIComponent(model.id) +
+                          '/trial', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ params: {} })
+      });
+      var lines = [];
+      if (out.ok) {
+        lines.push('组装成功：' + out.node_count + ' 个节点，小样参数 ' +
+          Object.keys(out.vars || {}).map(function (k) {
+            return k + '=' + out.vars[k];
+          }).join('、'));
+      } else {
+        lines.push('组装失败：' + (out.error || '未知原因'));
+      }
+      if ((out.unmatched_models || []).length) {
+        lines.push('未命中模型：' + out.unmatched_models.join('、') +
+                   '（去导入页模型映射里选替代）');
+      } else if (out.model_map && out.model_map.checked) {
+        lines.push('模型清单全部命中');
+      } else {
+        lines.push('执行端未连上，模型清单未核对');
+      }
+      lines.push('这是试运行小样：没有提交生成、不占执行端。');
+      if (window.siteConfirm) {
+        await window.siteConfirm({
+          title: '试运行小样 · ' + (model.label || model.id),
+          message: lines[0], note: lines.slice(1).join('\n'), okText: '知道了'
+        });
+      } else {
+        alert(lines.join('\n'));
+      }
+    } catch (err) {
+      toast('试运行失败：' + err.message, true);
     }
   }
 
@@ -257,6 +352,30 @@
       if (btn.dataset.act === 'export') exportModel(model);
       else if (btn.dataset.act === 'edit') openEdit(model);
       else if (btn.dataset.act === 'remove') removeModel(model);
+      else if (btn.dataset.act === 'duplicate') duplicateModel(model);
+      else if (btn.dataset.act === 'trial') trialModel(model);
+    });
+
+    var search = $('#wmSearch');
+    if (search) search.addEventListener('input', function () {
+      state.search = search.value || '';
+      render();
+    });
+    var category = $('#wmCategory');
+    if (category) category.addEventListener('change', function () {
+      state.category = category.value || '';
+      render();
+    });
+    ['wmLabel', 'wmTags', 'wmDesc'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener('input', function () {
+        state.editDirty = true;
+      });
+    });
+    window.addEventListener('beforeunload', function (event) {
+      if (!state.editDirty) return;
+      event.preventDefault();
+      event.returnValue = '模板信息改过还没保存';
     });
 
     $('#wmList').addEventListener('change', function (event) {
@@ -274,8 +393,8 @@
       if (btn) btn.click();
     });
 
-    $('#wmEditClose').addEventListener('click', closeEdit);
-    $('#wmEditCancel').addEventListener('click', closeEdit);
+    $('#wmEditClose').addEventListener('click', function () { closeEdit(); });
+    $('#wmEditCancel').addEventListener('click', function () { closeEdit(); });
     $('#wmEditSave').addEventListener('click', saveEdit);
     $('#wmEditModal').addEventListener('click', function (event) {
       if (event.target === $('#wmEditModal')) closeEdit();

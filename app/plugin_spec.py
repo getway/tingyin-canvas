@@ -582,13 +582,30 @@ def builtin_manifest(pid: str) -> dict:
             "contracts": {}, "vendor_presets": [], "builtin": True}
 
 
+_MANIFEST_CACHE: dict[str, tuple[float, dict]] = {}
+
+
 def manifest_of(pid: str) -> dict:
-    """读插件目录里的 manifest；损坏只记一笔并回退成最小可用对象。"""
+    """读插件目录里的 manifest；损坏只记一笔并回退成最小可用对象。
+
+    按文件 mtime 缓存：list_plugins/resolve 在一次提交里会被调上百次
+    （seed 上限逐节点查渠道），每次重读+全量校验 manifest 是秒级浪费。
+    """
     if pid in BUILTIN_IDS:
         return builtin_manifest(pid)
+    path = dir_of(pid) / MANIFEST
     try:
-        raw = json.loads((dir_of(pid) / MANIFEST).read_text(encoding="utf-8"))
-        return validate_manifest(raw, strict=False)
+        stamp = path.stat().st_mtime
+    except OSError:
+        stamp = -1.0
+    hit = _MANIFEST_CACHE.get(pid)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        result = validate_manifest(raw, strict=False)
+        _MANIFEST_CACHE[pid] = (stamp, result)
+        return result
     except (OSError, ValueError, UnicodeDecodeError, PluginError) as exc:
         diag.note("plugin_spec.manifest", exc, pid)
         return {"format": FORMAT, "version": VERSION, "id": pid, "appid": pid, "name": pid,

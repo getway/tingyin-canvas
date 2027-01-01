@@ -23,12 +23,12 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import agent_pipelines, config
+from . import agent_pipelines, config, film_lab
 
 BUILTIN_DIR = config.DATA_DIR / "prompt-skills"
 MAX_BODY = 6000           # 单条技能正文上限；超长说明该拆技能，不该塞进 system
 MAX_DESC = 300
-TARGETS = ("h3", "image")
+TARGETS = ("h3", "video", "image", "audio")
 TASKS = ("expand", "adapt", "translate", "polish")
 
 _FM_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
@@ -94,12 +94,16 @@ def parse_skill_md(text: str, fallback_id: str = "") -> dict[str, Any]:
     targets = _list(front.get("targets", ""))
     tasks = _list(front.get("tasks", ""))
     if targets:
-        # SKILL.md 按人类语言写 video/image；听音的 /api/prompt-tasks 内部把
-        # 视频载体叫 h3。不映射的话视频技能的 targets 会是空，自动匹配会把它
-        # 当成「通吃」，于是图片节点也会命中视频配方。
-        alias = {"video": "h3", "h3": "h3", "image": "image"}
-        mapped = [alias.get(x, x) for x in targets]
-        out["targets"] = [x for x in mapped if x in TARGETS]
+        # SKILL.md 按人类语言写 video/image/h3/audio；"video" 同时兼容通用视频与 H3 引擎
+        alias = {"video": "video", "h3": "h3", "image": "image", "audio": "audio"}
+        mapped: list[str] = []
+        for x in targets:
+            val = alias.get(x, x)
+            if val in TARGETS and val not in mapped:
+                mapped.append(val)
+            if x == "video" and "h3" not in mapped:
+                mapped.append("h3")
+        out["targets"] = mapped
     if tasks:
         out["tasks"] = [x for x in tasks if x in TASKS]
     for key in ("source", "origin"):
@@ -151,6 +155,10 @@ def all_skills() -> list[dict[str, Any]]:
         if row["id"] not in known:
             row["installed"] = False
             rows.append(row)
+            known.add(row["id"])
+    # 独立的按需配方不写入流程库，避免助手把长模板截断、逐轮重复拼接。
+    rows.extend(dict(r, installed=False, on_demand=True)
+                for r in film_lab.recipes() if r["id"] not in known)
     for row in rows:
         row.setdefault("installed", True)
         row.setdefault("targets", list(TARGETS))
@@ -170,7 +178,11 @@ def select(skill_id: str, target: str = "h3", task: str = "expand") -> dict[str,
     if not wanted:
         wanted = str(data.get("defaults", {}).get("skill") or "").strip()
     if wanted:
-        return next((row for row in rows if str(row.get("id") or "") == wanted), None)
+        selected = next((row for row in rows if str(row.get("id") or "") == wanted), None)
+        if selected or not str(skill_id or "").strip():
+            return selected
+        return next((r for r in all_skills() if r["id"] == wanted and r.get("on_demand")
+                     and target in r["targets"] and task in r["tasks"]), None)
     for row in rows:
         targets = row.get("targets")
         tasks = row.get("tasks")

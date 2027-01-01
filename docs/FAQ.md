@@ -20,7 +20,14 @@ python run.py --port 3300
 
 **Q：`run.py --check` 报缺 ffmpeg**
 
-画布合成、缩略图、口型音频窗要用它。不装会降级（部分功能不可用），装上并加进 PATH 即可。
+画布合成、缩略图、合并成片、口型音频窗要用它。程序会自动处理：
+
+- 启动时找不到就后台下载静态版到 `<数据根>/tools/ffmpeg/bin`（首次约几十 MB），装好后自动生效；
+- 也可手动触发：`python run.py --install-ffmpeg`（或 `POST /api/media/ffmpeg/install`）；
+- 已有安装就优先复用：放进 `tools/ffmpeg/bin`、加进 PATH，或设置 `SIMPLE_FFMPEG` / `SIMPLE_FFPROBE` / `SIMPLE_FFMPEG_DIR`；
+- 下载源访问不了时设置 `SIMPLE_FFMPEG_URL`（zip / tar.xz 地址，可多个用空格分隔）；完全不想自动下载设 `SIMPLE_FFMPEG_AUTOINSTALL=0`。
+
+自动安装状态与失败原因看 `python run.py --check` 的 ffmpeg 项或 `GET /api/media/ffmpeg`。
 
 **Q：打开是空白页 / 一直转圈**
 

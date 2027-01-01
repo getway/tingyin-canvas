@@ -42,7 +42,12 @@
       '#h3app.side-drop .h3-side-name{display:block;flex:1 1 auto;min-width:0;',
       'font-size:13px;letter-spacing:2.4px}',
       '#h3app.side-drop .h3-side-nodes{flex:1 1 auto;max-height:none;margin-top:0}',
-      '#h3app.side-drop .h3-side-top{gap:7px;padding:2px 4px 9px}',
+      /* 顶栏对齐（用户 2026-12-24「两边对齐」）：品牌行 30 + 面包屑行 26 = 右侧 .h3-top 的 56，
+         头部底线与顶栏底线齐平，画布/资产 tab 行落到 56 以下与画布区同高起算 */
+      '#h3app.side-drop .h3-side{padding-top:0}',
+      '#h3app.side-drop:not(.side-drop-fold) .h3-side-top{gap:7px;height:30px;padding:0 4px;',
+      'margin:0;border-bottom:0}',
+      '#h3app.side-drop .h3-side-top .h3-logo{width:26px;height:26px}',
 
       /* tab 显隐：画布=节点树，资产=内嵌素材面板 */
       '#h3app.side-drop.sdm-assets .h3-side-nodes{display:none}',
@@ -58,7 +63,7 @@
 
       /* 画布名 + tab */
       '.sdm-head{padding:0 2px 8px;border-bottom:1px solid var(--h3-line);margin-bottom:4px}',
-      '.sdm-crumb{display:flex;align-items:center;gap:6px;padding:2px 3px 8px;font-size:11px;',
+      '.sdm-crumb{display:flex;align-items:center;gap:6px;height:26px;padding:0 3px;font-size:11px;',
       'color:var(--h3-text-3)}',
       '.sdm-crumb b{color:var(--h3-text-2);font-weight:600;overflow:hidden;',
       'text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}',

@@ -22,7 +22,7 @@
     sources: null, ref: null, cat: null,
     design: { fields: {}, order: [], groups: [] },
     tab: 'vars', focusNode: '', role: 'all', search: '',
-    saved: null,
+    saved: null, snapshot: '', sourceValue: '',
     pick: { q: '', kind: '', idx: 0, items: [] },  // 来源选择器：搜索词 / 类型 / 高亮项
     zoom: 100,                 // 节点图缩放百分比（40~250）
     expand: {},                // 临时展开字段的卡片：定位到 CARD_LIMIT 之后的字段时用
@@ -292,6 +292,7 @@
   /* ------------------------------- 读取 ------------------------------- */
 
   async function loadPanel() {
+    state.sourceValue = $('#ppSource').value;
     var ref = refOf($('#ppSource').value);
     if (!ref) return;
     state.ref = ref;
@@ -327,6 +328,9 @@
         label: f.label || f.input,
         group: f.group || '',
         widget: f.widget || '',
+        min: f.min, max: f.max, step: f.step,
+        options: (f.options || []).slice(),
+        default: f.default,
         value: (f.raw_value !== null && f.raw_value !== undefined) ? f.raw_value : f.value,
         reason: f.mode === 'fixed' ? (f.reason || '') : '',
         hint: f.hint || ''
@@ -348,6 +352,39 @@
       fields: fields, order: order,
       groups: ((cat.ui || {}).groups || []).slice()
     };
+    state.snapshot = designJSON();
+    updateDirtyUI();
+  }
+
+  function designJSON() {
+    return JSON.stringify(state.design, function (key, value) {
+      return key.charAt(0) === '_' ? undefined : value;
+    });
+  }
+
+  function isDirty() {
+    return !!state.snapshot && designJSON() !== state.snapshot;
+  }
+
+  function updateDirtyUI() {
+    var btn = $('#ppSave');
+    if (!btn || btn.disabled) return;
+    var dirty = isDirty();
+    btn.textContent = dirty ? '保存到契约 • 未保存' : '保存到契约';
+    btn.classList.toggle('dirty', dirty);
+    btn.title = dirty ? '设计稿有未保存改动' : '';
+  }
+
+  async function confirmDiscard(action) {
+    if (!isDirty()) return true;
+    if (window.siteConfirm) {
+      return await window.siteConfirm({
+        title: '有未保存的改动',
+        message: '参数面板改过还没保存，' + action + '会丢掉这些改动。',
+        okText: '放弃改动', danger: true
+      });
+    }
+    return confirm('参数面板改过还没保存，' + action + '会丢掉这些改动，继续吗？');
   }
 
   function fieldOf(id) {
@@ -690,14 +727,33 @@
         '<input data-k="label" value="' + esc(d.label || f.label || f.input) + '" maxlength="40"></div>';
       body += '<div class="pp-field"><label>分组</label><select data-k="group">' +
         groupOptions(d.group || f.group || 'other') + '</select></div>';
-      if (isCustom) {
-        body += '<div class="pp-field pp-field-num"><label>范围</label>' +
-          '<input data-k="min" type="number" step="any" placeholder="min" value="' +
-          esc(d.min != null ? d.min : '') + '">' +
-          '<input data-k="max" type="number" step="any" placeholder="max" value="' +
-          esc(d.max != null ? d.max : '') + '">' +
-          '<input data-k="step" type="number" step="any" placeholder="step" value="' +
-          esc(d.step != null ? d.step : '') + '"></div>';
+      var widgets = [['', '自动'], ['text', '文本'], ['textarea', '多行文本'],
+        ['number', '数字/滑杆'], ['select', '下拉框'], ['switch', '开关'],
+        ['image', '图片槽'], ['video', '视频槽'], ['audio', '音频槽']];
+      body += '<div class="pp-field"><label>控件</label><select data-k="widget">' +
+        widgets.map(function (w) {
+          return '<option value="' + w[0] + '"' +
+            ((d.widget || '') === w[0] ? ' selected' : '') + '>' + w[1] + '</option>';
+        }).join('') + '</select></div>';
+      body += '<div class="pp-field"><label>默认值</label>' +
+        '<input data-k="default" value="' +
+        esc(d.default != null ? d.default : '') +
+        '" placeholder="留空=按模板原值"></div>';
+      body += '<div class="pp-field pp-field-num"><label>范围</label>' +
+        '<input data-k="min" type="number" step="any" placeholder="min" value="' +
+        esc(d.min != null ? d.min : '') + '">' +
+        '<input data-k="max" type="number" step="any" placeholder="max" value="' +
+        esc(d.max != null ? d.max : '') + '">' +
+        '<input data-k="step" type="number" step="any" placeholder="step" value="' +
+        esc(d.step != null ? d.step : '') + '"></div>';
+      if ((d.widget || f.widget) === 'select' || (d.options || []).length ||
+          (f.options || []).length) {
+        var opts = (d.options && d.options.length) ? d.options : (f.options || []);
+        body += '<div class="pp-field"><label>枚举选项（一行一个）</label>' +
+          '<textarea data-k="options" rows="2">' +
+          esc(opts.map(function (o) {
+            return (o && typeof o === 'object') ? o.value : o;
+          }).join('\n')) + '</textarea></div>';
       }
     } else if (mode === 'fixed') {
       body += '<div class="pp-field"><label>固定值</label>' +
@@ -797,24 +853,54 @@
 
   function previewControl(id) {
     var d = state.design.fields[id], f = fieldOf(id) || {};
-    var options = f.options || [];
-    var placeholder = '按模板默认（' + fmt(f.value) + '）';
+    var options = (d.options && d.options.length) ? d.options : (f.options || []);
     var widget = d.widget || f.widget || f.raw_type;
-    if (options.length || widget === 'select') {
-      return '<select disabled><option value="">' + esc(placeholder) + '</option>' +
+    var def = (d.default !== undefined && d.default !== null && d.default !== '')
+      ? d.default : f.value;
+    var v = def === null || def === undefined ? '' : String(def);
+    if (widget === 'image' || widget === 'video' || widget === 'audio') {
+      var accept = widget === 'image' ? 'image/*' : widget + '/*';
+      return '<div class="pp-img-slot"><input type="file" accept="' + accept +
+        '" hidden data-pv-file="' + esc(id) + '">' +
+        '<button type="button" class="pp-img-slot-btn" data-pv-pick="' + esc(id) +
+        '"><span>' + esc(d._fileName || ('拖入或点击选择' +
+          (widget === 'image' ? '参考图' : widget === 'video' ? '参考视频' : '参考音频'))) +
+        '</span></button></div>';
+    }
+    if (options.length || widget === 'select' || widget === 'enum') {
+      return '<select data-pv="' + esc(id) + '">' +
         options.map(function (o) {
           var value = (o && typeof o === 'object') ? o.value : o;
           var label = (o && typeof o === 'object') ? (o.label || o.value) : o;
-          return '<option>' + esc(label) + '</option>';
+          return '<option value="' + esc(value) + '"' +
+            (String(value) === v ? ' selected' : '') + '>' + esc(label) + '</option>';
         }).join('') + '</select>';
     }
-    if (widget === 'switch')
-      return '<select disabled><option>按模板默认</option><option>开</option><option>关</option></select>';
-    if (widget === 'number' || f.raw_type === 'number')
-      return '<input type="number" disabled placeholder="' + esc(placeholder) + '">';
+    if (widget === 'switch' || widget === 'bool') {
+      var on = def === true || v === 'true';
+      return '<label class="pp-switch"><input type="checkbox" data-pv="' + esc(id) +
+        '"' + (on ? ' checked' : '') + '><i></i><span>' + (on ? '开' : '关') +
+        '</span></label>';
+    }
+    if (widget === 'number' || widget === 'int' || widget === 'float' ||
+        f.raw_type === 'number') {
+      var min = d.min != null && d.min !== '' ? d.min : f.min;
+      var max = d.max != null && d.max !== '' ? d.max : f.max;
+      var step = d.step != null && d.step !== '' ? d.step : (f.step || 'any');
+      var hasRange = min != null && max != null && Number(max) > Number(min) &&
+        Number(max) - Number(min) <= 100000;
+      return '<div class="pp-num-ctl">' +
+        (hasRange ? '<input type="range" data-pv-range="' + esc(id) + '" min="' +
+          esc(min) + '" max="' + esc(max) + '" step="' + esc(step === 'any' ? 1 : step) +
+          '" value="' + esc(v) + '">' : '') +
+        '<input type="number" data-pv="' + esc(id) + '" value="' + esc(v) + '"' +
+        (min != null ? ' min="' + esc(min) + '"' : '') +
+        (max != null ? ' max="' + esc(max) + '"' : '') +
+        ' step="' + esc(step) + '"></div>';
+    }
     if (widget === 'textarea')
-      return '<textarea disabled placeholder="' + esc(placeholder) + '"></textarea>';
-    return '<input disabled placeholder="' + esc(placeholder) + '">';
+      return '<textarea data-pv="' + esc(id) + '">' + esc(v) + '</textarea>';
+    return '<input data-pv="' + esc(id) + '" value="' + esc(v) + '">';
   }
 
   /* 尺寸族收成一个控件：比例 + 档位，宽高/画幅/清晰度由它换算后一起写回。 */
@@ -840,7 +926,7 @@
     }).join('');
     return '<div class="pv-row pv-row-auto"><label>' + esc(ctl.label || ctl.name) +
       '<i title="' + esc(ctl.hint || '') + '">?</i></label>' +
-      '<select disabled><option value="">' + esc(ctl.placeholder || '默认') +
+      '<select><option value="">' + esc(ctl.placeholder || '默认') +
       '</option>' + options + '</select>' +
       (ctl.name === 'resolution' ? '<em class="pv-auto">自动换算</em>' : '') + '</div>';
   }
@@ -919,6 +1005,8 @@
         { ref: state.ref, contract: out.contract });
       state.cat = cat;
       initDesign(cat);
+      state.snapshot = '{}';   // 转换结果还没落盘，算未保存
+      updateDirtyUI();
       renderAll();
       toast('已按对外标准面转换（还没落盘）：' + ((out.notes || [])[0] || ''));
     } catch (e) {
@@ -988,6 +1076,7 @@
   }
 
   function afterDesignChange() {
+    updateDirtyUI();
     renderList();
     renderFixed();
     renderPreview();
@@ -1073,12 +1162,18 @@
       var key = ev.target.dataset.k;
       if (!key) return;
       var d = ensure(row.dataset.id);
-      if (key === 'value' || key === 'min' || key === 'max' || key === 'step') {
+      if (key === 'options') {
+        d.options = ev.target.value.split('\n').map(function (x) {
+          return x.trim();
+        }).filter(Boolean);
+      } else if (key === 'value' || key === 'min' || key === 'max' ||
+                 key === 'step' || key === 'default') {
         var num = Number(ev.target.value);
         d[key] = ev.target.value === '' ? '' : (isNaN(num) ? ev.target.value : num);
       } else {
         d[key] = ev.target.value;
       }
+      updateDirtyUI();
       renderPreview();
       // 显示名 / 映射一改，节点图上的标签和 C 标记也要跟着变
       refreshDots();
@@ -1234,6 +1329,7 @@
       var out = await postJSON('/api/workflow-exchange/panel/save',
                                { ref: state.ref, design: state.design });
       state.saved = out;
+      state.snapshot = designJSON();
       state.cat.stats.available_after = out.stats;
       renderResult(out);
       toast(out.saved ? '已保存到契约' : '契约已生成，可下载后随导入带上');
@@ -1242,7 +1338,7 @@
       toast(humanize(e.message), true);
     } finally {
       btn.disabled = false;
-      btn.textContent = '保存到契约';
+      updateDirtyUI();
     }
   }
 
@@ -1292,12 +1388,25 @@
       var btn = ev.target.closest('button[data-tab]');
       if (btn) setTab(btn.dataset.tab);
     });
-    $('#ppSource').addEventListener('change', function () {
+    $('#ppSource').addEventListener('change', async function () {
+      if (!(await confirmDiscard('切换来源'))) {
+        this.value = state.sourceValue;
+        updatePickBtn();
+        return;
+      }
+      state.sourceValue = this.value;
       updatePickBtn();
       loadPanel();
     });
     bindPicker();
-    $('#ppReload').addEventListener('click', loadPanel);
+    $('#ppReload').addEventListener('click', async function () {
+      if (await confirmDiscard('刷新')) loadPanel();
+    });
+    window.addEventListener('beforeunload', function (ev) {
+      if (!isDirty()) return;
+      ev.preventDefault();
+      ev.returnValue = '参数面板有未保存改动';
+    });
     $('#ppSave').addEventListener('click', save);
     $('#ppComfy').addEventListener('click', function () { openInComfy(this); });
     $('#ppSearch').addEventListener('input', function () {
@@ -1323,7 +1432,34 @@
     $('#ppResultClose').addEventListener('click', function () { $('#ppResult').hidden = true; });
     // 「按标准一键转换」按钮随预览一起重绘，用委托绑定，避免每次渲染丢监听
     $('#ppPreview').addEventListener('click', function (ev) {
-      if (ev.target && ev.target.id === 'ppStdApply') applyStandard();
+      if (ev.target && ev.target.id === 'ppStdApply') { applyStandard(); return; }
+      var pick = ev.target.closest && ev.target.closest('[data-pv-pick]');
+      if (pick) {
+        var input = $('#ppPreview input[data-pv-file="' + pick.dataset.pvPick + '"]');
+        if (input) input.click();
+      }
+    });
+    $('#ppPreview').addEventListener('input', function (ev) {
+      var el = ev.target, row = el.closest && el.closest('.pv-row');
+      if (!row) return;
+      var range = row.querySelector('[data-pv-range]');
+      var num = row.querySelector('input[type="number"][data-pv]');
+      if (range && el !== range) range.value = el.value;
+      if (num && el !== num) num.value = el.value;
+      if (el.type === 'checkbox') {
+        var span = el.closest('.pp-switch') &&
+          el.closest('.pp-switch').querySelector('span');
+        if (span) span.textContent = el.checked ? '开' : '关';
+      }
+    });
+    $('#ppPreview').addEventListener('change', function (ev) {
+      var el = ev.target;
+      if (!el.dataset || !el.dataset.pvFile) return;
+      var file = el.files && el.files[0];
+      if (!file) return;
+      var d = ensure(el.dataset.pvFile);
+      d._fileName = file.name;
+      renderPreview();
     });
     ['#ppGraph', '#ppList', '#ppFixedList', '#ppPreview'].forEach(function (sel) {
       var el = $(sel);
@@ -1356,7 +1492,7 @@
     } catch (e) { $('#engineText').textContent = '状态读取失败'; }
     try {
       var ed = await api('/api/edition');
-      $('#appVersion').textContent = 'v' + (ed.version || '0.1.0');
+      $('#appVersion').textContent = ed.version ? 'v' + ed.version : 'v—';
     } catch (e) { /* 版本徽标不是关键 */ }
   }
 

@@ -32,7 +32,8 @@ from typing import Optional
 from . import gen_standard
 
 MULTIPLE = 32              # H3 模板里 ResolutionSelector 的 multiple
-MP_TIERS = (0.7, 1.0, 1.5)  # 三档清晰度（引擎限 0.3–2.0，1.5 已接近上限）
+# 视频清晰度档位统一从标准面读（含 480p=0.4MP，避免首页/目录比画布少一档）
+MP_TIERS = gen_standard.video_mp_tiers()
 
 # (枚举全文, 宽比, 高比, 面板短名)；顺序即「比例」下拉顺序，同一画幅的三档必须连着。
 # 四元组不能改宽：e2e 用 `for enum, w, h, _ in ASPECTS` 解包。
@@ -91,9 +92,10 @@ def video_presets(ratios=None, tiers=None, multiple: int = MULTIPLE) -> list[dic
                 "aspect_value": _ratio_of(enum),
                 "aspect_label": short,
                 "mp_label": f"{mp:.1f}MP",
-                # 对外标准档名（480p / 720p / 720p+ / 1080p）由数据层映射，
-                # 前端胶囊与画布 pill 共用；不在这里再抄一份 MP→档名表。
+                # 对外标准档 id（480p / 720p / 720p+ / 1080p，稳定键）由数据层映射，
+                # 前端胶囊与画布 pill 共用；显示名另给 tier_label（参照表真实短边：640P 等）。
                 "tier": gen_standard.video_tier_of(mp),
+                "tier_label": gen_standard.video_tier_label(mp),
                 "pixels": f"{width}×{height}",
             })
     return rows
@@ -237,8 +239,10 @@ def group_aspects(kind: str = "image", rows=None) -> list[dict]:
             "mp": row["mp"],
             "mp_label": row["mp_label"],
             "pixels": row["pixels"],
-            # 1K / 2K / 4K（图）或 480p / 720p / 1080p（视频）分组键
+            # 1K / 2K / 4K（图）或 480p / 720p / 720p+ / 1080p（视频）分组键（稳定 id）
             "tier": str(row.get("tier") or ""),
+            # 显示名：视频是参照表真实短边（480P / 640P / 768P / 928P），图与 tier 同值
+            "tier_label": str(row.get("tier_label") or row.get("tier") or ""),
         }
         # 图片档位不再按目录上限删除，超限的档带 over_cap 给前端做提示
         if row.get("over_cap"):

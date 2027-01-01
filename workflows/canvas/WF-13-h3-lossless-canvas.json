@@ -22,7 +22,7 @@
  "138": {
   "class_type": "PrimitiveStringMultiline",
   "inputs": {
-   "value": "（在画布视频卡片里填写这一段的分镜提示词）"
+   "value": "深夜细雨中的老城区霓虹小巷，一位穿深色风衣的年轻女子撑着透明雨伞缓步走过湿滑的石板路，听见身后脚步声微微回头望向镜头，眼底映出流动的暖橙与青蓝霓虹倒影。中近景镜头从正面缓缓推进，电影级浅景深与柔焦背景光斑，水珠沿伞檐滑落，写实胶片质感与柔和湿润环境光，伴随清晰的细雨落伞声与远处城市低沉车流声。"
   },
   "_meta": {
    "title": "单元提示词（画布入口）"
@@ -270,7 +270,7 @@
     0
    ],
    "sigmas": [
-    "147",
+    "9007",
     0
    ],
    "latent_image": [
@@ -286,7 +286,7 @@
   "class_type": "VAEDecode",
   "inputs": {
    "samples": [
-    "125",
+    "991",
     0
    ],
    "vae": [
@@ -302,7 +302,7 @@
   "class_type": "VAEDecodeAudio",
   "inputs": {
    "samples": [
-    "125",
+    "991",
     0
    ],
    "vae": [
@@ -388,6 +388,183 @@
      "off"
     ]
    }
+  }
+ },
+ "990": {
+  "class_type": "PrimitiveBoolean",
+  "inputs": {
+   "value": false
+  },
+  "_meta": {
+   "title": "二采升格开关（关=单采一次出片 / 开=二采精修）"
+  }
+ },
+ "991": {
+  "class_type": "ComfySwitchNode",
+  "inputs": {
+   "switch": [
+    "990",
+    0
+   ],
+   "on_false": [
+    "125",
+    1
+   ],
+   "on_true": [
+    "9006",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "成片取哪一采（关=一采去噪结果 / 开=二采结果）"
+  },
+  "_bypass": {
+   "requires_node": "MinimaxH3LatentUpscaler3D",
+   "outputs": {
+    "0": "on_false"
+   }
+  }
+ },
+ "9007": {
+  "class_type": "ComfySwitchNode",
+  "inputs": {
+   "switch": [
+    "990",
+    0
+   ],
+   "on_false": [
+    "147",
+    0
+   ],
+   "on_true": [
+    "9002",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "一采 Sigmas（关=整条 10 步 / 开=前 6 步）"
+  },
+  "_bypass": {
+   "requires_node": "MinimaxH3LatentUpscaler3D",
+   "outputs": {
+    "0": "on_false"
+   }
+  }
+ },
+ "9002": {
+  "class_type": "SplitSigmas",
+  "inputs": {
+   "sigmas": [
+    "147",
+    0
+   ],
+   "step": 6
+  },
+  "_meta": {
+   "title": "SplitSigmas（一采 6 步 / 二采 4 步）"
+  },
+  "_bypass": {
+   "requires_node": "MinimaxH3LatentUpscaler3D"
+  }
+ },
+ "9003": {
+  "class_type": "LTXVSeparateAVLatent",
+  "inputs": {
+   "av_latent": [
+    "125",
+    1
+   ]
+  },
+  "_meta": {
+   "title": "分离 AV latent（取一采去噪结果）"
+  },
+  "_bypass": {
+   "requires_node": "MinimaxH3LatentUpscaler3D"
+  }
+ },
+ "9004": {
+  "class_type": "MinimaxH3LatentUpscaler3D",
+  "inputs": {
+   "latent": [
+    "9003",
+    0
+   ],
+   "model_name": "model-weights-8.safetensors",
+   "mode": "scale by multiplier",
+   "mode.scale": 1.5,
+   "align": 32,
+   "enable_temporal_chunking": true,
+   "force_unload": true,
+   "device": "cuda",
+   "precision": "fp16"
+  },
+  "_meta": {
+   "title": "二采 latent 放大 ×1.5"
+  },
+  "_bypass": {
+   "requires_node": "MinimaxH3LatentUpscaler3D"
+  }
+ },
+ "9005": {
+  "class_type": "LTXVConcatAVLatent",
+  "inputs": {
+   "video_latent": [
+    "9004",
+    0
+   ],
+   "audio_latent": [
+    "9003",
+    1
+   ]
+  },
+  "_meta": {
+   "title": "重组 AV latent（放大后画面 + 原音频）"
+  },
+  "_bypass": {
+   "requires_node": "MinimaxH3LatentUpscaler3D"
+  }
+ },
+ "9006": {
+  "class_type": "SamplerCustomAdvanced",
+  "inputs": {
+   "noise": [
+    "129",
+    0
+   ],
+   "guider": [
+    "126",
+    0
+   ],
+   "sampler": [
+    "123",
+    0
+   ],
+   "sigmas": [
+    "9010",
+    0
+   ],
+   "latent_image": [
+    "9005",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "二采精修采样"
+  },
+  "_bypass": {
+   "requires_node": "MinimaxH3LatentUpscaler3D"
+  }
+ },
+ "9010": {
+  "class_type": "ManualSigmas",
+  "inputs": {
+   "sigmas": "0.8500, 0.6316, 0.3158, 0.0000"
+  },
+  "_meta": {
+   "title": "二采精修 Sigmas（官方 3 步重绘曲线）"
+  },
+  "_bypass": {
+   "requires_node": "MinimaxH3LatentUpscaler3D"
   }
  }
 }

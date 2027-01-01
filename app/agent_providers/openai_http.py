@@ -11,19 +11,22 @@
 工具调用这一版（2026-11-20 起）走原生 function calling：画布工具
 （`agent_canvas_tools`）+ 服务端工具（`agent_server_tools`）一起下发给模型，
 服务端按名字分流——画布工具转 step 交浏览器执行，服务端工具自己跑。
-上游不认 `tools` 参数（400）时退回正文 ` ```agent-tool {…} ``` ` 文本协议，
-两条腿走路。"""
+上游不认 `tools` 参数（400/404/422 且不是温度/上下文类错误）时退回正文
+` ```agent-tool {…} ``` ` 文本协议，并发 notice 事件明说已降级，不静默。
+工具名下发时换成下划线版（严格网关不收点号），回包映射回点号协议名。"""
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import time
 from typing import Any, AsyncIterator
 
 import httpx
 
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode, urlparse, urlunsplit
 
+from . import openai_http_tools
 from .. import agent_approval as approval
 from .. import agent_canvas_tools as canvas_tools
 from .. import agent_context
@@ -32,6 +35,9 @@ from .. import agent_server_tools as server_tools
 from .. import agent_store
 from .. import domains as domains_mod
 from .. import provider_store
+from .. import proxy_env
+
+_ORIG_ASYNC_CLIENT = httpx.AsyncClient
 
 CONNECT_TIMEOUT = 10.0
 READ_TIMEOUT = 120.0
@@ -50,18 +56,102 @@ _OVERFLOW_HINTS = ("context length", "context_length", "context window",
                    "上下文长度", "超出上下文", "token 数量")
 
 # 原生 function calling 的工具循环上限：每轮都要走一次完整请求，
-# 3 轮足够「查目录 → 提交 → 查结果」这类链路；再多就该让用户说话了。
-MAX_TOOL_ROUNDS = 3
+# 5 轮足够「skill_search → skill_read(多页) → 体检/查目录 → 出确认卡或建画布」；
+# 再多就该让用户说话了。
+MAX_TOOL_ROUNDS = 5
+
+# 不依赖「当前页面挂了画布」也能执行的工具（非画布页如 /studio / 资产库 只下发这批
+# 外加 server_tools，避免模型反复调 canvas_stats / node_create 撞「当前页面没有画布」）。
+NON_CANVAS_TOOLS = frozenset({
+    "ui.ask", "h3.lint", "skill.files", "skill.read", "canvas.create",
+})
+
+# 非画布页附加提示：说清当前没有画布，要建画布直接调 canvas_create，页面会自动接管跳转。
+NO_CANVAS_HINT = (
+    "【当前页面状态】当前页面不是分镜台画布页（没有挂载画布），节点类工具（node_create / "
+    "flow_batch / canvas_stats 等）在本页不可用，所以没有下发。需要建画布并进入分镜台继续"
+    "建节点或生成时，直接调用 canvas_create(title=...) 新建画布——建好后页面会自动带着当前对话"
+    "切进新画布并继续执行，不需要让用户手动去界面点击。需要确认规格请用 ui_ask，"
+    "需要读技能包规则请用 skill_search / skill_files / skill_read。"
+)
 
 # 带 tools 时必须盖掉正文协议那句「只输出 agent-tool 围栏」：模型会把围栏名
 # 当成函数名去调（2026-11-23 现场：连调三次 agent-tool，全被服务端拒掉）。
 NATIVE_HINT = (
-    "【这一轮的工具调用方式】画布工具服务端工具都已作为函数（tools）直接提供："
-    "要做事就直接发起函数调用。**不要**输出 ```agent-tool 代码块，也不要调用名为 "
-    "agent-tool 的函数——那是给不支持函数调用的运行环境准备的文本协议，当前不适用。"
+    "【这一轮的工具调用方式】画布工具与服务端工具都已作为函数（tools）直接提供"
+    "（函数名是点号协议名的下划线版，如 node_create）：要做事就直接发起函数调用。"
+    "**不要**输出 ```agent-tool 代码块，也不要调用名为 agent-tool 的函数——"
+    "那是给不支持函数调用的运行环境准备的文本协议，当前不适用。"
     "更不要在正文里贴 ```json 代码块或裸 JSON 的工具调用：那不会被执行，"
     "用户只会看到一堆花括号，你也不会拿到工具结果继续作答。"
 )
+
+# tools 被上游拒绝、降级为文本协议时给用户看的说明（notice 事件，前端可见展示）。
+TOOLS_DEGRADED_NOTICE = (
+    "这个模型/网关不接受函数调用（tools），已降级为文本协议继续："
+    "工具调用能力受限，可能不如原生模式稳定。换一个支持 tools 的模型可恢复。"
+)
+
+# 这些 400 不是 tools 的问题：剥掉 tools 重发只会把真错误盖住，必须原样报错。
+_NON_TOOLS_HINTS = ("temperature", "top_p", "max_tokens", "max tokens",
+                    "max_completion_tokens") + _OVERFLOW_HINTS
+
+
+def temperature_of(agent: dict[str, Any], default: float | None = 0.7) -> float | None:
+    """助手配置的温度三态：未设 → default；显式 None/空串 → None（不发）；
+    0 是合法值原样返回（旧写法 `or 0.7` 会把 0 偷换成 0.7）。"""
+    if "temperature" not in agent:
+        return default
+    value = agent.get("temperature")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _wire_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """下发形状：函数名点号 → 下划线（node.create → node_create）。
+
+    严格网关对函数名只收 [a-zA-Z0-9_-]，点号直接 400。内部清单保持点号
+    协议名，回包经 `proto.normalize_tool_name` 映射回来，执行端无感。
+    """
+    out = []
+    for row in tools:
+        fn = dict(row.get("function") or {})
+        fn["name"] = str(fn.get("name") or "").replace(".", "_")
+        out.append({**row, "function": fn})
+    return out
+
+
+def _tools_rejected(status: int, body: str) -> bool:
+    """这次失败是不是「上游不接受 tools」：400/404/422 都算，
+    但温度/上下文/max_tokens 类错误先排除——那是参数问题，降级救不了。"""
+    if status not in (400, 404, 422):
+        return False
+    text = str(body or "").lower()
+    return not any(hint in text for hint in _NON_TOOLS_HINTS)
+
+
+def _fence_system(system: str) -> str:
+    """降级时把系统提示里的 native 协议说明整段换成围栏版。
+
+    留着 native 版那句「不要输出围栏」，这一轮就既没有 tools 参数、又被
+    明令禁止用围栏——两条腿都被砍（2026-12-07 现场）。上下文里没有协议
+    说明时（非画布会话）直接补一份围栏版，模型才知道怎么调工具。
+    """
+    fence = proto.protocol_doc(agent_store.TOOL_GROUPS, native=False)
+    native = proto.protocol_doc(agent_store.TOOL_GROUPS, native=True)
+    if native in system:
+        return system.replace(native, fence)
+    if NATIVE_HINT in system:
+        return system.replace(NATIVE_HINT, fence)
+    if "【画布工具协议】" in system:
+        return system
+    return f"{system}\n\n{fence}"
 
 # 模型自己编的「围栏名」当函数名时的兜底：把它拆回 tool + args 两个字段。
 _FENCE_NAMES = frozenset({"agent-tool", "agent_tool", "agenttool", "agent tool"})
@@ -145,9 +235,10 @@ def model_of(agent: dict[str, Any], wanted: str = "") -> str:
                     return rshort
         return short
     models = [str(m) for m in (agent.get("models") or []) if str(m).strip()]
-    if wanted and wanted in models:
-        return wanted
-    if wanted:
+    # 手填接法（没关联模型接入连接）同样不能把别家的型号名发出去：前端记着上一家
+    # 的模型名时直送本家地址，上游回「supported API model names are deepseek-*」，
+    # 用户看到的就是「GLM 和 DeepSeek 打架」。认不出就退回本助手第一个模型。
+    if wanted and (not models or wanted in models):
         return wanted
     if models:
         return models[0]
@@ -394,7 +485,7 @@ def _detach_media(messages: list[dict[str, Any]], note: str) -> None:
         return
 
 
-def native_tools(agent: dict[str, Any]) -> list[dict[str, Any]]:
+def native_tools(agent: dict[str, Any], *, has_canvas: bool = True) -> list[dict[str, Any]]:
     """本次会话要下发的工具（agent 配了 native_tools=false 可整体关闭）。
 
     两条腿合在一张清单里（2026-11-23）：
@@ -403,11 +494,21 @@ def native_tools(agent: dict[str, Any]) -> list[dict[str, Any]]:
 
     只下发服务端那 6 个正是「画布动不了」的根因：模型在提示词里找不到画布
     工具的入口，就自己编了个 `agent-tool`，然后每次都被白名单拒掉。
+    非画布页（`has_canvas=False`）只下发不依赖画布 DOM 的工具（`NON_CANVAS_TOOLS`，
+    含 `canvas.create` / `ui.ask` / `skill.files` / `skill.read` / `h3.lint`）与服务端工具，
+    防止模型在 `/studio` 等页反复调 `canvas_stats` / `node_create` 连续报错。
     """
     if agent.get("native_tools") is False:
         return []
     write_allowed = bool((agent.get("capabilities") or {}).get("write"))
-    return canvas_tools.available(agent) + server_tools.available(write_allowed)
+    # 体检只留一个入口：sys.check（画布工具、等前端执行）与 listening_status
+    # （服务端、含队列/最近失败）功能重复，模型两个都发时本轮停在等前端、
+    # 没有最终汇报（2026-12-25 GLM 实测两次）。原生工具清单里不再下发
+    # sys.check；正文协议那条路前端实现保留，老会话照常能跑。
+    canvas = [row for row in canvas_tools.available(agent)
+              if row["function"]["name"] != "sys.check"
+              and (has_canvas or row["function"]["name"] in NON_CANVAS_TOOLS)]
+    return canvas + server_tools.available(write_allowed)
 
 
 def _call_of(slot: dict[str, str]) -> tuple[str, dict[str, Any]]:
@@ -456,7 +557,7 @@ def _denied(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 "summary": f"这个助手没开「{proto.LABELS.get(name, name)}」这类操作的权限"}
     if "agent-tool" in str(name).lower().replace("_", "-"):
         return {"ok": False, "data": None,
-                "summary": "不要调用 agent-tool：直接调用具体工具（如 node.get / prompt.set）"}
+                "summary": "不要调用 agent-tool：直接调用函数清单里的具体工具（如 node_get / prompt_set）"}
     return {"ok": False, "data": None,
             "summary": f"没有 {name} 这个工具：名字只能取工具清单里的，不要自己发明"}
 
@@ -530,8 +631,11 @@ async def _gate_write(name: str, args: dict, agent_id: str,
                       permission: Optional[dict[str, Any]]):
     """写工具执行前的审批门（异步生成器）。
 
-    只有前端显式声明 ``permission.mode == 'request'`` 时才拦；老前端 / e2e
-    不传该参数 → 直接放行（向后兼容，现有 200+ 用例不受影响）。
+    一般写工具只有前端显式声明 ``permission.mode == 'request'`` 时才拦；
+    老前端 / e2e 不传该参数 → 直接放行（向后兼容）。
+    例外（2026-12-25 用户口径）：删除类工具（task_cancel）**任意模式都拦**，
+    且不吃 `acceptForSession` 白名单——删除每次都要当场授权。画布侧的
+    node.delete / 大批量修改由前端同一口径拦截（canvas-agent / global-agent）。
     `acceptForSession` 记入进程内白名单，同会话同名工具后续免确认。
 
     **必须做成生成器**：`approval_request` 要在挂起**之前**就 yield 给前端，
@@ -539,14 +643,15 @@ async def _gate_write(name: str, args: dict, agent_id: str,
     yield 出 `(是否放行, 事件帧)` 元组：先发请求帧 → 挂起等决策 → 再发结果帧。
     """
     mode = str((permission or {}).get("mode") or "").strip().lower()
-    if mode != "request":
+    delete_like = name in approval.DELETE_LIKE_TOOLS
+    if mode != "request" and not delete_like:
         yield True, None
         return
-    if name not in server_tools.SERVER_WRITE_TOOLS:
+    if not server_tools.is_write(name):
         yield True, None                     # 读工具从不拦
         return
-    if approval.is_granted(agent_id, name):
-        yield True, None                     # 本会话已授权
+    if not delete_like and approval.is_granted(agent_id, name):
+        yield True, None                     # 本会话已授权（删除类不吃白名单）
         return
 
     pending = approval.new_request(agent_id, name)
@@ -555,6 +660,7 @@ async def _gate_write(name: str, args: dict, agent_id: str,
     announce = proto.embed_event({"type": "approval_request", "tool": name,
                                   "label": proto.LABELS.get(name, name),
                                   "brief": str(args or "")[:160], "args": args,
+                                  "risk": "delete" if delete_like else "",
                                   "requestId": pending.request_id})
     yield False, announce                    # 请求帧先落地，前端立刻能弹卡
     decision = await approval.wait_decision(pending)
@@ -584,13 +690,41 @@ def _client_kwargs(url: str) -> dict:
     实测表现为「连得上但永远收不到数据」，最后 120s 超时。外网地址仍按环境走，
     该代理的照代理。
     """
-    host = ""
+    # 代理显式解析（proxy_env）：trust_env=True 解析 NO_PROXY 的 [::1] 会崩
+    return proxy_env.httpx_kwargs(url)
+
+
+def _is_ipv6_literal(host: str) -> bool:
+    name = str(host or "").strip().strip("[]")
+    if not name:
+        return False
     try:
-        host = (urlparse(url).hostname or "").lower()
+        return isinstance(ipaddress.ip_address(name), ipaddress.IPv6Address)
     except ValueError:
+        return False
+
+
+def _async_client(url: str, timeout: httpx.Timeout) -> httpx.AsyncClient:
+    """构造异步客户端：Windows 下优先走 IPv4，避开 anyio 撞 IPv6 黑洞导致的 10s ConnectTimeout。
+
+    测试替换 `httpx.AsyncClient` 时自动走原分支，不影响 MockTransport 注入。
+    """
+    kw = _client_kwargs(url)
+    if httpx.AsyncClient is _ORIG_ASYNC_CLIENT:
         host = ""
-    loopback = host in ("127.0.0.1", "localhost", "::1", "0.0.0.0")
-    return {"trust_env": not loopback}
+        try:
+            host = urlparse(url).hostname or ""
+        except ValueError:
+            host = ""
+        proxy = proxy_env.proxy_for(url)
+        use_v6 = _is_ipv6_literal(host) or bool(proxy and _is_ipv6_literal(proxy.hostname or ""))
+        if not use_v6:
+            tr = httpx.AsyncHTTPTransport(
+                local_address="0.0.0.0",
+                proxy=urlunsplit(proxy) if proxy else None,
+            )
+            return httpx.AsyncClient(timeout=timeout, transport=tr, trust_env=False)
+    return httpx.AsyncClient(timeout=timeout, **kw)
 
 
 async def chat_stream(agent: dict[str, Any], message: str,
@@ -598,38 +732,22 @@ async def chat_stream(agent: dict[str, Any], message: str,
                       model: str = "", context: str = "",
                       permission: dict[str, Any] | None = None,
                       images: list[str] | None = None,
-                      audios: list[str] | None = None) -> AsyncIterator[str]:
-    """逐段产出正文增量。抛 ProviderError 时上层会把原因写给前端。
-
-    原生 function calling（2026-11-20）：payload 带 ``tools``（服务端工具，
-    见 ``agent_server_tools``），流里出现 tool_calls 就在服务端执行、结果回喂
-    再请求，最多 MAX_TOOL_ROUNDS 轮。工具卡片用 ``proto.embed_event`` 信封
-    走同一条文本流，前端无感。上游不支持 tools 参数（400）时退回纯文本协议，
-    两条腿走路。
-
-    附件（2026-11-23）：``images`` 是 ``agent_vision.build()`` 产出的 data URL
-    （视频抽的帧也走这条），``audios`` 是 ``agent_files.audio_parts()`` 的
-    ``data:audio/...`` —— 两者都挂在最后一条 user 消息上，变成 content parts。
-    上游不认（纯文本模型 / 不接 base64 的网关）时退化成纯文本重发，并把「这次
-    看不到附件」当场写进正文：沉默的降级比报错更糟，用户会以为助手看过那帧画面。
-    """
-    # 预算来自模型官方窗口（`agent_context`）：上游目录给了 context_length 就用它，
-    # 用户填了 context_window 就用用户的，再次才是内置型号表，都认不出才按 32K 估。
-    # 2026-11-23 之前这里是写死的 24000 字——128K 的模型也只读两万多字，用户传两份
-    # 剧本就开始「后半段没进上下文」，而报错文案还在教人调一个界面上没有的字段。
+                      audios: list[str] | None = None,
+                      canvas_id: str | None = None) -> AsyncIterator[str]:
+    """逐段产出正文增量（支持原生 function calling、图片/音频附件与自动降级）。"""
     plan = agent_context.budget(agent, model or str(agent.get("model_ref") or ""),
                                 sample=message)
     limit = int(plan["chars"])
-    tools = native_tools(agent)
+    has_canvas = True if canvas_id is None else bool(
+        str(canvas_id).strip() and str(canvas_id).strip() != "__global__")
+    tools = native_tools(agent, has_canvas=has_canvas)
     write_allowed = bool((agent.get("capabilities") or {}).get("write"))
     allowed = {row["function"]["name"] for row in tools}
     system = system_prompt(agent, context)
-    if tools:
+    if tools and "【画布工具】" not in system and "【画布工具协议】" not in system:
         system = f"{system}\n\n{NATIVE_HINT}"
-    # 附件正文是最占地方、也最容易被裁的那一块：两份 docx 上万字，加上
-    # 工具协议与系统提示，很容易顶穿预算。硬报错（「上下文超了」）对用户
-    # 毫无帮助——他要的是「读这两份稿子」。所以先按余量裁正文，把用户
-    # 亲手打的那句话完整留下，并在被裁处说明还剩多少没读。
+    if tools and not has_canvas and "【当前页面状态】" not in system:
+        system = f"{system}\n\n{NO_CANVAS_HINT}"
     pending_images = [str(url) for url in (images or []) if str(url or "").strip()]
     pending_audios = [str(url) for url in (audios or []) if str(url or "").strip()]
 
@@ -646,25 +764,34 @@ async def chat_stream(agent: dict[str, Any], message: str,
     timeout = httpx.Timeout(CONNECT_TIMEOUT, read=READ_TIMEOUT)
     endpoint = _endpoint(agent)
     shrunk = 0
-    async with httpx.AsyncClient(timeout=timeout, **_client_kwargs(endpoint)) as client:
+    thinking_mode = str(agent.get("thinking") or "").strip().lower()
+    thinking_unsupported = False
+    think_retried = False
+    async with _async_client(endpoint, timeout) as client:
         while True:
             messages = _build(limit)
             retry = False
-            for round_no in range(MAX_TOOL_ROUNDS + 1):
+            round_no = 0
+            while round_no <= MAX_TOOL_ROUNDS:
                 payload: dict[str, Any] = {
                     "model": model_of(agent, model),
                     "messages": messages,
                     "stream": True,
-                    "temperature": float(agent.get("temperature") or 0.7),
                 }
+                temp = temperature_of(agent)
+                if temp is not None:
+                    payload["temperature"] = temp
                 max_tokens = int(agent.get("max_tokens") or 0)
                 if max_tokens > 0:
                     payload["max_tokens"] = max_tokens
+                if thinking_mode == "off" and not thinking_unsupported:
+                    payload["thinking"] = {"type": "disabled"}
                 # 最后一轮不再带 tools：强制模型给文字结论，避免无限续工具。
                 if tools and round_no < MAX_TOOL_ROUNDS:
-                    payload["tools"] = tools
+                    payload["tools"] = _wire_tools(tools)
 
                 text = ""
+                think_chars = 0
                 calls: dict[int, dict[str, str]] = {}
                 degraded = False
                 stop_reason = ""
@@ -672,7 +799,7 @@ async def chat_stream(agent: dict[str, Any], message: str,
                     async with client.stream("POST", endpoint, json=payload,
                                              headers=_headers(agent)) as response:
                         if response.status_code >= 400:
-                            body = (await response.aread()).decode("utf-8", "ignore")[:400]
+                            body = (await response.aread()).decode("utf-8", "ignore")[:4000]
                             if (pending_images or pending_audios) and \
                                     response.status_code in (400, 413, 415, 422):
                                 # 附件这一腿断了：摘掉附件、退回纯文本重发，并把原因
@@ -701,20 +828,27 @@ async def chat_stream(agent: dict[str, Any], message: str,
                                         f"核对这个模型的「上下文窗口」。）\n\n")
                                 yield proto.embed_event({"type": "text", "delta": note})
                                 break
-                            if response.status_code == 400 and tools and round_no == 0:
-                                # 上游不认 tools 参数：剥掉退回纯文本协议（助手退化为
-                                # 正文工具块，能力变窄但不死）。
-                                # 必须同步摘掉 NATIVE_HINT 并重拼 messages：system 在循环外
-                                # 只算一次、_build 闭包捕获的是变量本身，重新赋值后下一轮
-                                # 才用得上。留着那句「不要输出 ```agent-tool 围栏」，这一轮
-                                # 就既没有 tools 参数、又被明令禁止用围栏 —— 两条腿都被砍，
-                                # 助手彻底不会干活（2026-12-07 现场）。摘掉后 system 里剩下的
-                                # 是 routes_agent 拼的 dual 协议文档，它本来就写了
-                                # 「没有 tools 参数时才输出围栏」。
+                            if "thinking" in payload and response.status_code in (400, 422):
+                                # 并非所有 OpenAI 兼容网关都认 `thinking` 字段：
+                                # 被拒时自动摘掉重发，不拖垮正常请求。
+                                thinking_unsupported = True
+                                retry = True
+                                break
+                            if "tools" in payload and _tools_rejected(
+                                    response.status_code, body):
+                                # 上游不认 tools 参数（400/404/422，不限轮次；
+                                # 温度/上下文/max_tokens 类错误已在
+                                # _tools_rejected 里排除、走下面的原样报错）：
+                                # 剥掉 tools 退回文本围栏协议，并把系统提示里的
+                                # native 说明整段换成围栏版（_fence_system）。
+                                # messages 只换首行 system，工具轮已积累的
+                                # tool 结果不能丢。notice 在流外发（见下）。
                                 tools = []
                                 degraded = True
-                                system = system_prompt(agent, context)
-                                messages = _build(limit)
+                                system = _fence_system(system)
+                                if messages and messages[0].get("role") == "system":
+                                    messages[0] = {**messages[0], "content":
+                                                   _fence_system(str(messages[0].get("content") or ""))}
                             else:
                                 raise ProviderError(_http_error(response.status_code, body))
                         async for line in response.aiter_lines():
@@ -747,6 +881,7 @@ async def chat_stream(agent: dict[str, Any], message: str,
                             # 本来就跳过（agent_protocol 的信封是原样透传）。
                             think = delta.get("reasoning_content") or delta.get("reasoning")
                             if isinstance(think, str) and think:
+                                think_chars += len(think)
                                 yield proto.embed_event({"type": "thinking", "delta": think})
                             reason = (choices[0] or {}).get("finish_reason")
                             if reason:
@@ -761,11 +896,31 @@ async def chat_stream(agent: dict[str, Any], message: str,
                 except ProviderError:
                     raise
 
-                if retry or degraded:
+                if degraded:
+                    # 降级必须可见：notice 事件由前端展示，不静默变弱。
+                    yield proto.embed_event({"type": "notice",
+                                             "text": TOOLS_DEGRADED_NOTICE})
+                    continue
+                if retry:
                     continue
 
                 if not calls:
                     if not text.strip():
+                        if think_chars > 0 and not think_retried:
+                            # 推理模型把输出额度全烧在思考里时，自动补救一次：
+                            # 尝试关闭思考 + 提醒直出正文，避免让用户白等报错。
+                            think_retried = True
+                            thinking_mode = "off"
+                            messages = list(messages) + [{
+                                "role": "user",
+                                "content": "请跳过冗长思考过程，直接简明输出最终结构化正文结果。",
+                            }]
+                            continue
+                        if think_chars > 0:
+                            raise ProviderError(
+                                f"模型把输出额度全花在思考过程（{think_chars} 字）里，正文为空"
+                                f"（finish_reason={stop_reason or 'unknown'}）；"
+                                f"请在「设置 → AI 助手」调大单次输出上限或改用直出模型")
                         raise ProviderError("上游返回了空回复（可能是模型不支持流式或上下文过长）")
                     if stop_reason == "length":
                         yield proto.embed_event({"type": "text", "delta": _cut_note(max_tokens)})
@@ -784,112 +939,151 @@ async def chat_stream(agent: dict[str, Any], message: str,
                     {"id": slot["id"] or f"call_{i}", "type": "function",
                      "function": {"name": slot["name"].strip(), "arguments": slot["args"] or "{}"}}
                     for i, slot in enumerate(ordered)]})
-                agent_id = str(agent.get("id") or "")
-                # 工具分流（2026-11-20 修复半迁移冲突）：模型一旦看到 payload 带 tools，
-                # 会把"画布操作"也发成 function_call（如 node.create），但服务端白名单只有
-                # 6 个工具 → 直接拒。这里把画布工具转成 step 事件交浏览器 __cagent.runTool
-                # 执行，服务端工具仍自己跑。两条协议各走各路，不再互相污染。
-                canvas_frames: list[str] = []
-                has_server_call = False
-                for i, slot in enumerate(ordered):
-                    name, args = _call_of(slot)
-
-                    if proto.is_canvas_tool(name) and name in allowed:
-                        # 画布工具：发 step 给前端执行；本轮到此为止，
-                        # 结果由前端带 tool_results 走新请求回喂（与正文协议同一条路）。
-                        canvas_frames.append(proto.embed_event({
-                            "type": "step", "tool": name, "label": proto.label_of(name),
-                            "brief": proto.brief_of(name, args), "args": args}))
-                        continue
-
-                    has_server_call = True
-                    # 写工具审批门：仅前端显式 request 模式才挂起；拒绝则不执行。
-                    # 生成器逐帧吐出：先 approval_request（前端立刻弹卡）→ 挂起等决策
-                    # → approval_resolved。gate_ok 以最后一帧为准。
-                    gate_ok = True
-                    async for gate_ok, frame in _gate_write(name, args, agent_id, permission):
-                        if frame:
-                            yield frame
-                    if name not in allowed:
-                        result = _denied(name, args)
-                    elif not gate_ok:
-                        result = {"ok": False, "summary": "你拒绝了这次操作", "data": None}
-                    else:
-                        # 桥用 urllib 打回本机 REST，同步阻塞——必须丢进线程，
-                        # 否则事件循环被自己堵死（routes_mcp 踩过的同一个坑）。
-                        result = await asyncio.to_thread(
-                            server_tools.execute, name, args, write_allowed, "")
-                    for frame in _tool_events(name, args,
-                                              bool(result.get("ok")),
-                                              str(result.get("summary") or "")):
-                        yield frame
-                    messages.append({"role": "tool", "tool_call_id": slot["id"] or f"call_{i}",
-                                     "content": json.dumps(
-                                         result.get("data") if result.get("ok")
-                                         else {"error": result.get("summary")},
-                                         ensure_ascii=False, default=str)[:4000]})
-
-                if canvas_frames:
-                    # 有画布工具交给前端：先把 step 卡片推下去，结束本次流。
-                    # 前端执行完会带 tool_results 发起新请求续跑；不要在服务端
-                    # 用占位 tool 结果继续请求模型（会与前端异步执行打架）。
-                    for frame in canvas_frames:
-                        yield frame
+                outcome: dict[str, bool] = {"continue": False}
+                async for frame in openai_http_tools.run_tool_round(
+                    ordered, messages, allowed=allowed,
+                    agent_id=str(agent.get("id") or ""), write_allowed=write_allowed,
+                    permission=permission, call_of=_call_of, tool_events=_tool_events,
+                    gate_write=_gate_write, denied=_denied, outcome=outcome,
+                ):
+                    yield frame
+                if not outcome["continue"]:
                     return
-                # 没有画布工具、只有服务端工具：走原生回喂循环，下一轮模型给结论。
-                if not has_server_call:
-                    return
+                round_no += 1
             if not retry:
                 return
 
 
+async def _probe_once(client: httpx.AsyncClient, endpoint: str,
+                      headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+    """发一次与聊天同形状的流式请求，读到首个非空 content delta 才算过。
+
+    返回 {status, content, body, sse}：sse=False 表示 200 但不是 SSE
+    （HTML 首页 / 非流式 JSON 都算——聊天走流式，这类上游聊不了）。
+    """
+    async with client.stream("POST", endpoint, json=payload, headers=headers) as response:
+        if response.status_code >= 400:
+            body = (await response.aread()).decode("utf-8", "ignore")[:4000]
+            return {"status": response.status_code, "content": "", "body": body, "sse": False}
+        content = ""
+        saw_data = False
+        saw_reasoning = False
+        async for line in response.aiter_lines():
+            line = str(line or "").strip()
+            if not line.startswith("data:"):
+                continue
+            raw = line[5:].strip()
+            if not raw or raw == "[DONE]":
+                continue
+            saw_data = True
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(obj.get("error"), dict):
+                return {"status": response.status_code, "content": "",
+                        "body": str(obj["error"].get("message") or obj["error"])[:400],
+                        "sse": True, "stream_error": True}
+            choices = obj.get("choices") or []
+            delta = (choices[0] or {}).get("delta") or {} if choices else {}
+            if delta.get("reasoning_content") or delta.get("reasoning"):
+                saw_reasoning = True
+            chunk = delta.get("content")
+            if isinstance(chunk, str) and chunk:
+                content += chunk
+                if content.strip():
+                    break          # 首字到了就够了，不必等整段说完
+        return {"status": response.status_code, "content": content, "body": "",
+                "sse": saw_data, "saw_reasoning": saw_reasoning}
+
+
 async def probe(agent: dict[str, Any], model: str = "") -> dict[str, Any]:
-    """「测试连接」：只发一句极短的话，验证 key / 地址 / 模型三者是否配套。"""
+    """「测试连接」：与聊天同形状分段验证——连通 / 流式首字 / tools 接受度。
+
+    以前是非流式、无 tools、无温度、空回复也算过，测绿了聊天照样红。
+    现在发 stream:true + 配置温度（未设/None 不发，0 发 0）+ 一个 dummy
+    tool，读到首个非空 content delta 才算流式过；空回复、HTML、非流式
+    JSON 一律判失败并在 stages/reason 里说清哪段挂。
+
+    tools 被拒（400/404/422 且非温度/上下文类）不算整体失败：去掉 tools
+    重测，流式过了就 ok=True 并带 warning——聊天会降级为文本协议，
+    用户有权在测试时就知道，而不是聊到一半才发现变弱。
+    """
     started = time.time()
+    stages: dict[str, Any] = {"connect": False, "stream": False, "tools": None}
     try:
         payload: dict[str, Any] = {
             "model": model_of(agent, model),
             "messages": [{"role": "user", "content": "请只回复两个字：正常"}],
-            "stream": False,
-            "max_tokens": 16,
+            "stream": True,
         }
+        temp = temperature_of(agent, default=None)
+        if temp is not None:
+            payload["temperature"] = temp
+        configured = int(agent.get("max_tokens") or 0)
+        # 推理模型思考也要吃 token，64 在 glm-5.3-flash 上偶发把预算全花在 reasoning_content
+        # 导致正文为空；放宽到 256，普通模型在首个正文增量就立刻 break 并不多花 token。
+        payload["max_tokens"] = min(configured, 256) if configured > 0 else 256
         _key(agent)
         endpoint = _endpoint(agent)
         headers = _headers(agent)
     except ProviderError as exc:
         # 「测试连接」本来就是要查出没填 key / 地址不对，这类错误必须结构化返回，
         # 不能抛——否则前端拿到 500 正文，弹出来的是一串 ASGI 堆栈。
-        return {"ok": False, "reason": str(exc)}
+        return {"ok": False, "reason": str(exc), "stages": stages}
+    want_tools = agent.get("native_tools") is not False
+    if want_tools:
+        payload["tools"] = [{"type": "function", "function": {
+            "name": "probe_ping", "description": "连通性测试占位工具，不要调用",
+            "parameters": {"type": "object", "properties": {}}}}]
     timeout = httpx.Timeout(CONNECT_TIMEOUT, read=30.0)
+    warning = ""
     try:
-        async with httpx.AsyncClient(timeout=timeout, **_client_kwargs(endpoint)) as client:
-            response = await client.post(endpoint, json=payload, headers=headers)
+        async with _async_client(endpoint, timeout) as client:
+            result = await _probe_once(client, endpoint, headers, payload)
+            stages["connect"] = True
+            if want_tools and _tools_rejected(result["status"], result["body"]):
+                stages["tools"] = False
+                retry = {k: v for k, v in payload.items() if k != "tools"}
+                result = await _probe_once(client, endpoint, headers, retry)
+                if result["status"] < 400 and result["content"].strip():
+                    warning = ("上游不接受 tools（函数调用）：连接与流式正常，"
+                               "但聊天将降级为文本协议，工具调用能力受限")
+            elif want_tools and result["status"] < 400:
+                stages["tools"] = True
     except httpx.TimeoutException:
-        return {"ok": False, "reason": "连接超时（30s）"}
+        return {"ok": False, "reason": "连接超时（30s）", "stages": stages}
     except httpx.ConnectError as exc:
-        return {"ok": False, "reason": f"连不上地址：{exc}"}
+        return {"ok": False, "reason": f"连不上地址：{exc}", "stages": stages}
     except httpx.HTTPError as exc:
-        return {"ok": False, "reason": f"请求失败：{type(exc).__name__}"}
+        return {"ok": False, "reason": f"请求失败：{type(exc).__name__}", "stages": stages}
 
     latency = int((time.time() - started) * 1000)
-    if response.status_code >= 400:
-        return {"ok": False, "reason": _http_error(response.status_code, response.text[:400]),
-                "latency_": latency}
-    try:
-        data = response.json()
-    except ValueError:
-        return {"ok": False, "reason": "上游返回的不是 JSON", "latency_": latency}
-    if isinstance(data.get("error"), dict):
-        return {"ok": False, "reason": str(data["error"].get("message") or data["error"])[:300],
-                "latency_": latency}
-    preview = ""
-    try:
-        preview = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-    except (AttributeError, IndexError, TypeError):
-        preview = ""
-    return {"ok": True, "latency_": latency, "model": payload["model"],
-            "preview": preview.strip()[:40]}
-
+    if result["status"] >= 400:
+        reason = _http_error(result["status"], result["body"])
+        if stages["tools"] is False:
+            reason += "（带 tools 与不带 tools 都被拒）"
+        return {"ok": False, "reason": reason, "latency_": latency, "stages": stages}
+    if result.get("stream_error"):
+        return {"ok": False, "reason": f"流式响应里报错：{result['body']}",
+                "latency_": latency, "stages": stages}
+    if not result["sse"]:
+        return {"ok": False,
+                "reason": "上游返回的不是流式响应（可能是 HTML 页面或非流式 JSON），"
+                          "聊天需要 SSE 流式——检查 API 地址是否填到 /v1 为止",
+                "latency_": latency, "stages": stages}
+    if not result["content"].strip():
+        reason = ("上游推理模型在思考阶段耗尽了测试 token 上限，返回了空回复（没有正文增量）"
+                  if result.get("saw_reasoning")
+                  else "上游流式返回了空回复（没有正文增量），聊天会无话可说")
+        return {"ok": False, "reason": reason, "latency_": latency, "stages": stages}
+    stages["stream"] = True
+    out: dict[str, Any] = {"ok": True, "latency_": latency, "model": payload["model"],
+                           "preview": result["content"].strip()[:40], "stages": stages}
+    if warning:
+        out["warning"] = warning
+        out["degraded"] = True
+    return out
 
 def _http_error(status: int, body: str) -> str:
     tips = {

@@ -47,9 +47,11 @@ pub fn restore(win: &WebviewWindow) -> bool {
     if visible {
         let _ = win.set_position(PhysicalPosition::new(state.x, state.y));
     } else {
+        #[cfg(desktop)]
         let _ = win.center();
     }
     if state.maximized {
+        #[cfg(desktop)]
         let _ = win.maximize();
     }
     eprintln!(

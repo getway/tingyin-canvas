@@ -163,13 +163,13 @@
 }
 /* 副标题：厂商（带色点）+ 参数数量。厂商单独成段，不再和计费挤在一句灰字里 */
 .ap-row-sub {
-  display: flex; align-items: center; gap: 4px; min-width: 0;
+  display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden;
   font-size: 10.5px; color: var(--text3); white-space: nowrap;
 }
 .ap-vendor {
-  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0;
   color: var(--text2); font-weight: 500;
-  max-width: 128px; overflow: hidden; text-overflow: ellipsis;
+  max-width: 104px; overflow: hidden; text-overflow: ellipsis;
 }
 .ap-vendor i {
   width: 5px; height: 5px; flex: none; border-radius: 50%;
@@ -193,7 +193,7 @@
 }
 .ap-row-flags {
   display: flex; gap: 4px; flex: none; flex-wrap: wrap;
-  justify-content: flex-end; align-items: center; max-width: 120px;
+  justify-content: flex-end; align-items: center; max-width: 96px; margin-left: 4px;
 }
 .ap-flag {
   font-size: 9.5px; line-height: 15px; padding: 0 5px; border-radius: 4px;

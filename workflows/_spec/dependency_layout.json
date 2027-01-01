@@ -4,6 +4,7 @@
  "fields": {
   "role_dirs": "role → 候选子目录名（按顺序找，第一个存在的命中即目标路径）",
   "role_by_input": "工作流节点输入名 → role；用于从 API json 静态识别权重类型",
+  "role_by_class_input": "节点类 → {输入名 → role} 的精确表：同名输入在不同类上指向不同目录时用它压过 role_by_input（如 MinimaxH3LatentUpscaler3D.model_name 是 latent_upscale 而非 unet）",
   "node_sources": "class_type → 安装来源（仓库地址），只做指引，不下载不执行",
   "skip_nodes": "ComfyUI 内置的纯连线/注释节点，不算外部依赖",
   "download": "下载白名单：allowed_hosts 允许的来源域名后缀、safe_ext 允许落盘的权重扩展名、mirror_hosts 访问不通时的镜像替换（键为被替换域名的后缀）"
@@ -22,6 +23,7 @@
   "lora": ["loras"],
   "controlnet": ["controlnet"],
   "upscale": ["upscale_models"],
+  "latent_upscale": ["latent_upscale_models"],
   "clip_vision": ["clip_vision"],
   "style_model": ["style_models"],
   "embedding": ["embeddings"],
@@ -44,6 +46,11 @@
   "style_model_name": "style_model",
   "embedding_name": "embedding"
  },
+ "role_by_class_input": {
+  "MinimaxH3LatentUpscaler3D": {
+   "model_name": "latent_upscale"
+  }
+ },
  "node_sources": {
   "ComfyUI_IPAdapter_plus": "https://github.com/cubiq/ComfyUI_IPAdapter_plus",
   "IPAdapterUnifiedLoader": "https://github.com/cubiq/ComfyUI_IPAdapter_plus",
@@ -54,7 +61,10 @@
   "WAS_LoraLoader": "https://github.com/WASasquatch/was-node-suite-comfyui",
   "ImpactSwitch": "https://github.com/ltdrdata/ComfyUI-Impact-Pack",
   "CR Text": "https://github.com/chrisgoringe/cg-use-everywhere",
-  "MiniMaxH3ReferenceToVideo": "https://github.com/comfyanonymous/ComfyUI"
+  "MiniMaxH3ReferenceToVideo": "https://github.com/comfyanonymous/ComfyUI",
+  "MiniMaxH3ImageToVideo": "https://github.com/comfyanonymous/ComfyUI",
+  "MiniMaxH3SigmaShift": "https://github.com/comfyanonymous/ComfyUI",
+  "MinimaxH3LatentUpscaler3D": "https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler"
  },
  "node_hint": "未列出来源的节点请到 ComfyUI 节点管理器按 class_type 搜索安装",
  "skip_nodes": ["Reroute", "Note", "PrimitiveNode", "Primitive", "ImageInvert"]

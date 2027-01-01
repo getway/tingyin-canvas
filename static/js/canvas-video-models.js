@@ -190,6 +190,9 @@
       delete n.customParams;
       n.vendor = 'comfyui';
       toast('视频模型：' + hit.label);
+    } else if (n.lfChild) {
+      toast('长视频分镜段固定使用本机 H3 工作流，请在「导演台」切换长视频配方', true);
+      return;
     } else {
       // 云端 / 外部 / 浏览器：交给 canvas-model-menu 的提交改写链路
       n.customModel = { id: hit.id, label: hit.label, kind: 'video' };

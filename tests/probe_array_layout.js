@@ -22,18 +22,26 @@ const assert = require('assert');
 const FILE = path.join(__dirname, '..', 'static', 'js', 'canvas-layout-tidy.js');
 const src = fs.readFileSync(FILE, 'utf8');
 
-const block = src.slice(src.indexOf('var ARR ='), src.indexOf('/* —— 区域排版'));
+const block = src.slice(src.indexOf('function shotOf'), src.indexOf('function kindGuess'))
+  + src.slice(src.indexOf('var ARR ='), src.indexOf('/* —— 区域排版'));
 assert.ok(block.includes('function arrayLayout'), '切不出阵列排版实现');
 
 /* 只给外部依赖打桩：框口径、落位、重绘、适配视图、提示。 */
 function boot(state) {
   const ctx = vm.createContext({
+    window: {},
     h3s: () => state,
     boxOf: (n) => ({ w: Number(n.w) || 332, h: Number(n.h) || 244 }),
     place: (n, x, y) => { n.x = x; n.y = y; },
     paintAll: () => {},
     fitAllLike: () => {},
-    toastOf: (m) => { ctx.__toast = m; }
+    /* 长视频分组依赖（2026-12-22）：本探针节点无 studioRef，恒空 */
+    studioPid: () => '',
+    studioStageRank: () => 2,
+    studioOrder: () => 999,
+    ensureStudioGroups: () => 0,
+    toastOf: (m) => { ctx.__toast = m; },
+    reflowShotPaint: () => 0
   });
   vm.runInContext(
     block + '\nthis.api = { ARR, arrayGroups, arrayOrder, arrayScore, arrayCols, arrayPlan, arrayLayout, ORDER_MAX_EDGES };', ctx);

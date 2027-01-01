@@ -232,17 +232,8 @@
 .h3-hub-copy:hover { border-color: var(--h3-accent, #5b8cff); }
 .h3-hub-code { font-family: ui-monospace, Menlo, Consolas, monospace; }
 
-/* toast：清理结果反馈 */
-.h3-hub-toast {
-  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
-  z-index: 300; max-width: min(520px, calc(100vw - 32px));
-  padding: 9px 16px; border-radius: 10px;
-  background: var(--h3-panel, #1b1f27); color: var(--h3-text, #e8ebf2);
-  border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
-  box-shadow: 0 12px 36px rgba(0, 0, 0, .45);
-  font-size: 12px; line-height: 1.5;
-}
-.h3-hub-toast.is-err { border-color: rgba(248, 113, 113, .6); color: #fca5a5; }
+/* toast 已收敛到 lib/dom.js 的队列栈（.ux-toast），这里不再有
+   .h3-hub-toast 一份单槽实现。 */
 
 /* 顶栏默认纯图标（2026-12-11 用户：「上面还是太多了，默认搞成图标节省空间」）。
  * 只隐藏文字的视觉，不删 DOM —— 引导 byText / e2e 静态断言照常命中；

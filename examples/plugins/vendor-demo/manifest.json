@@ -399,5 +399,6 @@
       "vendor": "example",
       "vendor_label": "示例聚合站"
     }
-  ]
+  ],
+  "release_version": "0.3.0"
 }

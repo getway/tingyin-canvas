@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import httpx
+from . import proxy_env
 
 from . import capability as capability_mod
 from . import config, diag, media
@@ -374,21 +375,37 @@ def _ref_scalar(value: Any) -> Any:
 
 
 def _walk(data: Any, path: str) -> Any:
-    """按 a.b.c / a.b[].c 提取字段。
+    """按 a.b.c / a.b[].c / a.b[0].c 提取字段。
 
     `b[]` 表示 b 是数组：先取到数组，之后的部分对数组里每个 dict 逐项取，
     最终返回标量或扁平化的列表。例：data.images[].url → ['url1','url2']。
+    `b[0]` 是取数组第 n 个（chat 的 `choices[0].message.content`），与
+    `http_guard._walk` 同一口径。
     """
-    parts = [p for p in str(path or "").split(".") if p]
+    # 路径拆成 token 串：名字是 str，[n] 是 int，[] 标记直接丢弃。
+    tokens: list[Any] = []
+    for part in [p for p in str(path or "").split(".") if p]:
+        match = re.fullmatch(r"([^\[\]]*)((?:\[\d*\])*)", part)
+        if not match:                       # 怪写法（如 a[x]）按原样当 key
+            tokens.append(part)
+            continue
+        if match.group(1):
+            tokens.append(match.group(1))
+        tokens.extend(int(n) for n in re.findall(r"\[(\d+)\]", match.group(2)))
     cur = data
-    for part in parts:
-        # `b[]` 的 [] 只是「b 是数组」的书写标记，按 key 取到 list 即可，
-        # 下一轮 cur 是 list 时会自动逐项取。
-        key = part[:-2] if part.endswith("[]") else part
-        if isinstance(cur, list):
-            cur = [x.get(key) if isinstance(x, dict) else None for x in cur]
+    for token in tokens:
+        if isinstance(token, int):
+            if isinstance(cur, list) and token < len(cur):
+                cur = cur[token]
+            else:
+                return None
+        elif isinstance(cur, list):
+            if token.isdigit() and int(token) < len(cur):
+                cur = cur[int(token)]
+            else:
+                cur = [x.get(token) if isinstance(x, dict) else None for x in cur]
         elif isinstance(cur, dict):
-            cur = cur.get(key)
+            cur = cur.get(token)
         else:
             return None
     return cur
@@ -432,7 +449,7 @@ def _request(provider: dict, method: str, endpoint: str, body: Optional[dict]) -
     if not url.startswith(("http://", "https://")):
         raise ExternalError("provider.base 未配置或不是 http(s) 地址")
     try:
-        with httpx.Client(timeout=TIMEOUT, trust_env=False) as client:
+        with httpx.Client(timeout=TIMEOUT, **proxy_env.httpx_kwargs(url)) as client:
             res = client.request(method, url, json=body if method != "GET" else None,
                                  params=body if method == "GET" else None,
                                  headers=_headers(provider))
@@ -661,7 +678,7 @@ def fail_reason(raw: dict) -> str:
 def download(url: str, prefix: str = "ext_") -> tuple[str, str]:
     """产物立刻落 assets/output（外链会失效，绝不直接抛给前端）。"""
     try:
-        with httpx.Client(timeout=60, trust_env=False, follow_redirects=True) as client:
+        with httpx.Client(timeout=60, follow_redirects=True, **proxy_env.httpx_kwargs(url)) as client:
             res = client.get(url)
             res.raise_for_status()
             content = res.content
@@ -678,4 +695,6 @@ def download(url: str, prefix: str = "ext_") -> tuple[str, str]:
     name = f"{prefix}{int(time.time()*1000)}_{abs(hash(url)) % 100000:05d}{ext}"
     path = media.media_path_for_save(name, "output")
     path.write_bytes(content)
+    if ext in media.VIDEO_EXTS:
+        media.schedule_warm_video(path)
     return name, media.output_url(name, "output")

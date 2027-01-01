@@ -1,0 +1,108 @@
+{
+ "base": "https://api.vidu.com",
+ "timeout": 60,
+ "note": "出厂配置：不含任何 Key。用户填的 Key 存在连接记录里，按凭据引用存，不落这个文件。",
+ "model_count": 20,
+ "models": {
+  "viduq3-pro": {
+   "capability": "video",
+   "protocol": "vidu-text2video",
+   "upstream_model": "viduq3-pro"
+  },
+  "viduq3-pro-i2v": {
+   "capability": "video",
+   "protocol": "vidu-img2video",
+   "upstream_model": "viduq3-pro"
+  },
+  "viduq3-pro-flf2v": {
+   "capability": "video",
+   "protocol": "vidu-start-end2video",
+   "upstream_model": "viduq3-pro"
+  },
+  "viduq3-pro-r2v": {
+   "capability": "video",
+   "protocol": "vidu-reference2video",
+   "upstream_model": "viduq3-pro"
+  },
+  "viduq3-turbo": {
+   "capability": "video",
+   "protocol": "vidu-text2video",
+   "upstream_model": "viduq3-turbo"
+  },
+  "viduq3-turbo-i2v": {
+   "capability": "video",
+   "protocol": "vidu-img2video",
+   "upstream_model": "viduq3-turbo"
+  },
+  "viduq3-turbo-flf2v": {
+   "capability": "video",
+   "protocol": "vidu-start-end2video",
+   "upstream_model": "viduq3-turbo"
+  },
+  "viduq3-turbo-r2v": {
+   "capability": "video",
+   "protocol": "vidu-reference2video",
+   "upstream_model": "viduq3-turbo"
+  },
+  "viduq2": {
+   "capability": "video",
+   "protocol": "vidu-text2video",
+   "upstream_model": "viduq2"
+  },
+  "viduq2-i2v": {
+   "capability": "video",
+   "protocol": "vidu-img2video",
+   "upstream_model": "viduq2"
+  },
+  "viduq2-flf2v": {
+   "capability": "video",
+   "protocol": "vidu-start-end2video",
+   "upstream_model": "viduq2"
+  },
+  "viduq2-r2v": {
+   "capability": "video",
+   "protocol": "vidu-reference2video",
+   "upstream_model": "viduq2"
+  },
+  "viduq1": {
+   "capability": "video",
+   "protocol": "vidu-text2video",
+   "upstream_model": "viduq1"
+  },
+  "viduq1-i2v": {
+   "capability": "video",
+   "protocol": "vidu-img2video",
+   "upstream_model": "viduq1"
+  },
+  "viduq1-flf2v": {
+   "capability": "video",
+   "protocol": "vidu-start-end2video",
+   "upstream_model": "viduq1"
+  },
+  "viduq1-r2v": {
+   "capability": "video",
+   "protocol": "vidu-reference2video",
+   "upstream_model": "viduq1"
+  },
+  "vidu2.0": {
+   "capability": "video",
+   "protocol": "vidu-text2video",
+   "upstream_model": "vidu2.0"
+  },
+  "vidu2.0-i2v": {
+   "capability": "video",
+   "protocol": "vidu-img2video",
+   "upstream_model": "vidu2.0"
+  },
+  "vidu2.0-flf2v": {
+   "capability": "video",
+   "protocol": "vidu-start-end2video",
+   "upstream_model": "vidu2.0"
+  },
+  "vidu2.0-r2v": {
+   "capability": "video",
+   "protocol": "vidu-reference2video",
+   "upstream_model": "vidu2.0"
+  }
+ }
+}

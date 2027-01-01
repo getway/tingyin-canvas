@@ -5,8 +5,9 @@
 生成视频，一般视频最多 15s，如果音频大于 15s 就需要分段，而且分段最好要在闭口处，
 需要波形检测，推荐分段，比如分几段人，然后自动分段」）：
 
-H3 单段真实上限是 `h3_engine.timing.MAX_SECONDS`（12s，17k+5 帧网格），
-超出会被 `timing.validate` 直接拒，不会悄悄截断。所以长音频必须先切。
+H3 单段按 17k+5 帧网格规划，`h3_engine.timing.MAX_SECONDS`（12s）是**分段规划**
+的每段上限（用户输入本身已不设上限，2026-12-12），长音频分段后逐段生成，
+不会悄悄截断用户设的秒数。
 但「切在哪儿」不是随便均分就行：切在字中间，下一段的第一个字是半个音，
 口型/字幕全对不上。真正的切点应当落在**闭口**——也就是波形上那段安静的间隙。
 
@@ -27,13 +28,12 @@ from __future__ import annotations
 
 import array
 import math
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
 
-from . import diag
+from . import diag, procutil
 
 # 解码规格：16k 单声道足够判断「有没有声音」，比 48k 省 2/3 内存与解码时间。
 PCM_SR = 16000
@@ -61,7 +61,8 @@ MIN_SEG_OF_TARGET = 0.5    # 单段不短于目标段长的一半，否则就是
 
 
 def ffmpeg_exe() -> Optional[str]:
-    return shutil.which("ffmpeg")
+    """统一走 procutil（随包集成 / 自动安装目录 / 常见安装位 / PATH），缺了还认 imageio。"""
+    return procutil.ffmpeg_exe()
 
 
 # --------------------------------------------------------------------------- #
@@ -80,7 +81,7 @@ def decode_pcm(path: Path | str, sr: int = PCM_SR) -> Optional[tuple[array.array
     cmd = [ff, "-hide_banner", "-loglevel", "error", "-i", str(path),
            "-vn", "-ac", "1", "-ar", str(int(sr)), "-f", "s16le", "-"]
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=300)
+        proc = procutil.run_hidden(cmd, timeout=300)
     except (OSError, subprocess.SubprocessError) as exc:
         diag.note("audio_segment.decode", exc, Path(path).name)
         return None
@@ -215,6 +216,67 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else (hi if v > hi else v)
 
 
+# 气口（弱能量谷）：不是真静音，但一句唱完/换气时音量会明显掉一截。
+# 连续唱段若一处闭口都凑不齐，以前只能等分硬切——切点落在字中间
+# （实测 25s 母带 16.667s 硬切在「曲终人散也不必送」中间，续段从 18s 起
+# 口型全线失配）。把能量谷当次优切点给规划器，切点就落到换气处。
+DIP_MIN_DB = 4.0          # 谷底比左右两肩低至少这么多 dB 才算气口
+DIP_HALF_WINDOW = 0.6     # 在 ±0.6s 窗口内找局部最小
+DIP_MIN_WIDTH = 0.20      # 谷底半深宽度至少这么宽：太窄是字内塞音缝，切不得
+W_DIP = 3.0               # 气口切点代价：比任何闭口贵（闭口 ≤W_CUT=3）、比等分硬切便宜
+
+
+def find_dips(db: list[float], *, threshold_db: float = -55.0,
+              min_db: float = DIP_MIN_DB, min_width: float = DIP_MIN_WIDTH,
+              half_window: float = DIP_HALF_WINDOW) -> list[dict]:
+    """找气口：低于两侧、但还没安静到闭口阈值以下的能量谷。
+
+    返回 [{t, depth_db, width, level_db}]（t 为谷底秒数）。判据：5 帧平滑后
+    的局部最小；比左右两肩（窗口内最大值）都低至少 min_db；谷底不低于闭口
+    阈值（已算闭口的交给 find_silences）；谷底半深宽度 ≥ min_width（窄的
+    只是字缝，切进去下一段开口就是半个辅音）。
+    """
+    frame_sec = FRAME_MS / 1000.0
+    n = len(db)
+    if n < 5:
+        return []
+    sm: list[float] = []
+    for i in range(n):
+        a = max(0, i - 2)
+        b = min(n, i + 3)
+        sm.append(sum(db[a:b]) / (b - a))
+    w = max(1, int(round(half_window / frame_sec)))
+    raw: list[dict] = []
+    for i in range(w, n - w):
+        v = sm[i]
+        if v <= threshold_db:
+            continue                       # 闭口/底噪：交给 find_silences
+        window = sm[i - w:i + w + 1]
+        if v > min(window) + 1e-9:
+            continue
+        depth = min(max(sm[i - w:i]), max(sm[i + 1:i + w + 1])) - v
+        if depth < min_db:
+            continue
+        half = v + depth / 2.0
+        a = i
+        while a > 0 and sm[a - 1] <= half:
+            a -= 1
+        b = i
+        while b < n - 1 and sm[b + 1] <= half:
+            b += 1
+        width = max(0, b - a) * frame_sec
+        if width < min_width:
+            continue
+        raw.append({"t": round(i * frame_sec, 3), "depth_db": round(depth, 1),
+                    "width": round(width, 2), "level_db": round(v, 1)})
+    # 0.3s 内的重复谷只留最深的
+    out: list[dict] = []
+    for dip in sorted(raw, key=lambda d: -d["depth_db"]):
+        if all(abs(dip["t"] - kept["t"]) > 0.3 for kept in out):
+            out.append(dip)
+    return sorted(out, key=lambda d: d["t"])
+
+
 def feasible_counts(total: float, *, max_sec: float = DEFAULT_MAX_SEC,
                     min_sec: Optional[float] = None) -> tuple[int, int]:
     """给定总长与单段上下限，返回**可行段数区间** (最少, 最多)。
@@ -242,6 +304,8 @@ def _build_segments(total: float, count: int, cuts: list[dict]) -> list[dict]:
         point = cuts[idx] if idx < len(cuts) else None
         if point is None:
             kind, span = "edge", None
+        elif point.get("kind") == "dip":
+            kind, span = "dip", point.get("width")
         elif point["span"] > 0:
             kind, span = "silence", point["span"]
         else:
@@ -251,17 +315,19 @@ def _build_segments(total: float, count: int, cuts: list[dict]) -> list[dict]:
 
 
 def _candidates(total: float, count: int, silences: list[dict],
-                min_sec: float, with_hard: bool = False) -> list[dict]:
+                min_sec: float, with_hard: bool = False,
+                dips: Optional[list[dict]] = None) -> list[dict]:
     """给「切成 count 段」这件事生成切点候选。
 
     理想边界是 k*total/count。每个闭口只服务**离它最近**的那条理想边界，
     并在闭口区间内取离理想位置最近的点（长静音时不会把 1.5s 空白全留给前一段）。
     这样候选数量与闭口数量同阶，DP 不至于爆炸，也保证每个切点都在闭口里。
 
-    with_hard=True 时把理想位置本身也当候选（span=0，代价更贵）。这是兜底用的：
-    真实素材常出现「前 20s 有气口、后 15s 一口气念完」，硬约束「所有切点都在闭口」
-    会让整段退回全等分，把已经找到的闭口白白丢掉。允许混合之后 DP 自己权衡
-    「贵一点的硬切 + 用上闭口」和「全硬切」哪个总代价低。
+    with_hard=True 时把理想位置本身也当候选（span=0，代价更贵），并把气口
+    （dips，能量谷）也放进来当次优候选（W_DIP：比闭口贵、比硬切便宜）。
+    这是兜底用的：真实素材常出现「前 20s 有气口、后 15s 一口气唱完」，
+    硬约束「所有切点都在闭口」会让整段退回全等分，把已经找到的闭口白白丢掉。
+    允许混合之后 DP 自己权衡「硬切/气口 + 用上闭口」哪个总代价低。
     """
     ideal = [total * k / count for k in range(1, count)]
     cands: list[dict] = []
@@ -278,22 +344,31 @@ def _candidates(total: float, count: int, silences: list[dict],
         if point < min_sec or point > total - min_sec:
             continue
         cands.append({"t": round(point, 3), "span": sil["span"],
-                      "level_db": sil["level_db"]})
+                      "kind": "silence", "level_db": sil["level_db"]})
 
     if with_hard:
+        for dip in dips or []:
+            t = dip.get("t")
+            if t is None or t < min_sec or t > total - min_sec:
+                continue
+            cands.append({"t": round(float(t), 3), "span": 0.0, "kind": "dip",
+                          "width": dip.get("width"), "depth_db": dip.get("depth_db"),
+                          "level_db": dip.get("level_db")})
         for t in ideal:
             if t < min_sec or t > total - min_sec:
                 continue
-            # 已有闭口点就在旁边时不重复加：闭口点更便宜也更该被选中
+            # 已有闭口/气口点就在旁边时不重复加：它们更便宜也更该被选中
             if any(abs(t - c["t"]) <= 0.15 for c in cands):
                 continue
-            cands.append({"t": round(t, 3), "span": 0.0, "level_db": None})
+            cands.append({"t": round(t, 3), "span": 0.0, "kind": "hard",
+                          "level_db": None})
 
-    # 同一位置可能被两个闭口产出来（极少），保留闭口更宽的那条
+    # 同一位置可能被两个闭口产出来（极少）；同类并存时闭口优先于气口优先于硬切
+    rank = {"silence": 3, "dip": 2, "hard": 1}
     best: dict[float, dict] = {}
     for c in cands:
         key = round(c["t"], 2)
-        if key not in best or c["span"] > best[key]["span"]:
+        if key not in best or rank.get(c.get("kind"), 0) > rank.get(best[key].get("kind"), 0):
             best[key] = c
     return sorted(best.values(), key=lambda c: c["t"])
 
@@ -332,10 +407,15 @@ def _solve(total: float, count: int, cands: list[dict], max_sec: float,
                     continue
                 cost = dp[k - 1][i] + W_LEN * ((seg - target) / max_sec) ** 2
                 if j != n - 1:
-                    if pts[j]["span"] <= 0:
-                        cost += W_HARD
-                    else:
+                    kind = pts[j].get("kind")
+                    if kind is None:
+                        kind = "silence" if pts[j]["span"] > 0 else "hard"
+                    if kind == "dip":
+                        cost += W_DIP
+                    elif kind == "silence":
                         cost += W_CUT * (1.0 - min(1.0, pts[j]["span"] / 0.5))
+                    else:
+                        cost += W_HARD
                 if cost < dp[k][j]:
                     dp[k][j] = cost
                     back[k][j] = i
@@ -357,7 +437,8 @@ def _solve(total: float, count: int, cands: list[dict], max_sec: float,
 
 
 def _plan_count(total: float, silences: list[dict], count: int, max_sec: float,
-                min_sec: float, edge_notes: list[str]) -> dict:
+                min_sec: float, edge_notes: list[str],
+                dips: Optional[list[dict]] = None) -> dict:
     """用户指定段数时的规划：**恰好 count 段**，不再「为落在闭口上多切一段」。
 
     指定段数是创作决策（5 句台词做 5 个镜头、3 个分镜），不能在推荐阶段被
@@ -401,23 +482,31 @@ def _plan_count(total: float, silences: list[dict], count: int, max_sec: float,
                 "segments": _build_segments(total, count, cuts),
                 "notes": notes + edge_notes}
 
-    # 闭口不够：段数不让步，让步的是切点位置
-    cands = _candidates(total, count, silences, min_sec, with_hard=True)
+    # 闭口不够：段数不让步，让步的是切点位置（气口次之，等分硬切最末）
+    cands = _candidates(total, count, silences, min_sec, with_hard=True, dips=dips)
     sol = _solve(total, count, cands, max_sec, min_sec, tgt)
     if sol is not None:
         cuts = sol[0]
     else:
         # 理论上到不了（等分位在可行区间内必有解），留着防 DP 的浮点边界
-        cuts = [{"t": round(total * k / count, 3), "span": 0.0, "level_db": None}
-                for k in range(1, count)]
+        cuts = [{"t": round(total * k / count, 3), "span": 0.0, "kind": "hard",
+                 "level_db": None} for k in range(1, count)]
     segments = _build_segments(total, count, cuts)
     hit = sum(1 for s in segments[:-1] if s["cut_kind"] == "silence")
-    missing = max(0, count - 1 - hit)
-    note = ("按指定 %d 段切：闭口只够 %d 刀，另外 %d 刀落在等分位（硬切）；"
-            "建议试听段头段尾，或把切点拖到附近的气口上。"
-            % (count, hit, missing) if hit else
-            "按指定 %d 段切，但这段里没有可用的闭口（连续音乐/强底噪），"
-            "%d 刀全部等分硬切。" % (count, count - 1))
+    dipped = sum(1 for s in segments[:-1] if s["cut_kind"] == "dip")
+    missing = max(0, count - 1 - hit - dipped)
+    if hit or dipped:
+        parts = []
+        if hit:
+            parts.append("闭口 %d 刀" % hit)
+        if dipped:
+            parts.append("气口 %d 刀" % dipped)
+        tail = ("另外 %d 刀落在等分位（硬切）；" % missing) if missing else ""
+        note = ("按指定 %d 段切：%s，%s建议试听段头段尾，或把切点拖到附近的气口上。"
+                % (count, "、".join(parts), tail))
+    else:
+        note = ("按指定 %d 段切，但这段里没有可用的闭口（连续音乐/强底噪），"
+                "%d 刀全部等分硬切。" % (count, count - 1))
     return {"count": count, "mode": "hard", "max_sec": max_sec,
             "target_sec": round(total / count, 3), "fixed": True,
             "segments": segments, "notes": [note] + edge_notes}
@@ -425,13 +514,14 @@ def _plan_count(total: float, silences: list[dict], count: int, max_sec: float,
 
 def plan(total: float, silences: list[dict], *, max_sec: float = DEFAULT_MAX_SEC,
          target_sec: Optional[float] = None, min_sec: Optional[float] = None,
-         extra_count: int = 2, count: Optional[int] = None) -> dict:
+         extra_count: int = 2, count: Optional[int] = None,
+         dips: Optional[list[dict]] = None) -> dict:
     """推荐分段方案。
 
     - total 不超过 max_sec：不切，一段（mode=single）；
     - 否则从 ceil(total/max_sec) 段起试，找不到合格切点就允许**多切一段**
       （mode=relaxed，并明确告诉用户「为落在闭口上多切了 N 段」）；
-    - 到顶仍无解：等分硬切（mode=hard，warning 建议手动微调）；
+    - 到顶仍无解：气口（dips，能量谷）次之，再不行等分硬切（mode=hard）；
     - 传 `count` 则走「指定段数」：恰好那么多段，段数优先于「多切一段」，
       不可行（塞不进上限 / 太碎）抛 ValueError 由路由转 400。
     """
@@ -454,7 +544,8 @@ def plan(total: float, silences: list[dict], *, max_sec: float = DEFAULT_MAX_SEC
                           % (tail["span"], tail["start"]))
 
     if count is not None:
-        return _plan_count(total, silences, int(count), max_sec, min_sec, edge_notes)
+        return _plan_count(total, silences, int(count), max_sec, min_sec,
+                           edge_notes, dips=dips)
 
     if total <= max_sec:
         return {"count": 1, "mode": "single", "max_sec": max_sec,
@@ -495,13 +586,13 @@ def plan(total: float, silences: list[dict], *, max_sec: float = DEFAULT_MAX_SEC
                 "segments": _build_segments(total, n, cuts), "notes": notes + edge_notes}
 
     # 阶段 B：闭口数量凑不出「每段都切在闭口上」。这里不再整体退回等分——
-    # 真实素材常见「前 20s 有气口、后 15s 一口气念完」，全等分等于把前半段的
-    # 好切点白扔了。改成允许硬切点参与，取总代价最低的一档：用上的闭口越多、
-    # 段长越接近均分，代价越低。
+    # 真实素材常见「前 20s 有气口、后 15s 一口气唱完」，全等分等于把前半段的
+    # 好切点白扔了。改成允许气口/硬切点参与，取总代价最低的一档：用上的闭口
+    # 越多、切在气口多、段长越接近均分，代价越低。
     best = None
     for n in range(base, base + 1 + max(0, int(extra_count))):
         tgt = _clamp(total / n, min_sec, max_sec)
-        cands = _candidates(total, n, silences, min_sec, with_hard=True)
+        cands = _candidates(total, n, silences, min_sec, with_hard=True, dips=dips)
         sol = _solve(total, n, cands, max_sec, min_sec, tgt)
         if sol is not None and (best is None or sol[1] < best[2]):
             best = (n, sol[0], sol[1])
@@ -509,22 +600,31 @@ def plan(total: float, silences: list[dict], *, max_sec: float = DEFAULT_MAX_SEC
         n, cuts, _ = best
         segments = _build_segments(total, n, cuts)
         hit = sum(1 for s in segments[:-1] if s["cut_kind"] == "silence")
-        missing = max(0, n - 1 - hit)
-        note = ("闭口只够 %d 刀，另外 %d 刀按等分硬切；建议试听后手动微调。"
-                % (hit, missing) if hit
-                else ("找到 %d 处闭口，但用上它们就得再多切一段（每段更短），"
-                      "这里选了段数更少的等分方案；想严格对齐闭口可以把单段上限调小。"
-                      % len(silences) if silences
-                      else "整段音频里没有找到可用的闭口（可能是连续音乐或强底噪），"
-                           "已按 %.2fs 等分硬切；建议在波形上手动微调切点。"
-                           % (total / max(1, n))))
+        dipped = sum(1 for s in segments[:-1] if s["cut_kind"] == "dip")
+        missing = max(0, n - 1 - hit - dipped)
+        if hit or dipped:
+            parts = []
+            if hit:
+                parts.append("闭口 %d 刀" % hit)
+            if dipped:
+                parts.append("气口 %d 刀" % dipped)
+            tail = ("另外 %d 刀按等分硬切；" % missing) if missing else ""
+            note = "切点落在%s，%s建议试听后手动微调。" % ("、".join(parts), tail)
+        elif silences:
+            note = ("找到 %d 处闭口，但用上它们就得再多切一段（每段更短），"
+                    "这里选了段数更少的等分方案；想严格对齐闭口可以把单段上限调小。"
+                    % len(silences))
+        else:
+            note = ("整段音频里没有找到可用的闭口（可能是连续音乐或强底噪），"
+                    "已按 %.2fs 等分硬切；建议在波形上手动微调切点。"
+                    % (total / max(1, n)))
         return {"count": n, "mode": "hard", "max_sec": max_sec,
                 "target_sec": round(total / max(1, n), 3),
                 "segments": segments, "notes": [note] + edge_notes}
 
     # 兜底（理论到不了：全硬切在 total/max 段内必然有解）
-    cuts = [{"t": round(total * k / base, 3), "span": 0.0, "level_db": None}
-            for k in range(1, base)]
+    cuts = [{"t": round(total * k / base, 3), "span": 0.0, "kind": "hard",
+             "level_db": None} for k in range(1, base)]
     return {"count": base, "mode": "hard", "max_sec": max_sec,
             "target_sec": round(total / base, 3),
             "segments": _build_segments(total, base, cuts),
@@ -589,8 +689,11 @@ def analyze(path: Path | str, *, max_sec: float = DEFAULT_MAX_SEC,
     # 直接不给候选，让 plan 走等分兜底并明确告知。用户手动指定阈值则尊重用户。
     if stats["flat"] and not manual:
         silences: list[dict] = []
+        dips: list[dict] = []
     else:
         silences = find_silences(db, threshold_db=threshold, min_silence=min_silence)
+        # 气口只作次优候选：闭口够用时 DP 不会选到它（W_DIP > 任何闭口代价）
+        dips = find_dips(db, threshold_db=threshold)
     total = len(samples) / float(sr)
     result = {
         "duration": round(total, 3),
@@ -601,7 +704,7 @@ def analyze(path: Path | str, *, max_sec: float = DEFAULT_MAX_SEC,
         "silences": silences,
     }
     result.update(plan(total, silences, max_sec=max_sec, target_sec=target_sec,
-                       count=count))
+                       count=count, dips=dips))
     # 段数下拉的选项由后端算：前端拿这段区间生成「自动 / 2 / 3 …」，
     # 与 _plan_count 的校验用同一个 feasible_counts，不会出现「选了却报不可行」。
     lo, hi = feasible_counts(total, max_sec=max_sec)

@@ -36,7 +36,132 @@ def curl_command() -> list[str]:
 
 
 def ffmpeg_available() -> bool:
-    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+    return bool(ffmpeg_exe())
+
+
+# ---------------------------------------------------------------------------
+# ffmpeg / ffprobe 定位（单一入口）：PATH 之外还找集成包与自动安装目录
+# ---------------------------------------------------------------------------
+def _tool_filename(name: str) -> str:
+    return name + ".exe" if IS_WINDOWS else name
+
+
+def _ffmpeg_candidate_roots() -> list[Path]:
+    """按优先级列出私有二进制可能所在的目录（同目录同时放 ffmpeg 与 ffprobe）。"""
+    roots: list[Path] = []
+    proj = Path(__file__).resolve().parent.parent
+    # 1) 项目内集成目录：手工/发行包把 ffmpeg 放进 tools/ffmpeg 即可用，不依赖系统 PATH
+    roots += [proj / "tools" / "ffmpeg" / "bin", proj / "tools" / "ffmpeg", proj / "bin"]
+    # 2) 数据根：自动安装落点（R1：运行期二进制不进版本库）
+    roots += [proj / "data" / "tools" / "ffmpeg" / "bin"]
+    try:
+        from . import config  # 延迟导入：procutil 是更底层模块，不能在导入期反向依赖 config
+        home = getattr(config, "HOME_ROOT", None)
+        data = getattr(config, "DATA_DIR", None)
+        for base in (home, data):
+            if base:
+                roots += [Path(base) / "tools" / "ffmpeg" / "bin",
+                          Path(base) / "tools" / "ffmpeg"]
+    except Exception:  # noqa: BLE001 - 配置模块不可用时只走项目目录
+        pass
+    # 3) Windows 常见安装位置（PATH 丢了也能找到）
+    if IS_WINDOWS:
+        local = os.environ.get("LOCALAPPDATA") or ""
+        if local:
+            roots += [Path(local) / "Microsoft" / "WinGet" / "Links"]
+            pkg = Path(local) / "Microsoft" / "WinGet" / "Packages"
+            for pattern in ("Gyan.FFmpeg*", "BtbN.FFmpeg*"):
+                try:
+                    for p in pkg.glob(pattern):
+                        roots += sorted(p.glob("*/bin"))
+                except OSError:
+                    pass
+        roots += [Path("C:/ffmpeg/bin"), Path("C:/Program Files/ffmpeg/bin"),
+                  Path("C:/ProgramData/chocolatey/bin")]
+    # 4) 其他常见包管理器
+    home = Path.home()
+    roots += [home / "scoop" / "shims", home / "scoop" / "apps" / "ffmpeg" / "current" / "bin",
+              Path("/usr/local/bin"), Path("/opt/homebrew/bin"), Path("/usr/bin")]
+    seen: set[str] = set()
+    out: list[Path] = []
+    for r in roots:
+        key = str(r).lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(r)
+    return out
+
+
+def _find_tool(name: str) -> str | None:
+    """ffmpeg / ffprobe 路径：显式环境变量 → 集成/自动安装目录 → 常见安装位 → PATH。"""
+    fname = _tool_filename(name)
+    explicit = (os.environ.get("SIMPLE_" + name.upper()) or "").strip()
+    if explicit:
+        p = Path(explicit).expanduser()
+        if p.is_dir():
+            p = p / fname
+        if p.is_file():
+            return str(p)
+    env_dir = (os.environ.get("SIMPLE_FFMPEG_DIR") or "").strip()
+    if env_dir:
+        p = Path(env_dir).expanduser() / fname
+        if p.is_file():
+            return str(p)
+    for root in _ffmpeg_candidate_roots():
+        try:
+            p = root / fname
+            if p.is_file():
+                return str(p)
+        except OSError:
+            continue
+    hit = shutil.which(name) or shutil.which(fname)
+    if hit:
+        return hit
+    if name == "ffmpeg":
+        # 可选兜底：装了 imageio-ffmpeg 的话它自带 ffmpeg 可执行文件（无 ffprobe）
+        try:
+            import imageio_ffmpeg  # type: ignore[import-not-found]
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+            if exe and Path(exe).is_file():
+                return str(exe)
+        except Exception:  # noqa: BLE001 - 可选依赖，没有就算了
+            pass
+    return None
+
+
+def ffmpeg_exe() -> str | None:
+    """定位 ffmpeg：环境变量/集成目录/自动安装目录/常见安装位/PATH。"""
+    return _find_tool("ffmpeg")
+
+
+def ffprobe_exe() -> str | None:
+    """定位 ffprobe（同 ffmpeg 的目录优先级）。"""
+    return _find_tool("ffprobe")
+
+
+def run_hidden(cmd: list[str], timeout: float = 15.0, check: bool = False,
+               cwd: Path | str | None = None, env: dict[str, str] | None = None,
+               stdin: object = None) -> subprocess.CompletedProcess:
+    """同步跑命令拿输出；Windows 下不弹控制台黑框（R13 统一收口）。
+
+    pythonw.exe（无控制台的 GUI 进程）用 subprocess 起控制台程序时，Windows
+    会给每个子进程**新建一个控制台窗口** —— 画布刷新批量抽帧/探测时，桌面上
+    会一次刷出一排黑框。这里统一带 CREATE_NO_WINDOW，所有同步外部命令都走它，
+    `creationflags` 也只出现在本文件（R13）。
+
+    只用于「要拿输出、跑完即退」的同步命令；需要可见终端（一键登录）走
+    `open_terminal`，需要脱离父进程常驻走 `spawn_detached`。
+    """
+    kwargs: dict = {"capture_output": True, "timeout": timeout, "check": check}
+    if cwd is not None:
+        kwargs["cwd"] = str(cwd)
+    if env is not None:
+        kwargs["env"] = env
+    if stdin is not None:
+        kwargs["stdin"] = stdin
+    if IS_WINDOWS:
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(cmd, **kwargs)
 
 
 def run_text(cmd: list[str], timeout: float = 15.0) -> str:
@@ -46,7 +171,7 @@ def run_text(cmd: list[str], timeout: float = 15.0) -> str:
     非 ASCII 字符把整块结果丢掉。
     """
     try:
-        out = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
+        out = run_hidden(cmd, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         diag.note("procutil.run_text", exc, cmd[0] if cmd else "")
         return ""
@@ -143,8 +268,7 @@ def kill_pid(pid: int, timeout: float = 20.0) -> bool:
         if not exe:
             return False
         try:
-            subprocess.run([exe, "/PID", str(pid), "/F"], capture_output=True,
-                           timeout=timeout, check=False)
+            run_hidden([exe, "/PID", str(pid), "/F"], timeout=timeout, check=False)
             return True
         except (OSError, subprocess.SubprocessError) as exc:
             diag.note("procutil.kill_pid", exc, f"taskkill {pid}")
@@ -198,6 +322,68 @@ def spawn_detached(cmd: list[str], cwd: Path, log_path: Path,
             return subprocess.Popen(cmd, creationflags=flags, **kwargs)
     kwargs["start_new_session"] = True
     return subprocess.Popen(cmd, **kwargs)
+
+
+def _terminal_env(extra_dirs: list[str] | None = None) -> dict[str, str]:
+    """终端子进程环境：剥离宿主注入的会话级 CODEBUDDY_*（否则 /login 态不落盘），
+    并把常见 npm / CLI 目录补进 PATH，避免新开的终端找不到命令。"""
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith("CODEBUDDY_") or k.upper() == "CODEBUDDY_CONFIG_DIR"}
+    env["DISABLE_AUTOUPDATER"] = "1"
+    if extra_dirs:
+        cur = env.get("PATH") or ""
+        parts = [p for p in cur.split(os.pathsep) if p]
+        add = [d for d in extra_dirs if d and d not in parts]
+        if add:
+            env["PATH"] = os.pathsep.join(add + parts)
+    return env
+
+
+def _win_terminal_cmdline(cmd_text: str) -> str:
+    """Windows ``cmd.exe /k`` 命令行拼装（纯函数，便于单测）。
+
+    不能传 list 给 Popen：Python 的 list2cmdline 会把 cmd_text 里的双引号转成
+    ``\\"``，cmd.exe 不认 ``\\"``，含引号的完整路径（如 WorkBuddy 的
+    ``"C:\\...\\codebuddy.cmd"``）会直接语法报错。传单串并用一对最外层引号包裹，
+    cmd.exe 按规则剥掉最外层一对引号后完整执行内部命令。
+    """
+    inner = f"chcp 65001>nul & {cmd_text}"
+    return f'cmd.exe /k "{inner}"'
+
+
+def open_terminal(command_line: str, cwd: Path | None = None) -> bool:
+    """在本机弹出一个可见终端窗口执行指定命令（用于 CLI 一键登录 / 安装）。"""
+    cmd_text = str(command_line or "").strip()
+    if not cmd_text:
+        return False
+    work = str(cwd) if cwd else None
+    env = _terminal_env()
+    try:
+        if IS_WINDOWS:
+            # /k 保持窗口打开，用户看得见安装进度、报错与扫码登录提示
+            flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+            subprocess.Popen(_win_terminal_cmdline(cmd_text), cwd=work, env=env, creationflags=flags)
+            return True
+        if os.uname().sysname.lower() == "darwin":
+            escaped = cmd_text.replace("\\", "\\\\").replace('"', '\\"')
+            subprocess.Popen(
+                ["osascript", "-e", f'tell application "Terminal" to do script "{escaped}"'],
+                env=env,
+                start_new_session=True,
+            )
+            return True
+        for term, argv in (
+            ("x-terminal-emulator", ["x-terminal-emulator", "-e", "sh", "-lc", f"{cmd_text}; exec sh"]),
+            ("gnome-terminal", ["gnome-terminal", "--", "sh", "-lc", f"{cmd_text}; exec sh"]),
+            ("konsole", ["konsole", "-e", "sh", "-lc", f"{cmd_text}; exec sh"]),
+            ("xterm", ["xterm", "-hold", "-e", "sh", "-lc", cmd_text]),
+        ):
+            if shutil.which(term):
+                subprocess.Popen(argv, cwd=work, env=env, start_new_session=True)
+                return True
+    except OSError as exc:
+        diag.note("procutil.open_terminal", exc, cmd_text[:80])
+    return False
 
 
 # ---------------------------------------------------------------------------

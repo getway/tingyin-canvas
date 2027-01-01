@@ -1,0 +1,52 @@
+{
+ "base": "https://api-beijing.klingai.com",
+ "sites": [
+  {
+   "id": "cn",
+   "label": "国内（北京）",
+   "base": "https://api-beijing.klingai.com"
+  },
+  {
+   "id": "global",
+   "label": "全球（新加坡）",
+   "base": "https://api-singapore.klingai.com"
+  }
+ ],
+ "timeout": 60,
+ "note": "出厂配置：不含任何凭据。用户填的 AK:SK 存在连接记录里，按凭据引用存，不落这个文件。",
+ "model_count": 8,
+ "models": {
+  "kling-v2-1": {
+   "capability": "video",
+   "protocol": "kling-v2-1-t2v"
+  },
+  "kling-v2-1-i2v": {
+   "capability": "video",
+   "protocol": "kling-v2-1-i2v"
+  },
+  "kling-v2-master": {
+   "capability": "video",
+   "protocol": "kling-v2-master-t2v"
+  },
+  "kling-v2-master-i2v": {
+   "capability": "video",
+   "protocol": "kling-v2-master-i2v"
+  },
+  "kling-v1-6": {
+   "capability": "video",
+   "protocol": "kling-v1-6-t2v"
+  },
+  "kling-v1-6-i2v": {
+   "capability": "video",
+   "protocol": "kling-v1-6-i2v"
+  },
+  "kling-v1-5": {
+   "capability": "video",
+   "protocol": "kling-v1-5-t2v"
+  },
+  "kling-v1-5-i2v": {
+   "capability": "video",
+   "protocol": "kling-v1-5-i2v"
+  }
+ }
+}

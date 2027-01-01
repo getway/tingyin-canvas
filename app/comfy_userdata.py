@@ -31,11 +31,15 @@ def _client(timeout: float):
     只兜 TransportError（连不上/超时），HTTP 状态码错误照原样往上抛，
     那是「服务器回话了但拒绝了」，不能混成同一句话。
     """
-    from . import comfy
+    from . import comfy, comfy_endpoints
 
+    # 统一端点口径：没绑执行端时走默认端点（含远端 Basic / 仙宫云），
+    # 不再只认 channel_plugins 的本机+Bearer 旧解析。
+    target = comfy.current_target() or comfy_endpoints.default_target()
     try:
-        with comfy._client(timeout) as client:
-            yield client
+        with comfy.target_scope(target):
+            with comfy._client(timeout) as client:
+                yield client
     except httpx.TransportError as exc:
         raise comfy.ComfyError(
             "连不上 ComfyUI（" + exc.__class__.__name__ + "），先确认它已经启动") from exc
@@ -171,14 +175,19 @@ def editor_url(name: Optional[str] = None) -> str:
     真正让人两秒内找到那份文件靠的是前端那一步：把 `comfy_file` 送进剪贴板，
     在 ComfyUI 左侧「工作流」的搜索框粘一下就只剩一条。
     """
-    try:
-        # 走 _client 而不是 current_target()：后者是线程局部的，请求线程之外取不到，
-        # 会稳定返回空串（前端拿到空地址就打不开编辑器了）。
-        with _client(5) as client:
-            base = str(client.base_url)
-    except Exception:  # noqa: BLE001
-        return ""
-    url = base.rstrip("/") + "/"
+    # 内嵌优先：同源代理地址（服务端注入 Basic/Bearer、剥 X-Frame-Options），
+    # 本地/远端/仙宫云端点都能在画布里打开真实 ComfyUI 页面，不弹登录框。
+    from . import comfy_endpoints
+    target = comfy_endpoints.default_target()
+    if target and target.get("key"):
+        url = comfy_endpoints.embed_url(str(target["key"]))
+    else:
+        try:
+            with _client(5) as client:
+                base = str(client.base_url)
+        except Exception:  # noqa: BLE001
+            return ""
+        url = base.rstrip("/") + "/"
     if name:
         # 斜杠也要编码（workflows%2Fxxx.json）：ComfyUI 的 userdata 路由把整个相对
         # 路径当成一段。这里跟 _path() 保持一致。

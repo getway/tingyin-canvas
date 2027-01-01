@@ -9,6 +9,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Body, HTTPException, Query
 
 from . import agent_pipelines as store
+from . import pipeline_presets as presets
 
 router = APIRouter(tags=["agents"])
 
@@ -19,8 +20,20 @@ def _bad(exc: ValueError) -> HTTPException:
 
 @router.get("/api/agents/pipelines")
 def list_pipelines():
-    """整份配置：默认项 + 技能 + 流程（每步带解析后的引擎）+ 可选引擎目录。"""
-    return store.public()
+    """整份配置：默认项 + 技能 + 流程（每步带解析引擎）+ 助手 / 技能包 / 一键预设。"""
+    return presets.enriched_public()
+
+
+@router.post("/api/agents/pipelines/presets")
+def apply_preset(payload: dict = Body(default={})):
+    try:
+        pipe = presets.apply_preset(
+            str(payload.get("preset_id") or ""),
+            replace=payload.get("replace") is not False,
+        )
+    except ValueError as exc:
+        raise _bad(exc) from exc
+    return {"ok": True, "pipeline": pipe}
 
 
 @router.put("/api/agents/pipelines/defaults")

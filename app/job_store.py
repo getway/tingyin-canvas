@@ -126,6 +126,12 @@ def blank(kind: str, *, sources: list[str] | None = None, total: int = 0,
         # 导出任务专用：包内画布数、缺源文件的素材数、产物文件名（导入不用这三项）
         "canvases": 0,
         "missing": 0,
+        "missing_urls": [],
+        # 导入导出容错报告：个别失败不拖垮整体，明细进记录可查可重试
+        "failed_assets": [], "conflicts": [], "missing_refs": [],
+        "warnings": [], "skipped_entries": [], "assets_skipped": 0,
+        "package_path": "", "scope": "", "canvas_ids": [],
+        "export_kind": "", "retry_of": "",
         "filename": "",
         "bytes": 0,
         "done_bytes": 0,

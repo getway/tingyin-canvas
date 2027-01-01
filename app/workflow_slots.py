@@ -238,19 +238,17 @@ def _reuse_loader(workflow: dict, set_map: dict, node: str, key: str,
 def needs_frames(workflow: dict, at: str) -> bool:
     """这个视频落点要不要先拆帧（`LoadVideo → GetVideoComponents → 槽`），还是直连。
 
-    以前对所有视频槽无条件插拆帧节点，理由是「H3 的 ref_videos 吃帧」。这只对了一种
-    模板：参考视频入参声明成 `VIDEO` 的（Wan / Vidu / LTX 那类），把 IMAGE 批次写进
-    VIDEO 口，ComfyUI 当场报类型不符 —— 而用户看到的是「视频传不上去」。
-
-    判据顺序（都来自原图/机器，不留类名白名单）：
-      1. 消费者**自己声明**的输入类型（object_info）：IMAGE 类 → 拆帧，VIDEO → 直连；
-      2. 问不到声明就看模板自己怎么接的：落点现在直连一个视频加载器 → 直连；
-      3. 其余（含落点是空槽/占位名）→ 按帧。这一档是「问不到节点表」时的兜底，
-         与既有模板（H3 系列全部声明成 IMAGE）一致；有 (1)(2) 的证据时它不生效。
+    判据顺序（均来自原图/机器，不留类名白名单）：
+      0. 落点是视频加载器自身的文件名控件（如 `VHS_LoadVideo.video`）→ 直写文件名，不拆帧；
+      1. 消费者声明的输入类型（object_info）：IMAGE 类 → 拆帧，VIDEO → 直连；
+      2. 问不到声明看原图连线：直连视频加载器 → 直连；
+      3. 其余兜底按帧（兼容 H3 系列，有前三条证据时不生效）。
     """
     node_id, _, field = str(at or "").partition(".")
     if not node_id or not field:
         return True
+    if node_meta.is_source_widget(workflow, at):
+        return False
     node = (workflow or {}).get(node_id) or {}
     class_type = str(node.get("class_type") or "")
     declared = node_meta.input_types(class_type, field)

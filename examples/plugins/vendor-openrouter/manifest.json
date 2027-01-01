@@ -1,0 +1,393 @@
+{
+  "format": "storyboard-channel-plugin",
+  "version": 2,
+  "id": "official.vendor-openrouter",
+  "appid": "official.vendor-openrouter",
+  "name": "OpenRouter",
+  "vendor": "official",
+  "description": "海外 OpenAI 兼容聚合：一站多家对话/生图/生视频，/models 公开免 Key 且带模态元数据。预置按公开契约，未用真实 Key 实测。",
+  "profile": "vendor",
+  "profile_version": 1,
+  "protocol": "rest",
+  "capabilities": [
+    "text",
+    "image",
+    "video"
+  ],
+  "entry": "ui/index.html",
+  "permissions": [
+    "config.read",
+    "gen.models.read"
+  ],
+  "registration": {
+    "key_env": ""
+  },
+  "paths": {
+    "data": "data",
+    "config": "user-config"
+  },
+  "settings": [
+    {
+      "key": "base",
+      "label": "接口地址",
+      "type": "url",
+      "required": true,
+      "default": "https://openrouter.ai/api/v1",
+      "hint": "地址带 /api/v1；/models 免 Key，拉到目录不等于 Key 有效"
+    },
+    {
+      "key": "token_env",
+      "label": "Key 环境变量名",
+      "type": "text",
+      "hint": "只写变量名（如 OPENROUTER_API_KEY），密钥值写在 .env；包内不含任何 Key"
+    },
+    {
+      "key": "timeout",
+      "label": "超时（秒）",
+      "type": "number",
+      "default": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "只读目录探测",
+      "protocol": "rest",
+      "endpoint": "/models"
+    }
+  ],
+  "defaults": {
+    "base": "https://openrouter.ai/api/v1"
+  },
+  "inject": {
+    "models": false,
+    "workflows": false,
+    "group": "外部 API"
+  },
+  "vendor_preset": {
+    "id": "openrouter",
+    "label": "OpenRouter",
+    "abbr": "OR",
+    "tone": "info",
+    "desc": "海外聚合：对话/生图/生视频一站式，目录元数据最全。",
+    "policy_id": "openai-compatible",
+    "protocols": {
+      "text": "openrouter-chat",
+      "image": "openrouter-image",
+      "video": "openrouter-video"
+    },
+    "probe": {
+      "path": "/models"
+    },
+    "domains": [
+      "text",
+      "image",
+      "video"
+    ],
+    "auth": {
+      "mode": "header",
+      "header": "Authorization",
+      "prefix": "Bearer "
+    },
+    "console": "https://openrouter.ai",
+    "signup": "https://openrouter.ai",
+    "docs": "https://openrouter.ai/docs",
+    "note": "/models 公开免 Key：拉到目录不等于 Key 有效，填 Key 后先测连接再生成。模型名 author/model 形，:free 等变体原样保留。",
+    "sites": [
+      {
+        "id": "main",
+        "label": "主站",
+        "base": "https://openrouter.ai/api/v1"
+      }
+    ],
+    "models": [
+      {
+        "name": "openai/gpt-4o-mini",
+        "label": "openai/gpt-4o-mini",
+        "capability": "text",
+        "protocol": "openrouter-chat"
+      },
+      {
+        "name": "anthropic/claude-sonnet-4",
+        "label": "anthropic/claude-sonnet-4",
+        "capability": "text",
+        "protocol": "openrouter-chat"
+      },
+      {
+        "name": "google/gemini-2.5-flash-image",
+        "label": "google/gemini-2.5-flash-image",
+        "capability": "image",
+        "protocol": "openrouter-image"
+      }
+    ]
+  },
+  "contracts": {
+    "openrouter-chat": {
+      "label": "OpenRouter 对话（OpenAI 兼容）",
+      "capability": "text",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/chat/completions",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model": "{{params.model}}",
+            "messages": "{{params.messages}}",
+            "stream": false
+          }
+        },
+        "response": {
+          "mode": "text",
+          "text": "choices[0].message.content",
+          "error": "error.message"
+        }
+      },
+      "params": {}
+    },
+    "openrouter-image": {
+      "label": "OpenRouter 生图（同步返回）",
+      "capability": "image",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/images/generations",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model": "{{params.model}}",
+            "prompt": "{{prompt}}",
+            "size": "{{params.resolution}}",
+            "n": "{{params.count}}",
+            "response_format": "url"
+          }
+        },
+        "response": {
+          "mode": "sync",
+          "urls": "data[].url",
+          "error": "error.message"
+        }
+      },
+      "params": {
+        "resolution": {
+          "label": "画面尺寸",
+          "type": "select",
+          "default": "1024x1024",
+          "send": "pixels",
+          "options": [
+            {
+              "value": "1024x1024",
+              "label": "1024×1024 · 1:1",
+              "aspect_value": "1:1",
+              "tier": "1K"
+            },
+            {
+              "value": "1536x864",
+              "label": "1536×864 · 16:9",
+              "aspect_value": "16:9",
+              "tier": "1K"
+            },
+            {
+              "value": "864x1536",
+              "label": "864×1536 · 9:16",
+              "aspect_value": "9:16",
+              "tier": "1K"
+            },
+            {
+              "value": "2048x2048",
+              "label": "2048×2048 · 1:1",
+              "aspect_value": "1:1",
+              "tier": "2K"
+            }
+          ]
+        },
+        "count": {
+          "label": "出图张数",
+          "type": "int",
+          "default": 1,
+          "min": 1,
+          "max": 10
+        }
+      }
+    },
+    "openrouter-video": {
+      "label": "OpenRouter 生视频（提交 + 轮询）",
+      "capability": "video",
+      "updated": "2026-12-23",
+      "protocol": {
+        "version": 2,
+        "submit": {
+          "method": "POST",
+          "path": "/videos",
+          "pathMode": "append",
+          "headers": {},
+          "bodyMode": "json",
+          "body": {
+            "model": "{{params.model}}",
+            "prompt": "{{prompt}}",
+            "aspect_ratio": "{{params.aspect_ratio}}",
+            "duration": "{{params.duration}}",
+            "image_urls": "{{refs.images}}"
+          }
+        },
+        "response": {
+          "mode": "async",
+          "taskId": "id",
+          "urls": "unsigned_urls",
+          "error": "error.message",
+          "status": {
+            "path": "status",
+            "success": [
+              "completed",
+              "succeeded"
+            ],
+            "pending": [
+              "queued",
+              "pending",
+              "in_progress",
+              "processing",
+              "running"
+            ],
+            "failed": [
+              "failed",
+              "error",
+              "canceled"
+            ]
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/videos/{{task_id}}",
+          "pathMode": "append",
+          "headers": {},
+          "interval": 5,
+          "backoff": 1.2,
+          "maxInterval": 20,
+          "maxWait": 1800,
+          "maxRetries": 6
+        },
+        "download": {
+          "method": "GET",
+          "path": "/videos/{{task_id}}/content",
+          "pathMode": "append",
+          "headers": {}
+        }
+      },
+      "params": {
+        "aspect_ratio": {
+          "type": "select",
+          "default": "16:9",
+          "options": [
+            {
+              "value": "16:9"
+            },
+            {
+              "value": "9:16"
+            },
+            {
+              "value": "1:1"
+            },
+            {
+              "value": "4:3"
+            },
+            {
+              "value": "3:4"
+            }
+          ]
+        },
+        "duration": {
+          "type": "number",
+          "default": "",
+          "min": 1,
+          "max": 60,
+          "hint": "秒；留空用型号默认"
+        }
+      }
+    }
+  },
+  "models": [
+    {
+      "id": "openrouter/openai-gpt-4o-mini",
+      "label": "openai/gpt-4o-mini",
+      "description": "GPT-4o mini 对话",
+      "uses": [
+        "chat"
+      ],
+      "kinds": [
+        "text"
+      ],
+      "outputs": [
+        "text"
+      ],
+      "capabilities": {
+        "ops": [
+          "text.chat"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "openrouter-chat",
+      "billing": "credits",
+      "vendor": "openrouter",
+      "vendor_label": "OpenRouter"
+    },
+    {
+      "id": "openrouter/anthropic-claude-sonnet-4",
+      "label": "anthropic/claude-sonnet-4",
+      "description": "Claude Sonnet 4 对话",
+      "uses": [
+        "chat"
+      ],
+      "kinds": [
+        "text"
+      ],
+      "outputs": [
+        "text"
+      ],
+      "capabilities": {
+        "ops": [
+          "text.chat"
+        ]
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "openrouter-chat",
+      "billing": "credits",
+      "vendor": "openrouter",
+      "vendor_label": "OpenRouter"
+    },
+    {
+      "id": "openrouter/google-gemini-2.5-flash-image",
+      "label": "google/gemini-2.5-flash-image",
+      "description": "Gemini Flash 生图",
+      "uses": [
+        "generate"
+      ],
+      "kinds": [
+        "image"
+      ],
+      "outputs": [
+        "image"
+      ],
+      "capabilities": {
+        "ops": [
+          "image.t2i",
+          "image.edit"
+        ],
+        "maxImageReferences": 4
+      },
+      "inputs": {},
+      "params": {},
+      "contract": "openrouter-image",
+      "billing": "credits",
+      "vendor": "openrouter",
+      "vendor_label": "OpenRouter"
+    }
+  ],
+  "release_version": "0.3.0"
+}

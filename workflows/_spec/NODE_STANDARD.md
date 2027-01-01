@@ -181,6 +181,7 @@ v1 的连线只有两端，**没有端口**。扩展节点如需区分「接到�
 | `voice` | audio | 配音 / 音色克隆 | `history` `prompt` `voiceModel` |
 | `prompt` | text | 提示词段落 | `prompt` `segments` |
 | `output` | image | 素材汇总节点（多个生成节点汇到一处） | `images` `name` `url` |
+| `longform` | video | 长视频节点：整曲/长片自动分段衔接（界面与运行走 `canvas-longform` 补丁层） | `segments` `recipeId` `finalUrl` `audioUrl` |
 
 完整字段定义见 `workflows/_spec/node_types.json`。
 

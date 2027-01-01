@@ -115,13 +115,16 @@ def media_preview(url: str, w: str = "512"):
 
 @router.get("/api/media-size")
 def media_size(url: str):
-    """同 media_preview：image_size 是 PIL 打开文件，不能占着事件循环。"""
+    """图片 / 视频真实像素尺寸：图片走 PIL，视频走 ffprobe（带 mtime 缓存）。"""
     path = media.resolve_local_media(url)
     if not path or not path.is_file():
         raise HTTPException(status_code=404, detail="媒体文件不存在")
-    width, height = media.image_size(path)
+    if path.suffix.lower() in media.VIDEO_EXTS:
+        width, height = media.video_size(path)
+    else:
+        width, height = media.image_size(path)
     if not width:
-        raise HTTPException(status_code=415, detail="无法读取图片尺寸")
+        raise HTTPException(status_code=415, detail="无法读取媒体尺寸")
     return {"url": url, "width": width, "height": height}
 
 
@@ -288,9 +291,9 @@ def _audio_options(payload: dict) -> tuple[Path, dict]:
         return min(hi, max(lo, value))
 
     opts = {
-        "max_sec": num("max_sec", audio_segment.DEFAULT_MAX_SEC, 1.0, 60.0),
+        "max_sec": num("max_sec", audio_segment.DEFAULT_MAX_SEC, 1.0, 600.0),
         "min_silence": num("min_silence", audio_segment.MIN_SILENCE, 0.05, 2.0),
-        "target_sec": num("target_sec", None, 1.0, 60.0),
+        "target_sec": num("target_sec", None, 1.0, 600.0),
         "noise_db": num("noise_db", None, -80.0, -5.0),
         # 指定段数：0 / 缺省 / 越界都当「自动推荐」。段数越界不夹紧——
         # 夹到 60 再报「60 段太碎」比直接按自动推荐更让人费解。
@@ -489,6 +492,9 @@ async def _store_one(item: UploadFile, targets: list) -> Optional[dict]:
     if not size:
         target.unlink(missing_ok=True)
         return None
+    if config.kind_of(local_name) == "video":
+        # 参考视频上传即预热首帧/尺寸，画布上摆卡不再现抽
+        media.schedule_warm_video(target)
     comfy_name = local_name
     comfy_ready = False
     # 文档/文本只是给人看的附件，不进 ComfyUI input：转投大文件既慢又会
@@ -597,3 +603,21 @@ async def upload(files: list[UploadFile] = File(default=[]),
     if not results:
         raise HTTPException(status_code=400, detail="上传内容为空")
     return {"files": results}
+
+
+# ------------------------------- ffmpeg 依赖状态 / 自动安装 -------------------
+@router.get("/api/media/ffmpeg")
+def ffmpeg_dependency_status():
+    """ffmpeg/ffprobe 是否就绪、来源（系统/随包/自动安装）与自动安装进度。
+
+    给前端提示条与设置页用；状态与人话文案都来自 app/ffmpeg_setup.py 一处。
+    """
+    from . import ffmpeg_setup
+    return ffmpeg_setup.state()
+
+
+@router.post("/api/media/ffmpeg/install")
+def ffmpeg_dependency_install(force: bool = False):
+    """触发一次后台自动安装（幂等；正在装直接返回当前进度，已就绪直接返回）。"""
+    from . import ffmpeg_setup
+    return ffmpeg_setup.ensure(force=force)

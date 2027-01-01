@@ -13,7 +13,7 @@
 |---|---|---|
 | Python | 3.10+（开发机 3.12） | `python --version` |
 | `requirements.txt` | FastAPI / uvicorn / httpx / pillow / mcp | `pip install -r requirements.txt` |
-| ffmpeg | 画布合成、缩略图、口型音频窗；**不在 PATH 里会降级** | `python run.py --check` 的 ffmpeg 项 |
+| ffmpeg / ffprobe | 画布合成、缩略图、合并成片、口型音频窗；**没装会自动下载静态版到 `<数据根>/tools/ffmpeg/bin`**（首次约几十 MB） | `python run.py --check` 的 ffmpeg 项、`GET /api/media/ffmpeg` |
 
 没有显卡也能启动：`SIMPLE_GENERATION_ENABLED=0` 只看看画布，或者在「模型接入」里登记一家云端厂商。
 
@@ -31,7 +31,7 @@
 
 ## 3. 默认模板要的模型
 
-随包默认模板共 11 套：6 套图片（Qwen-Image 2.1 五件套 + 本地超分）+ 5 套视频（MiniMax H3）。
+随包默认模板共 11 套：6 套图片（Qwen-Image 2.1 五件套 + 本地超分）+ 6 套视频（MiniMax H3）。
 逐套的素材与参数落点见 [`default-templates.md`](default-templates.md)。
 权重只需按**文件名**放对目录，仓库不提供下载；文件名对不上时用第 4 节的映射改名，**不要改工作流**。
 
@@ -46,7 +46,7 @@
 | 消除 LoRA（remove） | `Qwen2.1_万物移除Remove_GH.safetensors` | `models/loras/` |
 | 扩图 LoRA（outpaint） | `Qwen2.1_扩图_GH_3750.safetensors` | `models/loras/` |
 
-### 3.2 MiniMax H3（视频：参考生视频 / 满血单采 / 对口型 / 段间接续）
+### 3.2 MiniMax H3（视频：参考生视频 / 满血单采 / 对口型 / 段间接续 / 首帧图生视频）
 
 | 用途 | 默认文件名 | 放哪 |
 |---|---|---|
@@ -55,19 +55,23 @@
 | 视频 VAE | `minimax_h3_video_vae_fp16.safetensors` | `models/vae/` |
 | 音频 VAE | `minimax_h3_audio_vae_fp32.safetensors` | `models/vae/` |
 | 加速 LoRA（8 步） | `minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors` | `models/loras/` |
+| 底模（首尾帧 fl2va，首帧图生视频用） | `minimax_h3_fl2va_pruned_int8_convrot.safetensors` | `models/unet/` |
+| 加速 LoRA（4 步 turbo，首帧图生视频用） | `minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors` | `models/loras/` |
+| latent 放大器（可选，二采升格用） | `minimax_h3_latent_upscaler_3d_fp16.safetensors` | `models/latent_upscale_models/`（第三方节点包 `Comfyui_Minimax_h3_latent_Upscaler` 的权重，随节点包来源自备；缺它时无损融合自动退回单采） |
 
 > 16G 显存是 H3 的底线：模型加载就要 14G 左右，所以本地执行端默认一次只放一条进 ComfyUI
 > （`SIMPLE_COMFY_CONCURRENCY=1`）。8G 卡只能跑 0.7MP 单采，或把 `megapixels` 降到 0.4。
 
-### 3.3 五套 H3 模板分别要什么
+### 3.3 六套 H3 模板分别要什么
 
 | 模板 | 定位 | 额外节点包 | 额外权重 |
 |---|---|---|---|
-| 无损融合 · 单采满血 1.0MP（`builtin/h3-lossless`） | 参考生视频主力，9 图 / 3 视频 / 3 音频参考槽 | VideoHelperSuite（输出视频） | 无 |
+| 无损融合 · 单采满血 1.0MP（`builtin/h3-lossless`） | 参考生视频主力，9 图 / 3 视频 / 3 音频参考槽；可选「二采升格」开关（默认关） | VideoHelperSuite（输出视频）；开二采升格另需 `Comfyui_Minimax_h3_latent_Upscaler`（可选，缺包自动旁路） | 无（开二采升格需 `model-weights-8`，放 `models/latent_upscale_models/`） |
 | 满血 5 图 · 单采 0.7MP（`builtin/h3-full-single`） | 官方满血参数、批量草稿 | 无（原生 `CreateVideo` + `SaveVideo`） | 无 |
 | 口型贴轨（`builtin/h3-lipsync`） | 一条音频锁口型，人物参考图 3 张 | `comfyui-minimax-h3-audio-T8`、VideoHelperSuite | 无 |
 | 段间锚点接续（`builtin/h3-anchor`） | 接上一段尾帧继续生成，接缝免裁切 | `ComfyUI-MiniMaxH3-Myang`、VideoHelperSuite | 无 |
 | 口播锚点接续（`builtin/h3-lipsync-anchor`） | 边接上一段边对口型 | 上面两个都要 | 无 |
+| 首帧图生视频 · 4 步 turbo（`builtin/h3-i2v-4step`） | 首帧图必填、尾帧可选，原生 H3 图生视频链 4 步出片 | 无（原生 `CreateVideo` + `SaveVideo`） | fl2va 底模（`model-weights-6`）+ 4 步 turbo LoRA（`model-lora-2`） |
 
 节点包怎么装：ComfyUI Manager 里按名字搜；或用 `python run.py --check` 看缺哪个 `class_type`，
 再回 Manager 找提供它的包。装完**重启 ComfyUI**，`/object_info` 才会刷新。
@@ -83,7 +87,7 @@
 
 | 顺序 | 来源 | 谁在用 |
 |---|---|---|
-| 1（最低） | `workflows/_spec/model_map.default.json` | 随包默认表，覆盖 `workflows/canvas` 全部 13 个模板的 20 个占位符，值都是公开权重 |
+| 1（最低） | `workflows/_spec/model_map.default.json` | 随包默认表，覆盖 `workflows/canvas` 全部 13 个模板的 21 个占位符，值都是公开权重 |
 | 2 | `<SIMPLE_HOME>/.env` 的 `SIMPLE_MODEL_MAP` | **推荐改这份**：升级不覆盖、安装版唯一可写位置 |
 | 3 | 系统环境变量 / 仓库根 `.env` | 开发用法；优先级最高 |
 
@@ -123,10 +127,11 @@ SIMPLE_MODEL_MAP={"model-qwen21-unet-1.safetensors":"qwen_image_2.1_turbo_fp8.sa
 | `model-moss-vae-1.safetensors` | `FLUX2-IDEOGRAM4\flux2-vae.safetensors` | FLUX2 VAE（MOSS 解码） |
 | `model-moss-lora-guanlan-1.safetensors` | `Moss\KOOK-MOSS-SFT_观澜.safetensors` | 观澜 LoRA |
 | `model-weights-3.safetensors` | `minimax_h3_ref2va_pruned_int8_convrot.safetensors` | H3 底模（单采 / 续写 / 口型共用，与 `h3-base-model` 同一份文件） |
+| `model-weights-8.safetensors` | `minimax_h3_latent_upscaler_3d_fp16.safetensors` | H3 latent 放大器（无损融合「二采升格」开关用；第三方节点包权重，无公开下载地址，放 `models/latent_upscale_models/`） |
 | `model-unet-8.safetensors` | `seedvr2\seedvr2_7b_int8_convrot.safetensors` | SeedVR2 超分底模 |
 | `model-vae-6.safetensors` | `seedvr2_ema_vae_fp16.safetensors` | SeedVR2 超分 VAE |
 
-上表 20 条对应 `workflows/canvas/` 下全部 13 个模板（含 SeedVR2 超分与 MOSS 模板），
+上表 21 条对应 `workflows/canvas/` 下全部 13 个模板（含 SeedVR2 超分与 MOSS 模板），
 所以**装完不配任何 `.env` 也能跑**。只有两种情况要动映射：自己新导入的工作流引入了新占位符，
 或本机模型命名与上表不同（换量化版本、放别的子目录）——那就按 4.2 覆盖，缺了会在提交时明确报出缺哪几个。
 

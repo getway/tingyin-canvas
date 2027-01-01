@@ -1,0 +1,86 @@
+{
+  "1": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": "example_source_video.mp4"
+    },
+    "_meta": {
+      "title": "输入视频"
+    }
+  },
+  "2": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "1",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "拆出帧、音频与帧率"
+    }
+  },
+  "3": {
+    "class_type": "FlashVSRNode",
+    "inputs": {
+      "frames": [
+        "2",
+        0
+      ],
+      "model": "FlashVSR",
+      "mode": "tiny-long",
+      "scale": 2,
+      "tiled_vae": true,
+      "tiled_dit": true,
+      "unload_dit": true,
+      "seed": 0
+    },
+    "_meta": {
+      "title": "FlashVSR 流式超分（分块推理）"
+    }
+  },
+  "4": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "images": [
+        "3",
+        0
+      ],
+      "fps": [
+        "2",
+        2
+      ],
+      "audio": [
+        "2",
+        1
+      ],
+      "bit_depth": [
+        "2",
+        3
+      ],
+      "color_space": [
+        "2",
+        4
+      ],
+      "codec": "h264"
+    },
+    "_meta": {
+      "title": "合成输出（原音轨）"
+    }
+  },
+  "5": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": [
+        "4",
+        0
+      ],
+      "filename_prefix": "upscale/flashvsr",
+      "format": "mp4",
+      "codec": "auto"
+    },
+    "_meta": {
+      "title": "保存视频"
+    }
+  }
+}

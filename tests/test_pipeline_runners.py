@@ -103,6 +103,21 @@ class ComposeTests(unittest.TestCase):
         text = pru._compose(run["steps"][1], run)
         self.assertLess(len(text), pru.UPSTREAM_ONE + 2000, "单份产物没被截断")
 
+    def test_skill_pack_rule_injected_in_compose(self):
+        fake_page = {"path": "demo/SKILL.md", "content": "铁律：每镜最多两人。", "complete": True}
+        with mock.patch.object(pru.skill_packs, "read_page", return_value=fake_page):
+            run = _run_with([_step("s1", skill_pack={"pack": "demo", "path": "demo/SKILL.md"})])
+            text = pru._compose(run["steps"][0], run)
+        self.assertIn("【技能包权威规则：demo/demo/SKILL.md】", text)
+        self.assertIn("铁律：每镜最多两人。", text)
+
+    def test_missing_skill_pack_degrades_gracefully(self):
+        with mock.patch.object(pru.skill_packs, "read_page",
+                               side_effect=pru.skill_packs.PackError("没有这个技能包", 404)):
+            run = _run_with([_step("s1", skill_pack={"pack": "gone", "path": "gone/SKILL.md"})])
+            text = pru._compose(run["steps"][0], run)
+        self.assertIn("【本步任务", text)
+
 
 class PickAgentTests(unittest.TestCase):
     def test_no_agent_configured_says_how_to_fix(self):
@@ -208,18 +223,62 @@ class RunTextTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
-    def test_install_registers_text_and_generate_not_compose(self):
-        """能跑的：文本、图像、视频。合成没接 —— 它要吃画布上多个镜头的排布。"""
+    def test_install_registers_all_pipeline_runners_including_compose(self):
+        """文本、图像、视频、音频与合成（ffmpeg 自动拼接）均已接入执行器。"""
         saved = dict(pr.RUNNERS)
         try:
             pr.RUNNERS.clear()
             pru.install()
-            self.assertEqual(pr.registered_kinds(), ["image", "text", "video"])
-            self.assertNotIn("compose", pr.RUNNERS,
-                             "合成还没接，不该假装能跑")
+            self.assertEqual(pr.registered_kinds(), ["audio", "compose", "image", "text", "video"])
         finally:
             pr.RUNNERS.clear()
             pr.RUNNERS.update(saved)
+
+
+class ComposeRunnerTests(unittest.TestCase):
+    def test_compose_single_clip_and_missing_upstream_error(self):
+        with self.assertRaises(pr.PipelineError) as ctx:
+            pru.run_compose(_step("compose", kind="compose"), _run_with([_step("compose", kind="compose")]))
+        self.assertIn("没有可用视频产物", str(ctx.exception))
+
+        out_dir = pru.config.OUTPUT_DIR
+        out_dir.mkdir(parents=True, exist_ok=True)
+        clip = out_dir / "unit_clip_1.mp4"
+        clip.write_bytes(b"fake-mp4-bytes")
+        try:
+            run = _run_with([
+                _step("shot", kind="video", artifacts={"items": [{"url": "/assets/output/unit_clip_1.mp4", "kind": "video"}]}),
+                _step("compose", kind="compose"),
+            ])
+            res = pru.run_compose(run["steps"][1], run)
+            self.assertEqual(res["count"], 1)
+            self.assertEqual(res["sources"], 1)
+            self.assertTrue(res["urls"][0].startswith("/assets/output/compose_"))
+            dst = pru._asset_path(res["urls"][0])
+            self.assertIsNotNone(dst)
+            self.assertTrue(dst.is_file())
+            if dst and dst.is_file():
+                dst.unlink()
+        finally:
+            if clip.is_file():
+                clip.unlink()
+
+    def test_run_text_defaults_thinking_off_and_respects_override(self):
+        seen: list[dict] = []
+
+        async def gen(agent, message, history=None, model="", context="",
+                      permission=None, images=None):
+            seen.append({"thinking": agent.get("thinking"), "max_tokens": agent.get("max_tokens")})
+            yield "ok"
+
+        agent = {"id": "a1", "models": ["deepseek-flash"], "enabled": True}
+        with mock.patch.object(pru, "_pick_agent", return_value=(agent, "deepseek-flash")), \
+                mock.patch.object(pru.providers, "stream", gen):
+            pru.run_text(_step("s1"), _run_with([_step("s1")], source="短剧本"))
+            pru.run_text(_step("s2", params={"thinking": "auto"}), _run_with([_step("s2")], source="短剧本"))
+        self.assertEqual(seen[0]["thinking"], "off")
+        self.assertEqual(seen[0]["max_tokens"], 16384)
+        self.assertEqual(seen[1]["thinking"], "auto")
 
 
 if __name__ == "__main__":

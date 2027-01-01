@@ -1,0 +1,77 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>听音 Canvas 手机版</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#101014;color:#eee;overflow:hidden}
+#bar{position:fixed;top:0;left:0;right:0;height:52px;display:flex;align-items:center;gap:8px;padding:0 10px;background:rgba(24,24,30,.95);z-index:10;border-bottom:1px solid #333}
+#bar b{font-size:16px;margin-right:auto}button{background:#26262f;color:#eee;border:1px solid #444;border-radius:10px;padding:8px 11px;font-size:14px}
+.primary{background:#7dd8b8;color:#10201a;border:0;font-weight:700}
+#cv{position:absolute;inset:52px 0 0;overflow:hidden;background:radial-gradient(circle,#2c2c36 1px,transparent 1px);background-size:26px 26px;touch-action:none}
+#world{position:absolute;left:0;top:0;width:4000px;height:4000px;transform-origin:0 0}
+.node{position:absolute;width:230px;background:#1d1d26;border:1px solid #444;border-radius:14px;padding:10px;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.node.sel{border-color:#7dd8b8}.node h4{margin:0 0 8px;font-size:14px;display:flex;justify-content:space-between}
+.node textarea{width:100%;min-height:64px;background:#14141b;color:#eee;border:1px solid #383844;border-radius:9px;padding:8px;font-size:14px}
+.node img{width:100%;border-radius:9px;margin-top:8px;display:block}
+.node .row{display:flex;gap:6px;margin-top:8px}.node .row button{flex:1;padding:7px 4px;font-size:13px}
+svg{position:absolute;left:0;top:0;width:4000px;height:4000px;pointer-events:none}
+#sheet{position:fixed;left:0;right:0;bottom:0;background:#1d1d26;border-top:1px solid #444;border-radius:18px 18px 0 0;padding:16px;z-index:20;display:none;max-height:82vh;overflow:auto}
+#sheet label{display:block;font-size:13px;color:#bbb;margin:12px 0 5px}
+#sheet input{width:100%;background:#14141b;color:#eee;border:1px solid #383844;border-radius:9px;padding:11px;font-size:15px}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#000d;padding:10px 16px;border-radius:99px;z-index:30;display:none;font-size:14px;max-width:92vw;text-align:center}
+small{color:#999;line-height:1.6}
+</style></head><body>
+<div id="bar"><b>听音 Canvas</b><button onclick="addNode('image')">＋生图</button><button onclick="addNode('text')">＋文本</button><button onclick="openCfg()">⚙ 生成</button></div>
+<div id="cv"><div id="world"><svg id="wires"></svg></div></div>
+<div id="sheet"><h3 style="margin:0">生成渠道（手机不跑 ComfyUI）</h3>
+<small>画布在本机离线运行、自动保存。生成走云端：填 OpenAI 兼容图片接口，或远程 ComfyUI 地址。密钥只存本机。</small>
+<label>云端接口地址（OpenAI 兼容，如 https://api.example.com/v1）</label><input id="cfgBase">
+<label>API Key</label><input id="cfgKey" type="password">
+<label>图片模型</label><input id="cfgModel" placeholder="gpt-image-1 / 厂商模型名">
+<label>远程 ComfyUI 地址（可选）</label><input id="cfgComfy">
+<div style="display:flex;gap:8px;margin-top:16px"><button class="primary" style="flex:1" onclick="saveCfg()">保存</button><button onclick="exportJson()">导出</button><button onclick="closeCfg()">关闭</button></div></div>
+<div id="toast"></div>
+<script>
+let S=JSON.parse(localStorage.getItem('ty-offline')||'{"nodes":[],"cfg":{},"seq":1}');
+let pan={x:20,y:20},scale=1,sel=null;
+const world=document.getElementById('world'),cv=document.getElementById('cv');
+function save(){localStorage.setItem('ty-offline',JSON.stringify(S))}
+function toast(m){let t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',3200)}
+function render(){world.style.transform='translate('+pan.x+'px,'+pan.y+'px) scale('+scale+')';
+ document.querySelectorAll('.node').forEach(e=>e.remove());
+ S.nodes.forEach(n=>{let d=document.createElement('div');d.className='node'+(sel===n.id?' sel':'');d.style.left=n.x+'px';d.style.top=n.y+'px';
+  d.innerHTML='<h4><span>'+(n.type==='image'?'🖼 生图节点':'📝 文本节点')+'</span><span data-del="'+n.id+'">✕</span></h4><textarea placeholder="输入提示词…"></textarea>'+(n.img?'<img src="'+n.img+'">':'')+'<div class="row">'+(n.type==='image'?'<button class="primary" data-gen="'+n.id+'">'+(n.busy?'生成中…':'生成')+'</button>':'')+'<button data-link="'+n.id+'">连到选中</button></div>';
+  let ta=d.querySelector('textarea');ta.value=n.prompt||'';ta.oninput=e=>{n.prompt=e.target.value;save()};
+  d.onpointerdown=e=>{if(e.target.tagName==='TEXTAREA'||e.target.tagName==='BUTTON')return;sel=n.id;dragNode(e,n)};
+  world.appendChild(d)});
+ document.querySelectorAll('[data-del]').forEach(e=>e.onclick=()=>{S.nodes=S.nodes.filter(n=>n.id!=e.dataset.del);save();render()});
+ document.querySelectorAll('[data-gen]').forEach(e=>e.onclick=()=>gen(+e.dataset.gen));
+ document.querySelectorAll('[data-link]').forEach(e=>e.onclick=()=>{let n=S.nodes.find(x=>x.id==e.dataset.link);if(sel&&sel!==n.id){n.from=sel;save();render();toast('已连线')}else toast('先点选另一个节点')});
+ document.getElementById('wires').innerHTML=S.nodes.filter(n=>n.from).map(n=>{let a=S.nodes.find(x=>x.id===n.from);if(!a)return'';
+  return '<path d="M '+(a.x+230)+' '+(a.y+60)+' C '+(a.x+300)+' '+(a.y+60)+', '+(n.x-70)+' '+(n.y+60)+', '+n.x+' '+(n.y+60)+'" stroke="#7dd8b8" fill="none" stroke-width="2"/>'}).join('')}
+function addNode(type){S.nodes.push({id:S.seq++,type:type,x:(120-pan.x)/scale+Math.random()*60,y:(120-pan.y)/scale+Math.random()*60,prompt:''});save();render()}
+function dragNode(e,n){let sx=e.clientX,sy=e.clientY,ox=n.x,oy=n.y;
+ function mv(ev){n.x=ox+(ev.clientX-sx)/scale;n.y=oy+(ev.clientY-sy)/scale;render()}
+ function up(){removeEventListener('pointermove',mv);removeEventListener('pointerup',up);save()}
+ addEventListener('pointermove',mv);addEventListener('pointerup',up)}
+let panning=null;
+cv.onpointerdown=e=>{if(e.target===cv||e.target===world)panning={x:e.clientX,y:e.clientY,px:pan.x,py:pan.y}};
+addEventListener('pointermove',e=>{if(panning){pan.x=panning.px+e.clientX-panning.x;pan.y=panning.py+e.clientY-panning.y;render()}});
+addEventListener('pointerup',()=>panning=null);
+function openCfg(){let c=S.cfg;cfgBase.value=c.base||'';cfgKey.value=c.key||'';cfgModel.value=c.model||'';cfgComfy.value=c.comfy||'';sheet.style.display='block'}
+function closeCfg(){sheet.style.display='none'}
+function saveCfg(){S.cfg={base:cfgBase.value.trim().replace(/\/$/,''),key:cfgKey.value.trim(),model:cfgModel.value.trim(),comfy:cfgComfy.value.trim().replace(/\/$/,'')};save();closeCfg();toast('已保存')}
+function exportJson(){let a=document.createElement('a');a.href='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(S.nodes));a.download='tingyin-canvas.json';a.click()}
+async function gen(id){let n=S.nodes.find(x=>x.id===id),c=S.cfg;
+ if(!n.prompt.trim())return toast('先填提示词');
+ if(!c.base&&!c.comfy){openCfg();return toast('先配置云端生成渠道')}
+ n.busy=1;render();
+ try{
+  if(c.base){let r=await fetch(c.base+'/images/generations',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+c.key},body:JSON.stringify({model:c.model||'gpt-image-1',prompt:n.prompt,size:'1024x1024'})});
+   let j=await r.json();if(!r.ok)throw new Error((j.error&&j.error.message)||r.status);
+   let d=j.data[0];n.img=d.url||('data:image/png;base64,'+d.b64_json);toast('生成完成')}
+  else{let r=await fetch(c.comfy+'/system_stats');if(!r.ok)throw new Error('远程 ComfyUI 不通 '+r.status);
+   throw new Error('远程 ComfyUI 已连通，工作流下发待完整版')}
+ }catch(e){toast('生成失败：'+e.message)}
+ n.busy=0;save();render()}
+if(!S.nodes.length){addNode('image');S.nodes[0].prompt='一只猫，电影感光影';save()}
+render();
+</script></body></html>

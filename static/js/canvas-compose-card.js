@@ -520,6 +520,8 @@
       + '<span class="cc-pv-idx">0 / 0</span>'
       + '<button type="button" data-cc-mute title="静音/有声">🔇</button>'
       + '</div>';
+    // 标记随基线重建的媒体容器，避免普通画布每帧都重新匹配合成卡后代。
+    media.classList.add('cc-has-preview');
     media.appendChild(pv);
 
     var vids = pv.querySelectorAll('.cc-pv');
@@ -778,6 +780,7 @@
       + (n.runError ? '<div class="cc-err" data-cc-retry="1" title="点这里重试合成">'
         + esc(n.runError) + '</div>' : '');
 
+    card.classList.add('cc-has-strip');
     card.appendChild(strip);
     updateAutoBadge(n, el);
 

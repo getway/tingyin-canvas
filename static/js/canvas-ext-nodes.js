@@ -25,7 +25,7 @@
      这五个 id 已经由基线负责上架，别再重复一次；**其余内置 id（以后新增的）
      和扩展类型一样，进「自定义」组用通用创建函数建** —— 否则往 node_types.json
      里加一条新类型，菜单上什么都不会出现。 */
-  var ON_BASELINE_MENU = { image: 1, minimax: 1, voice: 1, prompt: 1, output: 1 };
+  var ON_BASELINE_MENU = { image: 1, minimax: 1, voice: 1, prompt: 1, output: 1, longform: 1 };
 
   var en = {
     off: false,
@@ -279,6 +279,58 @@
   function closeMenu() {
     var menu = menuEl();
     if (menu) menu.hidden = true;
+  }
+
+  /* 补一个轻量关闭按钮到基线标题行（「添加节点」右侧）：
+   * 触屏或竖屏菜单较长时不用找空白处也能一眼取消；样式见 canvas-ext-nodes.css。 */
+  function ensureCloseBtn(menu) {
+    if (!menu || !menu.querySelector) return;
+    var hint = menu.querySelector('.h3-cm-hint:not(.en-cm-hint)');
+    if (!hint || hint.querySelector('[data-ext-close]')) return;
+    injectCss();
+    hint.classList.add('h3-cm-head');
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'en-cm-close';
+    btn.setAttribute('data-ext-close', '1');
+    btn.setAttribute('title', '关闭（Esc 或点击外部）');
+    btn.setAttribute('aria-label', '关闭');
+    btn.textContent = '×';
+    hint.appendChild(btn);
+  }
+
+  /* 基线对 .h3-createmenu 有两处缺口（不改基线，在补丁层统一收口）：
+   *   1. click 关闭条件排除了 #board，导致打开后点画布空白处 / 节点都关不掉；
+   *   2. Esc 与菜单外滚轮都没接 closeCreateMenu()。
+   * 内部滚动、内部按钮点击、以及右键菜单「添加节点」打开当拍的残留事件都放行。 */
+  var menuOpenedAt = 0;
+
+  function isMenuOpen() {
+    var menu = menuEl();
+    return !!(menu && !menu.hidden);
+  }
+
+  function onMenuOutsideDown(ev) {
+    if (!isMenuOpen()) return;
+    var target = ev.target;
+    if (target && target.closest && target.closest('.h3-createmenu')) return;
+    if (target && target.closest && target.closest('.h3-ctx') && Date.now() - menuOpenedAt < 180) return;
+    closeMenu();
+  }
+
+  function onMenuWheel(ev) {
+    if (!isMenuOpen()) return;
+    var target = ev.target;
+    if (target && target.closest && target.closest('.h3-createmenu')) return;
+    closeMenu();
+  }
+
+  function onMenuKeyDown(ev) {
+    if (!isMenuOpen()) return;
+    if (ev.key !== 'Escape' && ev.key !== 'Esc') return;
+    closeMenu();
+    ev.preventDefault();
+    ev.stopPropagation();
   }
 
   /* 菜单里的落点：把屏幕坐标换算成画布世界坐标。
@@ -808,9 +860,15 @@
   /* 菜单是基线的点击处理先跑（它只认 data-new，认不出就 return），
      这里在 document 上补一刀，只接自己的按钮。 */
   document.addEventListener('click', function (ev) {
-    if (en.off) return;
     var target = ev.target;
     if (!target || !target.closest) return;
+    if (target.closest('[data-ext-close]')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeMenu();
+      return;
+    }
+    if (en.off) return;
     var del = target.closest('[data-ext-del]');
     if (del) {
       ev.preventDefault();
@@ -903,10 +961,19 @@
   }
   function watchMenu(menu) {
     if (!menu) return;
-    function refresh() { if (!menu.hidden) paintMenu(false); }
+    function refresh() {
+      if (menu.hidden) return;
+      menuOpenedAt = Date.now();
+      ensureCloseBtn(menu);
+      paintMenu(false);
+    }
     new MutationObserver(refresh).observe(menu, { attributes: true, attributeFilter: ['hidden'] });
     refresh();
   }
+  document.addEventListener('mousedown', onMenuOutsideDown, true);
+  document.addEventListener('touchstart', onMenuOutsideDown, { capture: true, passive: true });
+  document.addEventListener('wheel', onMenuWheel, { capture: true, passive: true });
+  document.addEventListener('keydown', onMenuKeyDown, true);
   watchEditor(document.getElementById('panel'));
   watchEditor(document.querySelector('.nd-dock'));
   watchMenu(menuEl());

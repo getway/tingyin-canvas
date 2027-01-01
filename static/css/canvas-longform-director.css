@@ -104,7 +104,6 @@
 /* ---- 顶栏 ---- */
 .lfd-top{display:flex;align-items:center;gap:8px;padding:9px 14px;flex:none;
   background:#141415;border-bottom:1px solid #222;flex-wrap:wrap}
-.lfd-top-title{font-size:13.5px;font-weight:650;color:#f4f4f4;letter-spacing:.02em;white-space:nowrap}
 .lfd-model-sel{height:28px;max-width:250px;border-radius:6px;border:1px solid #35353a;background:#1b1b1e;
   color:#f0f0f2;font-size:11.5px;font-weight:500;padding:0 8px;outline:0;cursor:pointer;font-family:inherit}
 .lfd-model-sel:hover,.lfd-model-sel:focus{border-color:#4fff8f}
@@ -416,15 +415,6 @@ body.lfd-dragging-reorder{cursor:grabbing !important;user-select:none !important
   font-family:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
   font-size:12px;line-height:1.45}
 .lfd-token-wrap:focus-within{border-color:#4a7a5a;box-shadow:0 0 0 1px rgba(79,255,143,.18)}
-/* 提示词框折叠：长词默认 2 行，聚焦编辑自动展开、失焦收回；显式展开更高便于通读 */
-.lfd-token-wrap{transition:height .18s ease}
-.lfd-token-wrap.is-folded{height:62px !important;min-height:62px !important;flex:none}
-.lfd-token-wrap.is-folded:focus-within{height:225px !important;min-height:175px !important}
-.lfd-panel-prompt .lfd-token-wrap.is-folded:focus-within{height:220px !important;min-height:160px !important}
-.lfd-token-wrap.is-open{height:260px;min-height:200px}
-.lfd-token-wrap.is-folded:not(:focus-within)::after{content:"";position:absolute;left:0;right:0;bottom:0;
-  height:26px;background:linear-gradient(180deg,transparent,rgba(16,16,16,.92));pointer-events:none;z-index:3}
-.lfd-prompt-fold{color:#8dffb8 !important;font-weight:600}
 .lfd-tok-hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lfd-tok-hint.warn{white-space:normal}
 .lfd-token-back,.lfd-token-in{position:absolute;inset:0;margin:0;padding:10px;border:0;box-sizing:border-box;
@@ -600,13 +590,9 @@ body.lfd-dragging-reorder{cursor:grabbing !important;user-select:none !important
 .lfd-wb-top{flex:none;display:flex;flex-direction:column;background:#141417;border-bottom:1px solid #1f1f24}
 .lfd-wb-top .lfd-top{border-bottom:0;flex-wrap:wrap;row-gap:6px;padding:8px 12px}
 .lfd-back{font-weight:600}
-.lfd-vtabs{display:inline-flex;border:1px solid #2a2a30;border-radius:6px;overflow:hidden;flex:none}
-.lfd-vtab{height:26px;padding:0 12px;border:0;background:#18181b;color:#9a9aa2;font-size:12px;cursor:pointer}
-.lfd-vtab.on{background:#26331f;color:#8dffb8;font-weight:600}
 .lfd-node-pick select{height:28px;max-width:190px;border-radius:5px;border:1px solid #2a2a30;background:#18181c;color:#d8d8dc;font-size:12px;padding:0 6px}
 .lfd-save-state{font-size:11px;color:#7ddba9;white-space:nowrap}
 .lfd-save-state.dirty{color:#e5b96a}
-.lfd-queue{font-size:11px;color:#8a8a92;white-space:nowrap}
 .lfd-notice{display:flex;align-items:center;gap:8px;padding:7px 14px;background:#1d2620;border-top:1px solid #24402f;
   font-size:12px;color:#cfe9d9;flex-wrap:wrap}
 .lfd-notice.warn{background:#2a2316;border-top-color:#514122;color:#f0dcb0}
@@ -1281,7 +1267,6 @@ body.lfd-dragging-reorder{cursor:grabbing !important;user-select:none !important
 .lfd-aiqc-dim{font-size:11px;color:#8a97a2;word-break:break-word}
 .lfd-badge.lfd-aiqc-badge{white-space:nowrap}
 .lfd-badge.lfd-elapsed{background:rgba(122,162,255,.14);color:#a8c8ff}
-.lfd-top-timing{color:#a8c8ff}
 .lfd-aiqc-checks{display:flex;flex-wrap:wrap;gap:4px}
 .lfd-aiqc-check{font-size:10.5px;color:#aebac4;border:1px solid #2a343c;border-radius:999px;
   padding:1px 7px;background:rgba(255,255,255,.03);word-break:break-word}
@@ -1308,7 +1293,6 @@ body.lfd-dragging-reorder{cursor:grabbing !important;user-select:none !important
   .lfd-model-sel{flex:1 1 150px;min-width:0;max-width:100%}
   .lfd-node-pick{flex:0 1 auto;min-width:0}
   .lfd-node-pick select{max-width:128px}
-  .lfd-queue{display:none}
   .lfd-notice{padding:7px 10px}
   .lfd-notice .lfd-btn{flex:1 1 auto;min-height:32px}
   /* 主区：左栏收窄，中心保底可读；右栏抽屉全宽 */

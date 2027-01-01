@@ -1,4 +1,4 @@
-/* canvas-minimap.js —— 画布小地图（左下角缩略图 + 视口框）
+/* canvas-minimap.js —— 画布小地图（右下角缩略图 + 视口框）
  *
  * 需求（2026-12-07，用户给 libtv 截图：左下角缩略图 + 「显示小地图」勾选）：
  *   大画布缩到 10% 时只能看见一屏，想跳到另一块不知道往哪拖。补一块小地图：
@@ -261,8 +261,8 @@
       stEl.setAttribute('data-mm-nav-css', '1');
       stEl.textContent = [
         '.h3-mm-acts{display:inline-flex;gap:2px;margin-left:auto}',
-        '.h3-mm-act{height:18px;padding:0 6px;border:0;border-radius:5px;background:transparent;',
-        'color:var(--h3-text-2,#9a9aa4);font-size:10.5px;line-height:18px;cursor:pointer;white-space:nowrap}',
+        '.h3-mm-act{height:20px;padding:0 6px;border:0;border-radius:5px;background:transparent;',
+        'color:var(--h3-text-2,#a6a7b4);font-size:11px;line-height:20px;cursor:pointer;white-space:nowrap}',
         '.h3-mm-act:hover{background:var(--h3-accent-soft,rgba(90,130,255,.14));color:var(--h3-accent,#7ea2ff)}',
         '.h3-mm.is-collapsed .h3-mm-acts{display:none}',
         '.h3-mm-nodes rect.is-sel{fill:var(--h3-accent,#7ea2ff);color:var(--h3-accent,#7ea2ff);opacity:.9}'
@@ -277,9 +277,19 @@
     (document.head || document.body).appendChild(link);
   }
 
+  function syncToggleUi() {
+    if (!tipEl) return;
+    var lbl = tipEl.querySelector('.h3-mm-toggle-lbl');
+    if (lbl) lbl.textContent = collapsed ? '小地图' : '收起';
+    tipEl.setAttribute('title', collapsed ? '展开小地图' : '收起隐藏小地图');
+    tipEl.setAttribute('aria-label', collapsed ? '展开小地图' : '收起小地图');
+    tipEl.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+
   function setCollapsed(v) {
     collapsed = !!v;
     box.classList.toggle('is-collapsed', collapsed);
+    syncToggleUi();
     try { localStorage.setItem('h3.minimap.collapsed', collapsed ? '1' : '0'); } catch (e) { /* 忽略 */ }
     if (!collapsed) { pulse(200); }
   }
@@ -299,9 +309,10 @@
       '    <button class="h3-mm-act" type="button" data-mm-act="fit-sel"',
       '      title="定位选区：缩放到选中节点（快捷键 2）" aria-label="定位选区">定位选区</button>',
       '  </span>',
-      '  <button class="h3-mm-toggle" type="button" title="收起 / 展开小地图" aria-label="收起小地图">',
-      '    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">',
-      '      <path d="M6 15l6-6 6 6"></path>',
+      '  <button class="h3-mm-toggle" type="button" title="收起隐藏小地图" aria-label="收起小地图" aria-expanded="true">',
+      '    <span class="h3-mm-toggle-lbl">收起</span>',
+      '    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">',
+      '      <path d="M6 9l6 6 6-6"></path>',
       '    </svg>',
       '  </button>',
       '</div>',
@@ -333,6 +344,7 @@
       });
     });
     if (collapsed) box.classList.add('is-collapsed');
+    syncToggleUi();
 
     /* 点击定位 / 拖动平移：pointer 事件，捕获到小地图自己身上（不惊动基线拖拽） */
     /* 基线把「空白处拖动平移 / 双击新建」挂在 #board 的冒泡阶段；小地图在 board 里，

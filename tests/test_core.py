@@ -24072,19 +24072,16 @@ class MinimapOverlapTests(unittest.TestCase):
         return float(hit.group(1))
 
     def test_minimap_clears_the_create_button(self):
-        base = self.BASE_CSS.read_text(encoding="utf-8")
-        fab = self._rule(base, ".h3-fab")
-        hit = re.search(r"calc\(.*?\+\s*([0-9.]+)px\s*\)", fab)
-        self.assertIsNotNone(
-            hit, "「+」的 left 不再是 calc(侧栏 + Npx)：两个控件不在同一坐标系里了，这条要重算")
-        fab_left = float(hit.group(1))                 # 相对 #board 左边缘（= 侧栏右边缘）
-        fab_right = fab_left + self._px(self._rule(base, ".h3-fab-btn"), "width")
-
         mm = self._rule(self.MM_CSS.read_text(encoding="utf-8"), ".h3-mm")
-        mm_left = self._px(mm, "left")
+        # 2027-01-01 用户口径：小地图默认放到右下角，避开左下「+」并紧贴右下 AI 助手球左侧不重叠
+        self.assertIsNone(re.search(r"\bleft\s*:", mm), "小地图移到右下角后不应再同时写 left")
+        mm_right = self._px(mm, "right")
+        ga_css = (ROOT / "static/css/global-agent.css").read_text(encoding="utf-8")
+        ga = self._rule(ga_css, ".ga-launch")
+        ga_left_edge = self._px(ga, "right") + self._px(ga, "width")
         self.assertGreaterEqual(
-            mm_left, fab_right,
-            f"小地图 left {mm_left} 落在「+」的占位里（fab 右边缘 {fab_right}）：两者会互相压住")
+            mm_right, ga_left_edge,
+            f"小地图 right {mm_right} 落在右下角 AI 助手球占位里（{ga_left_edge}）：两者会互相压住")
 
     def test_create_menu_stacks_above_the_minimap(self):
         """"+" 的菜单高 362px 向上弹，必然会盖住小地图那块：层级必须由这里定死。"""

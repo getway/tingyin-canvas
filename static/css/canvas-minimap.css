@@ -1,4 +1,4 @@
-/* canvas-minimap.css —— 画布小地图（左下角缩略图 + 视口框；补丁层样式，不改基线）
+/* canvas-minimap.css —— 画布小地图（右下角缩略图 + 视口框；补丁层样式，不改基线）
  *
  * 版式参考（用户 2026-12-07 libtv 截图）：深色半透明圆角面板、节点灰块、
  * 视口亮框；标题一行 + 收起按钮。深浅主题都只读上游 CSS 变量。
@@ -6,16 +6,13 @@
 
 .h3-mm {
   position: absolute;
-  /* 「+」（.h3-fab：fixed，left = 侧栏 + 14、38×38、bottom 20，h3-canvas.css:557）是新建节点的
-     唯一入口，本块挂在 #board 里（absolute，#board 左边缘 = 侧栏右边缘），所以与它同一坐标系：
-     左 = 14 + 38 + 10 = 62（贴在「+」右边、留 10px），底 = 20（与「+」同底）。
-     2026-12-08 用户口径「小地图放到 + 右边」—— 横向并排，谁都不压谁；之前竖直堆叠在它上方。 */
-  left: 62px;
-  bottom: 20px;
-  /* 68 = 压在画布内容(≤65)之上、压不住「+」的菜单(70)。顺序反过来的后果：
-     「+」按钮永远看不见，或者菜单弹出来被小地图盖住点不到。 */
+  /* 默认放右下角，紧贴全局 AI 助手悬浮球（.ga-launch，距右 22、宽 50、距底 22）
+     左侧留 12px 间距：22 + 50 + 12 = 84px，与悬浮球同底，谁都不压谁。 */
+  right: 84px;
+  bottom: 22px;
+  /* 68 = 压在画布内容(≤65)之上、压不住「+」菜单(70)与全局 AI 助手(118)。 */
   z-index: 68;
-  width: 240px;
+  width: 264px;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--h3-line, rgba(255, 255, 255, .14));
@@ -35,33 +32,42 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 22px;
-  padding: 0 4px 0 9px;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px 0 9px;
+  border-bottom: 1px solid var(--h3-line, rgba(255, 255, 255, .08));
   flex: 0 0 auto;
 }
 .h3-mm-title {
-  font-size: 10.5px;
+  font-size: 11.5px;
+  font-weight: 500;
   letter-spacing: .02em;
-  color: var(--h3-text-2, #9a9aa4);
+  color: var(--h3-text-2, #a8a9b6);
 }
 .h3-mm-toggle {
-  width: 18px;
-  height: 18px;
+  height: 20px;
+  padding: 0 7px;
+  gap: 3px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--h3-text-2, #9a9aa4);
+  border: 1px solid var(--h3-line, rgba(255, 255, 255, .2));
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .08);
+  color: var(--h3-text, #e8e9f2);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background .12s, color .12s, transform .14s;
+  transition: background .12s, color .12s, border-color .12s;
 }
 .h3-mm-toggle:hover {
-  background: var(--h3-accent-soft, rgba(90, 130, 255, .14));
+  background: var(--h3-accent-soft, rgba(90, 130, 255, .18));
+  border-color: var(--h3-accent, #7ea2ff);
   color: var(--h3-accent, #7ea2ff);
 }
-.h3-mm-toggle svg { width: 12px; height: 12px; }
+.h3-mm-toggle svg { width: 12px; height: 12px; transition: transform .14s; flex: 0 0 auto; }
 
 /* 缩略图 */
 .h3-mm-body {
@@ -97,22 +103,35 @@
   pointer-events: none;
 }
 
-/* 收起态：只剩一个圆角小方块（标题栏那个按钮），点它展开 */
+/* 收起态：紧凑带字胶囊「小地图 ▴」，不挡画布且一眼能点回展开 */
 .h3-mm.is-collapsed {
-  width: 30px;
-  border-radius: 9px;
-  opacity: .85;
+  width: auto;
+  border-radius: 10px;
+  opacity: .94;
 }
-.h3-mm.is-collapsed .h3-mm-head { height: 28px; padding: 0; justify-content: center; }
+.h3-mm.is-collapsed .h3-mm-head { height: 32px; padding: 0 4px; border-bottom: 0; justify-content: center; }
 .h3-mm.is-collapsed .h3-mm-title { display: none; }
 .h3-mm.is-collapsed .h3-mm-body { display: none; }
-.h3-mm.is-collapsed .h3-mm-toggle { width: 28px; height: 28px; border-radius: 9px; }
-.h3-mm.is-collapsed .h3-mm-toggle svg { width: 13px; height: 13px; transform: rotate(180deg); }
+.h3-mm.is-collapsed .h3-mm-toggle {
+  height: 24px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  border-radius: 8px;
+}
+.h3-mm.is-collapsed .h3-mm-toggle:hover {
+  background: var(--h3-accent-soft, rgba(90, 130, 255, .16));
+}
+.h3-mm.is-collapsed .h3-mm-toggle svg { width: 12px; height: 12px; transform: rotate(180deg); }
 
 /* 浅色主题：面板本身已是浅色，阴影收一点，节点块加深一档保证可辨 */
 html[data-h3-theme="paper"] .h3-mm {
   box-shadow: 0 4px 16px rgba(16, 20, 32, .12);
   opacity: .97;
+}
+html[data-h3-theme="paper"] .h3-mm-toggle {
+  background: rgba(16, 20, 32, .06);
+  border-color: rgba(16, 20, 32, .16);
 }
 html[data-h3-theme="paper"] .h3-mm-nodes rect { opacity: .42; }
 html[data-h3-theme="paper"] .h3-mm-svg { background: rgba(16, 20, 32, .045); }

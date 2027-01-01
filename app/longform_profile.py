@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
+from . import canvas_store, longform_plan, media
 from .longform_errors import LongformError
 
 
@@ -73,3 +74,47 @@ def edit(job: dict, patch: dict, recipe_fn, apply_plan_fn) -> dict:
     result = apply_plan_fn(job, patch)
     result["changed"] = result.get("changed", False) or changed or audio_changed
     return result
+
+
+def recovery_payload(job: dict, patch: dict, recipe_fn) -> dict:
+    """仅允许从已结束且未产出成片的整曲任务另建分段稿。"""
+    spec = recipe_fn(str(patch.get("recipe_id") or ""))
+    if (job.get("orchestration") != "whole" or job.get("status") not in ("failed", "cancelled")
+            or job.get("result") or spec.get("orchestration") == "whole"
+            or not spec.get("id") or spec.get("id") != patch.get("recipe_id")
+            or not patch.get("recover_segments")):
+        raise LongformError("当前任务不支持恢复分段稿，原任务已保留")
+    body = {key: job.get(key) for key in ("title", "canvas_id", "node_id", "channel_id")}
+    for key in ("recipe_id", "total_seconds", "target_seconds", "cut_points", "prompt",
+                "aspect_ratio", "megapixels", "continuity_enabled", "ai_continuity",
+                "images", "videos", "audios", "audio", "post", "loras",
+                "first_workflow", "continuation_workflows"):
+        if key in patch:
+            body[key] = patch[key]
+    return dict(body, segments=patch["recover_segments"])
+
+
+def restore_clips(job: dict, source: dict) -> None:
+    """只认同一画布节点保存的成片，客户端不能传入路径或伪造完成状态。"""
+    canvas = canvas_store.load_canvas(job["canvas_id"])
+    node = next((n for n in canvas.get("nodes", []) if n.get("id") == job["node_id"]
+                 and n.get("type") == "longform" and n.get("jobId") == source["id"]), None)
+    if not node:
+        raise LongformError("画布任务已变化，请刷新后再试")
+    saved = {s["segmentId"]: s for s in node.get("segments", []) if s.get("segmentId")}
+    for seg in job["segments"]:
+        old = saved.get(seg["segmentId"], {})
+        if old.get("editLocked") and not seg.get("edit_locked"):
+            raise LongformError("锁定镜头不能在恢复时解锁，请先同步原稿")
+        if old.get("status") != "succeeded" or not old.get("videoFile"):
+            continue
+        file = str(old["videoFile"])
+        if Path(file).suffix.lower() not in media.VIDEO_EXTS or not media.resolve_comfy_local(file, "output"):
+            continue
+        seg.update(status="succeeded", video_file=file, produced_seconds=old.get("produced"),
+                   workflow=old.get("workflow"), task_id=old.get("taskId"),
+                   history=old.get("history") or [], quality=old.get("quality"),
+                   gen_elapsed_s=old.get("gen_elapsed_s"), anchor_src=old.get("anchorSrc", ""))
+    longform_plan.refresh_stale(job)
+    job.update(status="staged", recovered_from=source["id"])
+    job["progress"].update(stage="待执行", total=len(job["segments"]))

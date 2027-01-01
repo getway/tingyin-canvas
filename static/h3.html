@@ -43,7 +43,6 @@
 <link rel="stylesheet" href="/static/css/canvas-longform-bridge.css">
 <link rel="stylesheet" href="/static/css/canvas-longform-workbench.css">
 <link rel="stylesheet" href="/static/css/canvas-longform-simple.css">
-<link rel="stylesheet" href="/static/css/canvas-longform-recorder.css">
 </head>
 <body>
 <div id="h3app">
@@ -167,6 +166,8 @@
           <button data-act="add-imageedit">图片编辑</button>
           <i>·</i>
           <button data-act="add-voice">音频生成</button>
+          <i>·</i>
+          <button data-act-voice="design" title="写音色描述直接造音色，无需参考音频">音色设计</button>
           <i>·</i>
           <!-- 长视频·整曲暂时屏蔽（2026-12-12）：入口撤掉，动作与运行态保留，恢复把这行放回 -->
           <button data-act="add-prompt">提示词</button>
@@ -399,7 +400,8 @@
       <button data-act="add-prompt">提示词</button>
       <button data-act="add-imagegen">图片生成</button>
       <button data-act="add-imageedit">图片编辑</button>
-      <button data-act="add-voice">音频生成</button>
+      <button data-act="add-voice" title="默认音色克隆：挂参考音频念台词">音频生成</button>
+      <button data-act-voice="design" title="音色设计：写音色描述直接造音色，无需参考音频">音色设计</button>
     </div>
   </div>
 
@@ -486,7 +488,6 @@
 <script src="/static/js/canvas-longform-compose.js" defer></script>
 <script src="/static/js/canvas-longform-simple-shots.js" defer></script>
 <script src="/static/js/canvas-longform-simple.js" defer></script>
-<script src="/static/js/canvas-longform-recorder.js" defer></script>
 <!-- 听音 追加：节点生成历史（大图 + 参数详情 + 多版本对比；不改基线） -->
 <!-- 听音 追加：从服务端任务账本补回「跑完但没接回」的版本（见 canvas-task-recover.js；不改基线） -->
 <script src="/static/js/canvas-task-recover.js" defer></script>

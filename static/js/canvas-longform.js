@@ -1964,6 +1964,7 @@
     n.jobError = '';
     n._lfRunScope = null;
     n._jobMissing = true;
+    delete n._lfRecoverJob;
     if (had) {
       saveSoon();
       try {
@@ -2186,6 +2187,7 @@
       anchor: idx <= 1 ? false : (old && typeof old.anchor === 'boolean' ? old.anchor : (s.anchor !== false)),
       status: s.status || 'pending',
       stale: !!s.stale,
+      anchorSrc: s.anchor_src || '',
       produced: s.produced_seconds != null ? s.produced_seconds : null,
       videoFile: s.video_file || '',
       taskId: s.task_id || '',
@@ -2223,8 +2225,12 @@
     };
   }
 
-  /* 一次性按绑定 job 回正元数据（如历史节点错落的 recipeId=h3-song → 真实 h3-multiref），
-     不覆盖用户手动切过的模式，也不触发轮询循环。 */
+  function failedWholeOnDraft(n, job) {
+    return (job.status === 'failed' || job.status === 'cancelled') &&
+      job.orchestration === 'whole' && !job.result &&
+      n.recipeId && n.recipeId !== job.recipe_id && Array.isArray(n.segments) && n.segments.length > 0;
+  }
+  /* 历史元数据可回填，但不覆盖用户的模式选择和现有分段稿。 */
   function syncJobMeta(n) {
     if (!n || !n.jobId || n._lfJobMetaChecked || n._recipeTouched || n.firstWorkflow) return;
     n._lfJobMetaChecked = true;
@@ -2235,6 +2241,7 @@
     req.then(function (data) {
       var job = data && data.job;
       if (!job || String(n.jobId || '') !== jid || n._recipeTouched || n.firstWorkflow) return;
+      if (failedWholeOnDraft(n, job)) return;
       if (job.recipe_id && String(n.recipeId || '') !== String(job.recipe_id)) {
         n.recipeId = String(job.recipe_id);
         saveSoon();
@@ -2246,6 +2253,17 @@
   lf.syncJobMeta = syncJobMeta;
 
   function applyJob(n, job) {
+    // 分段稿不能被旧整曲任务的一段失败记录覆盖。真正同步稿件时再建立独立分段任务。
+    if (failedWholeOnDraft(n, job)) {
+      n._lfRecoverJob = job.id;
+      n.jobStatus = 'staged';
+      n.jobError = '';
+      n._lfRunScope = null;
+      delete n.jobTiming;
+      delete n._audioDuration;
+      return;
+    }
+    delete n._lfRecoverJob;
     n.jobStatus = job.status || '';
     if (job.audio_mode === 'drive' && Number((job.audio || {}).duration) > 0) n._audioDuration = Number(job.audio.duration);
     if (typeof job.edit_revision === 'number') {
@@ -2411,7 +2429,7 @@
         var job = d.job || {};
         var doneBefore = (cur.segments || []).filter(function (s) { return s && s.status === 'succeeded'; }).length;
         var fp = function (n) {
-          return JSON.stringify([n.jobStatus || '', n.jobError || '', n.finalUrl || '',
+          return JSON.stringify([n.jobStatus || '', n.jobError || '', n.finalUrl || '', n._lfRecoverJob || '',
             (n._lfRunScope && n._lfRunScope.targets ? n._lfRunScope.targets.join(',') : ''),
             n.jobTiming ? [n.jobTiming.total_elapsed_s, n.jobTiming.avg_segment_s,
               n.jobTiming.segments_done] : null,
@@ -2664,6 +2682,7 @@
           return isParent(x) && String(x.id) === String(job.node_id || '');
         });
         if (!n) return;
+        if (String(n.jobId || '') !== String(job.id) && failedWholeOnDraft(n, job)) return;
         claimed[n.id] = true;
         if (String(n.jobId || '') === String(job.id)) return;  /* 已对上：poll 覆盖 */
         adoptJob(n, job);
@@ -2755,6 +2774,9 @@
     if (String(seg.videoFile || '') === want) return Promise.resolve(false);
     var sid = String(seg.segmentId || '');
     if (!sid) return Promise.reject(new Error('段缺少稳定 ID'));
+    if (p._lfRecoverJob) return window.__lfd.ensureSegmentJob(p).then(function () {
+      return switchSegVersion(p, p.segments.find(function (s) { return s.segmentId === sid; }), file);
+    });
     return api('/api/longform/jobs/' + encodeURIComponent(p.jobId) + '/segments/' +
       encodeURIComponent(sid) + '/version', { video_file: want })
       .then(function (d) {
@@ -2798,6 +2820,9 @@
       decorateCard();
       return Promise.resolve({ local: true, locked: want });
     }
+    if (p._lfRecoverJob) return window.__lfd.ensureSegmentJob(p).then(function () {
+      return setSegmentLocks(p, ids, want);
+    });
     var body = { segment_ids: ids, locked: want };
     if (typeof p.editRevision === 'number') body.expected_revision = p.editRevision;
     return jobPost('/api/longform/jobs/' + encodeURIComponent(p.jobId) + '/segment-locks', body)
@@ -3378,7 +3403,7 @@
       { id: 'h3-multiref', menu_label: '多参生视频', audio_required: false },
       { id: 'h3-song', menu_label: '数字人对口型', audio_required: true }
     ];
-    return list.map(function (r) {
+    return list.filter(function (r) { return r.orchestration !== 'whole' || r.id === selId; }).map(function (r) {
       var lbl = String(r.menu_label || r.label || r.id) +
         (r.audio_required === false ? ' · 多参续写（无音频可排段）' : ' · 口型接续（需驱动音频）');
       return '<option value="' + esc(r.id) + '"' +

@@ -30,12 +30,32 @@ def check(page, expression, label):
     print("PASS " + label, flush=True)
 
 
+def prompt_roundtrip(page):
+    original = page.eval("document.querySelector('[data-lfs-seg-prompt]').value")
+    for mode, editor, text in (("simple", "[data-lfs-seg-prompt]", "summary\n小桥上。"),
+                               ("pro", "[data-lfd-prompt]", "一阵风吹过。"),
+                               ("simple", "[data-lfs-seg-prompt]", "落叶随风起。"),
+                               ("pro", "[data-lfd-prompt]", "微风吹散云。")):
+        check(page, f"!!document.querySelector('{editor}')?.getClientRects().length", f"{mode} 提示词常显")
+        check(page, """!document.querySelector('#lfdDirector [data-lfr]') &&
+            document.querySelector('#lfdDirector [data-lfd-model-std]').value === 'rec:h3-multiref' &&
+            !document.querySelector('#lfdDirector option[value="rec:h3-song-continuum"]')""", f"{mode} 多参模式且无录制入口")
+        field(page, editor, text)
+        other = 'pro' if mode == 'simple' else 'simple'
+        click(page, f'[data-lfs="mode"][data-mode="{other}"]')
+        target = "[data-lfs-seg-prompt]" if other == "simple" else "[data-lfd-prompt]"
+        check(page, f"document.querySelector('#lfdDirector {target}')?.value === {json.dumps(text)}",
+              "切换视图保留当前提示词")
+    field(page, '[data-lfs-seg-prompt]', original)
+
+
 def exercise(page, base, cid, out):
     page.goto(f"{base}/h3/{cid}")
     page.wait_for("!!(window.__lfd && window.__lfdSimple && window.__h3.state.canvas)")
     page.eval("window.__lfdSimple.setMode('simple');window.__lfd.openDirector('lf_test',0)")
     check(page, "!!document.querySelector('.lfs-frame')", "简版同屏预览、编辑器与镜头条")
     check(page, "document.querySelectorAll('[data-lfs-seg-prompt]').length===1", "只挂当前镜头编辑器")
+    prompt_roundtrip(page)
     field(page, '[data-lfs-field="shotLabel"]', '测试新镜名')
     field(page, '[data-lfd-dur]', '6.5')
     check(page, "window.__h3.nodeById('lf_test').segments[1].start===6.5", "时长修改顺移后续边界")
@@ -84,7 +104,6 @@ def exercise(page, base, cid, out):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="")
-    ap.add_argument("--record", action="store_true", help="录制隔离界面操作示例，并验证真实浏览器编码")
     ap.add_argument("--serve", action="store_true", help="只启动隔离夹具，供现有浏览器验收；在输出目录创建 stop 文件后结束")
     args = ap.parse_args()
     home = Path(tempfile.mkdtemp(prefix="director-browser-"))
@@ -129,9 +148,6 @@ def main():
             with Browser.launch(viewport=(1280, 720)) as browser:
                 page = browser.new_page(viewport=(1280, 720))
                 exercise(page, f"http://127.0.0.1:{port}", canvas["id"], out)
-                if args.record:
-                    from longform_recording_demo import record_demo
-                    record_demo(page, out)
             assert len(requests) == 2 and requests[0]["prompt"] == "测试人物走到窗边微笑"
             print("PASS 两次真实 HTTP 分镜往返；没有调用外部模型", flush=True)
         finally:

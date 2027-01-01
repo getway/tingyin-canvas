@@ -1531,6 +1531,14 @@ non_diegetic_music:
         }
         return;
       }
+      const vseg = e.target.closest('[data-vmode]');
+      if (vseg) {
+        e.stopPropagation();
+        const s2 = st();
+        const n2 = s2 && (s2.nodes || []).find(x => x.id === ndState.host);
+        if (n2) switchVoiceMode(n2, vseg.dataset.vmode);
+        return;
+      }
       /* 参数 pill：点开对应弹层（pill 不带 data-nd，走 data-act） */
       const pill = e.target.closest('.nd-nd[data-act]');
       if (pill) {
@@ -5309,6 +5317,8 @@ non_diegetic_music:
     try {
       const cm = (n && n.customModel && n.customModel.id) ? n.customModel : null;
       if (cm) {
+        const spec = (window.__cmm && window.__cmm.spec) ? window.__cmm.spec(cm.id) : null;
+        if (n.type === 'voice' && spec && spec.short) return String(spec.short);
         const info = (window.__cmm && window.__cmm.info) ? window.__cmm.info(n) : null;
         return ndShowName(String((info && info.label) || cm.label || cm.id || ''));
       }
@@ -6780,13 +6790,14 @@ non_diegetic_music:
          仍是「⇄ 跟随」，手清 sig 强制重画才变「⇄ 豆包」。
        pill 自己就带着「几个号可接活」，它是渠道口径的唯一真话来源。 */
     const chPill = channelPill(n, modelName, modelNote);
-    html = chPill + html;
+    const vModePill = (n && n.type === 'voice') ? voiceModePill(n) : '';
+    html = chPill + vModePill + html;
     /* 种子 pill：固定 / 随机（所有会抽种子的生成节点都有：图片 / 视频 / 语音） */
     const seedPill = ndSeedPill(n);
     if (seedPill) { html += seedPill; sig += '|sd:' + ndSeedOf(n); }
     /* LoRA 只决定「参数」那颗 pill 摆不摆（它自己不做入口）：picker 晚于 dock
        装载时首帧判不到，靠这一位进签名，装载完下一帧才会补上「参数」 */
-    sig = 'ch:' + chPill.replace(/<[^>]*>/g, '') + '|' + sig + '|lora:' + (loraOk(n) ? 1 : 0);
+    sig = 'ch:' + chPill.replace(/<[^>]*>/g, '') + '|vm:' + (vModePill ? voiceModeOf(n) : '') + '|' + sig + '|lora:' + (loraOk(n) ? 1 : 0);
     /* 估价值是异步来的，**不进 sig**：进了的话每个问价回包都要整条重画一次，
        用户刚改的档位还会被覆盖。这里只在重画之后补填（或沿用缓存）。 */
     if (holder.dataset.sig === sig && holder.innerHTML) { paintQuote(n); return; }
@@ -6794,6 +6805,63 @@ non_diegetic_music:
     holder.innerHTML = html;
     paintQuote(n);
     if (paramPop && !paramPop.hidden && paramPop.dataset.act === 'all') ndMarkPillAct();
+  }
+
+  /* 音频节点快捷模式切换（音色克隆 ↔ 音色设计）：不进渠道弹层也能一键直切，
+     同时保留渠道/模型胶囊点开选具体引擎（H3 / Qwen3-TTS / IndexTTS / 音乐）。 */
+  function voiceCatalogModels() {
+    try {
+      const list = (window.__cmm && typeof window.__cmm.catalog === 'function') ? window.__cmm.catalog() : [];
+      return (list || []).filter(m => m && (String(m.kind || '') === 'audio'
+        || String(m.capability || '') === 'audio' || String(m.output_kind || '') === 'audio'));
+    } catch (e) { return []; }
+  }
+  function voiceTargetModel(mode) {
+    const audio = voiceCatalogModels();
+    if (mode === 'design') {
+      const design = audio.filter(m => /voicedesign|voice[-_ ]?design|音色设计/i.test([m.id, m.label, m.short].join(' ')));
+      return design.find(m => /h3/i.test(String(m.id || m.label || ''))) || design[0] || null;
+    }
+    const defWf = String((ndSpec().defaults || {}).audio || '');
+    const clones = audio.filter(m => /voiceclone|voice[-_ ]?clone|克隆/i.test([m.id, m.label, m.short].join(' ')));
+    return clones.find(m => defWf && m.workflow === defWf) || clones[0] || null;
+  }
+  function voiceModeOf(n) {
+    if (!n || n.type !== 'voice') return '';
+    const cmId = String((n.customModel && n.customModel.id) || '');
+    const cmLabel = String((n.customModel && n.customModel.label) || '');
+    const wf = String(n.workflow || (ndSpec().defaults || {}).audio || '');
+    const brief = [cmId, cmLabel, wf].join(' ');
+    if (/voicedesign|voice[-_ ]?design|音色设计/i.test(brief)) return 'design';
+    if (/voiceclone|voice[-_ ]?clone|克隆/i.test(brief)) return 'clone';
+    if (/music|ttm|音乐/i.test(brief)) return 'music';
+    return 'clone';
+  }
+  function voiceModePill(n) {
+    if (!voiceTargetModel('design') || !voiceTargetModel('clone')) return '';
+    const mode = voiceModeOf(n);
+    return '<span class="nd-nd nd-voice-seg" role="group" aria-label="音频生成模式">'
+      + '<span class="nd-vseg-btn' + (mode === 'clone' ? ' is-on' : '')
+      + '" role="button" tabindex="0" data-vmode="clone" title="音色克隆：挂参考音频念台词">克隆</span>'
+      + '<span class="nd-vseg-btn' + (mode === 'design' ? ' is-on' : '')
+      + '" role="button" tabindex="0" data-vmode="design" title="音色设计：写音色描述直接造音色（无需参考音频）">音色设计</span>'
+      + '</span>';
+  }
+  function switchVoiceMode(n, mode) {
+    if (!n || n.type !== 'voice') return;
+    if (voiceModeOf(n) === mode) return;
+    const model = voiceTargetModel(mode);
+    if (!model) { toast('目录里暂无对应音频模型', true); return; }
+    closeParamPop();
+    if (model.workflow) n.workflow = String(model.workflow);
+    n.customModel = { id: String(model.id || ''), label: String(model.label || model.id || ''), kind: 'audio' };
+    n.customParams = {};
+    n.vendor = String(model.source_kind || '') === 'external' ? 'external' : 'comfyui';
+    scheduleSaveSafe();
+    try { if (window.__h3 && window.__h3.render) window.__h3.render(); } catch (e) { }
+    try { if (window.__h3 && window.__h3.renderPanel) window.__h3.renderPanel(); } catch (e) { }
+    paintParams(liveNode(n));
+    toast(mode === 'design' ? '已切到音色设计（写音色描述即可，无需参考音频）' : '已切到音色克隆（请连入参考音频）');
   }
 
   /* 参数弹层：固定一个浮层元素，点 pill 填内容，点外面 / Esc 关 */

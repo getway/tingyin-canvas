@@ -54,9 +54,7 @@
     /* 左右栏手动收起（腾空间：收起后时间轴与舞台变宽） */
     leftCollapsed: false, rightCollapsed: false,
     /* 顶栏「更多」菜单展开态（低频操作收进菜单，精简顶栏按钮） */
-    topMoreOpen: false,
-    /* 提示词框折叠：key=nodeId:global|段下标 → true=显式展开（聚焦编辑靠 CSS :focus-within 临时展开） */
-    promptOpen: {}
+    topMoreOpen: false
   };
   window.__lfd = d;
 
@@ -477,7 +475,7 @@
     return n.post;
   }
   function schedulePostSync(n) {
-    if (!n || !n.jobId) return;
+    if (!n || !n.jobId || n._lfRecoverJob) return;
     var key = String(n.id);
     var slot = d.postSync[key] || (d.postSync[key] = { timer: null, dirty: false });
     slot.dirty = true;
@@ -488,7 +486,7 @@
     }, 600);
   }
   function flushPostSync(n) {
-    if (!n || !n.jobId) return Promise.resolve(null);
+    if (!n || !n.jobId || n._lfRecoverJob) return Promise.resolve(null);
     var slot = d.postSync[String(n.id)];
     if (!slot || !slot.dirty) return Promise.resolve(null);
     if (slot.timer) { clearTimeout(slot.timer); slot.timer = null; }
@@ -1608,41 +1606,6 @@
   }
 
 
-  /* 提示词框高度优化：长词默认只显 2 行（展开按钮看全文、聚焦编辑自动展开、
-     失焦收回，显式展开后不收）；短词框高随内容收缩，不再固定 225px 占屏。 */
-  function promptUnits(text) {
-    var u = 0, t = String(text || '');
-    for (var k = 0; k < t.length; k++) u += t.charCodeAt(k) > 255 ? 1 : 0.55;
-    return u;
-  }
-  function promptIsLong(text) {
-    var t = String(text || '');
-    return promptUnits(t) > 110 || t.split('\n').length > 3;
-  }
-  function promptFoldBtn(key, text) {
-    if (!promptIsLong(text)) return '';
-    var open = !!(d.promptOpen && d.promptOpen[key]);
-    return '<button type="button" class="lfd-link lfd-prompt-fold" data-lfd="prompt-fold" data-pkey="' +
-      esc(key) + '" title="' + (open ? '收起提示词框' : '展开看完整提示词') + '">' +
-      (open ? '收起 ▴' : '展开全文（' + String(text || '').length + ' 字）▾') + '</button>';
-  }
-  function promptWrapCls(key, text) {
-    var open = !!(d.promptOpen && d.promptOpen[key]);
-    return 'lfd-token-wrap' + (promptIsLong(text) && !open ? ' is-folded' : '') +
-      (promptIsLong(text) && open ? ' is-open' : '');
-  }
-  function promptWrapStyle(key, text) {
-    var open = !!(d.promptOpen && d.promptOpen[key]);
-    var isGlobal = String(key || '').slice(-7) === ':global';
-    var lines = Math.max(1, Math.ceil(promptUnits(text) / 48),
-      String(text || '').split('\n').length);
-    var baseMin = isGlobal ? 156 : 118;
-    var h = open
-      ? Math.min(420, Math.max(220, Math.round(lines * 20 + 28)))
-      : Math.min(220, Math.max(baseMin, Math.round(lines * 20 + 24)));
-    return ' style="min-height:' + h + 'px;height:' + h + 'px;flex:none"';
-  }
-
   function promptSecHtml(n, seg, i, active) {
     var pool = segRefPool(n, seg);
     var refsCount = pool.images.length;
@@ -1660,28 +1623,25 @@
     var undoKey = String(n.id) + ':' + i;
     var wb = U && U.workbench, state = st() || {};
     return '<div class="lfd-sec lfd-prompts">' +
-      (wb ? wb.bindingHtml(n, sharedImgs(n), segRefs(n, seg), state.nodes, state.connections, esc) : '') +
-      '<div data-wb-review="' + i + '">' + (wb ? wb.reviewHtml(text, refsCount, esc) : '') + '</div>' +
-      '<div class="lfd-sec-head"><span class="lfd-sec-title">本段提示词</span>' +
+      '<div class="lfd-sec-head"><span class="lfd-sec-title">本镜提示词</span>' +
         '<span class="lfd-sec-meta">' +
           '<button type="button" class="lfd-mini-btn lfd-expand-btn" data-lfd="prompt-modal" data-idx="' + i + '">' +
             (active ? '放大查看' : '⛶ 放大编辑') + '</button>' +
-          promptFoldBtn(String(n.id) + ':' + i, text) +
           '<span>字数 <b data-lfd-count="' + i + '">' + text.length + '</b></span>' +
           (active ? '' : '<button class="lfd-link" data-lfd="clear-prompt" data-idx="' + i +
             '" title="清空本段词（改用公共统一提示词）">清空用统一词</button>') +
         '</span></div>' +
-      (U && U.speech ? U.speech.summaryHtml(seg.dialogue || text || h3Prompt(n), esc) : '') +
-      aiBarHtml(String(i), active, undoKey, n) +
-      refMapHtml(n, seg, text, String(i)) +
       '<div class="lfd-refbar" data-lfd-refbar="' + i + '" hidden>' + rb + '</div>' +
-      '<div class="' + promptWrapCls(String(n.id) + ':' + i, text) + '" data-lfd-wrap="' + i + '"' +
-        promptWrapStyle(String(n.id) + ':' + i, text) + '>' +
+      '<div class="lfd-token-wrap" data-lfd-wrap="' + i + '">' +
         '<div class="lfd-token-back" aria-hidden="true">' + tokenizedHtml(text, refsCount) + '</div>' +
         '<div class="lfd-ovl" aria-hidden="true" hidden></div>' +
         '<textarea class="lfd-token-in" data-lfd-prompt data-idx="' + i + '" placeholder="' + esc(ph) +
           '" spellcheck="false"' + (active ? ' disabled' : '') + '>' + esc(text) + '</textarea>' +
       '</div>' +
+      (wb ? wb.bindingHtml(n, sharedImgs(n), segRefs(n, seg), state.nodes, state.connections, esc) : '') +
+      '<div data-wb-review="' + i + '">' + (wb ? wb.reviewHtml(text, refsCount, esc) : '') + '</div>' +
+      aiBarHtml(String(i), active, undoKey, n) +
+      refMapHtml(n, seg, text, String(i)) +
       '<div class="lfd-tok-hint' + (missing ? ' warn' : '') + '" title="' + esc(hint) + '">' + esc(hint) + '</div>' +
       '</div>';
   }
@@ -2218,7 +2178,6 @@
           '<div class="lfd-sec-head"><span class="lfd-sec-title">统一提示词</span><span class="lfd-sp"></span>' +
             '<span class="lfd-sec-meta">' +
               '<button type="button" class="lfd-mini-btn lfd-expand-btn" data-lfd="prompt-modal" data-idx="global" title="在宽屏弹窗里放大编辑统一提示词">⛶ 放大编辑</button>' +
-              promptFoldBtn(String(n.id) + ':global', gp) +
               '字数 <b data-lfd-gcount>' + gp.length + '</b></span></div>' +
           (function () {
             var l = lf();
@@ -2238,8 +2197,7 @@
           aiBarHtml('global', active, String(n.id) + ':global', n) +
           refMapHtml(n, null, gp, 'global') +
           '<div class="lfd-refbar" data-lfd-refbar="global" hidden>' + rb + '</div>' +
-          '<div class="' + promptWrapCls(String(n.id) + ':global', gp) + '" data-lfd-wrap="global"' +
-            promptWrapStyle(String(n.id) + ':global', gp) + '>' +
+          '<div class="lfd-token-wrap" data-lfd-wrap="global">' +
             '<div class="lfd-token-back" aria-hidden="true">' + tokenizedHtml(gp, refs.length) + '</div>' +
             '<div class="lfd-ovl" aria-hidden="true" hidden></div>' +
             '<textarea class="lfd-token-in" data-lfd-global-prompt placeholder="先写公共的人物 / 场景 / 风格 / 动作；各段提示词留空就沿用这里（输入 @ 选公共参考图）…" spellcheck="false"' +
@@ -2270,14 +2228,14 @@
     var opts = '<optgroup label="长视频标准模式（配方）">';
     if (recs.length) {
       recs.forEach(function (r) {
+        if (r.orchestration === 'whole' && r.id !== curRec) return;
         var val = 'rec:' + r.id;
-        var lbl = (r.menu_label || r.label || r.id) +
-          (r.orchestration === 'whole' ? ' · 整曲' : (r.audio_required === false ? ' · 多参续写' : ' · 口型接续'));
+        var lbl = r.menu_label || r.label || r.id;
         opts += '<option value="' + esc(val) + '"' + (curVal === val ? ' selected' : '') + '>' + esc(lbl) + '</option>';
       });
     } else {
-      opts += '<option value="rec:h3-song"' + (curVal === 'rec:h3-song' ? ' selected' : '') + '>数字人对口型 · 口型接续</option>';
-      opts += '<option value="rec:h3-multiref"' + (curVal === 'rec:h3-multiref' ? ' selected' : '') + '>多参生视频 · 多参续写</option>';
+      opts += '<option value="rec:h3-song"' + (curVal === 'rec:h3-song' ? ' selected' : '') + '>数字人对口型</option>';
+      opts += '<option value="rec:h3-multiref"' + (curVal === 'rec:h3-multiref' ? ' selected' : '') + '>多参生视频</option>';
     }
     opts += '</optgroup>';
     var U = ux();
@@ -2473,18 +2431,6 @@
     if (!s || !Array.isArray(s.nodes)) return [];
     var l = lf();
     return s.nodes.filter(function (x) { return isLf(x) && !(l && l.isChild && l.isChild(x)); });
-  }
-  function queueInfo() {
-    var list = parentNodes();
-    var running = 0, queued = 0, failed = 0, paused = 0;
-    list.forEach(function (x) {
-      var sv = String(x.jobStatus || '');
-      if (sv === 'queued') queued += 1;
-      else if (sv === 'paused') paused += 1;
-      else if (isActiveStatus(sv)) running += 1;
-      else if (sv === 'failed') failed += 1;
-    });
-    return { running: running, queued: queued, failed: failed, paused: paused };
   }
   function filterCounts(n) {
     var segs = segsOf(n);
@@ -2876,7 +2822,6 @@
     var total = totalOf(n);
     var picked = checkedIdxs(n);
     var pend = pendingIdxs(n);
-    var multi = isMulti(n);
     var prog = n._lfdProgress || {};
     var paused = isPaused(n);
     var busy = active || paused;
@@ -2889,7 +2834,6 @@
       : ((n.jobStatus === 'staged' || paused) ? 'warn' : '')));
     var runTxt = picked.length ? ('▶ 生成所选 ' + picked.length + ' 段')
       : (!n.jobId ? '▶ 生成' : (pend.length ? ('▶ 补齐未完成 ' + pend.length + ' 段') : '▶ 重新生成'));
-    var q = queueInfo();
     var parents = parentNodes();
     var opts = parents.map(function (x) {
       return '<option value="' + esc(x.id) + '"' + (String(x.id) === String(n.id) ? ' selected' : '') + '>' +
@@ -2898,21 +2842,13 @@
     var moreBad = pfBad;
     return '<div class="lfd-top lfd-wb-topbar">' +
         '<button type="button" class="lfd-btn lfd-back" data-lfd="close-director" title="Esc">← 返回画布</button>' +
-        '<span class="lfd-vtabs"><button type="button" class="lfd-vtab" data-lfd="close-director">画布</button>' +
-          '<button type="button" class="lfd-vtab on">导演台</button></span>' +
-        '<b class="lfd-top-title">导演台</b>' +
         '<label class="lfd-node-pick" title="切换当前集 / 长视频"><select data-lfd-pick-node>' + opts + '</select></label>' +
         modelSelectHtml(n, active) +
-        '<span class="lfd-top-stat">' + esc(segs.length ? (segs.length + ' 段 · ' + fmt1(total) + 's') : (typeLabel(n) + ' · 待排分镜')) + '</span>' +
-        '<span class="lfd-badge ' + jobCls + '">' + esc(jobText(n.jobStatus)) + '</span>' +
-        (doneTxt ? '<span class="lfd-top-prog">' + esc(doneTxt) + '</span>' : '') +
-        (timingText(n) ? '<span class="lfd-top-prog lfd-top-timing" data-lfd-timing title="生成耗时（job.timing / 各段耗时汇总）">' +
-          esc(timingText(n)) + '</span>' : '') +
+        '<span class="lfd-top-stat" title="' + esc([doneTxt, timingText(n)].filter(Boolean).join(' · ')) + '">' + esc(segs.length ? (segs.length + ' 段 · ' + fmt1(total) + 's') : (typeLabel(n) + ' · 待排分镜')) + '</span>' +
+        (n._lfRecoverJob ? '' : '<span class="lfd-badge ' + jobCls + '">' + esc(jobText(n.jobStatus)) + '</span>') +
         (progTxt ? '<span class="lfd-top-prog">' + esc(progTxt) + '</span>' : '') +
         '<span class="lfd-save-state' + (n._draftCuts ? ' dirty' : '') + '">' +
           (n._draftCuts ? '● 草稿待同步' : '✓ 已同步') + '</span>' +
-        '<span class="lfd-queue" title="整张画布的任务队列统计（不限于当前长视频节点）">画布队列：运行 ' + q.running + ' · 排队 ' + q.queued +
-          (q.paused ? ' · 暂停 ' + q.paused : '') + '</span>' +
         '<span class="lfd-sp"></span>' +
         '<button class="lfd-btn" data-lfd="plan"' + (busy ? ' disabled' : '') +
           ' title="按当前提示词/切点重排分镜">规划分镜</button>' +
@@ -2952,7 +2888,6 @@
               ' title="按当前分镜重烧全部段（先弹窗确认范围）">全部重烧</button>' +
           '</div>' : '') +
         '</span>' +
-        (ux() && ux().recorder ? ux().recorder.triggerHtml() : '') +
         (window.__lfdSimple && window.__lfdSimple.toggleHtml ? window.__lfdSimple.toggleHtml() : '') +
         '<button class="lfd-x" data-lfd="close-director" title="关闭 (Esc)">×</button>' +
       '</div>';
@@ -3078,7 +3013,7 @@
         audios: audios
       }
     };
-    if (n.jobId) body.job_id = String(n.jobId);
+    if (n.jobId && !n._lfRecoverJob) body.job_id = String(n.jobId);
     return body;
   }
   /* 预估来源文案：history* = 历史校准（带样本数），tier/default/rough = 档位粗估 */
@@ -3550,7 +3485,7 @@
       checkedIdxs(n), d.scopeConfirm && d.scopeConfirm.nodeId === String(n.id) ? d.scopeConfirm.scope : null,
       d.depConfirm && d.depConfirm.nodeId === String(n.id) ? d.depConfirm.missing : null,
       d.mergeConfirm && d.mergeConfirm.nodeId === String(n.id) ? d.mergeConfirm.idxs : null,
-      queueInfo(), parents.map(function (x) { return [x.id, x.name || '', x.jobStatus || '']; }),
+      parents.map(function (x) { return [x.id, x.name || '', x.jobStatus || '']; }),
       (n._lfdProgress || {}).segment || 0, (n._lfdProgress || {}).total || 0, (n._lfdProgress || {}).stage || '',
       segs.map(function (s, i) { return [segIdOf(s), s.shotLabel || '', s.start, s.end, s.status || '', s.stale ? 1 : 0, qualitySig(s)]; }),
       timingSig(n),
@@ -4218,6 +4153,10 @@
        发不出身份 → 服务端会随手发新 ID → 画布子节点绑定和 run_scope 全失配。 */
     if (lf0 && typeof lf0.ensureSegIds === 'function') lf0.ensureSegIds(n);
     var body = draftBody(n);
+    if (n._lfRecoverJob === n.jobId && lf0 && lf0.draftSegments) {
+      body.recover_segments = lf0.draftSegments(n);
+      body.post = postOf(n);
+    }
     /* 按范围执行时范围外段只发身份（index + segmentId），不带内容字段：
        1) 服务端 PATCH 会把「内容有变化」的段存档并打回待生成，整份草稿全发会把
           范围外已成功的段也拉回 pending（2026-12-21 实测：只重烧段 2/3 连带段 1 成片
@@ -4252,10 +4191,14 @@
     }
     return api('/api/longform/jobs/' + n.jobId, body, 'PATCH').then(function (out) {
       var job = (out && out.job) || {};
+      if (body.recover_segments && (!job.id || job.recovered_from !== n.jobId)) {
+        throw new Error('未能恢复分段任务，已保留原稿。请刷新后重试。');
+      }
       if (body.recipe_id && job.recipe_id && String(job.recipe_id) !== body.recipe_id) {
         throw new Error('当前后端尚未同步所选生成模式，已阻止继续生成或合片。请重启本地服务后重试，旧成片与母带均保留。');
       }
       var l = lf();
+      if (body.recover_segments) n.jobId = job.id;
       if (l && l.applyJob) l.applyJob(n, job);
       saveSoon();
       forceRender();
@@ -4272,6 +4215,15 @@
     forceRender();
     draftChanged(n.id);
   }
+
+  // 锁定、历史版本和质检也只能写入恢复后的分段任务。
+  d.ensureSegmentJob = function (n) {
+    if (!n._lfRecoverJob) return Promise.resolve();
+    return syncDraft(n).catch(function (err) {
+      toast('恢复分段任务失败：' + errMsg(err), true);
+      throw err;
+    });
+  };
 
   function pollNode(n) {
     var l = lf();
@@ -5083,6 +5035,12 @@
     if (!seg) return Promise.resolve();
     if (!seg.videoFile) { toast('本段还没有成片，先生成再质检', true); return Promise.resolve(); }
     if (!n.jobId) { toast('还没有任务：先点生成，生成后才能质检', true); return Promise.resolve(); }
+    if (n._lfRecoverJob) {
+      var sid = segIdOf(seg);
+      return d.ensureSegmentJob(n).then(function () {
+        if (segAt(n, i) && segIdOf(segAt(n, i)) === sid) return doAiQc(n, i);
+      }, function () {});
+    }
     var key = aiQcBusyKey(n, seg);
     if (d.aiQcBusy[key]) return Promise.resolve();   /* 防重复点击 */
     d.aiQcBusy[key] = true;
@@ -6833,13 +6791,6 @@
       return;
     }
     if (act === 'close-director' || act === 'close-drawer') { closeDirector(); return; }
-    if (act === 'prompt-fold') {
-      var pk = actEl.getAttribute('data-pkey') || '';
-      if (!d.promptOpen) d.promptOpen = {};
-      if (d.promptOpen[pk]) delete d.promptOpen[pk]; else d.promptOpen[pk] = true;
-      forceRender();
-      return;
-    }
     if (act === 'apply-tpl') {
       if (isActiveStatus(n.jobStatus)) return;
       var l0 = lf();
@@ -7633,7 +7584,14 @@
         var rid = val.slice(4);
         var lMod = lf();
         var rec = lMod && lMod.recipeOf ? lMod.recipeOf(rid) : {};
+        var wasWhole = isWhole(cur);
         cur.recipeId = rid;
+        if (wasWhole && rec.orchestration !== 'whole' && cur.jobId &&
+            ['failed', 'cancelled'].indexOf(cur.jobStatus) >= 0 && segsOf(cur).length) {
+          cur._lfRecoverJob = cur.jobId;
+          cur.jobStatus = 'staged';
+          cur.jobError = '';
+        }
         delete cur.firstWorkflow; delete cur.continuationWorkflow;
         if (rec.target_seconds && !cur.targetSeconds) cur.targetSeconds = Number(rec.target_seconds);
         if (rec.audio_required === false && !cur.totalSeconds) cur.totalSeconds = Number(rec.total_seconds || 20);

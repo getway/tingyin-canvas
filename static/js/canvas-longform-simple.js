@@ -52,7 +52,7 @@
     var isS = state.mode === 'simple';
     return '<span class="lfd-mode-seg" role="group" aria-label="导演台模式">' +
       '<button type="button" class="' + (isS ? 'on' : '') + '" data-lfs="mode" data-mode="simple" title="预览、镜头编辑与一键分镜">简版</button>' +
-      '<button type="button" class="' + (!isS ? 'on' : '') + '" data-lfs="mode" data-mode="pro" title="完整时间轴、接缝循环、字幕与 LoRA 参数">专业</button>' +
+      '<button type="button" class="' + (!isS ? 'on' : '') + '" data-lfs="mode" data-mode="pro" title="完整时间轴、接缝循环、字幕与 LoRA 参数">专业版</button>' +
     '</span>';
   }
 
@@ -62,6 +62,10 @@
     saveMode(next);
     var dir = document.getElementById('lfdDirector');
     if (dir) dir.querySelectorAll('video').forEach(function (v) { try { v.pause(); } catch (e) { } });
+    // 专业版保留在 DOM 中，编辑区签名刻意不含逐字输入的提示词。切回时按当前分镜刷新。
+    if (dir && next === 'pro') {
+      dir.querySelectorAll('[data-lfd-region="right"],[data-lfd-region="left"]').forEach(function (r) { r.dataset.sig = ''; });
+    }
     var D = lfd();
     if (D) {
       D._force = true;
@@ -96,9 +100,6 @@
   /* ---- 顶栏 ---- */
   function topBarHtml(n, active) {
     var D = lfd();
-    var segs = segsOf(n);
-    var total = D.totalOf(n);
-    var done = D.doneCount(n);
     var st = h3() && h3().state;
     var parents = (st && Array.isArray(st.nodes) ? st.nodes : []).filter(function (m) {
       return D.isLf(m) && !(window.__longform && window.__longform.isChild && window.__longform.isChild(m));
@@ -107,20 +108,16 @@
       return '<option value="' + esc(x.id) + '"' + (String(x.id) === String(n.id) ? ' selected' : '') + '>' +
         esc((x.name || '长视频').slice(0, 14) + (parents.length > 1 ? ' · 方案' + (i + 1) : '')) + '</option>';
     }).join('');
-    var stat = segs.length
-      ? (segs.length + ' 镜 · ' + total.toFixed(1) + 's · 完成 ' + done + '/' + segs.length)
-      : (D.typeLabel(n) + ' · 待规划');
     return '<header class="lfs-top">' +
       '<button type="button" class="lfs-btn sm" data-lfd="close-director" title="Esc">← 返回画布</button>' +
       '<span class="lfs-title">导演台</span>' +
       (opts ? '<label class="lfs-node-sel"><select data-lfd-pick-node>' + opts + '</select></label>' : '') +
       (ux().simpleShots ? ux().simpleShots.modePickerHtml(n, D, active) : '') +
-      '<span class="lfs-stat">' + esc(stat) + '</span>' +
       '<span class="lfs-sp"></span>' +
       '<button type="button" class="lfs-btn sm" data-lfs="step" data-step="1">素材</button>' +
       '<button type="button" class="lfs-btn sm" data-lfs="step" data-step="4">设置</button>' +
       '<button type="button" class="lfs-btn primary" data-lfs="step" data-step="2"' + (active || state.planning ? ' disabled' : '') + '>✦ 一键分镜</button>' +
-      (ux().recorder ? ux().recorder.triggerHtml() : '') + toggleHtml() +
+      toggleHtml() +
       '<button type="button" class="lfd-x" data-lfd="close-director" title="关闭 (Esc)">×</button>' +
     '</header>';
   }
@@ -247,13 +244,6 @@
       : '粘贴完整剧本或写下一个想法，保留原有对白、动作与情节。';
     var L = window.__longform;
     var curRecId = String(n.recipeId || (D.needsAudio(n) ? 'h3-song' : 'h3-multiref'));
-    var typeCards = (L && typeof L.recipeGuide === 'function')
-      ? '<div class="lfs-type-grid" role="radiogroup" aria-label="创作类型">' + ['h3-multiref', 'h3-song'].map(function (id) {
-          var g = L.recipeGuide(id), on = curRecId === id;
-          return '<button type="button" class="lfs-type-card' + (on ? ' on' : '') + '" data-lfs="pick-recipe" data-rid="' + id + '"' + dis + '>' +
-            '<div class="lfs-type-head"><b>' + esc(g.title) + '</b><span>' + esc(g.tag) + '</span></div>' +
-            '<p>' + esc(g.summary) + '</p></button>';
-        }).join('') + '</div>' : '';
     var tpls = (L && typeof L.templatesFor === 'function') ? L.templatesFor(curRecId, images.length) : [];
     var curPromptTrim = D.h3Prompt(n).trim();
     var tplBar = tpls.length
@@ -262,9 +252,8 @@
           var on = curPromptTrim && String(t.prompt || '').trim() === curPromptTrim;
           return '<button type="button" class="lfs-chip' + (on ? ' on' : '') + '" data-lfs="apply-tpl" data-tpl="' + ti + '" title="' + esc(t.desc || t.label) + '"' + dis + '>' + esc(t.label) + '</button>';
         }).join('') + '</div>' : '';
-    return '<section class="lfs-card lfs-plan-card"><div class="lfs-card-head"><div><h3>让想法变成一组镜头</h3><p class="lfs-hint">先确认创作类型，再按「分段越少越好、避免劣化」的原则规划分镜。</p></div>' +
+    return '<section class="lfs-card lfs-plan-card"><div class="lfs-card-head"><div><h3>按提示词分镜</h3></div>' +
       '<span class="lfs-sp"></span><button class="lfs-btn sm" data-lfs="step" data-step="3">返回镜头</button></div>' +
-      typeCards +
       '<div class="lfs-source-tabs" role="group" aria-label="分镜依据">' + sources.map(function (s) {
         return '<button class="lfs-chip' + (source === s[0] ? ' on' : '') + '" data-lfs="source" data-source="' + s[0] + '"' + dis + '>' + s[1] + '</button>';
       }).join('') + '</div><p class="lfs-hint">' + hint + '</p>' +
@@ -272,7 +261,6 @@
         '<select data-lfs-option="' + (source === 'music' ? 'boardMusic' : 'boardImage') + '"' + dis + '>' +
         (refs.length ? refs.map(function (r) { return '<option value="' + esc(r) + '"' + (r === chosen ? ' selected' : '') + '>' + esc(D.refName(r)) + '</option>'; }).join('')
           : '<option value="">请先添加' + (source === 'music' ? '音乐' : '参考图') + '</option>') + '</select></label>' : '') +
-      tplBar +
       '<label class="lfs-field">' + (source === 'script' ? (D.needsAudio(n) ? '演唱 / 口播画面描述' : '剧本 / 画面想法') : '补充想法（可选）') +
       '<textarea class="lfs-prompt" data-lfs-prompt placeholder="' + (D.needsAudio(n)
         ? '描述人物随音频演唱或口播的表情神态、场景光影与稳定运镜…'
@@ -291,7 +279,7 @@
       [['auto','自动判断'],['tail-frame','连续接续'],['hard-cut','独立切镜']].map(function (x) {
         return '<option value="' + x[0] + '"' + ((n.boardSeam || 'auto') === x[0] ? ' selected' : '') + '>' + x[1] + '</option>';
       }).join('') + '</select></label><span class="lfs-hint">分段越少画质越稳，避免多次接续劣化</span></div>' +
-      '<details class="lfs-details" data-lfs-details="style"><summary>运镜与画面风格</summary><div class="lfs-presets">' +
+      '<details class="lfs-details" data-lfs-details="style"><summary>提示词模板与运镜</summary>' + tplBar + '<div class="lfs-presets">' +
       presetRowHtml('运镜', CAM_PRESETS, D.h3Prompt(n), dis) + presetRowHtml('画面', FX_PRESETS, D.h3Prompt(n), dis) + '</div></details>' +
       (state.planErrors[String(n.id)] ? '<div class="lfs-plan-error" role="alert"><b>分镜暂未完成</b><p>' + esc(state.planErrors[String(n.id)]) + '</p><span>原分镜已保留。修正后可重新规划。</span></div>' : '') +
       '<div class="lfs-cta-row"><span class="lfs-hint" role="status">' + (state.planning ? '正在分析素材并编排分镜…' : '将调用已配置的 AI 助手，可能产生调用费用；此操作只出分镜稿。') + '</span><span class="lfs-sp"></span>' +
@@ -445,27 +433,6 @@
       Promise.resolve(D.aiFillSegs(n, { onlyEmpty: true })).catch(function () { }).then(function () {
         state.planning = ''; D.forceRender();
       });
-      return;
-    }
-    if (act === 'pick-recipe') {
-      var rid = btn.getAttribute('data-rid') || '';
-      var L = window.__longform;
-      if (!rid || D.isActiveStatus(n.jobStatus)) return;
-      var rec = L && L.recipeOf ? L.recipeOf(rid) : {};
-      n.recipeId = rid; delete n.firstWorkflow; delete n.continuationWorkflow;
-      if (rec.audio_required === false && !n.totalSeconds) n.totalSeconds = Number(rec.total_seconds || 20);
-      var swapped = false;
-      if (L && typeof L.isBuiltinPrompt === 'function' && L.isBuiltinPrompt(D.h3Prompt(n))) {
-        var ts = typeof L.templatesFor === 'function' ? L.templatesFor(rid) : [];
-        var np = (ts[0] && ts[0].prompt) || String(rec.default_prompt || '').trim();
-        if (np) {
-          var hx = h3();
-          if (hx && hx.setPromptOf) hx.setPromptOf(n, np); else n.prompt = np;
-          swapped = true;
-        }
-      }
-      n._draftCuts = true; D.saveSoon(); D.forceRender();
-      toast('已切换为「' + (rec.menu_label || rid) + '」' + (swapped ? '，并更新对应提示词模板' : ''));
       return;
     }
     if (act === 'apply-tpl') {

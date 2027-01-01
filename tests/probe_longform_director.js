@@ -283,6 +283,14 @@ const applyJob = new Function('document', 'lf',
 {
   global.CustomEvent = function (type, init) { return { type: type, detail: init && init.detail }; };
 
+  const draft = {recipeId: 'multi', jobId: 'old', segments: [{prompt: '原提示词', videoFile: 'clip.mp4'}]};
+  applyJob(draft, {id: 'old', recipe_id: 'song', orchestration: 'whole', status: 'failed',
+    segments: [{status: 'failed'}], error: '整曲组装失败'});
+  assert.strictEqual(draft.recipeId, 'multi');
+  assert.strictEqual(draft._lfRecoverJob, 'old');
+  assert.strictEqual(draft.jobError, '');
+  assert.deepStrictEqual(draft.segments, [{prompt: '原提示词', videoFile: 'clip.mp4'}]);
+
   /* 8a. 边界一致：本地改过的词/图/种子保留；空词段从 segment_prompts 回填 */
   const n = {
     id: 'lf_x', jobStatus: '', jobResult: null, images: [],

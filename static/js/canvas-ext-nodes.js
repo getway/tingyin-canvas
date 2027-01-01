@@ -299,6 +299,74 @@
     hint.appendChild(btn);
   }
 
+  /* 音频生成默认走音色克隆；紧邻补一项「音色设计」，不改 R3 基线且不触发基线 data-new 兜底上传。 */
+  function pickVoiceDesignModel(models) {
+    var list = Array.isArray(models) ? models : [];
+    var design = list.filter(function (m) {
+      if (!m) return false;
+      var kind = String(m.kind || m.capability || m.output_kind || '');
+      if (kind !== 'audio') return false;
+      return /voicedesign|voice[-_ ]?design|音色设计/i.test([m.id, m.label, m.short].join(' '));
+    });
+    return design.find(function (m) { return /h3/i.test(String(m.id || m.label || '')); })
+      || design[0]
+      || null;
+  }
+
+  function applyVoiceDesignToNode(node, model) {
+    if (!node || !model) return;
+    var srcKind = String(model.source_kind || '');
+    if (model.workflow) node.workflow = String(model.workflow);
+    node.customModel = { id: String(model.id || ''), label: String(model.label || model.id || ''), kind: 'audio' };
+    node.customParams = {};
+    node.vendor = srcKind === 'external' ? 'external' : 'comfyui';
+    var H = h3();
+    try { if (H && H.render) H.render(); } catch (e) { }
+    try { if (H && H.scheduleSave) H.scheduleSave(); } catch (e) { }
+    try { if (H && H.renderPanel) H.renderPanel(); } catch (e) { }
+    try { if (window.__nd && window.__nd.sync) window.__nd.sync(); } catch (e) { }
+  }
+
+  function createVoiceDesignNode(at) {
+    var H = h3();
+    if (!H || typeof H.addVoiceNodeAt !== 'function') return null;
+    var pt = at || (H.boardCenter ? H.boardCenter() : { x: 200, y: 160 });
+    var node = H.addVoiceNodeAt(pt.x, pt.y);
+    if (!node) return null;
+    var list = (window.__cmm && typeof window.__cmm.catalog === 'function') ? window.__cmm.catalog() : [];
+    var hit = pickVoiceDesignModel(list);
+    if (hit) {
+      applyVoiceDesignToNode(node, hit);
+      return node;
+    }
+    if (typeof fetch === 'function') {
+      fetch('/api/gen/models?canvas=1', { headers: { Accept: 'application/json' } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var found = pickVoiceDesignModel(d && d.models);
+          if (found) applyVoiceDesignToNode(node, found);
+          else toast('当前目录没有启用的音色设计模型，请在模型菜单里切换', true);
+        })
+        .catch(function () { });
+    }
+    return node;
+  }
+
+  function ensureVoiceDesignMenuItem(menu) {
+    if (!menu || !menu.querySelector) return;
+    var audioBtn = menu.querySelector('button[data-new="audio"]');
+    if (!audioBtn) return;
+    if (!audioBtn.title) audioBtn.title = '音频生成 · 默认音色克隆（挂参考音频念台词）';
+    if (menu.querySelector('[data-new-voice="design"]')) return;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('data-new-voice', 'design');
+    btn.title = '音色设计 · 写音色描述直接造音色（无需参考音频）';
+    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">'
+      + '<path d="M4 14v-4M8 17V7M12 20V4M16 16V8M20 13v-2"/></svg><span>音色设计</span>';
+    audioBtn.insertAdjacentElement('afterend', btn);
+  }
+
   /* 基线对 .h3-createmenu 有两处缺口（不改基线，在补丁层统一收口）：
    *   1. click 关闭条件排除了 #board，导致打开后点画布空白处 / 节点都关不掉；
    *   2. Esc 与菜单外滚轮都没接 closeCreateMenu()。
@@ -907,6 +975,24 @@
       pickTypeFile();
       return;
     }
+    if (target.closest('[data-new-voice="design"]')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var vmenu = target.closest('.h3-createmenu');
+      var vrect = vmenu ? vmenu.getBoundingClientRect() : null;
+      var vpt = worldAt(vrect ? vrect.left + 8 : ev.clientX, vrect ? vrect.top : ev.clientY);
+      closeMenu();
+      createVoiceDesignNode(vpt);
+      return;
+    }
+    if (target.closest('[data-act-voice="design"]')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var fab = document.getElementById('fab');
+      if (fab) fab.classList.remove('open');
+      createVoiceDesignNode(null);
+      return;
+    }
     if (target.closest('[data-ext-tool]')) {
       ev.preventDefault();
       closeMenu();
@@ -965,6 +1051,7 @@
       if (menu.hidden) return;
       menuOpenedAt = Date.now();
       ensureCloseBtn(menu);
+      ensureVoiceDesignMenuItem(menu);
       paintMenu(false);
     }
     new MutationObserver(refresh).observe(menu, { attributes: true, attributeFilter: ['hidden'] });

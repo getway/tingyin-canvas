@@ -128,11 +128,12 @@
     font-size: 14px;
     padding: 10px 14px;
   }
-  /* 小地图收敛到左下角一小块（QA 2026-12-22：132×156 占屏宽近半）：
+  /* 小地图收敛到右下角一小块（QA 2026-12-22：132×156 占屏宽近半）：
      宽 124、高约 92，适应/定位按钮与收起键留全；收起态不许被这条
      宽度盖掉（:not(.is-collapsed)，否则收起的小地图还是 124 宽）。 */
   #board .h3-mm:not(.is-collapsed) {
-    left: 8px;
+    left: auto;
+    right: 8px;
     bottom: calc(8px + env(safe-area-inset-bottom, 0px));
     width: 124px;
   }
@@ -149,6 +150,10 @@
     min-height: 28px;
     width: 28px;
     height: 28px;
+    padding: 0;
+  }
+  #board .h3-mm:not(.is-collapsed) .h3-mm-toggle-lbl {
+    display: none;
   }
   /* 小地图窄了就藏标题，适应/定位按钮与收起键留全 */
   #board .h3-mm-title {

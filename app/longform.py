@@ -385,6 +385,8 @@ def job_summary(job: dict, with_live: bool = True) -> dict:
         "ai_continuity": job.get("ai_continuity") is True,
         "loras": job.get("loras") or [],
         "recipe_id": job.get("recipe_id"),
+        "orchestration": job.get("orchestration"),
+        "recovered_from": job.get("recovered_from"),
         "workflows": job.get("workflows") or {},
         "segments": _summary_segments(job.get("segments"), with_live),
         "post": _summary_post(job),
@@ -2688,15 +2690,13 @@ def run_job(job_id: str, payload: dict) -> dict:
         return _start_thread(job)
 
 
-def create_job(payload: dict) -> dict:
+def create_job(payload: dict, *, recover_from: dict | None = None) -> dict:
     """建任务并启动编排。口型按驱动音切段，多参按总时长或手动切点切段。"""
     audio = payload.get("audio") if isinstance(payload.get("audio"), dict) else {}
-    count = audio.get("count")
-    if count is not None:
-        try:
-            count = int(count)
-        except (TypeError, ValueError):
-            count = None
+    try:
+        count = int(audio.get("count"))
+    except (TypeError, ValueError):
+        count = None
     target = payload.get("target_seconds")
     if target is not None:
         try:
@@ -2705,7 +2705,6 @@ def create_job(payload: dict) -> dict:
             raise LongformError("target_seconds 不是数字") from exc
 
     job_id = uuid.uuid4().hex
-    # 配方可按 id 显式选（recipe_id），不声明时取清单第一条（既有口径不变）
     recipe_spec = recipe(str(payload.get("recipe_id") or ""))
     if not recipe_spec.get("first_workflow"):
         raise LongformError("长视频配方未配置（builtin_apps.json 缺 longform 声明）")
@@ -2722,7 +2721,6 @@ def create_job(payload: dict) -> dict:
     cuts = _parse_cut_points(payload.get("cut_points"))
     # 稳定分段稿（导演台/画布带 segmentId 的完整段表）：保留身份与草稿，不再让线程重排
     draft_segs = _norm_draft_segments(payload.get("segments"))
-    # 带完整段表时以段表为准：cut_points 只是旧口径的切点（剧本合并后段可到 12s，不再受 target+0.5 卡）
     if multi and cuts and not draft_segs:
         _check_multi_cuts(cuts, total_seconds, recipe_spec)
     first_wf = str(payload.get("first_workflow") or recipe_spec["first_workflow"])
@@ -2730,8 +2728,6 @@ def create_job(payload: dict) -> dict:
         conts = [str(x).strip() for x in payload["continuation_workflows"] if str(x or "").strip()]
     else:
         conts = list(recipe_spec.get("continuation_workflows") or [])
-    # 后期设置（BGM/字幕烧入/原声策略）随建 job 落盘，合并时按 job.post 合成；
-    # 非法值在建 job 前明确报错，不等合并阶段才发现
     post = _norm_post(payload.get("post"))
     run_scope_raw = payload.get("run_scope")
     if run_scope_raw is not None and recipe_spec.get("orchestration") == "whole":
@@ -2804,6 +2800,10 @@ def create_job(payload: dict) -> dict:
             last_end = float(job["segments"][-1]["end"])
             if abs(last_end - float(total_seconds or 0)) > 0.1:
                 raise LongformError(f"分段稿末段 {last_end:.2f}s 与总时长 {total_seconds:.2f}s 对不上")
+    if recover_from:
+        longform_profile.restore_clips(job, recover_from)
+        _event(job, "已从画布恢复分段稿，原整曲任务保留")
+        return job
     if run_scope_raw is not None:
         resolved = longform_scope.resolve(job, run_scope_raw)
         longform_locks.check_targets_unlocked(job, resolved["targets"], action="新建并执行")
@@ -2812,17 +2812,12 @@ def create_job(payload: dict) -> dict:
         req_id = str((resolved["scope"] or {}).get("request_id") or "")
         if req_id:
             job["run_requests"][req_id] = {"ts": now, "targets": resolved["targets"], "attempt": 1}
-        # 首次按范围执行（run-selected/rerun-all）同样过清单门控：
-        # blocker 拦截不建 job，confirm 放行并记录（与主生成一致）
         by_id = {longform_scope.seg_id(s): s for s in job["segments"]}
         _gate_preflight(
             job, [by_id[s] for s in resolved["targets"] if s in by_id],
             payload, run_scope_raw,
             f"create-run-{resolved.get('mode') or 'selected'}")
     else:
-        # 普通 create 同样过清单门控（以前只有带 run_scope 才查，
-        # 直调 API 可绕过）：有分段稿查全稿；没稿（自动分段/整曲）用
-        # 合成段查素材存在/类型、连续性模板、段长上限，confirm 放行落账
         if draft_segs:
             if longform_locks.locked_ids(job):
                 job["run_scope"], gate_targets = longform_locks.default_unlocked_scope(
@@ -3181,6 +3176,8 @@ def edit_job(job_id: str, patch: dict) -> dict:
     with longform_locks.job_mutex(job_id):
         job = load_job(job_id)
         patch = patch if isinstance(patch, dict) else {}
+        if "recover_segments" in patch:
+            return create_job(longform_profile.recovery_payload(job, patch, recipe), recover_from=job)
         post_only = _patch_is_post_only(patch)
         res, seg_changed, post = longform_locks.run_locked_edit(
             job, patch, post_only=post_only,

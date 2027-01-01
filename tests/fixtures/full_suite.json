@@ -16,16 +16,16 @@
   "cost_policy": {"per_case_money": 0.1, "per_round_money": 0.5},
   "areas": [
     {
-      "code": "LFR", "layer": "L2", "title": "导演台声音类型与教程录屏", "budget": 45, "state": "covered",
+      "code": "LFR", "layer": "L2", "title": "导演台提示词与生成模式", "budget": 45, "state": "covered",
       "cases": [
         {"id": "FT-LFR-01", "entry": "cmd:python tests/test_longform_speech.py", "setup": "E0", "input": {},
          "expect": [{"target": "exit", "op": "eq", "value": 0}],
          "judge": "对白、自白、旁白类型保持；正确字幕不能掩盖错误开口提示词", "cost": {"sec": 3, "gpu": false, "money": 0},
          "evidence": "data/tmp/full-suite/<run>/FT-LFR-01.txt", "auto": "existing:tests/test_longform_speech.py"},
-        {"id": "FT-LFR-02", "entry": "cmd:node tests/probe_longform_recorder.js", "setup": "E0", "input": {},
+        {"id": "FT-LFR-02", "entry": "cmd:node tests/probe_longform_simple_shots.js", "setup": "E0", "input": {},
          "expect": [{"target": "exit", "op": "eq", "value": 0}],
-         "judge": "授权后才录屏；分片写盘，暂停不计时，取消不启动，磁盘失败不虚报成功", "cost": {"sec": 2, "gpu": false, "money": 0},
-         "evidence": "data/tmp/full-suite/<run>/FT-LFR-02.txt", "auto": "existing:tests/probe_longform_recorder.js"},
+         "judge": "两版取消录屏，完整提示词可直接编辑，多参模式与单镜生成范围一致", "cost": {"sec": 2, "gpu": false, "money": 0},
+         "evidence": "data/tmp/full-suite/<run>/FT-LFR-02.txt", "auto": "existing:tests/probe_longform_simple_shots.js"},
         {"id": "FT-LFR-03", "entry": "cmd:python -m unittest tests.test_longform_profile", "setup": "E0", "input": {},
          "expect": [{"target": "exit", "op": "eq", "value": 0}],
          "judge": "切换配方同步执行模式与工作流、锁定编辑原子性、真实合片使用母带且不覆盖旧产物",

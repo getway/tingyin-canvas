@@ -16,7 +16,7 @@
     var selected = n.recipeId || (L && L.recipeOf ? (L.recipeOf('', n) || {}).id : '');
     var opts = rows.filter(function (r) { return r.orchestration !== 'whole' || r.id === n.recipeId; }).map(function (r) {
       var label = r.orchestration === 'whole' ? (r.menu_label || r.label) :
-        r.audio_required === false ? '多参短剧 · 生成对白' : '数字人口型 · 跟随音频';
+        r.audio_required === false ? '多参生视频' : '数字人对口型';
       return '<option value="rec:' + e(r.id) + '"' + (!n.firstWorkflow && r.id === selected ? ' selected' : '') + '>' + e(label) + '</option>';
     }).join('');
     if (n.firstWorkflow) opts = '<option value="wf:' + e(n.firstWorkflow) + '" selected>当前自定义模型</option>' + opts;
@@ -25,17 +25,14 @@
     return '<label class="lfs-creation-mode"><select data-lfd-model-std aria-label="创作方式"' + (active ? ' disabled' : '') + '>' + opts + '</select></label>';
   }
   function promptEditorHtml(s, i, disabled, fallback) {
-    var text = String(s.prompt || '');
-    var input = '<label class="lfs-field lfs-prompt-field">画面描述<textarea data-lfs-seg-prompt data-idx="' + i + '" placeholder="描述这一镜的主体动作、景别与运镜；留空则跟随统一描述"' +
-      (disabled ? ' disabled' : '') + '>' + e(text) + '</textarea></label>';
-    var speech = U.speech ? U.speech.summaryHtml(s.dialogue || text || fallback, e) : '';
-    if (!/subject_definitions|retention_analysis|detailed_description/.test(text)) return speech + input;
-    var match = text.match(/(?:^|\n)summary\s*:?\s*\n([\s\S]*?)(?=\n\s*(?:retention_analysis|detailed_description|overall_soundscape)|$)/i);
-    var lines = [], rx = /<d>\s*(?:\[Chinese\])?\s*([\s\S]*?)<\/d>/gi, found;
-    while ((found = rx.exec(text))) { if (lines.indexOf(found[1].trim()) < 0) lines.push(found[1].trim()); }
-    return speech + (speech ? '' : '<div class="lfs-shot-overview"><span class="lfs-hint">' + (lines.length ? '本镜台词' : '镜头概述') + '</span><p>' +
-      e(lines.length ? lines.join('\n') : match ? match[1].trim().slice(0, 220) : '已配置完整镜头描述，可展开查看或修改。') + '</p></div>') +
-      '<details class="lfs-details" data-lfs-details="prompt"><summary>查看 / 编辑完整生成描述 · ' + text.length + ' 字</summary>' + input + '</details>';
+    var placeholder = fallback ? '沿用统一提示词：' + fallback : '描述人物、动作、台词和运镜';
+    var text = s.prompt || fallback || '';
+    var speech = U.speech ? U.speech.summaryHtml(text, e) : '';
+    var lines = !U.speech && String(text).match(/<d>[^]*?<\/d>/gi);
+    if (lines) speech = e(lines.join('\n'));
+    return '<label class="lfs-field lfs-prompt-field">本镜提示词<textarea data-lfs-seg-prompt data-idx="' + i +
+      '" placeholder="' + e(placeholder) + '"' + (disabled ? ' disabled' : '') + '>' + e(s.prompt || '') + '</textarea></label>' +
+      (speech ? '<details class="lfs-details" data-lfs-details="speech"><summary>本镜台词</summary>' + speech + '</details>' : '');
   }
   function previewHtml(n, D, state, active) {
     var idx = current(n, D), s = (n.segments || [])[idx];
@@ -74,13 +71,12 @@
       '<label class="lfs-field short">时长 / 秒<input type="number" min="1" step="0.1" data-lfd-dur data-idx="' + i + '" value="' + D.segDur(s).toFixed(1) + '"' + (disabled ? ' disabled' : '') + '></label></div>' +
       promptEditorHtml(s, i, disabled, D.h3Prompt ? D.h3Prompt(n) : n.prompt) +
       '<div class="lfs-inspector-tools"><button class="lfd-link" data-lfs="ai-rewrite" data-idx="' + i + '"' + (disabled || rewriting ? ' disabled' : '') + '>' + (rewriting ? '正在润色…' : 'AI 润色本镜') + '</button>' +
-      (s.videoFile ? button('画面质检', 'ai-qc', i, busy) : '') + '</div>' + seamField(n, s, i, disabled) +
-      '<details class="lfs-details" data-lfs-details="shot"><summary>参考素材与对白</summary>' + D.refsSecHtml(n, s, i, disabled) +
+      (s.videoFile ? button('画面质检', 'ai-qc', i, busy) : '') + '</div>' +
+      '<details class="lfs-details" data-lfs-details="shot"><summary>参考素材、衔接与字幕</summary>' + seamField(n, s, i, disabled) + D.refsSecHtml(n, s, i, disabled) +
       '<label class="lfs-field">衔接说明<textarea rows="2" data-lfs-field="seamNote" data-idx="' + i + '"' + (disabled ? ' disabled' : '') + '>' + e(s.seamNote || '') + '</textarea></label>' +
-      '<label class="lfs-field">本镜声音 · 对白 / 自白 / 旁白<textarea rows="3" data-lfs-field="dialogue" data-idx="' + i + '" placeholder="小月：你回来了。&#10;小月（自白）：原来他还记得我。&#10;旁白：夜色渐深。"' + (disabled ? ' disabled' : '') + '>' + e(s.dialogue || '') + '</textarea></label>' +
-      '<p class="lfs-hint">对白是角色实际开口；自白是内心声音，角色不张嘴；旁白是画外叙述。请在完整生成描述中保持同样标注。</p></details>' +
-      (s.error ? '<p class="lfs-error" role="alert">' + e(s.error) + '</p>' : '') +
-      '<p class="lfs-hint lfs-autosave-note">改动自动保存，底部按钮只生成当前镜头。</p></aside>';
+      '<label class="lfs-field">字幕文本<textarea rows="3" data-lfs-field="dialogue" data-idx="' + i + '" placeholder="用于字幕，生成台词请写在提示词中。"' + (disabled ? ' disabled' : '') + '>' + e(s.dialogue || '') + '</textarea></label>' +
+      '</details>' +
+      (s.error ? '<p class="lfs-error" role="alert">' + e(s.error) + '</p>' : '') + '</aside>';
   }
   function stripHtml(n, D, active) {
     var segs = n.segments || [], i = current(n, D), busy = active || D.isPaused(n);

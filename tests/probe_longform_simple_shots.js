@@ -30,7 +30,11 @@ ok(html.includes('value="wf:custom/task" selected'), '自定义模型仍如实�
 const prompt = 'subject_definitions\n人物A\nsummary\n会议室对话\ndetailed_description\n<d>[Chinese]我回来了。</d>\n<d>[Chinese]我回来了。</d>';
 const seg = { prompt };
 html = S.promptEditorHtml(seg, 1, false);
-ok(html.includes('<details') && html.includes('本镜台词') && html.includes('我回来了。'), '结构化长描述默认收起并显示中文台词');
+ok(html.includes('<details') && html.includes('本镜台词') && html.includes('我回来了。'), '台词由提示词提取，按需展开');
+ok(html.indexOf('<textarea') < html.indexOf('<details') && html.includes('本镜提示词'), '结构化提示词始终直接编辑');
+for (const file of ['static/h3.html', 'static/js/canvas-longform-simple.js', 'static/js/canvas-longform-director.js']) {
+  ok(!/longform-recorder|recorder\.triggerHtml|data-lfr=/.test(fs.readFileSync(path.join(__dirname, '..', file), 'utf8')), '无录制功能 ' + file);
+}
 ok(seg.prompt === prompt && html.includes('&lt;d>'), '全文不丢失、不改写，标记不会作为 HTML 执行');
 html = S.promptEditorHtml({ prompt: '女生缓慢转身。' }, 0, false);
 ok(!html.includes('<details') && html.includes('女生缓慢转身。'), '普通短描述直接可编辑');

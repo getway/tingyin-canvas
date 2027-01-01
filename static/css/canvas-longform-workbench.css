@@ -13,7 +13,8 @@
 }
 #lfdDirector .lfd-wb .lfd-btn.primary:hover:not(:disabled){filter:brightness(1.12)}
 #lfdDirector .lfd-wb .lfd-btn:not(.primary,.danger):hover:not(:disabled){background:var(--wb-tint);border-color:var(--wb-edge)}
-#lfdDirector .lfd-top-title{display:none}
+#lfdDirector .lfd-wb-topbar .lfd-model-sel{width:clamp(122px,12vw,200px)}
+#lfdDirector .lfd-wb-topbar .lfd-node-pick select{max-width:clamp(135px,15vw,240px)}
 #lfdDirector .lfd-wb .lfd-btn{font-size:12px;border-radius:7px}
 #lfdDirector .lfd-wb .lfd-li{gap:6px;padding:6px 5px;border-radius:8px;align-items:center}
 #lfdDirector .lfd-wb .lfd-li.sel{border-color:var(--wb-edge);background:var(--wb-tint)}
@@ -61,7 +62,7 @@
 #lfdDirector .lfd-wb-right .lfd-fc{font-size:11px;gap:3px;padding:3px 5px}
 #lfdDirector .lfd-wb-right .lfd-seed{width:50px}
 #lfdDirector .lfd-wb-right .lfd-prompts{padding:0;border:0;background:none}
-#lfdDirector .lfd-wb-right .lfd-token-wrap:not(.is-folded){height:clamp(132px,18vh,245px);min-height:128px;background:#101116;border-color:#343643}
+#lfdDirector .lfd-wb-right .lfd-token-wrap{height:clamp(170px,29vh,360px);min-height:160px;flex:none;background:#101116;border-color:#343643}
 #lfdDirector .lfd-wb-right .lfd-token-wrap:focus-within{border-color:var(--lfd-accent);box-shadow:none}
 #lfdDirector .lfd-wb-right .lfd-c-foot{position:sticky;bottom:-10px;z-index:4;background:var(--lfd-bg);padding:8px 0;gap:4px;border-top:1px solid var(--lfd-line)}
 #lfdDirector .lfd-wb-right .lfd-c-foot .lfd-btn{flex:auto;padding:0 5px;font-size:11px}
@@ -138,17 +139,15 @@
 #lfdDirector .lfd-wb-right .lfd-right-body{overflow:visible;padding:0}
 #lfdDirector .lfd-wb-right .lfd-card .lfd-c-foot{bottom:0}
 #lfdDirector .lfd-wb-right .lfd-cards{flex:none}
-#lfdDirector .lfd-wb .lfd-vtab.on{background:var(--wb-tint);color:#d6cdff}
 #lfdDirector .lfd-wb .lfd-top-stat{color:var(--lfd-mint);border-color:#31534b;background:#192c2b}
 @media(max-height:820px){
   #lfdDirector .lfd-track{height:63px}
 }
 @media(max-width:1380px){
-  #lfdDirector .lfd-queue,#lfdDirector .lfd-std-badge{display:none}
+  #lfdDirector .lfd-std-badge{display:none}
   #lfdDirector .lfd-wb .lfd-stdbar{gap:6px}
 }
 @media(max-width:1160px){
-  #lfdDirector .lfd-vtabs{display:none}
 }
 @media(max-width:760px){
   #lfdDirector .lfd-wb .lfd-top{row-gap:3px;padding:3px 6px}

@@ -32,6 +32,38 @@ def edit(job, patch):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_recover_failed_whole_as_separate_staged_draft(self):
+        old = dict(fixture(), orchestration="whole", status="failed", result=None,
+                   recipe_id="h3-song-continuum", node_id="director", canvas_id="canvas")
+        before = copy.deepcopy(old)
+        draft = [{"segmentId": "s1", "start": 0, "end": 2, "prompt": "当前手改词"},
+                 {"segmentId": "s2", "start": 2, "end": 4, "video_file": "forged.mp4"}]
+        node = {"id": "director", "jobId": old["id"], "type": "longform", "segments": [
+            {"segmentId": "s2", "status": "succeeded", "videoFile": "missing.mp4"},
+            {"segmentId": "s1", "status": "succeeded", "videoFile": "existing.mp4"}]}
+        patch = {"recipe_id": "h3-multiref", "total_seconds": 4, "recover_segments": draft}
+        with mock.patch.object(longform, "load_job", return_value=old), \
+                mock.patch.object(longform_profile.canvas_store, "load_canvas", return_value={"nodes": [node]}), \
+                mock.patch.object(longform.media, "resolve_comfy_local", side_effect=lambda f, k: f == "existing.mp4"), \
+                mock.patch.object(longform, "_persist") as save, mock.patch.object(longform.threading, "Thread") as start:
+            job = longform.edit_job(old["id"], patch)
+            self.assertNotEqual(job["id"], old["id"])
+            self.assertEqual(job["recovered_from"], old["id"])
+            self.assertEqual((job["status"], job["audio_mode"]), ("staged", "condition"))
+            self.assertEqual(job["segments"][0]["video_file"], "existing.mp4")
+            self.assertEqual(job["segments"][0]["prompt"], "当前手改词")
+            self.assertEqual(job["segments"][1]["status"], "pending")
+            self.assertNotIn("video_file", job["segments"][1])
+            self.assertEqual(old, before)
+            node["jobId"] = "another"
+            with self.assertRaises(longform.LongformError):
+                longform.edit_job(old["id"], patch)
+            old["status"] = "running"
+            with self.assertRaises(longform.LongformError):
+                longform.edit_job(old["id"], patch)
+            save.assert_called_once_with(job)
+            start.assert_not_called()
+
     def test_same_node_replacement_invalidates_old_drive_cache(self):
         with tempfile.TemporaryDirectory(prefix="lf_source_") as tmp:
             root = pathlib.Path(tmp)

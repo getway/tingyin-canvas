@@ -4,7 +4,7 @@
 
 **面向 AI 视频创作的开源无限画布**
 
-[**下载 Windows 版**](https://pan.quark.cn/s/14fcc3710ebd?pwd=9wnH)（提取码 `9wnH`） · [**云端体验**](https://www.xiangongyun.com/image/detail/bde10520-b973-44de-bdad-e49d3581f662?r=F5ITKQ) · [**源码运行**](#源码运行) · [**使用文档**](docs/README.md)
+[**下载 Windows 版**](https://pan.quark.cn/s/14fcc3710ebd?pwd=9wnH)（提取码 `9wnH`） · [**云端体验**](https://www.xiangongyun.com/image/detail/a346eae7-787a-48a7-be70-5d4fcf8244ae?r=F5ITKQ) · [**源码运行**](#源码运行) · [**使用文档**](docs/README.md)
 
 <img src="docs/images/hero-v030.webp" width="640" alt="听音画布 v0.3.0，长视频导演台、音色生成与动作迁移">
 
@@ -74,7 +74,7 @@
 ## 快速开始
 
 - **Windows**　在[网盘](https://pan.quark.cn/s/14fcc3710ebd?pwd=9wnH)中打开 `听音画布-版本专用/windows安装包`，选择最新版本安装。[安装与升级](docs/DESKTOP.md)
-- **云端 GPU**　打开[仙宫云镜像](https://www.xiangongyun.com/image/detail/bde10520-b973-44de-bdad-e49d3581f662?r=F5ITKQ)，选择 GPU 并部署。首次启动按向导设置管理员和持久化存储。实例按量计费，用完请确认已销毁。
+- **云端 GPU**　打开[仙宫云镜像](https://www.xiangongyun.com/image/detail/a346eae7-787a-48a7-be70-5d4fcf8244ae?r=F5ITKQ)，选择 GPU 并部署。首次启动按向导设置管理员和持久化存储。实例按量计费，用完请确认已销毁。
 
 ### 源码运行
 
